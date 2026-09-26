@@ -41,7 +41,7 @@ def test_new_work_then_context(session, project, handler):
     assert work_version.body["notes"] == "first"
     assert work_version.body["thumbnail"].endswith(f"maya/thumbnails/{WORK}_v001_thumbnail.jpg")
     assert (project["root"] / work_version.body["scene_path"]).read_text() == "scene"
-    assert handler.scene.endswith(f"Animation/maya/{WORK}/{WORK}_v001.ma")
+    assert Path(handler.scene).as_posix().endswith(f"Animation/maya/{WORK}/{WORK}_v001.ma")
 
     ctx = session.context()
     assert ctx.work_version_id == work_version.id
