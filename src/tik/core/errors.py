@@ -13,7 +13,7 @@ __all__ = [
     "PointerConflict",
     "SchemaTooNew",
     "PermissionDenied",
-    "VersionUpRequired",
+    "IncrementVersionRequired",
     "StoreBusy",
 ]
 
@@ -39,7 +39,7 @@ class RecordNotReady(TikError):
 
 
 class ClaimCollision(TikError):
-    """Someone else owns this version number. Try the next one."""
+    """Someone else owns this number in the stream. Try the next one."""
 
     def __init__(self, stream_id: str, number: int, owner: dict | None = None):
         super().__init__(f"v{number:03d} of {stream_id} is claimed by someone else")
@@ -74,11 +74,11 @@ class PermissionDenied(TikError):
     pass
 
 
-class VersionUpRequired(TikError):
-    """Plain save is not allowed on this version; the caller must version up.
+class IncrementVersionRequired(TikError):
+    """Plain save is not allowed on this work version; the caller must increment the version.
 
-    Raised when the principal is not the version's author, or the version is
-    referenced by a publish.
+    Raised when the principal is not the work version's author, or the work
+    version is referenced by a publish version.
     """
 
     def __init__(self, reason: str):

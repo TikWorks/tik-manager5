@@ -411,21 +411,21 @@ def test_session_over_houdini_handler(hou, project):
     hou.license = "Indie"
     handler = HoudiniHandler()
     session = Session(project["engine"], handler)
-    result = session.new_work(project["task"].id, "main", "from houdini")
+    result = session.new_work(project["category"].id, "main", "from houdini")
     assert result.ok, result.message
-    version = result.version
-    assert version.body["file_format"] == ".hiplc"
-    assert version.body["dcc_version"] == "20.5"
-    assert version.body["thumbnail"]
-    assert Path(hou.hipFile.path()).name == "main_v001.hiplc"
-    assert session.context().label == "SH010 / animation / v001, yours"
+    work_version = result.work_version
+    assert work_version.body["file_format"] == ".hiplc"
+    assert work_version.body["dcc_version"] == "20.5"
+    assert work_version.body["thumbnail"]
+    assert Path(hou.hipFile.path()).name == "anim_Animation_main_v001.hiplc"
+    assert session.context().label == "anim / Animation / v001, yours"
 
     handler.ingest("/lib/ALEMBIC_rock_v002.abc", "pub-rock", 2)
     hou.hipFile.dirty = True
-    up = session.version_up("with a rock")
+    up = session.increment_version("with a rock")
     assert up.ok, up.message
-    assert up.version.body["inputs"] == ["pub-rock"]
-    assert up.version.body["file_format"] == ".hiplc"
+    assert up.work_version.body["inputs"] == ["pub-rock"]
+    assert up.work_version.body["file_format"] == ".hiplc"
     published = session.publish("first")
     assert published.ok, published.message
 

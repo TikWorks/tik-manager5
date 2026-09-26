@@ -1,6 +1,6 @@
 """Numbered streams: claiming the next number, moving pointers forward, finding abandoned claims.
 
-Work versions and publishes share these rules. A number is claimed with an
+Work versions and publish versions share these rules. A number is claimed with an
 exclusive create before anything is written, so two artists never get the same
 number, and a number whose save failed is never reused.
 """

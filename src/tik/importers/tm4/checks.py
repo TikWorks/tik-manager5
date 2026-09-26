@@ -93,7 +93,7 @@ def run_checks(p: TM4Project) -> None:
 
     for work in p.works.values():
         _check_path(p, work.source, work.source, seen)
-        for v in work.versions:
+        for v in work.work_versions:
             if not v.scene_path:
                 p.problem(
                     Code.MISSING_WORK_FILE,
@@ -128,7 +128,7 @@ def run_checks(p: TM4Project) -> None:
                 work.source,
             )
 
-    for pub in p.publishes.values():
+    for pub in p.publish_versions.values():
         _check_path(p, pub.source, pub.source, seen)
         for el in pub.elements:
             _check_path(p, el.path, pub.source, seen)
@@ -142,7 +142,8 @@ def run_checks(p: TM4Project) -> None:
             p.problem(
                 Code.MISSING_PUBLISH_FILE,
                 Severity.WARNING,
-                f"publish v{pub.number:03d} element {el.role!r}: {el.path} does not exist{note}",
+                f"publish version v{pub.number:03d} element {el.role!r}: "
+                f"{el.path} does not exist{note}",
                 pub.source,
             )
 
@@ -152,4 +153,4 @@ def run_checks(p: TM4Project) -> None:
     _duplicates(p, "subproject", ids)
     _duplicates(p, "task", [(t.tm4_id, t.source) for t in p.tasks.values()])
     _duplicates(p, "work", [(w.tm4_id, w.source) for w in p.works.values()])
-    _duplicates(p, "publish", [(x.tm4_id, x.source) for x in p.publishes.values()])
+    _duplicates(p, "publish version", [(x.tm4_id, x.source) for x in p.publish_versions.values()])

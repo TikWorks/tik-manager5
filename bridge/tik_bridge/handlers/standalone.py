@@ -1,6 +1,6 @@
 """Standalone handler: no DCC. Ported in spirit from TM4's ``dcc/standalone``.
 
-A "save" copies a source file (or writes a placeholder) to the version path;
+A "save" copies a source file (or writes a placeholder) to the work version path;
 ``open`` hands the file to the operating system's default application. The
 open scene and its input stamps are kept in memory, which also makes this
 handler a convenient base for tests.
@@ -94,8 +94,8 @@ class StandaloneHandler(DccHandler):
         return self._scene
 
     def iter_input_stamps(self):
-        for node, (publish_id, number) in self._stamps.items():
-            yield publish_id, number, node
+        for node, (publish_version_id, number) in self._stamps.items():
+            yield publish_version_id, number, node
 
-    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
-        self._stamps[str(node)] = (str(publish_id), int(number))
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+        self._stamps[str(node)] = (str(publish_version_id), int(number))

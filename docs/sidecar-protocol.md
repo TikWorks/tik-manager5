@@ -1,4 +1,4 @@
-# Sidecar protocol, version 1
+# Sidecar protocol, version 2
 
 The sidecar is the TM5 engine running as a helper process beside the hub. The
 hub (C#/Avalonia) talks to it with JSON-RPC 2.0 over HTTP on `127.0.0.1`. This
@@ -8,9 +8,13 @@ document is the whole contract: a client can be written from it alone.
   HTTP transport). The machine-readable form of the method list is the
   `engine.describe` method.
 - Decision: `docs/decisions/0001-stage-0-defaults.md`, decision 3.
-- `protocol_version` (from `engine.hello` and the discovery file) is `1`. It is
+- `protocol_version` (from `engine.hello` and the discovery file) is `2`. It is
   bumped only when a method's params or result change incompatibly. New methods
   and new result fields may appear without a bump: ignore fields you do not know.
+- Version 2 took Tik Manager 4's terms (see `docs/schema.md`, Terminology):
+  folder became subproject, a task holds categories and works live in a
+  category, version became work version, product became the work's one publish
+  and publish became publish version. The methods were renamed to match.
 
 ## 1. Starting and finding the sidecar
 
@@ -145,22 +149,22 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32603 | `InternalError` | a bug. `data.incident` (8 hex chars) matches a traceback in the sidecar's stderr log |
 | -32000 | any other engine error name | other engine error |
 | -32001 | `PermissionDenied` | the principal lacks the capability; do not retry |
-| -32002 | `VersionUpRequired` | plain save refused; the user must version up. `data.reason` |
+| -32002 | `IncrementVersionRequired` | plain save refused; the user must increment the version. `data.reason` |
 | -32003 | `RecordNotFound` | no such record |
 | -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
 | -32005 | `RecordExists` | write-once record id already taken |
 | -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
-| -32007 | `InvalidName`, `WrongKind` | a name cannot become a path, or an id of the wrong kind was given (task id where a work id belongs) |
+| -32007 | `InvalidName`, `WrongKind` | a name cannot become a path, or an id of the wrong kind was given (category id where a work id belongs) |
 | -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
 | -32009 | `ClaimNotOwned` | |
 | -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
 | -32011 | `StoreBusy` | filesystem kept failing (antivirus, open handle); `data.retryable = true` |
 | -32012 | `SchemaTooNew` | the project was written by a newer TM5 |
-| -32013 | `PublishError` | malformed publish package |
+| -32013 | `PublishError` | malformed publish version package, or the work's publish is deleted |
 | -32014 | `DccMismatch` | |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
-`PermissionDenied` (-32001) and `VersionUpRequired` (-32002) always have distinct
+`PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
 codes; the hub must never treat one as the other.
 
 ## 4. Shared shapes
@@ -171,8 +175,8 @@ ISO-8601 UTC strings, for display only: never order anything by them.
 
 ```ts
 Record = {
-  kind: "project" | "folder" | "task" | "work" | "version" | "product" | "publish"
-      | "annotation" | "principal" | "grant",
+  kind: "project" | "subproject" | "task" | "category" | "work" | "work_version"
+      | "publish" | "publish_version" | "annotation" | "principal" | "grant",
   id: Id,
   parent_id: Id | null,
   schema_version: number,
@@ -210,11 +214,13 @@ Claim = {
 }
 ```
 
-Record bodies (see `docs/schema.md`): folder `{name, folder_type}`, task
-`{name, step}`, work `{name, dcc}`, version `{number, author, derived_from,
+Record bodies (see `docs/schema.md`): subproject `{name, subproject_type}`,
+task `{name}`, category `{name}`, work `{name, dcc}` (`name` is TM4's
+`<task>_<category>_<name>`), work_version `{number, author, derived_from,
 scene_path, file_format, dcc_version, thumbnail, notes, inputs, workstation}`,
-product `{name, product_type}`, publish `{number, author, work_version_id,
-entry, elements, inputs, notes, dcc, dcc_version}`, annotation `{field, value}`.
+publish `{name}` (the work's name; one per work), publish_version `{number,
+author, work_version_id, entry, elements, inputs, notes, dcc, dcc_version}`,
+annotation `{field, value}`.
 Paths in bodies are POSIX-style and relative to the project root.
 
 The display name of a record is **not** `body.name` once renamed: use
@@ -232,7 +238,7 @@ below.
 Call first. Params: none. Result:
 ```ts
 {
-  name: "tik-sidecar", protocol_version: 1, engine_version: string,
+  name: "tik-sidecar", protocol_version: 2, engine_version: string,
   python_version: string, platform: string, pid: number, host: string,
   principal: Principal,             // default principal for project.open
   capabilities: {
@@ -240,7 +246,8 @@ Call first. Params: none. Result:
     batch: true,
     events_wait: true,              // events.poll supports wait_ms
     policies: ["allow_all", "grants"],
-    in_process_only: ["versions.version_up", "versions.save", "publishes.publish"]
+    in_process_only: ["work_versions.new_work_version", "work_versions.save",
+                      "publish_versions.publish"]
   }
 }
 ```
@@ -321,56 +328,76 @@ Use after `records.children` to fill a tree in one call.
 → `{records: Record[], truncated: boolean}`. Records the principal may not read
 are silently left out. Linear scan: fine for Phase 1 project sizes.
 
-### versions
+### work_versions
 
-#### `versions.list`
+#### `work_versions.list`
 `{handle, work_id: Id, include_deleted?: boolean = false}` → `{records: Record[]}`
 ordered by `body.number`. Errors: `WrongKind` if `work_id` is not a work.
 
-#### `versions.latest`
+#### `work_versions.latest`
 `{handle, work_id}` → `Record | null`.
 
-#### `versions.open`
-`{handle, version_id}` → `{version_id, work_id, number, scene_path, abs_path}`.
+#### `work_versions.open`
+`{handle, work_version_id}` → `WorkVersionLocation`:
+
+```ts
+WorkVersionLocation = { work_version_id: Id, work_id: Id, number: number,
+                        scene_path: string, abs_path: string }
+```
+
 `scene_path` is project-relative POSIX; `abs_path` is the absolute path on this
 machine. Nothing is claimed; the DCC opens the file.
 
-#### `versions.abandoned_claims`
+#### `work_versions.abandoned_claims`
 `{handle, work_id?: Id | null = null, stale_after_seconds?: number = 3600}` →
-`{claims: Claim[]}`: version numbers claimed but never recorded (a DCC crashed
-mid-save). `work_id: null` checks every work.
+`{claims: Claim[]}`: work version numbers claimed but never recorded (a DCC
+crashed mid-save). `work_id: null` checks every work.
 
-#### Not served: `versions.version_up`, `versions.save`, `publishes.publish`
+#### Not served: `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`
 These write scene files and need a live DCC scene handler, so they are not
 exposed to the hub in this phase. The DCC panel runs its own in-process
-`tik.engine.Engine` and calls `Engine.version_up`, `Engine.save` and
-`Engine.publish` directly. The hub sees the results through `events.poll`.
+`tik.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
+Version), `Engine.save` and `Engine.publish` directly. The hub sees the results
+through `events.poll`.
 
-### publishes
+### publishes and publish_versions
 
-#### `publishes.list`
-`{handle, product_id, include_deleted?: boolean = false}` → `{records: Record[]}` ordered by number.
+Every work has at most one publish, named after the work and created on its
+first publish. Its publish versions are numbered in the publish's stream.
 
-#### `publishes.resolve`
-`{handle, product_id, pinned_number?: integer | null = null}` → `Record | null`.
-With `pinned_number`, that exact publish (`RecordNotFound` if absent); otherwise
-the live publish (null if the product has none).
+#### `publishes.of_work`
+`{handle, work_id}` → `Record | null`: the work's publish, null before its first
+publish.
 
-#### `publishes.consumers_of`
-`{handle, publish_id}` → `{records: Record[]}`: versions and publishes whose
-`inputs` include it.
+#### `publish_versions.list`
+`{handle, publish_id, include_deleted?: boolean = false}` → `{records: Record[]}` ordered by number.
 
-#### `publishes.inputs_of`
-`{handle, record_id}` → `{records: Record[]}`: publishes a version or publish
-consumed. `WrongKind` for other kinds.
+#### `publish_versions.resolve`
+`{handle, publish_id, pinned_number?: integer | null = null, via?: "live" | "promoted" = "live"}`
+→ `Record | null`. With `pinned_number`, that exact publish version
+(`RecordNotFound` if absent); otherwise the live publish version (`via: "live"`)
+or the promoted one (`via: "promoted"`). Null when there is none.
 
-#### `publishes.out_of_date`
+#### `publish_versions.promote`
+`{handle, publish_version_id}` → the promoted publish version `Record`. Moves
+`promoted/<publish_id>` to it, forward or back (TM4's Promote). Needs `publish`.
+
+#### `publish_versions.consumers_of`
+`{handle, publish_version_id}` → `{records: Record[]}`: work versions and publish
+versions whose `inputs` include it.
+
+#### `publish_versions.inputs_of`
+`{handle, record_id}` → `{records: Record[]}`: publish versions a work version or
+publish version consumed. `WrongKind` for other kinds.
+
+#### `publish_versions.out_of_date`
 `{handle, record_id}` → `{items: [{input: Record, current: Record | null}]}`:
-consumed publishes that are no longer their product's live publish.
+consumed publish versions that are no longer their publish's live publish
+version.
 
-#### `publishes.verify`
-`{handle, publish_id}` → `{ok: boolean, problems: string[]}`. Re-hashes every
-file. Can be slow for large packages; use a longer HTTP timeout.
+#### `publish_versions.verify`
+`{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
+every file. Can be slow for large packages; use a longer HTTP timeout.
 
 ### annotations
 
@@ -397,10 +424,12 @@ case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`
 | method | params |
 |---|---|
 | `create.project` | `handle`, `name: string`, `settings?: object \| null` |
-| `create.folder` | `handle`, `parent_id: Id` (project or folder), `name`, `folder_type` (`asset`, `sequence`, `shot`, ... or a studio type) |
-| `create.task` | `handle`, `parent_id: Id` (folder or project), `name`, `step` (`model`, `rig`, `animation`, ...) |
-| `create.work` | `handle`, `task_id: Id`, `name`, `dcc` (`maya`, `houdini`, `nuke`, `blender`, ...) |
-| `create.product` | `handle`, `task_id: Id`, `name`, `product_type` |
+| `create.subproject` | `handle`, `parent_id: Id` (project or subproject), `name`, `subproject_type` (`asset`, `sequence`, `shot`, ... or a studio type) |
+| `create.task` | `handle`, `parent_id: Id` (subproject or project), `name`, `categories?: string[] = []` (its first categories, in order, e.g. `["Model", "Rig"]`) |
+| `create.category` | `handle`, `task_id: Id`, `name` |
+| `create.work` | `handle`, `category_id: Id`, `name` (may be empty; the record's name becomes `<task>_<category>_<name>`), `dcc` (`maya`, `houdini`, `nuke`, `blender`, ...) |
+
+There is no `create.publish`: a work's publish is created by its first publish.
 
 ### hub views
 
@@ -410,48 +439,55 @@ would leave the project root is reported as `null`.
 
 #### `project.tree`
 `{handle, include_deleted?: boolean = false}` → `{nodes: TreeNode[]}`: every
-project, folder, task, work and product, oldest first (by id). Records the
+project, subproject, task, category, work and publish, oldest first (by id). Records the
 principal may not read are left out. A node whose parent is missing (deleted, or
 not readable) should be dropped by the client together with its subtree.
 
 ```ts
 TreeNode = {
-  id: Id, kind: "project" | "folder" | "task" | "work" | "product", parent_id: Id | null,
+  id: Id, kind: "project" | "subproject" | "task" | "category" | "work" | "publish",
+  parent_id: Id | null,
   name: string,          // body.name
   label: string,         // current label (annotation or name)
-  type: string,          // folder_type, step, dcc or product_type
+  type: string,          // subproject_type for a subproject, dcc for a work or publish, else ""
   status: string | null, deleted: boolean
 }
 ```
 
-#### `versions.details`
-`{handle, work_id, include_deleted?: boolean = false}` → `{versions: VersionDetail[]}`
+A publish's id is derived from its work's id, so it sorts within the
+millisecond its work was created, not after it.
+
+#### `work_versions.details`
+`{handle, work_id, include_deleted?: boolean = false}` → `{work_versions: WorkVersionDetail[]}`
 ordered by `body.number` (the claimed number, never a timestamp).
 
 ```ts
-VersionDetail = {
-  record: Record,                 // the version record
+WorkVersionDetail = {
+  record: Record,                 // the work_version record
   abs_path: string | null,        // absolute scene path
   scene_exists: boolean,
   thumbnail_path: string | null,  // absolute path, only when the image file exists
   status: string | null, deleted: boolean,
-  published: boolean              // a publish was made from it (it is frozen)
+  published: boolean              // a publish version was made from it (it is frozen)
 }
 ```
 
 Errors: `WrongKind` if `work_id` is not a work.
 
-#### `publishes.details`
-`{handle, product_id, include_deleted?: boolean = false}` →
-`{live_id: Id | null, publishes: PublishDetail[]}` ordered by number.
+#### `publish_versions.details`
+`{handle, work_id, include_deleted?: boolean = false}` →
+`{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null,
+publish_versions: PublishVersionDetail[]}` ordered by number: the publish
+versions of the work's publish. Before the first publish every field is null
+and the list is empty. Errors: `WrongKind` if `work_id` is not a work.
 
 ```ts
-PublishDetail = {
-  record: Record, is_live: boolean, deleted: boolean,
+PublishVersionDetail = {
+  record: Record, is_live: boolean, is_promoted: boolean, deleted: boolean,
   elements: {role, path, abs_path: string | null, exists: boolean,
              size: number | null, sha256: string | null, entry: boolean}[],
-  inputs: {id: Id, number: number | null, product_id: Id | null,
-           product_label: string | null}[],     // null fields: input record unknown here
+  inputs: {id: Id, number: number | null, publish_id: Id | null,
+           publish_label: string | null}[],     // null fields: input record unknown here
   thumbnail_path: string | null
 }
 ```
@@ -472,8 +508,8 @@ OpenBy = {
   since: string, heartbeat_at: string,   // writer's clock: display only
   beat: number,
   state: "live" | "assumed" | "stale",
-  version_id: Id | null,          // the version the writer has open, when it said
-  version_number: number | null,  // that version's number, when this sidecar knows it
+  work_version_id: Id | null,          // the work version the writer has open, when it said
+  work_version_number: number | null,  // its number, when this sidecar knows it
   dcc: string | null
 }
 ```
@@ -485,23 +521,24 @@ every 30 s). A note first seen is `assumed` until it is seen to change.
 
 #### `search.works`
 `{handle, query: string, limit?: integer = 100}` → `{hits: WorkHit[], truncated: boolean}`.
-Works whose label, task label or any folder label above them contains `query`
-(case-insensitive; blank is refused with `-32602`). Works under a deleted record
-are left out.
+Works whose label, category label, task label or any subproject label above
+them contains `query` (case-insensitive; blank is refused with `-32602`). The
+work is tried first, then up the tree. Works under a deleted record are left
+out.
 
 ```ts
 WorkHit = {
-  work: Record, label: string, task_id: Id,
-  path: {id, kind, label}[],            // project down to the task
-  matched: "work" | "task" | "folder" | "project",
-  latest: Record | null                 // highest-numbered live version
+  work: Record, label: string, category_id: Id, task_id: Id,
+  path: {id, kind, label}[],            // project down to the category
+  matched: "work" | "category" | "task" | "subproject" | "project",
+  latest: Record | null                 // highest-numbered live work version
 }
 ```
 
-#### `versions.context_for_path`
-`{handle, path: string}` → `{version_id, work_id, number, scene_path, abs_path} | null`:
-the version whose scene file is `path` (absolute). Null when the file is outside
-the project, unknown or its version is deleted.
+#### `work_versions.context_for_path`
+`{handle, path: string}` → `WorkVersionLocation | null`: the work version whose
+scene file is `path` (absolute). Null when the file is outside the project,
+unknown or its work version is deleted.
 
 ### events (live refresh)
 

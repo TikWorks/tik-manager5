@@ -106,14 +106,14 @@ public sealed class SidecarHubApi : IHubApi
         RunAsync<IReadOnlyList<TreeNode>>(async (c, h) =>
             (await c.CallAsync<TreeResult>("project.tree", new { handle = h }, ct).ConfigureAwait(false))?.Nodes ?? [], ct);
 
-    public Task<IReadOnlyList<VersionDetail>> VersionsAsync(string workId, CancellationToken ct = default) =>
-        RunAsync<IReadOnlyList<VersionDetail>>(async (c, h) =>
-            (await c.CallAsync<VersionDetailsResult>("versions.details", new { handle = h, workId }, ct).ConfigureAwait(false))?.Versions ?? [], ct);
+    public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<WorkVersionDetail>>(async (c, h) =>
+            (await c.CallAsync<WorkVersionDetailsResult>("work_versions.details", new { handle = h, workId }, ct).ConfigureAwait(false))?.WorkVersions ?? [], ct);
 
-    public Task<PublishDetailsResult> PublishesAsync(string productId, CancellationToken ct = default) =>
+    public Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>
-            await c.CallAsync<PublishDetailsResult>("publishes.details", new { handle = h, productId }, ct).ConfigureAwait(false)
-            ?? new PublishDetailsResult(null, []), ct);
+            await c.CallAsync<PublishVersionDetailsResult>("publish_versions.details", new { handle = h, workId }, ct).ConfigureAwait(false)
+            ?? PublishVersionDetailsResult.Empty, ct);
 
     public Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(
         IReadOnlyCollection<string> workIds, CancellationToken ct = default) =>
@@ -126,14 +126,14 @@ public sealed class SidecarHubApi : IHubApi
             await c.CallAsync<SearchWorksResult>("search.works", new { handle = h, query, limit }, ct).ConfigureAwait(false)
             ?? new SearchWorksResult([], false), ct);
 
-    public Task<VersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default) =>
+    public Task<WorkVersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>
-            await c.CallAsync<VersionLocation>("versions.context_for_path", new { handle = h, path = absPath }, ct).ConfigureAwait(false), ct);
+            await c.CallAsync<WorkVersionLocation>("work_versions.context_for_path", new { handle = h, path = absPath }, ct).ConfigureAwait(false), ct);
 
-    public Task<VersionLocation> OpenVersionAsync(string versionId, CancellationToken ct = default) =>
+    public Task<WorkVersionLocation> OpenWorkVersionAsync(string workVersionId, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>
-            await c.CallAsync<VersionLocation>("versions.open", new { handle = h, versionId }, ct).ConfigureAwait(false)
-            ?? throw new SidecarException("versions.open returned nothing"), ct);
+            await c.CallAsync<WorkVersionLocation>("work_versions.open", new { handle = h, workVersionId }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("work_versions.open returned nothing"), ct);
 
     public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>

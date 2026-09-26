@@ -34,24 +34,25 @@ __all__ = [
 ]
 
 CAPABILITIES = frozenset(
-    {"read_meta", "read_files", "write_versions", "publish", "review", "configure"}
+    {"read_meta", "read_files", "write_work_versions", "publish", "review", "configure"}
 )
 PRINCIPAL_TYPES = frozenset({"user", "service", "external"})
 
 #: Engine action -> the capability it needs. A capability name is also a valid action.
 ACTIONS: dict[str, str] = {
     "read": "read_meta",
-    "open_version": "read_files",
+    "open_work_version": "read_files",
     "create_project": "configure",
-    "create_folder": "configure",
+    "create_subproject": "configure",
     "create_task": "configure",
+    "create_category": "configure",
     "create_principal": "configure",
     "create_grant": "configure",
-    "create_work": "write_versions",
-    "version_up": "write_versions",
-    "save": "write_versions",
-    "create_product": "publish",
+    "create_work": "write_work_versions",
+    "new_work_version": "write_work_versions",
+    "save": "write_work_versions",
     "publish": "publish",
+    "promote_publish_version": "publish",
     "annotate.label": "configure",
     "annotate.deleted": "configure",
     "annotate.status": "review",
@@ -62,7 +63,7 @@ ACTIONS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class Principal:
-    """Who is acting. ``id`` goes into ``created_by`` and version ``author``."""
+    """Who is acting. ``id`` goes into ``created_by`` and a work version's ``author``."""
 
     id: str
     name: str = ""

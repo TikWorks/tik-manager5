@@ -2,26 +2,21 @@ using Tik.Hub.Rpc;
 
 namespace Tik.Hub.ViewModels;
 
-/// <summary>The browser tree built from <c>project.tree</c> nodes.</summary>
+/// <summary>The browser tree built from <c>project.tree</c> nodes: subprojects, tasks, categories.</summary>
 public sealed class ProjectTree
 {
     public List<TreeItemViewModel> Roots { get; } = [];
 
-    /// <summary>Every tree item (projects, folders, tasks) by id.</summary>
+    /// <summary>Every tree item (projects, subprojects, tasks, categories) by id.</summary>
     public Dictionary<string, TreeItemViewModel> Items { get; } = [];
 
-    /// <summary>Works under each task, by label.</summary>
-    public Dictionary<string, List<TreeNode>> WorksByTask { get; } = [];
+    /// <summary>Works in each category, by label.</summary>
+    public Dictionary<string, List<TreeNode>> WorksByCategory { get; } = [];
 
-    /// <summary>Products under each task, by label.</summary>
-    public Dictionary<string, List<TreeNode>> ProductsByTask { get; } = [];
+    /// <summary>Work id to its category id.</summary>
+    public Dictionary<string, string> CategoryOfWork { get; } = [];
 
-    /// <summary>Work id to its task id.</summary>
-    public Dictionary<string, string> TaskOfWork { get; } = [];
-
-    public IReadOnlyList<TreeNode> Works(string taskId) => WorksByTask.TryGetValue(taskId, out var w) ? w : [];
-
-    public IReadOnlyList<TreeNode> Products(string taskId) => ProductsByTask.TryGetValue(taskId, out var p) ? p : [];
+    public IReadOnlyList<TreeNode> Works(string categoryId) => WorksByCategory.TryGetValue(categoryId, out var w) ? w : [];
 }
 
 public static class TreeBuilder
@@ -29,9 +24,10 @@ public static class TreeBuilder
     private static readonly StringComparer Labels = StringComparer.CurrentCultureIgnoreCase;
 
     /// <summary>
-    /// Folders then tasks under each parent, each group sorted by label. Nodes whose parent is
-    /// missing (deleted or unreadable) are dropped with their subtree. One project record is
-    /// flattened: its children become the roots.
+    /// Subprojects then tasks under each parent, each group sorted by label; categories under
+    /// their task in the order they were made (TM4 keeps a task's categories in order). Nodes
+    /// whose parent is missing (deleted or unreadable) are dropped with their subtree. One
+    /// project record is flattened: its children become the roots.
     /// </summary>
     public static ProjectTree Build(IEnumerable<TreeNode> nodes)
     {
@@ -44,23 +40,28 @@ public static class TreeBuilder
         {
             if (!byParent.TryGetValue(parentId, out var kids))
                 return;
-            var branches = kids.Where(k => k.Kind is "folder" or "task")
-                .OrderBy(k => k.Kind == "task" ? 1 : 0)
-                .ThenBy(k => k.Label, Labels)
-                .ThenBy(k => k.Id, StringComparer.Ordinal);
+            var branches = parent is { IsTask: true }
+                ? kids.Where(k => k.Kind == "category").OrderBy(k => k.Id, StringComparer.Ordinal)
+                : kids.Where(k => k.Kind is "subproject" or "task")
+                    .OrderBy(k => k.Kind == "task" ? 1 : 0)
+                    .ThenBy(k => k.Label, Labels)
+                    .ThenBy(k => k.Id, StringComparer.Ordinal);
             foreach (var kid in branches)
             {
                 var item = new TreeItemViewModel(kid, parent);
                 tree.Items[kid.Id] = item;
                 into.Add(item);
-                AddChildren(kid.Id, item, item.Children);
+                if (!item.IsCategory)
+                    AddChildren(kid.Id, item, item.Children);
             }
-            if (parent is { IsTask: true })
+            if (parent is { IsCategory: true })
+                return;
+            foreach (var category in kids.Where(k => k.Kind == "category" && parent is { IsTask: true }))
             {
-                tree.WorksByTask[parentId] = Sorted(kids.Where(k => k.Kind == "work"));
-                tree.ProductsByTask[parentId] = Sorted(kids.Where(k => k.Kind == "product"));
-                foreach (var work in tree.WorksByTask[parentId])
-                    tree.TaskOfWork[work.Id] = parentId;
+                var works = byParent.TryGetValue(category.Id, out var inside) ? Sorted(inside.Where(k => k.Kind == "work")) : [];
+                tree.WorksByCategory[category.Id] = works;
+                foreach (var work in works)
+                    tree.CategoryOfWork[work.Id] = category.Id;
             }
         }
 
@@ -87,19 +88,19 @@ public static class TreeBuilder
         nodes.OrderBy(n => n.Label, Labels).ThenBy(n => n.Id, StringComparer.Ordinal).ToList();
 }
 
-public static class VersionOrdering
+public static class NumberOrdering
 {
     /// <summary>
-    /// Newest first by the claimed version number, never by a timestamp (clocks differ between
+    /// Newest first by the claimed number, never by a timestamp (clocks differ between
     /// machines). Equal numbers (should not happen) fall back to the record id.
     /// </summary>
-    public static List<VersionDetail> NewestFirst(IEnumerable<VersionDetail> versions) =>
-        versions.OrderByDescending(v => v.Record.BodyInt("number"))
+    public static List<WorkVersionDetail> NewestFirst(IEnumerable<WorkVersionDetail> workVersions) =>
+        workVersions.OrderByDescending(v => v.Record.BodyInt("number"))
             .ThenByDescending(v => v.Record.Id, StringComparer.Ordinal)
             .ToList();
 
-    public static List<PublishDetail> NewestFirst(IEnumerable<PublishDetail> publishes) =>
-        publishes.OrderByDescending(p => p.Record.BodyInt("number"))
+    public static List<PublishVersionDetail> NewestFirst(IEnumerable<PublishVersionDetail> publishVersions) =>
+        publishVersions.OrderByDescending(p => p.Record.BodyInt("number"))
             .ThenByDescending(p => p.Record.Id, StringComparer.Ordinal)
             .ToList();
 }

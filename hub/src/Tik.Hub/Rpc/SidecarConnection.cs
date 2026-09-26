@@ -84,7 +84,7 @@ public sealed record DiscoveryInfo(int Pid, int Port, string Token, int Protocol
 /// <summary>A live sidecar: attached to a running one, or launched (and owned) by this hub.</summary>
 public sealed class SidecarConnection : IAsyncDisposable
 {
-    public const int ProtocolVersion = 1;
+    public const int ProtocolVersion = 2;
 
     private readonly Process? _process;
     private readonly StringBuilder _stderr;

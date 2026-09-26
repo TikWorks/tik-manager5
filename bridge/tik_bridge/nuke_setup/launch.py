@@ -53,8 +53,8 @@ def run_action(action: str, notes: str = ""):
     session = make_session()
     if session is None:
         return None
-    if action == "version_up" and nuke.GUI:
-        text = nuke.getInput("Version Up notes:", "")
+    if action == "increment_version" and nuke.GUI:
+        text = nuke.getInput("Increment Version notes:", "")
         if text is None:  # cancelled
             return None
         notes = text

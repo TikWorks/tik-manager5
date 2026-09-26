@@ -25,8 +25,13 @@ _LAUNCH = "from tik_bridge.houdini_setup import launch\n"
 ITEMS = (
     ("tik5_panel", "Panel", "MISC_python", _LAUNCH + "launch.show_panel()"),
     ("tik5_save", "Save", "BUTTONS_save", _LAUNCH + "launch.run_action('save')"),
-    ("tik5_version_up", "Version Up", "BUTTONS_add", _LAUNCH + "launch.run_action('version_up')"),
-    ("tik5_publish", "Publish", "BUTTONS_export", _LAUNCH + "launch.run_action('publish')"),
+    (
+        "tik5_increment_version",
+        "Increment Version",
+        "BUTTONS_add",
+        _LAUNCH + "launch.run_action('increment_version')",
+    ),
+    ("tik5_publish", "Publish Scene", "BUTTONS_export", _LAUNCH + "launch.run_action('publish')"),
     ("tik5_hub", "Hub", "BUTTONS_list_info", _LAUNCH + "launch.run_action('open_hub')"),
 )
 

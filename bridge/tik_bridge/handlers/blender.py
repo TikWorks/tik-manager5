@@ -11,8 +11,8 @@ back afterwards (TM4's ``keep_scene_settings``, trimmed to what is touched).
 Blender has no Qt, so ``main_window`` is None. The panel is a Blender-native
 sidebar panel (``tik_bridge.blender_setup``); see there.
 
-Input stamps are two custom properties, ``tik_publish_id`` and
-``tik_publish_number``:
+Input stamps are two custom properties, ``tik_publish_version_id`` and
+``tik_publish_version_number``:
 
 - a linked (``mode="reference"``) ``.blend`` is stamped on its ``Library``
   datablock, the one local ID that stands for the link (linked collections and
@@ -36,8 +36,8 @@ from tik_bridge.handlers.base import DccHandler, FrameRanges
 
 __all__ = ["BlenderHandler", "STAMP_ID_PROP", "STAMP_NUMBER_PROP", "THUMBNAIL_SUPERSAMPLE"]
 
-STAMP_ID_PROP = "tik_publish_id"
-STAMP_NUMBER_PROP = "tik_publish_number"
+STAMP_ID_PROP = "tik_publish_version_id"
+STAMP_NUMBER_PROP = "tik_publish_version_number"
 
 #: TM4 rendered the thumbnail 10x larger and scaled it down; 4x is enough for 220px.
 THUMBNAIL_SUPERSAMPLE = 4
@@ -207,8 +207,8 @@ class BlenderHandler(DccHandler):
 
     # -- input stamps ----------------------------------------------------------------------------
 
-    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
-        node[STAMP_ID_PROP] = str(publish_id)
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+        node[STAMP_ID_PROP] = str(publish_version_id)
         node[STAMP_NUMBER_PROP] = int(number)
 
     def iter_input_stamps(self):
@@ -219,14 +219,14 @@ class BlenderHandler(DccHandler):
                     continue  # linked from another file: that file's input
                 if getattr(block, "parent", None) is not None and collection is data.libraries:
                     continue  # an indirect library, linked by a linked file
-                publish_id = block.get(STAMP_ID_PROP)
-                if not publish_id:
+                publish_version_id = block.get(STAMP_ID_PROP)
+                if not publish_version_id:
                     continue
                 try:
                     number = int(block.get(STAMP_NUMBER_PROP) or 0)
                 except (TypeError, ValueError):
                     number = 0
-                yield str(publish_id), number, block
+                yield str(publish_version_id), number, block
 
     # -- ingest (TM4's ingest/source.py and alembic.py) -----------------------------------------
 
@@ -278,7 +278,7 @@ class BlenderHandler(DccHandler):
             collection.objects.link(obj)
         return collection
 
-    def ingest(self, abs_path: str, publish_id: str, number: int, mode: str = "reference"):
+    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "reference"):
         """Bring a published file in and stamp it. Returns the stamped datablocks.
 
         ``.blend``: linked (``mode="reference"``, stamps the Library) or appended
@@ -295,5 +295,5 @@ class BlenderHandler(DccHandler):
             block = self.import_alembic(abs_path)
         else:
             raise ValueError("Blender cannot ingest %r files" % ext)
-        self.write_input_stamp(block, publish_id, number)
+        self.write_input_stamp(block, publish_version_id, number)
         return [block]

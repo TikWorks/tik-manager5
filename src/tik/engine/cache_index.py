@@ -122,25 +122,27 @@ class CacheIndex:
     def is_deleted(self, record_id: str) -> bool:
         return self.cache.is_deleted(record_id)
 
-    # Versions and publishes ----------------------------------------------
-    def versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
-        return self.cache.versions(work_id, include_deleted=include_deleted)
+    # Work versions and publish versions --------------------------------
+    def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
+        return self.cache.work_versions(work_id, include_deleted=include_deleted)
 
-    def latest_version(self, work_id: str) -> Record | None:
-        return self.cache.latest_version(work_id)
+    def latest_work_version(self, work_id: str) -> Record | None:
+        return self.cache.latest_work_version(work_id)
 
-    def publishes(self, product_id: str, *, include_deleted: bool = False) -> list[Record]:
-        return self.cache.publishes(product_id, include_deleted=include_deleted)
+    def publish_versions(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]:
+        return self.cache.publish_versions(publish_id, include_deleted=include_deleted)
 
-    def publishes_of_version(self, version_id: str) -> list[Record]:
-        """Deleted publishes included: they still froze the version."""
-        return self.cache.publishes_of_version(version_id)
+    def publish_versions_of_work_version(self, work_version_id: str) -> list[Record]:
+        """Deleted publish versions included: they still froze the work version."""
+        return self.cache.publish_versions_of_work_version(work_version_id)
 
-    def version_by_scene_path(self, rel_path: str) -> Record | None:
-        return self.cache.version_by_scene_path(rel_path)
+    def work_version_by_scene_path(self, rel_path: str) -> Record | None:
+        return self.cache.work_version_by_scene_path(rel_path)
 
-    def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]:
-        out = self.cache.consumers_of(publish_id)
+    def consumers_of(
+        self, publish_version_id: str, *, include_deleted: bool = False
+    ) -> list[Record]:
+        out = self.cache.consumers_of(publish_version_id)
         if not include_deleted:
             out = [r for r in out if not self.cache.is_deleted(r.id)]
         return out

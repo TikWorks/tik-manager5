@@ -18,7 +18,7 @@ bl_info = {
     "version": (5, 0, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar > Tik; Top bar > Tik Manager",
-    "description": "Save, version up, start and publish Tik Manager works.",
+    "description": "Save, increment, start and publish Tik Manager works.",
     "category": "System",
 }
 
@@ -61,9 +61,13 @@ class TIK_OT_action(bpy.types.Operator):
     __annotations__ = {
         "action": bpy.props.EnumProperty(
             items=[
-                ("save", "Save", "Save over the open version"),
-                ("version_up", "Version Up", "Save the next version of this work"),
-                ("publish", "Publish", "Publish the open version"),
+                ("save", "Save", "Save over the open work version"),
+                (
+                    "increment_version",
+                    "Increment Version",
+                    "Save the next work version of this work",
+                ),
+                ("publish", "Publish Scene", "Publish the open work version"),
                 ("open_hub", "Hub", "Open the Tik Manager hub"),
             ]
         )
@@ -77,22 +81,22 @@ class TIK_OT_action(bpy.types.Operator):
         return result
 
 
-def _task_items(self, context):
-    items = _actions().task_items()
+def _category_items(self, context):
+    items = _actions().category_items()
     # Blender keeps only references to the strings: hold them on the class.
-    TIK_OT_new_work._items = items or [("", "No tasks in this project", "")]
+    TIK_OT_new_work._items = items or [("", "No task categories in this project", "")]
     return TIK_OT_new_work._items
 
 
 class TIK_OT_new_work(bpy.types.Operator):
-    """Start a new work under a task from the open file"""
+    """Start a new work in a category from the open file"""
 
     bl_idname = "tik.new_work"
-    bl_label = "New Work"
+    bl_label = "Save New Work"
 
     _items = []
     __annotations__ = {
-        "task": bpy.props.EnumProperty(name="Task", items=_task_items),
+        "category": bpy.props.EnumProperty(name="Category", items=_category_items),
         "work_name": bpy.props.StringProperty(name="Name", default="main"),
     }
 
@@ -101,7 +105,7 @@ class TIK_OT_new_work(bpy.types.Operator):
 
     def execute(self, context):
         notes = context.window_manager.tik_notes
-        return _report(self, _actions().new_work(self.task, self.work_name, notes))
+        return _report(self, _actions().new_work(self.category, self.work_name, notes))
 
 
 class TIK_OT_refresh(bpy.types.Operator):
@@ -127,9 +131,9 @@ class TIK_OT_qt_panel(bpy.types.Operator):
 
 def _draw_actions(layout):
     layout.operator("tik.action", text="Save").action = "save"
-    layout.operator("tik.action", text="Version Up").action = "version_up"
-    layout.operator("tik.new_work", text="New Work")
-    layout.operator("tik.action", text="Publish").action = "publish"
+    layout.operator("tik.action", text="Increment Version").action = "increment_version"
+    layout.operator("tik.new_work", text="Save New Work")
+    layout.operator("tik.action", text="Publish Scene").action = "publish"
     layout.operator("tik.action", text="Hub").action = "open_hub"
 
 
@@ -183,7 +187,7 @@ CLASSES = (
 
 def register():
     bpy.types.WindowManager.tik_notes = bpy.props.StringProperty(
-        name="Notes", description="Notes for this version or publish"
+        name="Notes", description="Notes for this work version or publish version"
     )
     for cls in CLASSES:
         bpy.utils.register_class(cls)

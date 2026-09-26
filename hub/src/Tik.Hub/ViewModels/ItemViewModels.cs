@@ -4,7 +4,7 @@ using Tik.Hub.Rpc;
 
 namespace Tik.Hub.ViewModels;
 
-/// <summary>A project, folder or task in the browser tree.</summary>
+/// <summary>A project, subproject, task or category in the browser tree.</summary>
 public sealed partial class TreeItemViewModel(TreeNode node, TreeItemViewModel? parent) : ObservableObject
 {
     public TreeNode Node { get; } = node;
@@ -14,13 +14,15 @@ public sealed partial class TreeItemViewModel(TreeNode node, TreeItemViewModel? 
     public string Label => Node.Label;
     public string Type => Node.Type;
     public bool IsTask => Node.Kind == "task";
+    public bool IsCategory => Node.Kind == "category";
     public ObservableCollection<TreeItemViewModel> Children { get; } = [];
 
-    /// <summary>A one-letter badge: P project, F folder (A asset, S shot/sequence), T task.</summary>
+    /// <summary>A badge: project, subproject (asset or shot/sequence), task, category.</summary>
     public string Glyph => Node.Kind switch
     {
         "project" => "◆",
         "task" => "●",
+        "category" => "○",
         _ => Node.Type switch
         {
             "asset" or "character" or "prop" => "▣",
@@ -92,7 +94,7 @@ public sealed partial class WorkViewModel(TreeNode node) : ObservableObject
     }
 }
 
-public sealed partial class VersionViewModel(VersionDetail detail) : ObservableObject
+public sealed partial class WorkVersionViewModel(WorkVersionDetail detail) : ObservableObject
 {
     /// <summary>"Anil, Mia" when their DCCs have this very version open.</summary>
     [ObservableProperty]
@@ -101,10 +103,10 @@ public sealed partial class VersionViewModel(VersionDetail detail) : ObservableO
 
     public bool IsOpenByOthers => OpenBy.Length > 0;
 
-    public VersionDetail Detail { get; } = detail;
+    public WorkVersionDetail Detail { get; } = detail;
     public string Id => Detail.Record.Id;
     public int Number => Detail.Record.BodyInt("number");
-    public string NumberText => Display.VersionNumber(Number);
+    public string NumberText => Display.Number(Number);
     public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
     public string Date => Display.When(Detail.Record.CreatedAt);
     public string Notes => Detail.Record.BodyString("notes");
@@ -123,14 +125,6 @@ public sealed partial class VersionViewModel(VersionDetail detail) : ObservableO
     public string Meta => string.Join("  ·  ", new[] { Author, Date, DccVersion.Length > 0 ? $"{FileFormat} {DccVersion}".Trim() : FileFormat }.Where(s => s.Length > 0));
 }
 
-public sealed class ProductViewModel(TreeNode node)
-{
-    public TreeNode Node { get; } = node;
-    public string Id => Node.Id;
-    public string Label => Node.Label;
-    public string Type => Node.Type;
-}
-
 public sealed class ElementViewModel(PublishElement element)
 {
     public PublishElement Element { get; } = element;
@@ -143,13 +137,14 @@ public sealed class ElementViewModel(PublishElement element)
     public bool Missing => !Element.Exists;
 }
 
-public sealed class PublishViewModel(PublishDetail detail)
+public sealed class PublishVersionViewModel(PublishVersionDetail detail)
 {
-    public PublishDetail Detail { get; } = detail;
+    public PublishVersionDetail Detail { get; } = detail;
     public string Id => Detail.Record.Id;
     public int Number => Detail.Record.BodyInt("number");
-    public string NumberText => Display.VersionNumber(Number);
+    public string NumberText => Display.Number(Number);
     public bool IsLive => Detail.IsLive;
+    public bool IsPromoted => Detail.IsPromoted;
     public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
     public string Date => Display.When(Detail.Record.CreatedAt);
     public string Notes => Detail.Record.BodyString("notes");
@@ -160,13 +155,13 @@ public sealed class PublishViewModel(PublishDetail detail)
     public IReadOnlyList<ElementViewModel> Elements { get; } = detail.Elements.Select(e => new ElementViewModel(e)).ToList();
 
     public IReadOnlyList<string> Inputs { get; } = detail.Inputs
-        .Select(i => i.ProductLabel is null ? $"unknown publish {i.Id[..8]}" : $"{i.ProductLabel} {Display.VersionNumber(i.Number ?? 0)}")
+        .Select(i => i.PublishLabel is null ? $"unknown publish version {i.Id[..8]}" : $"{i.PublishLabel} {Display.Number(i.Number ?? 0)}")
         .ToList();
 
     public bool HasInputs => Inputs.Count > 0;
     public string InputsText => string.Join(", ", Inputs);
 
-    /// <summary>The entry element's folder (the publish's own directory), for Reveal.</summary>
+    /// <summary>The entry element (inside the publish version's own directory), for Reveal.</summary>
     public string? Folder => Elements.FirstOrDefault(e => e.Entry)?.AbsPath ?? Elements.FirstOrDefault()?.AbsPath;
 }
 
@@ -177,5 +172,5 @@ public sealed class SearchHitViewModel(WorkHit hit)
     public string Label => Hit.Label;
     public string Where => string.Join("  ›  ", Hit.Path.Where(p => p.Kind != "project").Select(p => p.Label));
     public string Dcc => Display.DccName(Hit.Work.BodyString("dcc"));
-    public string Latest => Hit.Latest is null ? "no versions" : Display.VersionNumber(Hit.Latest.BodyInt("number"));
+    public string Latest => Hit.Latest is null ? "no work versions" : Display.Number(Hit.Latest.BodyInt("number"));
 }

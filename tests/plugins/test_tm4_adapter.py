@@ -20,7 +20,7 @@ from tik.plugins import (
 from .conftest import FIXTURES
 
 MAYA = FIXTURES / "maya"
-PUBLISH_ID = "0192f0c1-7a5e-7c2b-9d3e-4f5a6b7c8d9e"
+PUBLISH_VERSION_ID = "0192f0c1-7a5e-7c2b-9d3e-4f5a6b7c8d9e"
 
 
 @pytest.fixture
@@ -97,14 +97,14 @@ def test_fps_validator_reads_metadata_and_fixes(registry, tm4_compat):
 def test_alembic_extractor_runs_unchanged(registry, tm4_compat, tmp_path):
     runner = PublishRunner(registry, "maya")
     out = tmp_path / "publish" / "v003"
-    ctx = runner.context(step="Animation", name="charA", version=3)
+    ctx = runner.context(category="Animation", name="charA", publish_version=3)
     result = runner.run(out, ctx, validators=[], extractors=["alembic"])
     assert result.ok, result.extractions
     ((role, path),) = result.elements
     assert role == "alembic"
     assert path == out / "ALEMBIC_charA_v003.abc"
     assert path.is_file()
-    # Category function picked from context.step, frame range from the scene.
+    # Category function picked from context.category, frame range from the scene.
     command = path.read_text()
     assert "-frameRange 1001.0 1100.0" in command
     assert "-step 1.0" in command
@@ -121,7 +121,7 @@ def test_alembic_settings_come_from_tm4_ui_and_studio_override(registry, tm4_com
         "maya",
         studio_settings={"alembic": {"Animation": {"sub_steps": 2, "start_frame": 990}}},
     )
-    ctx = runner.context(step="Animation", name="charA", version=1)
+    ctx = runner.context(category="Animation", name="charA", publish_version=1)
     result = runner.run(tmp_path, ctx, validators=[], extractors=["alembic"])
     command = result.elements[0][1].read_text()
     assert "-frameRange 990 1100.0 -step 0.5" in command
@@ -129,7 +129,9 @@ def test_alembic_settings_come_from_tm4_ui_and_studio_override(registry, tm4_com
 
 def test_tm4_metadata_overrides_extractor_settings(registry, tm4_compat, tmp_path):
     runner = PublishRunner(registry, "maya")
-    ctx = runner.context(step="Layout", name="shot", version=2, metadata={"end_frame": 1050})
+    ctx = runner.context(
+        category="Layout", name="shot", publish_version=2, metadata={"end_frame": 1050}
+    )
     result = runner.run(tmp_path, ctx, validators=[], extractors=["alembic"])
     assert "-frameRange 1001.0 1050" in result.elements[0][1].read_text()
 
@@ -137,7 +139,7 @@ def test_tm4_metadata_overrides_extractor_settings(registry, tm4_compat, tmp_pat
 def test_bundled_stl_extractor_returns_its_folder(registry, tm4_compat, tmp_path):
     tm4_compat.meshes = {"cubeShape": 0, "coneShape": 0}
     runner = PublishRunner(registry, "maya")
-    ctx = runner.context(step="Model", name="prop", version=1)
+    ctx = runner.context(category="Model", name="prop", publish_version=1)
     result = runner.run(tmp_path, ctx, validators=[], extractors=["stl"])
     assert result.ok
     (element,) = result.extractions[0].elements
@@ -161,7 +163,7 @@ def test_tm4_extract_failure_is_reported_not_raised(registry, tm4_compat, tmp_pa
 def test_full_tm4_publish_validate_then_extract(registry, tm4_compat, tmp_path):
     tm4_compat.meshes = {"cubeShape": 0}
     runner = PublishRunner(registry, "maya")
-    ctx = runner.context(step="Model", name="prop", version=4, metadata={"fps": 25.0})
+    ctx = runner.context(category="Model", name="prop", publish_version=4, metadata={"fps": 25.0})
     result = runner.run(tmp_path, ctx, validators=["ngons", "fps"], extractors=["alembic", "stl"])
     assert [r.plugin for r in result.report.results] == ["ngons", "fps"]
     assert result.ok
@@ -175,10 +177,10 @@ def test_tm4_ingestor_returns_input_stamp(registry, tm4_compat, tmp_path):
     assert ingestor.modes == ("import", "reference")
     assert not ingestor.accepts("alembic", tmp_path / "x.fbx")
 
-    request = IngestRequest(PUBLISH_ID, 3, "alembic", abc)
-    ctx = PublishRunner(registry, "maya").context(step="Animation")
+    request = IngestRequest(PUBLISH_VERSION_ID, 3, "alembic", abc)
+    ctx = PublishRunner(registry, "maya").context(category="Animation")
     stamp = run_ingest(ingestor, request, ctx)
-    assert stamp.to_dict() == {"publish_id": PUBLISH_ID, "number": 3}
+    assert stamp.to_dict() == {"publish_version_id": PUBLISH_VERSION_ID, "number": 3}
     name, (path, kwargs) = tm4_compat.calls[-1]
     assert name == "AbcImport" and path == str(abc)
     assert kwargs["fitTimeRange"] is True  # the Animation category function ran
@@ -187,7 +189,9 @@ def test_tm4_ingestor_returns_input_stamp(registry, tm4_compat, tmp_path):
 def test_tm4_ingestor_failure_raises_plugin_failure(registry, tm4_compat, tmp_path):
     ingestor = registry.get("ingestor", "alembic", "maya").plugin()
     with pytest.raises(PluginFailure):
-        run_ingest(ingestor, IngestRequest(PUBLISH_ID, 1, "alembic", tmp_path / "missing.abc"))
+        run_ingest(
+            ingestor, IngestRequest(PUBLISH_VERSION_ID, 1, "alembic", tmp_path / "missing.abc")
+        )
 
 
 def test_compat_modules_step_aside_for_real_tik_manager4(monkeypatch):

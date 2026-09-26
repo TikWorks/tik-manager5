@@ -68,13 +68,15 @@ public sealed class HeadlessWindowTests
 
         IHubApi api;
         string root;
-        string? animTask = null, heroModelTask = null;
+        string? animCategory = null, heroModelCategory = null, heroModelWork = null;
         var real = Engine.Python is not null;
         if (real)
         {
             root = tmp.Sub("demo_show");
             var sample = Engine.BuildSample(root);
-            animTask = sample.GetProperty("anim_task_id").GetString();
+            animCategory = sample.GetProperty("anim_category_id").GetString();
+            heroModelCategory = sample.GetProperty("hero_model_category_id").GetString();
+            heroModelWork = sample.GetProperty("hero_model_work_id").GetString();
             api = new SidecarHubApi(Engine.Options(tmp.Sub("run")));
         }
         else
@@ -91,35 +93,40 @@ public sealed class HeadlessWindowTests
         Save(window, "01-picker", ThemeVariant.Light);
 
         Assert.True(await vm.OpenProjectAsync(root), vm.Error);
-        var task = animTask is not null ? vm.Tree.Items[animTask] : vm.Tree.Items.Values.First(i => i.IsTask);
-        foreach (var item in task.Lineage())
+        var category = animCategory is not null
+            ? vm.Tree.Items[animCategory]
+            : vm.Tree.Items.Values.First(i => i.IsCategory && i.Label == "Animation");
+        foreach (var item in category.Lineage())
             item.IsExpanded = true;
-        vm.SelectedTreeItem = task;
+        vm.SelectedTreeItem = category;
         await vm.LastLoad;
         if (real)
         {
             Engine.Heartbeat(root); // the other artists' DCCs beat: presence turns live
             await vm.RefreshPresenceAsync();
         }
-        vm.SelectedWork = vm.Works.First(w => w.Label == "main");
+        vm.SelectedWork = vm.Works.First(w => w.Label == "anim_Animation_main");
         await vm.LastLoad;
-        Assert.NotEmpty(vm.Versions);
+        Assert.NotEmpty(vm.WorkVersions);
         Assert.True(vm.SelectedWork.HasPresence);
 
-        Save(window, "02-versions", ThemeVariant.Dark);
-        Save(window, "02-versions", ThemeVariant.Light);
+        Save(window, "02-work-versions", ThemeVariant.Dark);
+        Save(window, "02-work-versions", ThemeVariant.Light);
 
         vm.SelectedTab = 1;
         if (real)
         {
-            heroModelTask = vm.Tree.Items.Values.First(i => i.IsTask && i.Parent?.Label == "Hero" && i.Label == "model").Id;
-            vm.SelectedTreeItem = vm.Tree.Items[heroModelTask];
-            await vm.LastLoad;
+            // Two publish versions there: the live one and the promoted one.
+            Assert.True(await vm.RevealWorkAsync(heroModelWork!));
+            Assert.Equal(heroModelCategory, vm.SelectedTreeItem!.Id);
             vm.SelectedTab = 1;
+            Assert.Equal(2, vm.PublishVersions.Count);
+            Assert.Contains(vm.PublishVersions, p => p.IsPromoted);
         }
-        Assert.NotEmpty(vm.Publishes);
-        Save(window, "03-publishes", ThemeVariant.Dark);
-        Save(window, "03-publishes", ThemeVariant.Light);
+        Assert.NotEmpty(vm.PublishVersions);
+        Assert.True(vm.SelectedPublishVersion!.IsLive);
+        Save(window, "03-publish-versions", ThemeVariant.Dark);
+        Save(window, "03-publish-versions", ThemeVariant.Light);
 
         vm.SearchText = "SH0010";
         await vm.LastLoad;
@@ -133,17 +140,20 @@ public sealed class HeadlessWindowTests
     {
         var api = new FakeHubApi();
         var project = Make.Node("project", null, "Demo Show");
-        var seq = Make.Node("folder", project.Id, "SEQ010", "sequence");
-        var shot = Make.Node("folder", seq.Id, "SH0010", "shot");
-        var anim = Make.Node("task", shot.Id, "animation", "animation");
-        var main = Make.Node("work", anim.Id, "main", "maya");
-        var cache = Make.Node("product", anim.Id, "animCache", "alembic");
-        api.Nodes.AddRange([project, seq, shot, anim, main, Make.Node("work", anim.Id, "blocking", "maya"), cache]);
-        api.Versions[main.Id] = Enumerable.Range(1, 5).Select(n => Make.Version(main.Id, n)).ToList();
+        var seq = Make.Node("subproject", project.Id, "SEQ010", "sequence");
+        var shot = Make.Node("subproject", seq.Id, "SH0010", "shot");
+        var anim = Make.Node("task", shot.Id, "anim");
+        var layout = Make.Node("category", anim.Id, "Layout");
+        var animation = Make.Node("category", anim.Id, "Animation");
+        var main = Make.Node("work", animation.Id, "anim_Animation_main", "maya");
+        var publish = Make.Node("publish", main.Id, "anim_Animation_main", "maya");
+        api.Nodes.AddRange([project, seq, shot, anim, layout, animation, main,
+            Make.Node("work", animation.Id, "anim_Animation_blocking", "maya"), publish]);
+        api.WorkVersions[main.Id] = Enumerable.Range(1, 5).Select(n => Make.WorkVersion(main.Id, n)).ToList();
         api.Presence[main.Id] = [Make.Presence("Anil Demir", "live"), Make.Presence("Mia Chen", "assumed")];
-        var pub = new PublishDetail(Make.Record("publish", cache.Id, new { number = 1, author = "arda", notes = "First cache" }), true, false,
+        var pub = new PublishVersionDetail(Make.Record("publish_version", publish.Id, new { number = 1, author = "arda", notes = "First cache" }), true, true, false,
             [new PublishElement("cache", "anim.abc", "/jobs/demo/anim.abc", true, 16000, "x", true)], [], null);
-        api.Publishes[cache.Id] = new PublishDetailsResult(pub.Record.Id, [pub]);
+        api.PublishVersions[main.Id] = new PublishVersionDetailsResult(publish.Id, pub.Record.Id, pub.Record.Id, [pub]);
         return api;
     }
 }

@@ -16,9 +16,11 @@ from tik_bridge.session import (
     open_engine,
 )
 
+WORK = "anim_Animation_main"
+
 
 def start(session, project, name="main", notes="first"):
-    result = session.new_work(project["task"].id, name, notes)
+    result = session.new_work(project["category"].id, name, notes)
     assert result.ok, result.message
     return result
 
@@ -28,34 +30,36 @@ def test_untitled_scene_has_no_context(session):
     assert session.context_label() == "Untitled scene"
     result = session.save()
     assert not result.ok
-    assert "New Work" in result.message
+    assert "Save New Work" in result.message
 
 
 def test_new_work_then_context(session, project, handler):
     result = start(session, project)
-    version = result.version
-    assert version.body["number"] == 1
-    assert version.body["notes"] == "first"
-    assert version.body["thumbnail"].endswith("main_v001.jpg")
-    assert (project["root"] / version.body["scene_path"]).read_text() == "scene"
-    assert handler.scene.endswith("main_v001.ma")
+    work_version = result.work_version
+    assert result.message == f"Saved {WORK} v001."
+    assert work_version.body["number"] == 1
+    assert work_version.body["notes"] == "first"
+    assert work_version.body["thumbnail"].endswith(f"maya/thumbnails/{WORK}_v001_thumbnail.jpg")
+    assert (project["root"] / work_version.body["scene_path"]).read_text() == "scene"
+    assert handler.scene.endswith(f"Animation/maya/{WORK}/{WORK}_v001.ma")
 
     ctx = session.context()
-    assert ctx.version_id == version.id
+    assert ctx.work_version_id == work_version.id
+    assert ctx.category_id == project["category"].id and ctx.task_id == project["task"].id
     assert ctx.mine and not ctx.frozen
-    assert ctx.label == "SH010 / animation / v001, yours"
-    assert ctx.long_label == "SEQ01 / SH010 / anim / main / v001"
+    assert ctx.label == "anim / Animation / v001, yours"
+    assert ctx.long_label == f"SEQ01 / SH010 / anim / Animation / {WORK} / v001"
 
 
 def test_new_work_reuses_existing_work(session, project):
     first = start(session, project)
     second = start(session, project, name="MAIN", notes="again")
-    assert second.version.parent_id == first.version.parent_id
-    assert second.version.body["number"] == 2
-    assert second.version.body["derived_from"] == first.version.id
+    assert second.work_version.parent_id == first.work_version.parent_id
+    assert second.work_version.body["number"] == 2
+    assert second.work_version.body["derived_from"] == first.work_version.id
 
 
-def test_save_overwrites_own_version(session, project, handler):
+def test_save_overwrites_own_work_version(session, project, handler):
     start(session, project)
     handler.modified = True
     result = session.save("ignored")
@@ -65,25 +69,25 @@ def test_save_overwrites_own_version(session, project, handler):
     assert session.context().number == 1
 
 
-def test_version_up_with_notes_keeps_format(session, project, handler):
+def test_increment_version_with_notes_keeps_format(session, project, handler):
     start(session, project)
-    # Pretend the artist saved the scene as .mb by hand; version up keeps .mb.
+    # Pretend the artist saved the scene as .mb by hand; Increment Version keeps .mb.
     mb = Path(handler.scene).with_suffix(".mb")
     mb.write_text("binary")
     handler.scene = str(mb)
-    # Not a version any more -> no context.
-    assert session.version_up().ok is False
+    # Not a work version any more -> no context.
+    assert session.increment_version().ok is False
 
     handler.scene = str(mb.with_suffix(".ma"))
-    result = session.version_up("blocking pass")
-    assert result.ok
-    assert result.version.body["number"] == 2
-    assert result.version.body["notes"] == "blocking pass"
-    assert result.version.body["file_format"] == ".ma"
+    result = session.increment_version("blocking pass")
+    assert result.ok and result.action == "increment_version"
+    assert result.work_version.body["number"] == 2
+    assert result.work_version.body["notes"] == "blocking pass"
+    assert result.work_version.body["file_format"] == ".ma"
     assert session.context().number == 2
 
 
-def test_save_on_published_version_becomes_version_up(session, project, handler):
+def test_save_on_published_work_version_becomes_increment_version(session, project, handler):
     start(session, project)
     published = session.publish("first publish")
     assert published.ok, published.message
@@ -94,45 +98,47 @@ def test_save_on_published_version_becomes_version_up(session, project, handler)
     result = session.save("tweak")
     assert result.ok
     assert result.fell_back
-    assert "published" in result.version_up_reason
-    assert result.message.startswith("Save became Version Up:")
+    assert "published" in result.increment_reason
+    assert result.message.startswith("Save became Increment Version:")
     assert result.message.endswith("Saved v002.")
-    assert result.version.body["notes"] == "tweak"
+    assert result.work_version.body["notes"] == "tweak"
     assert session.context().number == 2
 
 
-def test_save_on_someone_elses_version_becomes_version_up(session, project, handler):
+def test_save_on_someone_elses_work_version_becomes_increment_version(session, project, handler):
     start(session, project)
     anil_engine = open_engine(str(project["root"]), user="anil")
     anil = Session(anil_engine, FakeHandler(content="anil"))
     anil.handler.open(handler.scene)
     ctx = anil.context()
     # Arda's new_work left a presence note: Anil sees who else has it open.
-    assert ctx.label.startswith("SH010 / animation / v001, by arda, also open by arda since ")
+    assert ctx.label.startswith("anim / Animation / v001, by arda, also open by arda since ")
     assert [o.user for o in ctx.open_by] == ["arda"]
     assert not ctx.mine
 
     result = anil.save()
     assert result.fell_back
-    assert "arda" in result.version_up_reason
-    assert result.version.body["author"] == "anil"
-    assert result.version.body["derived_from"] == ctx.version_id
+    assert "arda" in result.increment_reason
+    assert result.work_version.body["author"] == "anil"
+    assert result.work_version.body["derived_from"] == ctx.work_version_id
 
 
 def test_publish_scene_copy(session, project, handler):
     start(session, project)
     handler.stamps["refNode"] = ("pub-upstream", 3)
-    session.version_up("with input")
+    session.increment_version("with input")
     result = session.publish("to lighting")
     assert result.ok, result.message
-    publish = result.publish
-    assert publish.body["entry"] == "scene"
-    assert publish.body["notes"] == "to lighting"
-    assert publish.body["inputs"] == ["pub-upstream"]
-    element = publish.body["elements"][0]
-    assert element["path"].endswith("publish/main/v001/main_v002.ma")
-    assert project["engine"].verify_publish(publish.id) == []
-    assert result.message == "Published main v001 from v002."
+    publish_version = result.publish_version
+    assert publish_version.body["entry"] == "scene"
+    assert publish_version.body["notes"] == "to lighting"
+    assert publish_version.body["inputs"] == ["pub-upstream"]
+    element = publish_version.body["elements"][0]
+    assert element["path"].endswith(f"maya/publish/{WORK}/v001/{WORK}_v002.ma")
+    assert project["engine"].verify_publish_version(publish_version.id) == []
+    assert result.message == f"Published {WORK} v001 from work version v002."
+    publish = project["engine"].get(publish_version.parent_id)
+    assert publish.parent_id == session.context().work_id
 
 
 def test_publish_saves_unsaved_changes_first(session, project, handler):
@@ -149,9 +155,9 @@ def test_publish_without_context(session):
 
 @dataclasses.dataclass(frozen=True)
 class _Ctx:
-    step: str = ""
+    category: str = ""
     name: str = ""
-    version: int = 0
+    publish_version: int | None = None
     output_dir: object = None
     elements: tuple = ()
 
@@ -193,7 +199,7 @@ class FakeRunner:
         return _Report(ok, [])
 
     def extract(self, output_dir, context):
-        self.calls.append(("extract", output_dir))
+        self.calls.append(("extract", output_dir, context))
         path = Path(output_dir) / "cache.abc"
         path.write_text("abc")
         return [_Outcome("alembic", "ok", [_Element("alembic", path)])]
@@ -205,9 +211,11 @@ def test_publish_through_runner(project, handler):
     start(session, project)
     result = session.publish("abc")
     assert result.ok, result.message
-    assert result.publish.body["entry"] == "alembic"
+    assert result.publish_version.body["entry"] == "alembic"
     ctx = runner.calls[0][2]
-    assert (ctx.step, ctx.name, ctx.version) == ("animation", "main", 1)
+    # Validation runs before a number is claimed; extraction knows the publish version.
+    assert (ctx.category, ctx.name, ctx.publish_version) == ("Animation", WORK, None)
+    assert runner.calls[1][2].publish_version == 1
     assert [c[:2] for c in runner.calls] == [
         ("validate", "scene"),
         ("extract", runner.calls[1][1]),
@@ -222,7 +230,7 @@ def test_failed_validation_claims_nothing(project, handler):
     result = session.publish()
     assert not result.ok
     assert "Validation failed" in result.message
-    assert not project["engine"].index.records("product")
+    assert not project["engine"].index.records("publish")
 
 
 def test_real_plugin_runner_when_installed(project, handler):
@@ -256,25 +264,30 @@ def test_open_hub(session, project):
     assert session.open_hub().ok
     args, env = launched[0]
     assert args == ["tik", "hub", "--dock"]
-    assert env["TIK_FOCUS_ID"] == session.context().version_id
+    assert env["TIK_FOCUS_ID"] == session.context().work_version_id
     assert env["TIK_PROJECT_ROOT"] == str(project["root"])
 
 
-def test_open_version(session, project, handler):
-    first = start(session, project).version
-    session.version_up()
-    result = session.open_version(first.id)
+def test_open_work_version(session, project, handler):
+    first = start(session, project).work_version
+    session.increment_version()
+    result = session.open_work_version(first.id)
     assert result.ok
-    assert session.context().version_id == first.id
+    assert session.context().work_version_id == first.id
 
 
-def test_tasks_listing(session):
-    tasks = session.tasks()
-    assert [t.label for t in tasks] == ["SEQ01 / SH010 / anim"]
+def test_categories_listing(session, project):
+    project["engine"].create_category(project["task"].id, "Layout")
+    categories = session.categories()
+    assert [c.label for c in categories] == [
+        "SEQ01 / SH010 / anim / Animation",
+        "SEQ01 / SH010 / anim / Layout",
+    ]
+    assert categories[0].category_id == project["category"].id
 
 
 def test_errors_become_results(session, project):
-    result = session.new_work(project["task"].id, "")
+    result = session.new_work(project["task"].id, "main")  # a task is not a category
     assert not result.ok
     assert result.error is not None
 
@@ -305,15 +318,15 @@ def test_standalone_handler_session(project, tmp_path):
     handler = StandaloneHandler(source_path=str(source), launch=False)
     assert handler.file_formats == [".nk"]
     session = Session(project["engine"], handler)
-    result = session.new_work(project["task"].id, "comp")
+    result = session.new_work(project["category"].id, "comp")
     assert result.ok, result.message
-    saved = project["root"] / result.version.body["scene_path"]
+    saved = project["root"] / result.work_version.body["scene_path"]
     assert saved.read_text() == "nuke script"
-    assert result.version.body["thumbnail"] is None
+    assert result.work_version.body["thumbnail"] is None
     handler.write_input_stamp("read1", "pub-plate", 7)
     assert handler.read_input_stamps() == ["pub-plate"]
     handler.open(str(saved))
-    assert session.context().work_name == "comp"
+    assert session.context().work_name == "anim_Animation_comp"
 
 
 # Presence ------------------------------------------------------------------------------
@@ -337,7 +350,7 @@ def test_presence_written_on_new_work_and_shown_to_others(session, project, hand
     assert (arda.user, arda.name, arda.state) == ("arda", "arda", "assumed")
     assert re.fullmatch(r"\d\d:\d\d", arda.since)
     assert anil_ctx.label.endswith(f", by arda, also open by arda since {arda.since}")
-    assert "version_id" in anil.engine.who_has_open(ctx.work_id)[0].presence.info
+    assert "work_version_id" in anil.engine.who_has_open(ctx.work_id)[0].presence.info
 
     # Anil opens it through the DCC menu: his heartbeat notices and says so.
     assert anil.presence_work is None
@@ -353,25 +366,25 @@ def test_presence_written_on_new_work_and_shown_to_others(session, project, hand
     session.close()
     session.close()  # harmless twice
     assert anil.context().open_by == ()
-    assert anil.context().label == "SH010 / animation / v001, by arda"
+    assert anil.context().label == "anim / Animation / v001, by arda"
 
 
 def test_presence_follows_the_open_scene(session, project, handler):
-    first = start(session, project).version
+    first = start(session, project).work_version
     engine = project["engine"]
-    other = session.new_work(project["task"].id, "other").version
+    other = session.new_work(project["category"].id, "other").work_version
     assert session.presence_work == other.parent_id
     assert engine.store.read_presence(first.parent_id) == []
     assert [p.user for p in engine.store.read_presence(other.parent_id)] == ["arda"]
 
-    session.open_version(first.id)
+    session.open_work_version(first.id)
     assert session.presence_work == first.parent_id
     assert engine.store.read_presence(other.parent_id) == []
 
-    session.version_up("next")
+    session.increment_version("next")
     (note,) = engine.store.read_presence(first.parent_id)
     assert note.beat == 2  # same work: a heartbeat, "since" kept
-    assert note.info["version_id"] == session.context().version_id
+    assert note.info["work_version_id"] == session.context().work_version_id
 
     handler.scene = None  # File > New in the DCC
     assert session.heartbeat() is None
@@ -425,18 +438,18 @@ def test_failed_extraction_releases_the_publish(project, handler, mode):
     result = session.publish()
     assert not result.ok
     engine = project["engine"]
-    (product,) = engine.index.records("product")
-    (claim,) = engine.store.list_claims(product.id)
+    (publish,) = engine.index.records("publish")
+    (claim,) = engine.store.list_claims(publish.id)
     assert claim.state == "abandoned"
     assert claim.extra["abandon_reason"]
     if mode != "raise":
-        assert result.message.endswith("v001 of main was released unpublished.")
+        assert result.message.endswith(f"publish version v001 of {WORK} was released unpublished.")
     else:
         assert "extractor crashed" in result.message
     # The next publish takes the next number; v001 is never reused.
     session._runner = FakeRunner()
     again = session.publish()
-    assert again.ok and again.publish.body["number"] == 2
+    assert again.ok and again.publish_version.body["number"] == 2
 
 
 # The one handler protocol ------------------------------------------------------------------

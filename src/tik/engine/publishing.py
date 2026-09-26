@@ -1,19 +1,29 @@
-"""Products and publishes.
+"""Publishes and publish versions.
 
-A publish is a package: a directory of element files plus a ``manifest.json``
+Every work has at most one publish (TM4's model): named after the work, created
+on its first publish, and holding the work's publish versions. A publish
+version is a package: a directory of element files plus a ``manifest.json``
 listing every file's role, path, size and SHA-256. The flow is two-phase so the
 DCC's extractors write straight into the package directory:
 
-1. ``prepare_publish`` finds or creates the product, claims the next publish
-   number in its stream and hands back the target directory;
+1. ``prepare_publish`` finds or creates the work's publish, claims the next
+   publish version number in its stream and hands back the target directory;
 2. the extractors write their files there;
 3. ``commit_publish`` hashes every file, writes ``manifest.json``, writes the
-   publish record, promotes the claim and moves ``live/<product_id>`` forward.
+   publish version record, promotes the claim and moves ``live/<publish_id>``
+   forward.
+
+The publish record's id is derived from the work id (``derived_id``), so two
+first publishes of one work at once write the same id: the store's exclusive
+create lets one win and the other reads the winner's record.
 
 A prepared publish whose extraction fails is released with ``abandon_publish``:
 its claim is marked ``abandoned`` by its owner. One that is never committed nor
 released is derived abandoned by readers later. Either way its number is never
-reused. A work version referenced by a publish is frozen.
+reused. A work version referenced by a publish version is frozen.
+
+``promoted/<publish_id>`` is TM4's promoted publish version: set by
+``promote_publish_version``, to any publish version of the publish, forward or back.
 """
 
 from __future__ import annotations
@@ -26,8 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tik.core import canonical
-from tik.core.errors import RecordNotFound, TikError
-from tik.core.ids import new_id
+from tik.core.errors import PointerConflict, RecordExists, RecordNotFound, TikError
+from tik.core.ids import derived_id, new_id
 from tik.core.records import Record
 from tik.engine import naming, streams
 from tik.engine.auth import Principal
@@ -37,23 +47,39 @@ from tik.store.port import Claim
 
 __all__ = [
     "MANIFEST_NAME",
+    "RESOLVE_VIA",
     "PublishTicket",
     "OutOfDate",
     "Publishing",
     "hash_file",
     "live_pointer",
+    "promoted_pointer",
+    "publish_id_for",
 ]
 
 LOG = logging.getLogger(__name__)
 
 MANIFEST_NAME = "manifest.json"
 _CHUNK = 1024 * 1024
+_MAX_PROMOTE_ATTEMPTS = 16
+
+#: How ``resolve`` picks a publish version when no number is pinned.
+RESOLVE_VIA = ("live", "promoted")
 
 ElementSpec = Sequence[tuple[str, "str | os.PathLike[str]"]]
 
 
-def live_pointer(product_id: str) -> str:
-    return f"live/{product_id}"
+def live_pointer(publish_id: str) -> str:
+    return f"live/{publish_id}"
+
+
+def promoted_pointer(publish_id: str) -> str:
+    return f"promoted/{publish_id}"
+
+
+def publish_id_for(work_id: str) -> str:
+    """The id the publish of ``work_id`` has, wherever and whoever creates it."""
+    return derived_id(work_id, "publish")
 
 
 def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
@@ -69,9 +95,9 @@ def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
 
 @dataclass(frozen=True)
 class PublishTicket:
-    """A claimed publish number and the directory its files go into."""
+    """A claimed publish version number and the directory its files go into."""
 
-    product_id: str
+    publish_id: str
     number: int
     owner_token: str
     work_version_id: str
@@ -81,7 +107,7 @@ class PublishTicket:
 
 @dataclass(frozen=True)
 class OutOfDate:
-    """``input`` is consumed, but ``current`` is what its product resolves to now."""
+    """``input`` is consumed, but ``current`` is what its publish resolves to now."""
 
     input: Record
     current: Record | None
@@ -92,57 +118,61 @@ class Publishing:
         self.ctx = ctx
         self.projects = projects
 
-    # Products ------------------------------------------------------------
-    def find_product(self, task_id: str, name: str) -> Record | None:
-        key = naming.collision_key(name)
-        for product in self.ctx.index.children(task_id, "product", include_deleted=True):
-            if naming.collision_key(product.body.get("name", "")) == key:
-                return product
-        return None
+    # Publishes -----------------------------------------------------------
+    def publish_of(self, work_id: str) -> Record | None:
+        """The work's publish, or None before its first publish. Deleted ones included."""
+        found = self.ctx.index.children(work_id, "publish", include_deleted=True)
+        if not found:
+            return None
+        expected = publish_id_for(work_id)
+        # Only one can exist; prefer the derived id should anything have made another.
+        return next((r for r in found if r.id == expected), found[0])
 
-    def _product_for(
-        self, principal: Principal, task_id: str, name: str, product_type: str
-    ) -> Record:
-        product = self.find_product(task_id, name)
-        if product is None:
-            return self.projects.create_product(principal, task_id, name, product_type)
-        if product.body.get("product_type") != product_type:
-            raise PublishError(
-                f"product {product.body.get('name')!r} is a {product.body.get('product_type')}, "
-                f"not a {product_type}"
+    def _publish_for(self, principal: Principal, work: Record) -> Record:
+        """Find or create the work's publish. Safe when two first publishes race."""
+        publish = self.publish_of(work.id)
+        if publish is None:
+            record = Record.new(
+                "publish",
+                work.id,
+                principal.id,
+                {"name": work.body.get("name", "")},
+                id=publish_id_for(work.id),
             )
-        if self.ctx.index.is_deleted(product.id):
-            raise PublishError(f"product {product.body.get('name')!r} is deleted; revive it first")
-        return product
+            try:
+                publish = self.ctx.write(record)
+            except RecordExists:
+                # Another writer created it first: use theirs.
+                self.ctx.index.refresh()
+                publish = self.ctx.get(record.id, "publish")
+        if self.ctx.index.is_deleted(publish.id):
+            raise PublishError(f"publish {publish.body.get('name')!r} is deleted; revive it first")
+        return publish
 
     # Publish -------------------------------------------------------------
-    def prepare_publish(
-        self, work_version_id: str, principal: Principal, product_name: str, product_type: str
-    ) -> PublishTicket:
-        """Claim the next publish number and create the package directory for extractors."""
+    def prepare_publish(self, work_version_id: str, principal: Principal) -> PublishTicket:
+        """Claim the next publish version number and create its package directory."""
         self.ctx.authorize(principal, "publish", work_version_id)
-        version = self.ctx.get(work_version_id, "version")
-        work = self.ctx.get(version.parent_id or "", "work")
-        task = self.ctx.get(work.parent_id or "", "task")
-        product = self._product_for(principal, task.id, product_name, product_type)
-        folders, task_name, step = self.ctx.task_path_names(task)
+        work_version = self.ctx.get(work_version_id, "work_version")
+        work = self.ctx.get(work_version.parent_id or "", "work")
+        names = self.ctx.work_path_names(work)
+        naming.publish_dir(*names)  # a bad name raises before anything is written
+        publish = self._publish_for(principal, work)
 
         token = new_id()
         claim = streams.claim_next(
             self.ctx.store,
-            product.id,
+            publish.id,
             token,
             principal.id,
-            extra={"kind": "publish"},
+            extra={"kind": "publish_version"},
             host=self.ctx.host,
         )
-        rel_dir = naming.publish_dir(
-            folders, task_name, step, product.body.get("name", ""), claim.number
-        )
+        rel_dir = naming.publish_version_dir(*names, claim.number)
         directory = self.ctx.abs_path(rel_dir)
         directory.mkdir(parents=True, exist_ok=True)
         return PublishTicket(
-            product_id=product.id,
+            publish_id=publish.id,
             number=claim.number,
             owner_token=token,
             work_version_id=work_version_id,
@@ -159,51 +189,52 @@ class Publishing:
         inputs: Iterable[str] | None = None,
         notes: str = "",
     ) -> Record:
-        """Hash the package, write its manifest and publish record, move ``live`` forward.
+        """Hash the package, write its manifest and publish version record, move ``live``.
 
         ``elements`` are ``(role, path)`` pairs; a relative path is relative to the
-        package directory, and every file must be inside it. ``inputs`` defaults
-        to the work version's inputs.
+        package directory, and every file must be inside it. ``inputs`` (publish
+        version ids) defaults to the work version's inputs.
         """
-        self.ctx.authorize(principal, "publish", ticket.product_id)
-        product = self.ctx.get(ticket.product_id, "product")
-        version = self.ctx.get(ticket.work_version_id, "version")
-        work = self.ctx.get(version.parent_id or "", "work")
+        self.ctx.authorize(principal, "publish", ticket.publish_id)
+        publish = self.ctx.get(ticket.publish_id, "publish")
+        work_version = self.ctx.get(ticket.work_version_id, "work_version")
+        work = self.ctx.get(work_version.parent_id or "", "work")
 
         entries = self._hash_elements(ticket, elements)
         roles = [e["role"] for e in entries]
         if entry_role not in roles:
             raise PublishError(f"entry role {entry_role!r} is not one of the elements {roles}")
-        inputs = list(dict.fromkeys(version.body.get("inputs", []) if inputs is None else inputs))
+        if inputs is None:
+            inputs = work_version.body.get("inputs", [])
+        inputs = list(dict.fromkeys(inputs))
 
-        publish_id = new_id()
+        publish_version_id = new_id()
         body = {
             "number": ticket.number,
             "author": principal.id,
-            "work_version_id": version.id,
+            "work_version_id": work_version.id,
             "entry": entry_role,
             "elements": entries,
             "inputs": inputs,
             "notes": notes,
             "dcc": work.body.get("dcc", ""),
-            "dcc_version": version.body.get("dcc_version", ""),
+            "dcc_version": work_version.body.get("dcc_version", ""),
         }
         manifest = {
             "schema_version": 1,
-            "publish_id": publish_id,
-            "product_id": product.id,
-            "product_name": product.body.get("name", ""),
-            "product_type": product.body.get("product_type", ""),
+            "publish_version_id": publish_version_id,
+            "publish_id": publish.id,
+            "publish_name": publish.body.get("name", ""),
             **body,
         }
         (ticket.directory / MANIFEST_NAME).write_bytes(canonical.dumps(manifest))
 
         record = self.ctx.write(
-            Record.new("publish", product.id, principal.id, body, id=publish_id)
+            Record.new("publish_version", publish.id, principal.id, body, id=publish_version_id)
         )
-        self.ctx.store.promote_claim(product.id, ticket.number, ticket.owner_token, record.id)
+        self.ctx.store.promote_claim(publish.id, ticket.number, ticket.owner_token, record.id)
         streams.advance_pointer(
-            self.ctx.store, live_pointer(product.id), record.id, ticket.number, self._number_of
+            self.ctx.store, live_pointer(publish.id), record.id, ticket.number, self._number_of
         )
         return record
 
@@ -211,19 +242,17 @@ class Publishing:
         self,
         work_version_id: str,
         principal: Principal,
-        product_name: str,
-        product_type: str,
         elements: ElementSpec | Callable[[Path], ElementSpec],
         entry_role: str,
         inputs: Iterable[str] | None = None,
         notes: str = "",
     ) -> Record:
-        """``prepare_publish`` then ``commit_publish``.
+        """``prepare_publish`` then ``commit_publish``; returns the publish version.
 
         ``elements`` may be a callable (the extractors) that receives the package
         directory, writes into it and returns ``(role, path)`` pairs.
         """
-        ticket = self.prepare_publish(work_version_id, principal, product_name, product_type)
+        ticket = self.prepare_publish(work_version_id, principal)
         try:
             spec = elements(ticket.directory) if callable(elements) else elements
             return self.commit_publish(ticket, principal, spec, entry_role, inputs, notes)
@@ -232,7 +261,9 @@ class Publishing:
                 try:
                     self.abandon_publish(ticket, principal, f"{type(exc).__name__}: {exc}")
                 except TikError as release_error:  # never hide the original failure
-                    LOG.warning("could not release publish v%03d: %s", ticket.number, release_error)
+                    LOG.warning(
+                        "could not release publish version v%03d: %s", ticket.number, release_error
+                    )
             raise
 
     def abandon_publish(
@@ -243,22 +274,22 @@ class Publishing:
         The claim is marked ``abandoned`` by its owner, so the hub shows it at
         once instead of after the stale timeout. Its number is never reused, and
         files already written to ``ticket.directory`` are left for inspection.
-        Raises ``ClaimAlreadyRecorded`` if the publish was committed.
+        Raises ``ClaimAlreadyRecorded`` if the publish version was committed.
         """
-        self.ctx.authorize(principal, "publish", ticket.product_id)
+        self.ctx.authorize(principal, "publish", ticket.publish_id)
         return self.ctx.store.abandon_claim(
-            ticket.product_id, ticket.number, ticket.owner_token, reason
+            ticket.publish_id, ticket.number, ticket.owner_token, reason
         )
 
     def _has_record(self, ticket: PublishTicket) -> bool:
         return any(
             int(p.body.get("number", 0)) == ticket.number
-            for p in self.ctx.index.publishes(ticket.product_id, include_deleted=True)
+            for p in self.ctx.index.publish_versions(ticket.publish_id, include_deleted=True)
         )
 
     def _hash_elements(self, ticket: PublishTicket, elements: ElementSpec) -> list[dict]:
         if not elements:
-            raise PublishError("a publish needs at least one element")
+            raise PublishError("a publish version needs at least one element")
         root = Path(os.path.abspath(ticket.directory))
         entries = []
         seen: set[str] = set()
@@ -271,7 +302,7 @@ class Publishing:
                 full = root / full
             full = Path(os.path.abspath(full))
             if not full.is_relative_to(root):
-                raise PublishError(f"{full} is outside the publish package {root}")
+                raise PublishError(f"{full} is outside the publish version package {root}")
             if full.name == MANIFEST_NAME and full.parent == root:
                 raise PublishError(f"{MANIFEST_NAME} is reserved for the package manifest")
             if not full.is_file():
@@ -289,10 +320,10 @@ class Publishing:
         except (KeyError, TypeError, ValueError):
             return None
 
-    def verify(self, publish_id: str, principal: Principal) -> list[str]:
+    def verify(self, publish_version_id: str, principal: Principal) -> list[str]:
         """Re-hash a package against its record and manifest. Returns the problems found."""
-        self.ctx.authorize(principal, "read_files", publish_id)
-        record = self.ctx.get(publish_id, "publish")
+        self.ctx.authorize(principal, "read_files", publish_version_id)
+        record = self.ctx.get(publish_version_id, "publish_version")
         problems = []
         manifest_path = self.package_dir(record) / MANIFEST_NAME
         for element in record.body.get("elements", []):
@@ -308,90 +339,130 @@ class Publishing:
         except (OSError, ValueError):
             problems.append(f"{MANIFEST_NAME} is missing or unreadable")
         else:
-            if manifest.get("publish_id") != record.id or manifest.get(
+            if manifest.get("publish_version_id") != record.id or manifest.get(
                 "elements"
             ) != record.body.get("elements"):
-                problems.append(f"{MANIFEST_NAME} does not match the publish record")
+                problems.append(f"{MANIFEST_NAME} does not match the publish version record")
         return problems
 
-    def package_dir(self, publish: Record) -> Path:
-        """Absolute package directory of a publish record."""
-        product = self.ctx.get(publish.parent_id or "", "product")
-        task = self.ctx.get(product.parent_id or "", "task")
-        folders, task_name, step = self.ctx.task_path_names(task)
-        rel = naming.publish_dir(
-            folders, task_name, step, product.body.get("name", ""), int(publish.body["number"])
+    def package_dir(self, publish_version: Record) -> Path:
+        """Absolute package directory of a publish version record."""
+        publish = self.ctx.get(publish_version.parent_id or "", "publish")
+        work = self.ctx.get(publish.parent_id or "", "work")
+        rel = naming.publish_version_dir(
+            *self.ctx.work_path_names(work), int(publish_version.body["number"])
         )
         return self.ctx.abs_path(rel)
 
+    # Live and promoted -----------------------------------------------------
+    def promote(self, publish_version_id: str, principal: Principal) -> Record:
+        """Point ``promoted/<publish_id>`` at this publish version (TM4's Promote)."""
+        self.ctx.authorize(principal, "promote_publish_version", publish_version_id)
+        record = self.ctx.get(publish_version_id, "publish_version")
+        if self.ctx.index.is_deleted(record.id):
+            raise PublishError(f"publish version v{int(record.body['number']):03d} is deleted")
+        name = promoted_pointer(record.parent_id or "")
+        for _ in range(_MAX_PROMOTE_ATTEMPTS):
+            current = self.ctx.store.read_pointer(name)
+            if current is not None and current.value == record.id:
+                return record
+            try:
+                self.ctx.store.swap_pointer(name, record.id, current.revision if current else None)
+                return record
+            except PointerConflict:
+                continue
+        raise TikError(f"could not promote {publish_version_id}: {name} kept changing")
+
+    def _pointed(self, name: str, publish_id: str) -> Record | None:
+        pointer = self.ctx.store.read_pointer(name)
+        if pointer is None:
+            return None
+        record = self.ctx.index.find(pointer.value)
+        if (
+            record is not None
+            and record.kind == "publish_version"
+            and record.parent_id == publish_id
+            and not self.ctx.index.is_deleted(record.id)
+        ):
+            return record
+        return None
+
     # Resolution and dependencies -----------------------------------------
     def resolve(
-        self, product_id: str, principal: Principal, pinned_number: int | None = None
+        self,
+        publish_id: str,
+        principal: Principal,
+        pinned_number: int | None = None,
+        *,
+        via: str = "live",
     ) -> Record | None:
-        """The publish consumers get: ``pinned_number`` if given, else the live one.
+        """The publish version consumers get: ``pinned_number`` if given, else by ``via``.
 
-        The live pointer is used when it names a publish of this product that is
-        not deleted; otherwise the highest-numbered publish that is not deleted.
+        ``via="live"``: the live pointer when it names a publish version of this
+        publish that is not deleted, otherwise the highest-numbered one that is
+        not deleted. ``via="promoted"``: the promoted publish version, or None
+        when none is promoted (or it was deleted since).
         """
-        self.ctx.authorize(principal, "read", product_id)
-        self.ctx.get(product_id, "product")
+        if via not in RESOLVE_VIA:
+            raise ValueError(f"via must be one of {RESOLVE_VIA}")
+        self.ctx.authorize(principal, "read", publish_id)
+        self.ctx.get(publish_id, "publish")
         self.ctx.index.refresh()
         if pinned_number is not None:
-            for record in self.ctx.index.publishes(product_id, include_deleted=True):
+            for record in self.ctx.index.publish_versions(publish_id, include_deleted=True):
                 if int(record.body.get("number", 0)) == pinned_number:
                     return record
-            raise RecordNotFound(f"publish v{pinned_number:03d} of product {product_id}")
-        pointer = self.ctx.store.read_pointer(live_pointer(product_id))
-        if pointer is not None:
-            record = self.ctx.index.find(pointer.value)
-            if (
-                record is not None
-                and record.kind == "publish"
-                and record.parent_id == product_id
-                and not self.ctx.index.is_deleted(record.id)
-            ):
-                return record
-        live = self.ctx.index.publishes(product_id)
+            raise RecordNotFound(f"publish version v{pinned_number:03d} of publish {publish_id}")
+        if via == "promoted":
+            return self._pointed(promoted_pointer(publish_id), publish_id)
+        pointed = self._pointed(live_pointer(publish_id), publish_id)
+        if pointed is not None:
+            return pointed
+        live = self.ctx.index.publish_versions(publish_id)
         return live[-1] if live else None
 
-    def consumers_of(self, publish_id: str, principal: Principal) -> list[Record]:
-        """Versions and publishes whose ``inputs`` include ``publish_id``."""
-        self.ctx.authorize(principal, "read", publish_id)
+    def consumers_of(self, publish_version_id: str, principal: Principal) -> list[Record]:
+        """Work versions and publish versions whose ``inputs`` include ``publish_version_id``."""
+        self.ctx.authorize(principal, "read", publish_version_id)
         self.ctx.index.refresh()
-        return self.ctx.index.consumers_of(publish_id)
+        return self.ctx.index.consumers_of(publish_version_id)
 
     def inputs_of(self, record_id: str, principal: Principal) -> list[Record]:
-        """The publish records a version or publish consumed (unknown ids are skipped)."""
+        """The publish versions a work version or publish version consumed (unknown ids
+        are skipped)."""
         self.ctx.authorize(principal, "read", record_id)
         record = self.ctx.get(record_id)
-        if record.kind not in ("version", "publish"):
+        if record.kind not in ("work_version", "publish_version"):
             raise WrongKind(f"{record.kind} records have no inputs")
         out = []
-        for pub_id in record.body.get("inputs", []):
-            found = self.ctx.index.find(pub_id)
-            if found is not None and found.kind == "publish":
+        for input_id in record.body.get("inputs", []):
+            found = self.ctx.index.find(input_id)
+            if found is not None and found.kind == "publish_version":
                 out.append(found)
         return out
 
     def out_of_date(self, record_id: str, principal: Principal) -> list[OutOfDate]:
-        """Inputs of ``record_id`` that are not their product's current live publish."""
+        """Inputs of ``record_id`` that are not their publish's current live publish version."""
         stale = []
-        for pub in self.inputs_of(record_id, principal):
-            current = self.resolve(pub.parent_id or "", principal)
-            if current is None or current.id != pub.id:
-                stale.append(OutOfDate(input=pub, current=current))
+        for used in self.inputs_of(record_id, principal):
+            current = self.resolve(used.parent_id or "", principal)
+            if current is None or current.id != used.id:
+                stale.append(OutOfDate(input=used, current=current))
         return stale
 
-    def abandoned_claims(self, principal: Principal, product_id: str | None = None, **kwargs):
-        """Publish numbers claimed but never committed."""
-        self.ctx.authorize(principal, "read", product_id)
+    def abandoned_claims(self, principal: Principal, publish_id: str | None = None, **kwargs):
+        """Publish version numbers claimed but never committed."""
+        self.ctx.authorize(principal, "read", publish_id)
         self.ctx.index.refresh()
-        products = [product_id] if product_id else [p.id for p in self.ctx.index.records("product")]
+        if publish_id:
+            publishes = [publish_id]
+        else:
+            publishes = [p.id for p in self.ctx.index.records("publish")]
         out = []
-        for pid in products:
+        for pid in publishes:
             recorded = {
                 int(p.body.get("number", 0))
-                for p in self.ctx.index.publishes(pid, include_deleted=True)
+                for p in self.ctx.index.publish_versions(pid, include_deleted=True)
             }
             out.extend(streams.abandoned_claims(self.ctx.store, pid, recorded, **kwargs))
         return out

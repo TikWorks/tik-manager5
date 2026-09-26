@@ -1,16 +1,21 @@
 """The panel's brain: five actions over the engine, and no Qt.
 
 ``Session`` binds an engine to a DCC handler and works out where the open scene
-sits (which work, which version, whose) with ``Engine.context_for_path``, an
-indexed lookup of the scene path. The five panel actions are:
+sits (which work version of which work, whose) with ``Engine.context_for_path``,
+an indexed lookup of the scene path. The five panel actions, named as Tik
+Manager 4 names them, are:
 
-- ``save``: overwrite the open version. When the engine refuses
-  (``VersionUpRequired``: someone else's version, or a published one) it
-  versions up instead and says why, so the panel can tell the artist.
-- ``version_up``: save the next version of the current work, with notes.
-- ``new_work``: create (or reuse) a work under a task, then version it up.
-- ``publish``: validators and extractors through ``tik.plugins`` when it is
-  installed, otherwise a copy of the scene, into a two-phase engine publish.
+- ``save``: overwrite the open work version. When the engine refuses
+  (``IncrementVersionRequired``: someone else's work version, or a published
+  one) it increments the version instead and says why, so the panel can tell
+  the artist.
+- ``increment_version`` (TM4's Increment Version): save the next work version
+  of the current work, with notes.
+- ``new_work`` (TM4's Save New Work): create (or reuse) a work in a category,
+  then save its first work version.
+- ``publish`` (TM4's Publish Scene): validators and extractors through
+  ``tik.plugins`` when it is installed, otherwise a copy of the scene, into a
+  two-phase engine publish that adds a publish version to the work's publish.
 - ``open_hub``: launch the hub, if one is configured.
 
 Every action returns an ``ActionResult`` instead of raising, so the UI only
@@ -20,13 +25,13 @@ The engine needs Python 3.11. DCCs that ship 3.9 or 3.10 will talk to the
 engine through the sidecar (``RemoteEngine``); that transport is not built yet,
 so ``open_engine`` raises ``EngineUnavailable`` there with a clear message.
 
-Presence: opening a version, starting a new work and versioning up write this
-user's presence note for the work (``Engine.open_presence``). The panel calls
-``heartbeat`` on a timer (every ``heartbeat_interval`` seconds), which also
-notices a scene opened through the DCC's own File menu, and ``close`` clears
-the note. ``SessionContext.open_by`` lists the others who have the work open,
-and the label says "also open by Anil since 10:02". Presence is advisory: it
-never blocks an action, and a presence failure never fails one.
+Presence: opening a work version, starting a new work and incrementing the
+version write this user's presence note for the work (``Engine.open_presence``).
+The panel calls ``heartbeat`` on a timer (every ``heartbeat_interval`` seconds),
+which also notices a scene opened through the DCC's own File menu, and ``close``
+clears the note. ``SessionContext.open_by`` lists the others who have the work
+open, and the label says "also open by Anil since 10:02". Presence is advisory:
+it never blocks an action, and a presence failure never fails one.
 
 Python 3.9 syntax. ``tik`` is imported lazily so this module imports in any DCC.
 """
@@ -52,7 +57,7 @@ __all__ = [
     "Session",
     "SessionContext",
     "OpenByOther",
-    "TaskChoice",
+    "CategoryChoice",
     "find_project_root",
     "open_engine",
 ]
@@ -79,7 +84,7 @@ class RemoteEngine:
     start or find the sidecar, read its port and bearer token from the
     per-user launch file (decision 0001, section 3), and call the same methods
     ``Session`` calls on ``Engine``: ``get``, ``children``, ``label``,
-    ``version_up``, ``save``, ``prepare_publish``, ``commit_publish``...
+    ``new_work_version``, ``save``, ``prepare_publish``, ``commit_publish``...
     The scene handler stays in the DCC: the sidecar would ask the bridge to
     save to the path it generated.
 
@@ -154,16 +159,17 @@ class OpenByOther:
 class SessionContext:
     """Where the open scene sits in the project."""
 
-    version_id: str
+    work_version_id: str
     work_id: str
+    category_id: str
     task_id: str
     number: int
     author: str
     mine: bool
     frozen: bool
-    #: Folder labels from the top, then the task label.
+    #: Subproject labels from the top, then the task label.
     path: List[str]
-    step: str
+    category: str
     work_name: str
     scene_path: str
     file_format: str
@@ -172,11 +178,10 @@ class SessionContext:
 
     @property
     def label(self) -> str:
-        """``"shot010 / animation / v006, yours, also open by Anil since 10:02"``."""
-        place = self.path[-2] if len(self.path) > 1 else (self.path[0] if self.path else "")
-        step = self.step or (self.path[-1] if self.path else "")
+        """``"SH0010 / Animation / v006, yours, also open by Anil since 10:02"``."""
+        task = self.path[-1] if self.path else ""
         who = "yours" if self.mine else "by %s" % self.author
-        text = "%s / %s / v%03d, %s" % (place, step, self.number, who)
+        text = "%s / %s / v%03d, %s" % (task, self.category, self.number, who)
         if self.frozen:
             text += ", published"
         if self.open_by:
@@ -185,12 +190,15 @@ class SessionContext:
 
     @property
     def long_label(self) -> str:
-        return " / ".join(list(self.path) + [self.work_name, "v%03d" % self.number])
+        parts = list(self.path) + [self.category, self.work_name, "v%03d" % self.number]
+        return " / ".join(parts)
 
 
 @dataclasses.dataclass(frozen=True)
-class TaskChoice:
-    task_id: str
+class CategoryChoice:
+    """A category a new work can go into, labelled ``subproject / task / category``."""
+
+    category_id: str
     label: str
 
 
@@ -201,24 +209,24 @@ class ActionResult:
     action: str
     ok: bool
     message: str
-    #: The version record written or saved over, if any.
-    version: Any = None
-    #: The publish record, for ``publish``.
-    publish: Any = None
-    #: Set when ``save`` had to become a version up: the engine's reason.
-    version_up_reason: Optional[str] = None
+    #: The work version record written or saved over, if any.
+    work_version: Any = None
+    #: The publish version record, for ``publish``.
+    publish_version: Any = None
+    #: Set when ``save`` had to become Increment Version: the engine's reason.
+    increment_reason: Optional[str] = None
     details: List[str] = dataclasses.field(default_factory=list)
     error: Optional[BaseException] = None
 
     @property
     def fell_back(self) -> bool:
-        return self.version_up_reason is not None
+        return self.increment_reason is not None
 
 
-def _version_up_required():
-    from tik.core.errors import VersionUpRequired
+def _increment_version_required():
+    from tik.core.errors import IncrementVersionRequired
 
-    return VersionUpRequired
+    return IncrementVersionRequired
 
 
 class Session:
@@ -237,7 +245,6 @@ class Session:
         runner=None,
         hub_command: Optional[str] = None,
         launcher: Optional[Callable[[List[str], dict], Any]] = None,
-        product_type: str = "scene",
     ):
         self.engine = engine
         self.handler = handler
@@ -245,43 +252,46 @@ class Session:
         self._runner_checked = runner is not None
         self.hub_command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
         self._launcher = launcher or _spawn
-        self.product_type = product_type
         #: The work this session holds a presence note for.
         self.presence_work: Optional[str] = None
 
     # -- context ------------------------------------------------------------------------
 
     def context(self) -> Optional[SessionContext]:
-        """Where the open scene is, or None if it is not a version of this project."""
+        """Where the open scene is, or None if it is not a work version of this project."""
         scene = self.handler.get_scene_file()
         if not scene:
             return None
-        self.engine.refresh()  # another machine may have published this version
+        self.engine.refresh()  # another machine may have published this work version
         opened = self.engine.context_for_path(scene)
         if opened is None:
             return None
-        return self._context_for(self.engine.get(opened.version_id))
+        return self._context_for(self.engine.get(opened.work_version_id))
 
-    def _context_for(self, version) -> SessionContext:
+    def _context_for(self, work_version) -> SessionContext:
         index = self.engine.index
-        work = index.get(version.parent_id)
-        task = index.get(work.parent_id)
-        folders = [index.label(r.id) for r in index.ancestors(task.id) if r.kind == "folder"]
-        folders.reverse()
-        author = version.body.get("author", "")
+        work = index.get(work_version.parent_id)
+        category = index.get(work.parent_id)
+        task = index.get(category.parent_id)
+        subprojects = [
+            index.label(r.id) for r in index.ancestors(task.id) if r.kind == "subproject"
+        ]
+        subprojects.reverse()
+        author = work_version.body.get("author", "")
         return SessionContext(
-            version_id=version.id,
+            work_version_id=work_version.id,
             work_id=work.id,
+            category_id=category.id,
             task_id=task.id,
-            number=int(version.body.get("number", 0)),
+            number=int(work_version.body.get("number", 0)),
             author=author,
             mine=author == self.engine.principal.id,
-            frozen=self.engine.is_frozen(version.id),
-            path=folders + [index.label(task.id)],
-            step=task.body.get("step", ""),
+            frozen=self.engine.is_frozen(work_version.id),
+            path=subprojects + [index.label(task.id)],
+            category=index.label(category.id),
             work_name=index.label(work.id),
-            scene_path=version.body.get("scene_path", ""),
-            file_format=version.body.get("file_format", ""),
+            scene_path=work_version.body.get("scene_path", ""),
+            file_format=work_version.body.get("file_format", ""),
             open_by=tuple(self.others(work.id)),
         )
 
@@ -308,21 +318,25 @@ class Session:
         if ctx is not None:
             return ctx.label
         if self.handler.get_scene_file():
-            return "Not a Tik Manager version"
+            return "Not a Tik Manager work version"
         return "Untitled scene"
 
-    def tasks(self) -> List[TaskChoice]:
-        """Every task in the project, labelled by its folder path, for the New Work picker."""
+    def categories(self) -> List[CategoryChoice]:
+        """Every category in the project, labelled by its place, for the Save New Work picker."""
         index = self.engine.index
         index.refresh()
         out = []
-        for task in index.records("task"):
-            if index.is_deleted(task.id):
+        for category in index.records("category"):
+            if index.is_deleted(category.id):
                 continue
-            names = [index.label(r.id) for r in index.ancestors(task.id) if r.kind == "folder"]
+            task = index.find(category.parent_id or "")
+            if task is None or index.is_deleted(task.id):
+                continue
+            names = [index.label(r.id) for r in index.ancestors(task.id) if r.kind == "subproject"]
             names.reverse()
-            out.append(TaskChoice(task.id, " / ".join(names + [index.label(task.id)])))
-        return sorted(out, key=lambda t: t.label.lower())
+            names += [index.label(task.id), index.label(category.id)]
+            out.append(CategoryChoice(category.id, " / ".join(names)))
+        return sorted(out, key=lambda c: c.label.lower())
 
     def _file_format(self, ctx: Optional[SessionContext]) -> Optional[str]:
         """Keep the open scene's format when the handler can save it."""
@@ -340,16 +354,18 @@ class Session:
         """Seconds between ``heartbeat`` calls the panel should make."""
         return float(getattr(self.engine, "heartbeat_interval", 60.0))
 
-    def _track(self, work_id: str, version_id: Optional[str]) -> None:
+    def _track(self, work_id: str, work_version_id: Optional[str]) -> None:
         """Hold a presence note for ``work_id`` (and only it). Never raises."""
         try:
             if self.presence_work == work_id:
-                self.engine.heartbeat(work_id, version_id=version_id)
+                self.engine.heartbeat(work_id, work_version_id=work_version_id)
                 return
             if self.presence_work is not None:
                 self.engine.close_presence(self.presence_work)
                 self.presence_work = None
-            self.engine.open_presence(work_id, version_id=version_id, dcc=self.handler.name)
+            self.engine.open_presence(
+                work_id, work_version_id=work_version_id, dcc=self.handler.name
+            )
             self.presence_work = work_id
         except Exception as exc:  # presence is advisory
             LOG.debug("presence for %s failed: %s", work_id, exc)
@@ -369,7 +385,7 @@ class Session:
         if ctx is None:
             self.close()
         else:
-            self._track(ctx.work_id, ctx.version_id)
+            self._track(ctx.work_id, ctx.work_version_id)
         return ctx
 
     def close(self) -> None:
@@ -385,73 +401,79 @@ class Session:
     # -- actions ------------------------------------------------------------------------------
 
     def save(self, notes: str = "") -> ActionResult:
-        """Save over the open version, or version up when the engine requires it."""
+        """Save over the open work version, or increment the version when the engine requires it."""
         ctx = self.context()
         if ctx is None:
             return ActionResult(
                 "save",
                 False,
-                "This scene is not a Tik Manager version yet. Use New Work to start one.",
+                "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
-        version_up_required = _version_up_required()
+        increment_version_required = _increment_version_required()
         try:
-            record = self.engine.save(ctx.version_id, self.handler)
-        except version_up_required as exc:
+            record = self.engine.save(ctx.work_version_id, self.handler)
+        except increment_version_required as exc:
             reason = getattr(exc, "reason", str(exc))
-            result = self._version_up(ctx, notes, action="save")
+            result = self._increment_version(ctx, notes, action="save")
             if result.ok:
-                result.version_up_reason = reason
-                result.message = "Save became Version Up: %s. Saved v%03d." % (
+                result.increment_reason = reason
+                result.message = "Save became Increment Version: %s. Saved v%03d." % (
                     reason,
-                    result.version.body["number"],
+                    result.work_version.body["number"],
                 )
             return result
         except Exception as exc:
             return _failed("save", exc)
-        self._track(ctx.work_id, ctx.version_id)
-        return ActionResult("save", True, "Saved v%03d." % ctx.number, version=record)
+        self._track(ctx.work_id, ctx.work_version_id)
+        return ActionResult("save", True, "Saved v%03d." % ctx.number, work_version=record)
 
-    def version_up(self, notes: str = "") -> ActionResult:
+    def increment_version(self, notes: str = "") -> ActionResult:
+        """TM4's Increment Version: save the next work version of the open work."""
         ctx = self.context()
         if ctx is None:
             return ActionResult(
-                "version_up",
+                "increment_version",
                 False,
-                "This scene is not a Tik Manager version yet. Use New Work to start one.",
+                "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
-        return self._version_up(ctx, notes)
+        return self._increment_version(ctx, notes)
 
-    def _version_up(self, ctx: SessionContext, notes: str, action: str = "version_up"):
+    def _increment_version(
+        self, ctx: SessionContext, notes: str, action: str = "increment_version"
+    ):
         try:
-            record = self.engine.version_up(
+            record = self.engine.new_work_version(
                 ctx.work_id,
                 self.handler,
                 notes,
-                derived_from=ctx.version_id,
+                derived_from=ctx.work_version_id,
                 file_format=self._file_format(ctx),
             )
         except Exception as exc:
             return _failed(action, exc)
         self._track(record.parent_id, record.id)
-        return ActionResult(action, True, "Saved v%03d." % record.body["number"], version=record)
+        return ActionResult(
+            action, True, "Saved v%03d." % record.body["number"], work_version=record
+        )
 
     def new_work(
-        self, task_id: str, name: str, notes: str = "", file_format: Optional[str] = None
+        self, category_id: str, name: str, notes: str = "", file_format: Optional[str] = None
     ) -> ActionResult:
-        """Save the open scene as the next version of work ``name`` under ``task_id``.
+        """TM4's Save New Work: save the open scene as work ``name`` in ``category_id``.
 
-        The work is created when the task has none of that name for this DCC.
+        The work is named ``<task>_<category>_<name>`` as TM4 names works, and is
+        created when the category has none of that name for this DCC.
         """
         try:
-            work = self._find_work(task_id, name)
+            work = self._find_work(category_id, name)
             if work is None:
-                work = self.engine.create_work(task_id, name, self.handler.name)
+                work = self.engine.create_work(category_id, name, self.handler.name)
             ctx = self.context()
-            record = self.engine.version_up(
+            record = self.engine.new_work_version(
                 work.id,
                 self.handler,
                 notes,
-                derived_from=ctx.version_id if ctx is not None else None,
+                derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
             )
         except Exception as exc:
@@ -460,16 +482,21 @@ class Session:
         return ActionResult(
             "new_work",
             True,
-            "Saved %s v%03d." % (name, record.body["number"]),
-            version=record,
+            "Saved %s v%03d." % (work.body.get("name", name), record.body["number"]),
+            work_version=record,
         )
 
-    def _find_work(self, task_id: str, name: str):
+    def _find_work(self, category_id: str, name: str):
         from tik.engine import naming
 
-        key = naming.collision_key(name)
+        category = self.engine.get(category_id)
+        task = self.engine.get(category.parent_id)
+        full_name = naming.construct_work_name(
+            task.body.get("name", ""), category.body.get("name", ""), name.strip()
+        )
+        key = naming.collision_key(full_name)
         dcc = naming.collision_key(self.handler.name)
-        for work in self.engine.children(task_id, "work"):
+        for work in self.engine.children(category_id, "work"):
             if (
                 naming.collision_key(work.body.get("name", "")) == key
                 and naming.collision_key(work.body.get("dcc", "_")) == dcc
@@ -477,18 +504,15 @@ class Session:
                 return work
         return None
 
-    def publish(
-        self,
-        notes: str = "",
-        product_name: Optional[str] = None,
-        product_type: Optional[str] = None,
-        ignore: Sequence[str] = (),
-    ) -> ActionResult:
-        """Publish the open version. Unsaved changes are saved first (maybe as a version up)."""
+    def publish(self, notes: str = "", ignore: Sequence[str] = ()) -> ActionResult:
+        """TM4's Publish Scene: add a publish version of the open work version to its work's
+        publish. Unsaved changes are saved first (maybe as Increment Version)."""
         ctx = self.context()
         if ctx is None:
             return ActionResult(
-                "publish", False, "Save this scene as a Tik Manager version before publishing."
+                "publish",
+                False,
+                "Save this scene as a Tik Manager work version before publishing.",
             )
         details = []
         if self.handler.is_modified():
@@ -500,16 +524,12 @@ class Session:
             ctx = self.context()
             if ctx is None:
                 return ActionResult("publish", False, "The saved scene could not be found again.")
-        product_name = product_name or ctx.work_name
-        product_type = product_type or self.product_type
         runner = self._plugin_runner()
         try:
             if runner is not None:
-                result = self._publish_with_runner(
-                    runner, ctx, product_name, product_type, notes, ignore, details
-                )
+                result = self._publish_with_runner(runner, ctx, notes, ignore, details)
             else:
-                result = self._publish_scene_copy(ctx, product_name, product_type, notes)
+                result = self._publish_scene_copy(ctx, notes)
         except Exception as exc:
             result = _failed("publish", exc)
         result.details = details + result.details
@@ -533,7 +553,7 @@ class Session:
         self._runner = PublishRunner(registry, self.handler.name, dcc_handler=self.handler)
         return self._runner
 
-    def _publish_scene_copy(self, ctx, product_name, product_type, notes):
+    def _publish_scene_copy(self, ctx, notes):
         source = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
 
         def extract(directory):
@@ -541,25 +561,25 @@ class Session:
             shutil.copy2(source, target)
             return [("scene", target)]
 
-        record = self.engine.publish(
-            ctx.version_id, product_name, product_type, extract, "scene", notes=notes
-        )
+        record = self.engine.publish(ctx.work_version_id, extract, "scene", notes=notes)
         return ActionResult(
             "publish",
             True,
-            "Published %s v%03d from v%03d." % (product_name, record.body["number"], ctx.number),
-            publish=record,
+            "Published %s v%03d from work version v%03d."
+            % (ctx.work_name, record.body["number"], ctx.number),
+            publish_version=record,
         )
 
-    def _publish_with_runner(self, runner, ctx, product_name, product_type, notes, ignore, out):
-        context = runner.context(step=ctx.step, name=ctx.work_name, version=ctx.number)
-        # Validate before claiming, so a failed check does not burn a publish number.
+    def _publish_with_runner(self, runner, ctx, notes, ignore, out):
+        context = runner.context(category=ctx.category, name=ctx.work_name)
+        # Validate before claiming, so a failed check does not burn a publish version number.
         report = runner.validate(context, ignore=ignore)
         for item in getattr(report, "results", []):
             out.append("%s: %s" % (getattr(item, "plugin", "?"), getattr(item, "message", "")))
         if not report.passed:
             return ActionResult("publish", False, "Validation failed; nothing was published.")
-        ticket = self.engine.prepare_publish(ctx.version_id, product_name, product_type)
+        ticket = self.engine.prepare_publish(ctx.work_version_id)
+        context = dataclasses.replace(context, publish_version=ticket.number)
         try:
             failure, elements = self._extract(runner, ticket, context, ignore, out)
         except BaseException as exc:
@@ -570,8 +590,8 @@ class Session:
             return ActionResult(
                 "publish",
                 False,
-                "%s; v%03d of %s was released unpublished."
-                % (failure, ticket.number, product_name),
+                "%s; publish version v%03d of %s was released unpublished."
+                % (failure, ticket.number, ctx.work_name),
             )
         roles = [role for role, _path in elements]
         entry = "scene" if "scene" in roles else roles[0]
@@ -579,12 +599,13 @@ class Session:
         return ActionResult(
             "publish",
             True,
-            "Published %s v%03d from v%03d." % (product_name, record.body["number"], ctx.number),
-            publish=record,
+            "Published %s v%03d from work version v%03d."
+            % (ctx.work_name, record.body["number"], ctx.number),
+            publish_version=record,
         )
 
     def _extract(self, runner, ticket, context, ignore, out):
-        """Run the extractors and the package validators into the prepared publish.
+        """Run the extractors and the package validators into the prepared publish version.
 
         Returns ``(failure message or None, [(role, path), ...])``.
         """
@@ -614,10 +635,10 @@ class Session:
         try:
             self.engine.abandon_publish(ticket, reason)
         except Exception as exc:  # the number stays taken either way
-            LOG.warning("could not release publish v%03d: %s", ticket.number, exc)
+            LOG.warning("could not release publish version v%03d: %s", ticket.number, exc)
 
     def open_hub(self) -> ActionResult:
-        """Launch the hub (``TIK_HUB_COMMAND``), focused on the open version."""
+        """Launch the hub (``TIK_HUB_COMMAND``), focused on the open work version."""
         if not self.hub_command:
             message = "The hub is not configured. Set %s to the hub command." % HUB_ENV
             print("tik: " + message)
@@ -627,7 +648,7 @@ class Session:
         env["TIK_PROJECT_ROOT"] = str(self.engine.project_root)
         ctx = self.context()
         if ctx is not None:
-            env["TIK_FOCUS_ID"] = ctx.version_id
+            env["TIK_FOCUS_ID"] = ctx.work_version_id
         try:
             self._launcher(args, env)
         except Exception as exc:
@@ -636,14 +657,14 @@ class Session:
 
     # -- open ------------------------------------------------------------------------------------
 
-    def open_version(self, version_id: str, force: bool = False) -> ActionResult:
-        """Open a version's scene in the DCC."""
+    def open_work_version(self, work_version_id: str, force: bool = False) -> ActionResult:
+        """Open a work version's scene in the DCC (TM4's Load)."""
         try:
-            opened = self.engine.open_version(version_id)
+            opened = self.engine.open_work_version(work_version_id)
             self.handler.open(str(opened.abs_path), force=force)
         except Exception as exc:
             return _failed("open", exc)
-        self._track(opened.work_id, opened.version_id)
+        self._track(opened.work_id, opened.work_version_id)
         return ActionResult("open", True, "Opened v%03d." % opened.number)
 
 

@@ -80,7 +80,7 @@ public sealed class SidecarClientTests : IDisposable
     public async Task Sends_a_well_formed_request()
     {
         using var client = Client();
-        await client.CallRawAsync("versions.details", new { handle = "p-1", workId = "w", includeDeleted = true });
+        await client.CallRawAsync("work_versions.details", new { handle = "p-1", workId = "w", includeDeleted = true });
         var (request, body) = _seen.Single();
         Assert.Equal("POST", request.HttpMethod);
         Assert.Equal("/rpc", request.Url!.AbsolutePath);
@@ -91,7 +91,7 @@ public sealed class SidecarClientTests : IDisposable
         Assert.Null(request.Headers["Origin"]);
         var json = JsonNode.Parse(body)!.AsObject();
         Assert.Equal("2.0", json["jsonrpc"]!.GetValue<string>());
-        Assert.Equal("versions.details", json["method"]!.GetValue<string>());
+        Assert.Equal("work_versions.details", json["method"]!.GetValue<string>());
         var p = json["params"]!.AsObject();
         Assert.Equal("p-1", p["handle"]!.GetValue<string>());
         Assert.Equal("w", p["work_id"]!.GetValue<string>()); // snake_case on the wire
@@ -113,14 +113,14 @@ public sealed class SidecarClientTests : IDisposable
     public async Task Deserializes_snake_case_results()
     {
         Respond = req => (200, $$$"""
-            {"jsonrpc":"2.0","id":{{{req["id"]}}},"result":{"name":"tik-sidecar","protocol_version":1,
+            {"jsonrpc":"2.0","id":{{{req["id"]}}},"result":{"name":"tik-sidecar","protocol_version":2,
              "engine_version":"5.0.0.dev0","python_version":"3.12.1","platform":"linux","pid":7,"host":"ws1",
              "principal":{"id":"arda","name":"Arda","type":"user"},"capabilities":{"batch":true},"future_field":1}}
             """);
         using var client = Client();
         var hello = await client.CallAsync<Hello>("engine.hello");
         Assert.NotNull(hello);
-        Assert.Equal(1, hello.ProtocolVersion);
+        Assert.Equal(2, hello.ProtocolVersion);
         Assert.Equal("5.0.0.dev0", hello.EngineVersion);
         Assert.Equal("Arda", hello.Principal.Name);
     }
@@ -129,14 +129,14 @@ public sealed class SidecarClientTests : IDisposable
     public async Task Rpc_errors_carry_code_and_type()
     {
         Respond = req => (200, $$$"""
-            {"jsonrpc":"2.0","id":{{{req["id"]}}},"error":{"code":-32002,"message":"version up required",
-             "data":{"type":"VersionUpRequired","reason":"published"} } }
+            {"jsonrpc":"2.0","id":{{{req["id"]}}},"error":{"code":-32002,"message":"increment version required",
+             "data":{"type":"IncrementVersionRequired","reason":"published"} } }
             """);
         using var client = Client();
-        var ex = await Assert.ThrowsAsync<SidecarRpcException>(() => client.CallRawAsync("versions.save"));
+        var ex = await Assert.ThrowsAsync<SidecarRpcException>(() => client.CallRawAsync("work_versions.save"));
         Assert.Equal(-32002, ex.Code);
-        Assert.Equal("VersionUpRequired", ex.Type);
-        Assert.Equal("version up required", ex.RpcMessage);
+        Assert.Equal("IncrementVersionRequired", ex.Type);
+        Assert.Equal("increment version required", ex.RpcMessage);
         Assert.Equal("published", ex.RpcData!["reason"]!.GetValue<string>());
     }
 
@@ -144,7 +144,7 @@ public sealed class SidecarClientTests : IDisposable
     public async Task Null_result_is_null()
     {
         using var client = Client();
-        Assert.Null(await client.CallAsync<RecordDto>("versions.latest", new { handle = "p", workId = "w" }));
+        Assert.Null(await client.CallAsync<RecordDto>("work_versions.latest", new { handle = "p", workId = "w" }));
     }
 
     [Fact]
@@ -179,9 +179,9 @@ public sealed class DiscoveryTests
     {
         using var tmp = new TempDir();
         var path = tmp.Sub("sidecar.json");
-        File.WriteAllText(path, """{"pid": 42, "port": 51234, "protocol_version": 1, "token": "abc", "version": "5.0.0"}""");
+        File.WriteAllText(path, """{"pid": 42, "port": 51234, "protocol_version": 2, "token": "abc", "version": "5.0.0"}""");
         var info = DiscoveryInfo.Read(path);
-        Assert.Equal(new DiscoveryInfo(42, 51234, "abc", 1, "5.0.0"), info);
+        Assert.Equal(new DiscoveryInfo(42, 51234, "abc", 2, "5.0.0"), info);
     }
 
     [Theory]
@@ -203,7 +203,7 @@ public sealed class DiscoveryTests
     {
         using var tmp = new TempDir();
         var path = tmp.Sub("sidecar.json");
-        File.WriteAllText(path, """{"pid": 999999, "port": 1, "protocol_version": 1, "token": "abc"}""");
+        File.WriteAllText(path, """{"pid": 999999, "port": 1, "protocol_version": 2, "token": "abc"}""");
         Assert.Null(await SidecarConnection.TryAttachAsync(path));
     }
 

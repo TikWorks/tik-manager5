@@ -9,8 +9,8 @@ saves any of the three. ``formats`` lists the license's preferred format
 first, and ``save_as`` rewrites a requested extension the license cannot write
 to the one it can, returning the path actually written (the engine records it).
 
-Input stamps are two locked spare string parameters, ``tik_publish_id`` and
-``tik_publish_number``, on the node that loads the publish: the Alembic or File
+Input stamps are two locked spare string parameters, ``tik_publish_version_id`` and
+``tik_publish_version_number``, on the node that loads the publish: the Alembic or File
 SOP, the LOP ``reference``/``sublayer`` node, or the top nodes a merged ``.hip``
 brought in. Houdini has no references, so a merged scene's own stamped loaders
 are real inputs of this scene too and are reported; only nodes inside locked
@@ -38,8 +38,8 @@ __all__ = [
 HIP_FORMATS = [".hip", ".hiplc", ".hipnc"]
 
 #: Spare parameter names of an input stamp.
-STAMP_ID_PARM = "tik_publish_id"
-STAMP_NUMBER_PARM = "tik_publish_number"
+STAMP_ID_PARM = "tik_publish_version_id"
+STAMP_NUMBER_PARM = "tik_publish_version_number"
 
 #: Network roots a merged ``.hip`` can add nodes to.
 MERGE_ROOTS = ("/obj", "/stage", "/out", "/mat", "/ch", "/shop", "/img", "/tasks")
@@ -215,11 +215,15 @@ class HoudiniHandler(DccHandler):
         parm.set(value)
         parm.lock(True)
 
-    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         if isinstance(node, str):
             node = _hou().node(node)
-        self._set_locked_string(node, STAMP_ID_PARM, "Tik Publish Id", str(publish_id))
-        self._set_locked_string(node, STAMP_NUMBER_PARM, "Tik Publish Number", str(int(number)))
+        self._set_locked_string(
+            node, STAMP_ID_PARM, "Tik Publish Version Id", str(publish_version_id)
+        )
+        self._set_locked_string(
+            node, STAMP_NUMBER_PARM, "Tik Publish Version Number", str(int(number))
+        )
 
     def iter_input_stamps(self):
         root = _hou().node("/")
@@ -227,7 +231,7 @@ class HoudiniHandler(DccHandler):
             parm = node.parm(STAMP_ID_PARM)
             if parm is None:
                 continue
-            publish_id = parm.eval() or ""
+            publish_version_id = parm.eval() or ""
             number = 0
             number_parm = node.parm(STAMP_NUMBER_PARM)
             if number_parm is not None:
@@ -235,7 +239,7 @@ class HoudiniHandler(DccHandler):
                     number = int(number_parm.eval() or 0)
                 except (TypeError, ValueError):
                     number = 0
-            yield publish_id, number, node.path()
+            yield publish_version_id, number, node.path()
 
     # -- ingest (TM4's ingest/source.py, alembic.py, stl.py, usd.py) -------------------------------
 
@@ -294,7 +298,7 @@ class HoudiniHandler(DccHandler):
         )
         return [node for path, node in top_nodes().items() if path not in before]
 
-    def ingest(self, abs_path: str, publish_id: str, number: int, mode: str = "reference"):
+    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "reference"):
         """Bring a published file in and stamp the node(s) that load it. Returns node paths.
 
         ``.hip*`` merges (both modes, as TM4); ``.abc`` makes an Alembic SOP; USD
@@ -315,5 +319,5 @@ class HoudiniHandler(DccHandler):
         else:
             raise ValueError("Houdini cannot ingest %r files" % ext)
         for node in nodes:
-            self.write_input_stamp(node, publish_id, number)
+            self.write_input_stamp(node, publish_version_id, number)
         return [node.path() for node in nodes]

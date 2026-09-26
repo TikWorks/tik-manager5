@@ -11,10 +11,10 @@ TM4 layout (tik_manager4 4.x), all JSON written in place with ``json.dump(indent
     ``<sub path>/<task>.ttask``  one task: ``task_id``, ``name``, ``nice_name``, ``creator``,
         ``categories``, ``path`` (sub path), ``metadata_overrides``, ``state``, ``deleted``
         (``Subproject.add_task``).
-    ``<sub path>/<task>/<category>/<dcc>/<work>.twork``  one work and its versions:
+    ``<sub path>/<task>/<category>/<dcc>/<work>.twork``  one work and its work versions:
         ``work_id``, ``name``, ``creator``, ``category``, ``dcc``, ``dcc_version``,
         ``task_id``, ``path`` (``<sub>/<task>/<category>/<dcc>``), ``state``, ``versions``
-        (``Category.__add_work_properties``). A version is ``version_number``, ``user``,
+        (``Category.__add_work_properties``). A work version is ``version_number``, ``user``,
         ``scene_path`` (relative to ``<project>/<work path>``), ``file_format``, ``notes``,
         ``dcc_version``, ``thumbnail`` (relative to ``<database>/<work path>``),
         ``workstation``, ``previews``, ``localized``, ``localized_path``, ``deleted``
@@ -43,14 +43,16 @@ from typing import Any
 
 from tik.importers.tm4.report import Code, Problem, Severity
 
-__all__ = ["TM4Project", "read_project", "FOLDER_TYPES"]
+__all__ = ["TM4Project", "read_project", "SUBPROJECT_TYPES", "GENERIC_SUBPROJECT_TYPE"]
 
 DATABASE_DIR = "tikDatabase"
 PURGATORY_DIR = ".purgatory"
 
-FOLDER_TYPES = frozenset(
+SUBPROJECT_TYPES = frozenset(
     {"asset", "sequence", "shot", "show", "season", "episode", "level", "character", "build"}
 )
+#: The type of a subproject that only groups others: TM4's default ``mode``.
+GENERIC_SUBPROJECT_TYPE = "global"
 
 _NAME_TYPES = [
     (re.compile(r"^(seq|sq)[_\-]?\d+", re.I), "sequence"),
@@ -79,7 +81,7 @@ class Sub:
     has_tasks: bool = False
     source: str = ""
     synthetic: bool = False  # made up for an orphan task, not in project_structure.json
-    folder_type: str = "folder"
+    subproject_type: str = GENERIC_SUBPROJECT_TYPE
 
 
 @dataclass
@@ -98,17 +100,17 @@ class Task:
 
 
 @dataclass
-class Step:
-    """One TM5 task: a TM4 task narrowed to one category."""
+class Category:
+    """One category of a TM4 task (``Model``, ``Rig``...)."""
 
-    key: str  # task:<sub path>/<task name>/<category>
+    key: str  # category:<sub path>/<task name>/<category>
     task_key: str
-    category: str
-    listed: bool  # category is in the TM4 task's ``categories``
+    name: str
+    listed: bool  # the category is in the TM4 task's ``categories``
 
 
 @dataclass
-class Version:
+class WorkVersion:
     key: str
     index: int
     number: int
@@ -138,10 +140,10 @@ class Work:
     creator: str | None
     category: str
     work_path: str
-    step_key: str
+    category_key: str
     state: str
     source: str
-    versions: list[Version] = field(default_factory=list)
+    work_versions: list[WorkVersion] = field(default_factory=list)
 
 
 @dataclass
@@ -157,7 +159,7 @@ class Element:
 
 
 @dataclass
-class Publish:
+class PublishVersion:
     key: str
     tm4_id: Any
     number: int
@@ -197,9 +199,9 @@ class TM4Project:
     settings: dict[str, Any] = field(default_factory=dict)
     subs: dict[str, Sub] = field(default_factory=dict)
     tasks: dict[str, Task] = field(default_factory=dict)
-    steps: dict[str, Step] = field(default_factory=dict)
+    categories: dict[str, Category] = field(default_factory=dict)
     works: dict[str, Work] = field(default_factory=dict)
-    publishes: dict[str, Publish] = field(default_factory=dict)
+    publish_versions: dict[str, PublishVersion] = field(default_factory=dict)
     users: dict[str, User] = field(default_factory=dict)
     problems: list[Problem] = field(default_factory=list)
 
@@ -211,14 +213,16 @@ class TM4Project:
         self.problems.append(Problem(code, severity, message, path))
 
     def tm4_counts(self) -> dict[str, int]:
-        versions = sum(len(w.versions) for w in self.works.values())
+        work_versions = sum(len(w.work_versions) for w in self.works.values())
+        publishes = len({pv.work_key for pv in self.publish_versions.values()})
         return {
             "subproject": sum(1 for s in self.subs.values() if not s.synthetic),
             "task": len(self.tasks),
-            "category": len(self.steps),
+            "category": len(self.categories),
             "work": len(self.works),
-            "work_version": versions,
-            "publish_version": len(self.publishes),
+            "work_version": work_versions,
+            "publish": publishes,
+            "publish_version": len(self.publish_versions),
             "user": len(self.users),
         }
 
@@ -332,7 +336,7 @@ class _Reader:
             name = str(node.get("name") or "")
             parent_path = self.p.subs[parent_key].path if parent_key else ""
             sub_path = _posix(str(node.get("path") or _join(parent_path, name)))
-            key = f"folder:{sub_path}"
+            key = f"subproject:{sub_path}"
             overrides = {k: v for k, v in node.items() if k not in _SUB_PERSISTENT_KEYS}
             mode = overrides.get("mode", inherited_mode)
             if key in self.p.subs:
@@ -364,10 +368,10 @@ class _Reader:
                     queue.append((child, key, mode))
 
     def ensure_sub(self, sub_path: str) -> str | None:
-        """Folder key for ``sub_path``, making up folders missing from the structure."""
+        """Subproject key for ``sub_path``, making up subprojects missing from the structure."""
         if not sub_path:
             return None
-        key = f"folder:{sub_path}"
+        key = f"subproject:{sub_path}"
         if key in self.p.subs:
             return key
         parent_path, _, name = sub_path.rpartition("/")
@@ -390,7 +394,7 @@ class _Reader:
         self.p.problem(
             Code.ORPHAN,
             Severity.WARNING,
-            f"subproject {sub_path!r} is not in project_structure.json; created as a folder",
+            f"subproject {sub_path!r} is not in project_structure.json; created anyway",
             self.db_rel(sub_path),
         )
         return key
@@ -424,12 +428,14 @@ class _Reader:
             if self.p.tasks[key].sub_key:
                 self.p.subs[self.p.tasks[key].sub_key].has_tasks = True
             for category in self.p.tasks[key].categories:
-                self.ensure_step(key, category, listed=True)
+                self.ensure_category(key, category, listed=True)
 
-    def ensure_step(self, task_key: str, category: str, listed: bool) -> str:
-        key = f"{task_key}/{category}"
-        if key not in self.p.steps:
-            self.p.steps[key] = Step(key=key, task_key=task_key, category=category, listed=listed)
+    def ensure_category(self, task_key: str, category: str, listed: bool) -> str:
+        key = f"category:{task_key.removeprefix('task:')}/{category}"
+        if key not in self.p.categories:
+            self.p.categories[key] = Category(
+                key=key, task_key=task_key, name=category, listed=listed
+            )
         return key
 
     def ensure_task(self, task_path: str, source: Path) -> str:
@@ -481,7 +487,7 @@ class _Reader:
             dcc = str(data.get("dcc") or parts[-1])
             task_key = self.ensure_task(task_path, path)
             listed = category in self.p.tasks[task_key].categories
-            step_key = self.ensure_step(task_key, category, listed=listed)
+            category_key = self.ensure_category(task_key, category, listed=listed)
             work_path = _posix(str(data.get("path") or rel_dir))
             name = str(data.get("name") or path.stem)
             work = Work(
@@ -493,7 +499,7 @@ class _Reader:
                 creator=data.get("creator"),
                 category=category,
                 work_path=work_path,
-                step_key=step_key,
+                category_key=category_key,
                 state=str(data.get("state") or "active"),
                 source=self.rel(path),
             )
@@ -503,20 +509,20 @@ class _Reader:
                     self.p.problem(
                         Code.CORRUPT_JSON,
                         Severity.ERROR,
-                        f"version entry #{index} is not an object; skipped",
+                        f"work version entry #{index} is not an object; skipped",
                         work.source,
                     )
                     continue
-                work.versions.append(self.read_version(work, index, raw))
-            self.number_versions(work)
+                work.work_versions.append(self.read_work_version(work, index, raw))
+            self.number_work_versions(work)
             self.p.works[work.key] = work
 
-    def read_version(self, work: Work, index: int, raw: dict[str, Any]) -> Version:
+    def read_work_version(self, work: Work, index: int, raw: dict[str, Any]) -> WorkVersion:
         number = raw.get("version_number", raw.get("version"))
         scene = self.project_rel(raw.get("scene_path"), work.work_path)
         thumb = raw.get("thumbnail")
-        return Version(
-            key=f"version:{work.source}#{index}",
+        return WorkVersion(
+            key=f"work_version:{work.source}#{index}",
             index=index,
             number=number if isinstance(number, int) and number > 0 else 0,
             original_number=number,
@@ -533,11 +539,11 @@ class _Reader:
             previews=dict(raw.get("previews") or {}),
         )
 
-    def number_versions(self, work: Work) -> None:
+    def number_work_versions(self, work: Work) -> None:
         """Keep TM4's numbers; renumber duplicates and invalid numbers after the highest."""
         seen: set[int] = set()
-        dupes: list[Version] = []
-        for v in work.versions:
+        dupes: list[WorkVersion] = []
+        for v in work.work_versions:
             if v.number <= 0 or v.number in seen:
                 dupes.append(v)
             else:
@@ -546,14 +552,16 @@ class _Reader:
         for v in dupes:
             top += 1
             self.p.problem(
-                Code.VERSION_DUPLICATE,
+                Code.WORK_VERSION_DUPLICATE,
                 Severity.WARNING,
-                f"{work.name}: version number {v.original_number!r} (entry #{v.index}) is "
+                f"{work.name}: work version number {v.original_number!r} (entry #{v.index}) is "
                 f"{'a duplicate' if v.number > 0 else 'invalid'}; imported as v{top:03d}",
                 work.source,
             )
             v.number = top
-        self._report_gaps(Code.VERSION_GAP, work.name, sorted(seen), work.source)
+        self._report_gaps(
+            Code.WORK_VERSION_GAP, f"{work.name} work versions", sorted(seen), work.source
+        )
 
     def _report_gaps(self, code: str, name: str, numbers: list[int], source: str) -> None:
         if not numbers:
@@ -564,9 +572,9 @@ class _Reader:
             more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
             self.p.problem(code, Severity.WARNING, f"{name}: missing numbers {shown}{more}", source)
 
-    # -- publishes
-    def read_publishes(self) -> None:
-        by_work: dict[str, list[Publish]] = {}
+    # -- publish versions
+    def read_publish_versions(self) -> None:
+        by_work: dict[str, list[PublishVersion]] = {}
         for path in sorted(self.database.rglob("*.tpub")):
             # <database>/<work path>/publish/<work name>/<work name>_v###.tpub
             work_json = path.parent.parent.parent / f"{path.parent.name}.twork"
@@ -578,7 +586,10 @@ class _Reader:
                     else "it has no matching work (.twork)"
                 )
                 self.p.problem(
-                    Code.ORPHAN, Severity.ERROR, f"publish skipped: {reason}", self.rel(path)
+                    Code.ORPHAN,
+                    Severity.ERROR,
+                    f"publish version skipped: {reason}",
+                    self.rel(path),
                 )
                 continue
             data = self.load_dict(path)
@@ -607,8 +618,8 @@ class _Reader:
                     )
                 )
             thumb = data.get("thumbnail")
-            pub = Publish(
-                key=f"publish:{self.rel(path)}",
+            pub = PublishVersion(
+                key=f"publish_version:{self.rel(path)}",
                 tm4_id=data.get("publish_id"),
                 number=number if isinstance(number, int) and number > 0 else 0,
                 original_number=number,
@@ -623,12 +634,12 @@ class _Reader:
                 deleted=bool(data.get("deleted", False)),
                 source=self.rel(path),
             )
-            self.p.publishes[pub.key] = pub
+            self.p.publish_versions[pub.key] = pub
             by_work.setdefault(work_key, []).append(pub)
 
         for work_key, pubs in by_work.items():
             work = self.p.works[work_key]
-            self.number_publishes(work, pubs)
+            self.number_publish_versions(work, pubs)
             folder = self.database.joinpath(*work.work_path.split("/"), "publish", work.name)
             for flag in ("live", "promoted"):
                 marker = folder / f"{flag}.json"
@@ -645,7 +656,7 @@ class _Reader:
                 for p in matches[-1:]:
                     setattr(p, flag, True)
 
-    def number_publishes(self, work: Work, pubs: list[Publish]) -> None:
+    def number_publish_versions(self, work: Work, pubs: list[PublishVersion]) -> None:
         seen: set[int] = set()
         dupes = []
         for p in sorted(pubs, key=lambda p: (p.number <= 0, p.number, p.source)):
@@ -657,14 +668,16 @@ class _Reader:
         for p in dupes:
             top += 1
             self.p.problem(
-                Code.PUBLISH_DUPLICATE,
+                Code.PUBLISH_VERSION_DUPLICATE,
                 Severity.WARNING,
-                f"{work.name}: publish number {p.original_number!r} is "
+                f"{work.name}: publish version number {p.original_number!r} is "
                 f"{'a duplicate' if p.number > 0 else 'invalid'}; imported as v{top:03d}",
                 p.source,
             )
             p.number = top
-        self._report_gaps(Code.PUBLISH_GAP, f"{work.name} publishes", sorted(seen), work.source)
+        self._report_gaps(
+            Code.PUBLISH_VERSION_GAP, f"{work.name} publish versions", sorted(seen), work.source
+        )
 
     # -- users
     def read_users(self) -> None:
@@ -695,8 +708,8 @@ class _Reader:
             names.add(t.creator or "")
         for w in self.p.works.values():
             names.add(w.creator or "")
-            names.update(v.user or "" for v in w.versions)
-        for pub in self.p.publishes.values():
+            names.update(v.user or "" for v in w.work_versions)
+        for pub in self.p.publish_versions.values():
             names.add(pub.creator or "")
         for name in sorted(n for n in names if n and n not in self.p.users):
             self.p.users[name] = User(
@@ -739,13 +752,13 @@ class _Reader:
         }
         self.p.settings = tm4
 
-    # -- folder types
-    def infer_folder_types(self) -> None:
+    # -- subproject types
+    def infer_subproject_types(self) -> None:
         for sub in self.p.subs.values():
-            sub.folder_type = self._folder_type(sub)
+            sub.subproject_type = self._subproject_type(sub)
 
-    def _folder_type(self, sub: Sub) -> str:
-        for key in ("folder_type", "type"):
+    def _subproject_type(self, sub: Sub) -> str:
+        for key in ("subproject_type", "type"):
             explicit = sub.overrides.get(key)
             if isinstance(explicit, str) and explicit:
                 return explicit.lower()
@@ -755,16 +768,16 @@ class _Reader:
         mode = (sub.mode or "").lower()
         children = [self.p.subs[c] for c in sub.children]
         if mode == "asset":
-            return "asset" if sub.has_tasks or not children else "folder"
+            return "asset" if sub.has_tasks or not children else GENERIC_SUBPROJECT_TYPE
         if mode == "shot":
             if sub.has_tasks or not children:
                 return "shot"
             if any(c.has_tasks for c in children):
                 return "sequence"
-            return "folder"
-        if mode in FOLDER_TYPES:
+            return GENERIC_SUBPROJECT_TYPE
+        if mode in SUBPROJECT_TYPES:
             return mode
-        return "folder"
+        return GENERIC_SUBPROJECT_TYPE
 
 
 def read_project(
@@ -781,9 +794,9 @@ def read_project(
     reader.read_structure()
     reader.read_tasks()
     reader.read_works()
-    reader.read_publishes()
+    reader.read_publish_versions()
     reader.read_users()
     reader.add_history_users()
-    reader.infer_folder_types()
+    reader.infer_subproject_types()
     reader.read_settings()
     return reader.p

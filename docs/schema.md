@@ -1,5 +1,34 @@
 # Record schema, Phase 1
 
+## Terminology
+
+Tik Manager 5 uses Tik Manager 4's terms exactly, in code, RPC methods, the CLI,
+the hub and these documents:
+
+| term | what it is | record kind |
+|---|---|---|
+| **project** | the root of a show | `project` |
+| **subproject** | a nesting level under the project: assets, a character, a sequence, a shot | `subproject` |
+| **task** | a unit of work under a project or subproject, holding categories | `task` |
+| **category** | one kind of work in a task (`Model`, `Rig`, `Animation`, ...), in the order they were made | `category` |
+| **work** | one stream of scene files for a category in one DCC | `work` |
+| **work version** | one saved scene of a work (TM4's Increment Version makes the next one) | `work_version` |
+| **publish** | the one publish of a work, named after it, created on its first publish | `publish` |
+| **publish version** | one published package of a publish | `publish_version` |
+
+The hierarchy:
+
+```
+project
+└── subproject (nests: subproject → subproject → ...)
+    └── task (also directly under the project)
+        └── category
+            └── work
+                ├── work version
+                └── publish (exactly one per work, from its first publish)
+                    └── publish version
+```
+
 Every record uses the envelope in `src/tik/core/records.py`: `kind`, `id`,
 `parent_id`, `schema_version`, `created_by`, `created_at`, `host`, `body`,
 `meta`. Ids are UUIDv7 strings. Paths inside bodies are POSIX-style and
@@ -13,15 +42,19 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | kind | parent | body |
 |---|---|---|
 | `project` | none | `name`, `settings` (dict) |
-| `folder` | project or folder | `name`, `folder_type` (`asset`, `sequence`, `shot`, `show`, `season`, `episode`, `level`, `character`, `build`, or a studio type) |
-| `task` | folder or project | `name`, `step` (TM4's category: `model`, `rig`, `animation`, ...) |
-| `work` | task | `name`, `dcc` |
-| `version` | work | `number` (int, claimed), `author`, `derived_from` (version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish ids), `workstation` |
-| `product` | task | `name`, `product_type` (the stable handle consumers reference) |
-| `publish` | product | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish ids), `notes`, `dcc`, `dcc_version` |
+| `subproject` | project or subproject | `name`, `subproject_type` (`asset`, `sequence`, `shot`, `show`, `season`, `episode`, `level`, `character`, `build`, `global` for TM4's generic subprojects, or a studio type) |
+| `task` | subproject or project | `name` |
+| `category` | task | `name` (`Model`, `Rig`, `Animation`, ...; `create_task` makes the first ones, `create_category` adds more) |
+| `work` | category | `name` (TM4's constructed name `<task>_<category>_<name>`, or `<task>_<category>` when the typed name is empty), `dcc` |
+| `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
+| `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
+| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version` |
 | `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`), `value` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
-| `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_versions`, `publish`, `review`, `configure`) |
+| `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
+
+A deleted publish (a `deleted` annotation on it) refuses new publish versions:
+the work's publish is never re-created, so revive it to publish again.
 
 ## Annotations
 
@@ -55,15 +88,20 @@ revives.
 
 | stream | stream id | numbers |
 |---|---|---|
-| work versions | the work id | `version.body.number` |
-| publishes | the product id | `publish.body.number` |
+| work versions | the work id | `work_version.body.number` |
+| publish versions | the publish id | `publish_version.body.number` |
 
 Pointers:
 
-- `latest/<work_id>` holds the latest version id of a work.
-- `live/<product_id>` holds the publish id consumers resolve "latest" to.
+- `latest/<work_id>` holds the latest work version id of a work.
+- `live/<publish_id>` holds the newest publish version of a publish; it only
+  moves forward. Consumers resolve through it by default.
+- `promoted/<publish_id>` holds TM4's promoted publish version, set by
+  `promote_publish_version` to any publish version of the publish, forward or
+  back. Consumers may resolve through it instead (`via="promoted"`).
 
-Pointers are hints. They can always be recomputed from records.
+`latest` and `live` are hints: they can always be recomputed from records.
+`promoted` is a choice someone made, so it is only ever set by a promote.
 
 Claim states: `claiming` (number reserved, the DCC is saving or the extractors
 are writing), `recorded` (the record exists), `abandoned`. A claim becomes
@@ -75,7 +113,7 @@ recorded). An abandoned number is never reused.
 
 ## Presence
 
-"Who has this open." Opening a work (the panel's open, New Work, Version Up)
+"Who has this open." Opening a work (the panel's open, New Work, Increment Version)
 writes a note; the panel heartbeats it every 60 s and clears it on close. The
 hub and panel show "Anil has had this open since 10:02". Presence is advisory:
 it never blocks a save, an open or a publish, and a presence failure never
@@ -99,7 +137,7 @@ the note; the last write wins.
 | `since` | when this open began, writer's wall clock (ISO-8601 UTC), display only |
 | `heartbeat_at` | when the note was last written, writer's wall clock, display only |
 | `beat` | write counter: 1 on open, +1 on every heartbeat |
-| `info` | display fields: `name` (display name), `version_id`, `dcc`, `interval` (seconds between heartbeats) |
+| `info` | display fields: `name` (display name), `work_version_id`, `dcc`, `interval` (seconds between heartbeats) |
 
 A new open replaces the note (`beat` 1, fresh `since`); a heartbeat keeps
 `since` and bumps `beat`.
@@ -133,12 +171,28 @@ The cache uses events to catch up without rescanning records.
 
 ## Work files on disk
 
-Work files keep human-readable paths generated by the engine:
+Work files keep human-readable paths generated by the engine, in TM4's
+layout:
 
 ```
-<project_root>/<folder names...>/<task name>/<step>/<dcc>/<work name>_v<NNN>.<ext>
-<project_root>/<folder names...>/<task name>/<step>/publish/<product name>/v<NNN>/<files>
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/<work>/<work>_v<NNN>.<ext>
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/thumbnails/<work>_v<NNN>_thumbnail.jpg
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/<files>
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/manifest.json
 ```
 
-Names go through the sanitizer (reserved Windows names, case, NFC) before they
-reach the disk. Renaming a record never moves these files.
+`<work>` is the work's constructed name (`anim_Animation_main`), so a work
+version file reads `anim_Animation_main_v003.ma`. `publish` and `thumbnails`
+are reserved work folder names. Names go through the sanitizer (reserved
+Windows names, case, NFC) before they reach the disk. Renaming a record never
+moves these files.
+
+Where this differs from TM4:
+
+- Each publish version is its own `v<NNN>/` folder with a `manifest.json`
+  (roles, sizes, SHA-256); TM4 writes publish files flat into
+  `publish/<work>/`, next to its `.tik` database.
+- Thumbnails live in the project tree next to the DCC folder; TM4 keeps them
+  in its database folder.
+- TM4 keeps work and publish metadata in per-work JSON files; TM5 keeps
+  write-once records and moves `live/` and `promoted/` pointers.

@@ -20,8 +20,8 @@ _LAUNCH = "from tik_bridge.nuke_setup import launch\n"
 ITEMS = (
     ("Panel", _LAUNCH + "launch.show_panel()"),
     ("Save", _LAUNCH + "launch.run_action('save')"),
-    ("Version Up", _LAUNCH + "launch.run_action('version_up')"),
-    ("Publish", _LAUNCH + "launch.run_action('publish')"),
+    ("Increment Version", _LAUNCH + "launch.run_action('increment_version')"),
+    ("Publish Scene", _LAUNCH + "launch.run_action('publish')"),
     ("Hub", _LAUNCH + "launch.run_action('open_hub')"),
 )
 

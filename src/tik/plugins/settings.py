@@ -3,7 +3,7 @@
 A plugin declares ``settings`` as a mapping of key to either a plain default
 value or a :class:`Setting` (default plus type, label and choices for UIs).
 A plain ``dict`` value declares a group of settings, so settings can nest
-(TM4 extractors group theirs per step: ``{"Animation": {"start_frame": ...}}``).
+(TM4 extractors group theirs per category: ``{"Animation": {"start_frame": ...}}``).
 
 The studio override for a project is ``{plugin_name: {key: value}}``. Merging
 puts the override on top of the defaults. Keys the plugin does not declare,

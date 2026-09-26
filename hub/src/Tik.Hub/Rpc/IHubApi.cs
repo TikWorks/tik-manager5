@@ -11,18 +11,19 @@ public interface IHubApi : IAsyncDisposable
 
     Task<IReadOnlyList<TreeNode>> TreeAsync(CancellationToken ct = default);
 
-    Task<IReadOnlyList<VersionDetail>> VersionsAsync(string workId, CancellationToken ct = default);
+    Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default);
 
-    Task<PublishDetailsResult> PublishesAsync(string productId, CancellationToken ct = default);
+    /// <summary>The publish versions of a work's publish (empty before its first publish).</summary>
+    Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, CancellationToken ct = default);
 
     Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(
         IReadOnlyCollection<string> workIds, CancellationToken ct = default);
 
     Task<SearchWorksResult> SearchWorksAsync(string query, int limit = 100, CancellationToken ct = default);
 
-    Task<VersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default);
+    Task<WorkVersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default);
 
-    Task<VersionLocation> OpenVersionAsync(string versionId, CancellationToken ct = default);
+    Task<WorkVersionLocation> OpenWorkVersionAsync(string workVersionId, CancellationToken ct = default);
 
     /// <summary>
     /// Wait up to <paramref name="waitMs"/> for records written by anyone (DCC panels, other

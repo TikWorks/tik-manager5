@@ -144,8 +144,8 @@ public static class Make
             JsonSerializer.SerializeToElement(body, SidecarClient.Json),
             JsonSerializer.SerializeToElement(new { }));
 
-    public static VersionDetail Version(string workId, int number, string createdAt = "2026-09-26T10:00:00Z", string? thumb = null, string? absPath = null) =>
-        new(Record("version", workId, new { number, author = "arda", notes = $"note {number}", scenePath = $"a/main_v{number:000}.ma", fileFormat = ".ma", dccVersion = "2025" }, createdAt: createdAt),
+    public static WorkVersionDetail WorkVersion(string workId, int number, string createdAt = "2026-09-26T10:00:00Z", string? thumb = null, string? absPath = null) =>
+        new(Record("work_version", workId, new { number, author = "arda", notes = $"note {number}", scenePath = $"a/main_v{number:000}.ma", fileFormat = ".ma", dccVersion = "2025" }, createdAt: createdAt),
             absPath ?? $"/jobs/demo/a/main_v{number:000}.ma", true, thumb, null, false, false);
 
     public static OpenBy Presence(string name, string state, string dcc = "maya", string since = "2026-09-26T10:02:00Z", int? number = null) =>
@@ -158,10 +158,10 @@ public sealed class FakeHubApi : IHubApi
 {
     public string Root { get; set; } = "/jobs/demo";
     public List<TreeNode> Nodes { get; } = [];
-    public Dictionary<string, List<VersionDetail>> Versions { get; } = [];
-    public Dictionary<string, PublishDetailsResult> Publishes { get; } = [];
+    public Dictionary<string, List<WorkVersionDetail>> WorkVersions { get; } = [];
+    public Dictionary<string, PublishVersionDetailsResult> PublishVersions { get; } = [];
     public Dictionary<string, List<OpenBy>> Presence { get; } = [];
-    public Dictionary<string, VersionLocation> Locations { get; } = [];
+    public Dictionary<string, WorkVersionLocation> Locations { get; } = [];
     public List<string> Calls { get; } = [];
     public bool IsProject { get; set; } = true;
 
@@ -175,14 +175,18 @@ public sealed class FakeHubApi : IHubApi
     public Task<IReadOnlyList<TreeNode>> TreeAsync(CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<TreeNode>>(Nodes.ToList());
 
-    public Task<IReadOnlyList<VersionDetail>> VersionsAsync(string workId, CancellationToken ct = default)
+    public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default)
     {
-        Calls.Add($"versions {workId}");
-        return Task.FromResult<IReadOnlyList<VersionDetail>>(Versions.TryGetValue(workId, out var v) ? v : []);
+        Calls.Add($"work_versions {workId}");
+        return Task.FromResult<IReadOnlyList<WorkVersionDetail>>(WorkVersions.TryGetValue(workId, out var v) ? v : []);
     }
 
-    public Task<PublishDetailsResult> PublishesAsync(string productId, CancellationToken ct = default) =>
-        Task.FromResult(Publishes.TryGetValue(productId, out var p) ? p : new PublishDetailsResult(null, []));
+    /// <summary>Keyed by work id, as <c>publish_versions.details</c> is.</summary>
+    public Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, CancellationToken ct = default)
+    {
+        Calls.Add($"publish_versions {workId}");
+        return Task.FromResult(PublishVersions.TryGetValue(workId, out var p) ? p : PublishVersionDetailsResult.Empty);
+    }
 
     public Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(IReadOnlyCollection<string> workIds, CancellationToken ct = default)
     {
@@ -203,21 +207,21 @@ public sealed class FakeHubApi : IHubApi
             var match = chain.FirstOrDefault(n => n.Label.Contains(query, StringComparison.OrdinalIgnoreCase));
             if (match is null)
                 continue;
-            var latest = Versions.TryGetValue(work.Id, out var vs) && vs.Count > 0 ? vs.MaxBy(v => v.Record.BodyInt("number"))!.Record : null;
+            var latest = WorkVersions.TryGetValue(work.Id, out var vs) && vs.Count > 0 ? vs.MaxBy(v => v.Record.BodyInt("number"))!.Record : null;
             hits.Add(new WorkHit(Make.Record("work", work.ParentId, new { name = work.Name, dcc = work.Type }, id: work.Id),
-                work.Label, work.ParentId!, chain.Skip(1).Reverse().Select(n => new PathStep(n.Id, n.Kind, n.Label)).ToList(), match.Kind, latest));
+                work.Label, work.ParentId!, byId[work.ParentId!].ParentId!, chain.Skip(1).Reverse().Select(n => new PathStep(n.Id, n.Kind, n.Label)).ToList(), match.Kind, latest));
         }
         return Task.FromResult(new SearchWorksResult(hits, false));
     }
 
-    public Task<VersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default) =>
+    public Task<WorkVersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default) =>
         Task.FromResult(Locations.Values.FirstOrDefault(l => l.AbsPath == absPath));
 
-    public Task<VersionLocation> OpenVersionAsync(string versionId, CancellationToken ct = default)
+    public Task<WorkVersionLocation> OpenWorkVersionAsync(string workVersionId, CancellationToken ct = default)
     {
-        if (Locations.TryGetValue(versionId, out var loc))
+        if (Locations.TryGetValue(workVersionId, out var loc))
             return Task.FromResult(loc);
-        throw new SidecarRpcException(-32003, $"record not found: {versionId}", "RecordNotFound", null);
+        throw new SidecarRpcException(-32003, $"record not found: {workVersionId}", "RecordNotFound", null);
     }
 
     public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) => Task.FromResult(false);

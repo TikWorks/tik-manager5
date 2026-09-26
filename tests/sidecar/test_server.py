@@ -188,25 +188,34 @@ def test_full_flow(client, tmp_path):
     assert tip == {}
 
     project = client.call("create.project", handle=h, name="Demo")
-    folder = client.call(
-        "create.folder", handle=h, parent_id=project["id"], name="Chars", folder_type="asset"
+    subproject = client.call(
+        "create.subproject",
+        handle=h,
+        parent_id=project["id"],
+        name="Chars",
+        subproject_type="asset",
     )
-    task = client.call("create.task", handle=h, parent_id=folder["id"], name="hero", step="model")
-    work = client.call("create.work", handle=h, task_id=task["id"], name="main", dcc="maya")
-    assert work["body"] == {"name": "main", "dcc": "maya"}
+    task = client.call(
+        "create.task", handle=h, parent_id=subproject["id"], name="hero", categories=["Model"]
+    )
+    category = client.call("create.category", handle=h, task_id=task["id"], name="Rig")
+    work = client.call("create.work", handle=h, category_id=category["id"], name="main", dcc="maya")
+    assert work["body"] == {"name": "hero_Rig_main", "dcc": "maya"}
 
     roots = client.call("records.children", handle=h, parent_id=None)["records"]
     assert [r["id"] for r in roots] == [project["id"]]
-    kids = client.call("records.children", handle=h, parent_id=task["id"])["records"]
+    kids = client.call("records.children", handle=h, parent_id=category["id"])["records"]
     assert [k["id"] for k in kids] == [work["id"]]
-    assert client.call("versions.list", handle=h, work_id=work["id"]) == {"records": []}
+    assert client.call("work_versions.list", handle=h, work_id=work["id"]) == {"records": []}
 
-    client.call("annotations.set", handle=h, target_id=folder["id"], field="label", value="Cast")
-    assert client.call("records.label", handle=h, record_id=folder["id"]) == {"label": "Cast"}
+    client.call(
+        "annotations.set", handle=h, target_id=subproject["id"], field="label", value="Cast"
+    )
+    assert client.call("records.label", handle=h, record_id=subproject["id"]) == {"label": "Cast"}
 
     polled = client.call("events.poll", handle=h, after=tip)
-    assert len(polled["events"]) == 5
-    assert polled["cursor"] == {"arda@ws1": 5}
+    assert len(polled["events"]) == 7
+    assert polled["cursor"] == {"arda@ws1": 7}
     assert client.call("events.poll", handle=h, after=polled["cursor"])["events"] == []
 
     with pytest.raises(SidecarRpcError) as info:

@@ -28,12 +28,13 @@ SCHEMA_VERSION = 1
 KINDS = frozenset(
     {
         "project",  # root; body: name, settings
-        "folder",  # body: name, folder_type (asset, sequence, shot, show, season, episode, ...)
-        "task",  # body: name, step
-        "work",  # one artist stream of scene files for a task in one DCC; body: name, dcc
-        "version",  # one saved scene; body: number, author, derived_from, scene_path, inputs, ...
-        "product",  # stable handle consumers reference; body: name, product_type
-        "publish",  # a publish version package; body: number, work_version_id, manifest, ...
+        "subproject",  # body: name, subproject_type (asset, sequence, shot, ...); nests
+        "task",  # body: name; holds categories
+        "category",  # one kind of work in a task (Model, Rig, ...); body: name
+        "work",  # one artist stream of scene files for a category in one DCC; body: name, dcc
+        "work_version",  # one saved scene; body: number, author, derived_from, scene_path, ...
+        "publish",  # the one publish of a work, named after it; body: name
+        "publish_version",  # one publish package; body: number, work_version_id, elements, ...
         "annotation",  # per-actor mutable facts about a target: label, status, note, deleted
         "principal",  # user, service account or external seat
         "grant",  # principal + subtree + capabilities

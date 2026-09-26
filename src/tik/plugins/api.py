@@ -122,7 +122,7 @@ class ValidationResult:
 
 @dataclass(frozen=True)
 class ExtractedElement:
-    """One file or directory an extractor wrote, and the role it plays in the publish.
+    """One file or directory an extractor wrote, and the role it plays in the publish version.
 
     ``path`` is absolute; the engine makes it project-relative when it commits.
     ``meta`` carries optional extractor facts (for example a bundle's contents).
@@ -140,9 +140,9 @@ class ExtractedElement:
 
 @dataclass(frozen=True)
 class IngestRequest:
-    """Bring one publish element into the open scene."""
+    """Bring one publish version element into the open scene."""
 
-    publish_id: str
+    publish_version_id: str
     number: int
     role: str
     path: Path
@@ -155,26 +155,27 @@ class IngestRequest:
 class InputStamp:
     """What an ingestor brought in, for the engine's dependency tracking."""
 
-    publish_id: str
+    publish_version_id: str
     number: int
 
     def to_dict(self) -> dict[str, Any]:
-        return {"publish_id": self.publish_id, "number": self.number}
+        return {"publish_version_id": self.publish_version_id, "number": self.number}
 
 
 @dataclass(frozen=True)
 class PluginContext:
     """Everything a plugin may read about the current run. Plugins never write to it.
 
-    ``step`` is the task step (TM4's category), ``name`` the base name for
-    output files, ``metadata`` the resolved project/task metadata (fps,
-    resolution, ...), ``settings`` this plugin's merged settings.
+    ``category`` is the work's category (``Model``, ``Rig``...), ``name`` the base name
+    for output files (the work name), ``publish_version`` the publish version number
+    being written, ``metadata`` the resolved project/task metadata (fps, resolution,
+    ...), ``settings`` this plugin's merged settings.
     """
 
     dcc: DccHandler | None = None
-    step: str = ""
+    category: str = ""
     name: str = ""
-    version: int | None = None
+    publish_version: int | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     settings: Mapping[str, Any] = field(default_factory=dict)
     output_dir: Path | None = None
@@ -337,11 +338,11 @@ class Extractor(Plugin):
 
 
 class Ingestor(Plugin):
-    """Brings a publish element into the scene.
+    """Brings a publish version element into the scene.
 
     ``roles`` and ``extensions`` limit what it accepts (empty means any).
     ``modes`` lists what it can do: ``"import"`` and/or ``"reference"``.
-    :meth:`ingest` must return the :class:`InputStamp` of the publish it brought in.
+    :meth:`ingest` must return the :class:`InputStamp` of the publish version it brought in.
     """
 
     kind: ClassVar[str] = "ingestor"
@@ -366,7 +367,7 @@ class Ingestor(Plugin):
         raise NotImplementedError
 
     def stamp(self, request: IngestRequest) -> InputStamp:
-        return InputStamp(request.publish_id, request.number)
+        return InputStamp(request.publish_version_id, request.number)
 
 
 _BASES = (Plugin, Validator, Extractor, Ingestor)

@@ -21,7 +21,7 @@ TM4                       TM5
 ========================  =================================================
 module file stem (name)   ``name``; for extractors also the element ``role``
 ``nice_name``             ``label``
-work category             ``context.step`` (sets ``category``)
+work category             ``context.category`` (sets ``category``)
 task metadata             ``context.metadata`` (wrapped in TM4 ``Metadata``)
 ``exposed_settings``      settings groups per category, typed from the UI
 ``global_exposed_...``    top-level settings
@@ -294,14 +294,16 @@ class Tm4Extractor(Extractor):
 
     def extract(self, output_dir: Path, context: PluginContext) -> list[ExtractedElement]:
         tm4 = self.tm4
-        tm4.category = context.step
+        tm4.category = context.category
         # Metadata first (TM4 lets metadata override exposed settings), then
         # whatever the studio or artist changed from the defaults.
         tm4.metadata = _metadata(context.metadata)
         self._apply_settings(context.settings)
         tm4.extract_folder = str(output_dir)
         tm4.extract_name = context.name or self.name
-        tm4.version_string = f"v{context.version:03d}" if context.version is not None else ""
+        tm4.version_string = (
+            f"v{context.publish_version:03d}" if context.publish_version is not None else ""
+        )
         if getattr(tm4, "state", "") == "unavailable" or not getattr(tm4, "enabled", True):
             raise PluginSkipped(getattr(tm4, "message", "") or f"{self.label} is unavailable.")
         tm4.extract()
@@ -360,7 +362,7 @@ class Tm4Ingestor(Ingestor):
         tm4.sequential = request.sequential
         tm4.metadata = _metadata(context.metadata)
         tm4.namespace = request.namespace
-        tm4.category = context.step
+        tm4.category = context.category
         if getattr(tm4, "bundle", False):
             tm4._file_path = str(request.path)  # bundle ingestors take a folder
         else:

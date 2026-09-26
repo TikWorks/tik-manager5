@@ -327,18 +327,18 @@ def test_stamps_round_trip_and_ingest(bpy, tmp_path):
 def test_session_over_blender_handler(bpy, project):
     handler = BlenderHandler()
     session = Session(project["engine"], handler)
-    result = session.new_work(project["task"].id, "layout", "from blender")
+    result = session.new_work(project["category"].id, "layout", "from blender")
     assert result.ok, result.message
-    assert result.version.body["file_format"] == ".blend"
-    assert result.version.body["dcc_version"] == "4.2.1"
-    assert result.version.body["thumbnail"]
-    assert Path(bpy.data.filepath).name == "layout_v001.blend"
-    assert session.context().label == "SH010 / animation / v001, yours"
+    assert result.work_version.body["file_format"] == ".blend"
+    assert result.work_version.body["dcc_version"] == "4.2.1"
+    assert result.work_version.body["thumbnail"]
+    assert Path(bpy.data.filepath).name == "anim_Animation_layout_v001.blend"
+    assert session.context().label == "anim / Animation / v001, yours"
 
     handler.ingest(str(project["root"] / "ALEMBIC_fx_v001.abc"), "pub-fx", 1)
-    up = session.version_up("with fx")
+    up = session.increment_version("with fx")
     assert up.ok, up.message
-    assert up.version.body["inputs"] == ["pub-fx"]
+    assert up.work_version.body["inputs"] == ["pub-fx"]
     assert session.publish("first").ok
 
 
@@ -351,18 +351,18 @@ def test_blender_actions_and_addon_install(bpy, project, tmp_path, monkeypatch):
     monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
     monkeypatch.setattr(actions, "_STATE", dict(actions._STATE))
     handler = BlenderHandler()
-    items = actions.task_items(handler)
-    assert [label for _id, label, _d in items] == ["SEQ01 / SH010 / anim"]
+    items = actions.category_items(handler)
+    assert [label for _id, label, _d in items] == ["SEQ01 / SH010 / anim / Animation"]
     assert actions.context_label(handler, refresh=True) == "Untitled scene"
     assert actions.run("save", handler=handler)[0] == "ERROR"
-    assert actions.new_work(items[0][0], " ", handler=handler)[0] == "ERROR"
+    assert actions.new_work("", "main", handler=handler)[0] == "ERROR"
     level, message = actions.new_work(items[0][0], "main", "first", handler=handler)
-    assert (level, message) == ("INFO", "Saved main v001.")
-    assert actions.context_label(handler) == "SH010 / animation / v001, yours"
+    assert (level, message) == ("INFO", "Saved anim_Animation_main v001.")
+    assert actions.context_label(handler) == "anim / Animation / v001, yours"
     assert actions.run("publish", "go", handler=handler)[0] == "INFO"
     level, message = actions.run("save", handler=handler)
-    assert level == "WARNING" and message.startswith("Save became Version Up")
-    assert actions.context_label(handler) == "SH010 / animation / v002, yours"
+    assert level == "WARNING" and message.startswith("Save became Increment Version")
+    assert actions.context_label(handler) == "anim / Animation / v002, yours"
 
     path = blender_setup.install_addon(str(tmp_path / "addons"))
     text = Path(path).read_text()
@@ -401,7 +401,7 @@ def test_addon_registers_with_fake_bpy(bpy):
     spec.loader.exec_module(addon)
     assert addon.bl_info["name"] == "Tik Manager 5"
     assert set(addon.TIK_OT_action.__annotations__) == {"action"}
-    assert set(addon.TIK_OT_new_work.__annotations__) == {"task", "work_name"}
+    assert set(addon.TIK_OT_new_work.__annotations__) == {"category", "work_name"}
     addon.register()
     assert registered == list(addon.CLASSES)
     assert len(menus) == 1 and len(bpy.app.handlers.load_post) == 1

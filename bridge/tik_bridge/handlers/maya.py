@@ -3,11 +3,11 @@
 ``maya.cmds`` and ``maya.mel`` are imported inside each method, so this module
 imports outside Maya (tests inject a fake ``maya.cmds``).
 
-Input stamps are two locked string attributes, ``tikPublishId`` and
-``tikPublishNumber``, on the reference node of a referenced publish or on the
+Input stamps are two locked string attributes, ``tikPublishVersionId`` and
+``tikPublishVersionNumber``, on the reference node of a referenced publish version or on the
 top (assembly) nodes of an imported one. ``read_input_stamps`` finds them with
 an attribute-pattern ``ls`` and skips stamps that live inside referenced files:
-those are the inputs of the upstream publish, not of this scene.
+those are the inputs of the upstream publish version, not of this scene.
 
 Python 3.9 syntax: this file runs inside Maya.
 """
@@ -184,8 +184,8 @@ class MayaHandler(DccHandler):
         cmds.setAttr(plug, value, type="string")
         cmds.setAttr(plug, lock=True)
 
-    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
-        self._set_locked_string(node, STAMP_ID_ATTR, str(publish_id))
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+        self._set_locked_string(node, STAMP_ID_ATTR, str(publish_version_id))
         self._set_locked_string(node, STAMP_NUMBER_ATTR, str(int(number)))
 
     def iter_input_stamps(self):
@@ -197,14 +197,14 @@ class MayaHandler(DccHandler):
                 node, isNodeReferenced=True
             ):
                 continue
-            publish_id = cmds.getAttr("%s.%s" % (node, STAMP_ID_ATTR)) or ""
+            publish_version_id = cmds.getAttr("%s.%s" % (node, STAMP_ID_ATTR)) or ""
             number = 0
             if cmds.attributeQuery(STAMP_NUMBER_ATTR, node=node, exists=True):
                 try:
                     number = int(cmds.getAttr("%s.%s" % (node, STAMP_NUMBER_ATTR)) or 0)
                 except (TypeError, ValueError):
                     number = 0
-            yield publish_id, number, node
+            yield publish_version_id, number, node
 
     # -- ingest (TM4's ingest/source.py) ---------------------------------------------------
 
@@ -233,7 +233,12 @@ class MayaHandler(DccHandler):
         return tops
 
     def ingest(
-        self, abs_path: str, publish_id: str, number: int, mode: str = "reference", namespace=""
+        self,
+        abs_path: str,
+        publish_version_id: str,
+        number: int,
+        mode: str = "reference",
+        namespace="",
     ) -> List[str]:
         """Bring a published Maya scene in and stamp it. Returns the stamped nodes."""
         if mode == "reference":
@@ -243,5 +248,5 @@ class MayaHandler(DccHandler):
         else:
             raise ValueError("mode must be 'reference' or 'import', not %r" % mode)
         for node in nodes:
-            self.write_input_stamp(node, publish_id, number)
+            self.write_input_stamp(node, publish_version_id, number)
         return nodes

@@ -95,7 +95,7 @@ class PublishRunResult:
 
     @property
     def elements(self) -> list[tuple[str, Path]]:
-        """``[(role, path)]`` for the engine's commit step."""
+        """``[(role, path)]`` for the engine to commit."""
         return [(e.role, e.path) for x in self.extractions for e in x.elements]
 
     @property
@@ -314,7 +314,9 @@ class PublishRunner:
                 return ExtractionOutcome(
                     plugin.name,
                     "failed",
-                    message=f"{plugin.label} wrote {element.path} outside the publish folder",
+                    message=(
+                        f"{plugin.label} wrote {element.path} outside the publish version folder"
+                    ),
                 )
         return ExtractionOutcome(plugin.name, "ok", elements)
 
@@ -332,7 +334,7 @@ def run_ingest(
     ``settings`` is the studio override for this ingestor. The path goes
     through ``transport.ensure_local`` first. Raises
     :class:`PluginFailure` if the ingestor does not accept the element, fails,
-    or stamps a different publish than it was asked to bring in.
+    or stamps a different publish version than it was asked to bring in.
     """
     context = context or PluginContext()
     transport = transport or context.transport or FilesystemTransport()
@@ -359,9 +361,9 @@ def run_ingest(
         ) from exc
     if not isinstance(stamp, InputStamp):
         raise PluginFailure(f"{ingestor.label} did not return an input stamp")
-    if (stamp.publish_id, stamp.number) != (request.publish_id, request.number):
+    if (stamp.publish_version_id, stamp.number) != (request.publish_version_id, request.number):
         raise PluginFailure(
-            f"{ingestor.label} stamped {stamp.publish_id} v{stamp.number}, "
-            f"expected {request.publish_id} v{request.number}"
+            f"{ingestor.label} stamped {stamp.publish_version_id} v{stamp.number}, "
+            f"expected {request.publish_version_id} v{request.number}"
         )
     return stamp

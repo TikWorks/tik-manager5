@@ -105,10 +105,10 @@ class Inventory:
         return dict(sorted(marks.items()))
 
     def recorded_numbers(self) -> dict[str, set[int]]:
-        """Stream id -> the numbers of its version or publish records."""
+        """Stream id -> the numbers of its work version or publish version records."""
         out: dict[str, set[int]] = defaultdict(set)
         for record in self.records.values():
-            if record.kind in ("version", "publish") and record.parent_id:
+            if record.kind in ("work_version", "publish_version") and record.parent_id:
                 number = record.body.get("number")
                 if isinstance(number, int):
                     out[record.parent_id].add(number)
@@ -204,6 +204,6 @@ def claim_label(inv: Inventory, claim: Claim) -> str:
     if stream is None:
         where = f"stream {claim.stream_id}"
     else:
-        where = f"{stream.kind} {stream.body.get('name', '')!r} ({stream.id})"
+        where = f"{stream.kind.replace('_', ' ')} {stream.body.get('name', '')!r} ({stream.id})"
     who = f"{claim.user}@{claim.host}" if claim.user or claim.host else "unknown"
     return f"{where} v{claim.number:03d}, claimed by {who}"

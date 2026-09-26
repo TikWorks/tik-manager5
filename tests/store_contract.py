@@ -104,8 +104,8 @@ class StoreContract:
 
     def test_events_are_per_actor(self):
         a, b = self.make_store("a"), self.make_store("b")
-        e1 = a.append_event("version.created", new_id(), {"n": 1})
-        a.append_event("version.created", None)
+        e1 = a.append_event("work_version.created", new_id(), {"n": 1})
+        a.append_event("work_version.created", None)
         b.append_event("note.added")
         assert e1.seq == 1 and e1.actor == "a"
         events = a.read_events()

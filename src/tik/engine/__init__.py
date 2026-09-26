@@ -1,7 +1,10 @@
-"""The engine: save, version up and publish rules on top of any ``StorePort``.
+"""The engine: save, new work version and publish rules on top of any ``StorePort``.
+
+The hierarchy is Tik Manager 4's: project > subproject (nested) > task >
+category > work > work version, and each work's one publish > publish version.
 
 ``Engine`` is the one entry point the DCC bridge and the sidecar use. It binds
-one principal; the operation classes underneath (``Projects``, ``Versions``,
+one principal; the operation classes underneath (``Projects``, ``WorkVersions``,
 ``Publishing``) take the principal explicitly so a server can share them.
 """
 
@@ -34,7 +37,7 @@ from tik.engine.presence import (
 )
 from tik.engine.project import Projects
 from tik.engine.publishing import OutOfDate, Publishing, PublishTicket
-from tik.engine.versions import OpenContext, SceneHandler, Versions
+from tik.engine.work_versions import OpenContext, SceneHandler, WorkVersions
 from tik.store.port import Claim, Presence, StorePort
 
 #: The metadata folder inside a project root (docs/decisions/0001, decision 2).
@@ -108,7 +111,7 @@ class Engine:
             host=host,
         )
         self.projects = Projects(self.ctx)
-        self.versions = Versions(self.ctx, thumbnail_size)
+        self.work_versions = WorkVersions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
         self.heartbeat_interval = float(heartbeat_interval)
         self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
@@ -166,17 +169,19 @@ class Engine:
     def create_project(self, name: str, settings: Mapping[str, Any] | None = None) -> Record:
         return self.projects.create_project(self.principal, name, settings)
 
-    def create_folder(self, parent_id: str, name: str, folder_type: str) -> Record:
-        return self.projects.create_folder(self.principal, parent_id, name, folder_type)
+    def create_subproject(self, parent_id: str, name: str, subproject_type: str) -> Record:
+        return self.projects.create_subproject(self.principal, parent_id, name, subproject_type)
 
-    def create_task(self, parent_id: str, name: str, step: str) -> Record:
-        return self.projects.create_task(self.principal, parent_id, name, step)
+    def create_task(self, parent_id: str, name: str, categories: Iterable[str] = ()) -> Record:
+        """Create a task under a project or subproject, with its first categories."""
+        return self.projects.create_task(self.principal, parent_id, name, categories)
 
-    def create_work(self, task_id: str, name: str, dcc: str) -> Record:
-        return self.projects.create_work(self.principal, task_id, name, dcc)
+    def create_category(self, task_id: str, name: str) -> Record:
+        return self.projects.create_category(self.principal, task_id, name)
 
-    def create_product(self, task_id: str, name: str, product_type: str) -> Record:
-        return self.projects.create_product(self.principal, task_id, name, product_type)
+    def create_work(self, category_id: str, name: str, dcc: str) -> Record:
+        """Create a work named ``<task>_<category>_<name>``, as TM4 names it."""
+        return self.projects.create_work(self.principal, category_id, name, dcc)
 
     def create_principal(
         self, project_id: str, name: str, principal_type: str = "user", email: str = ""
@@ -214,8 +219,8 @@ class Engine:
         self.authorize("read", record_id)
         return self.index.is_deleted(record_id)
 
-    # Versions --------------------------------------------------------------
-    def version_up(
+    # Work versions ---------------------------------------------------------
+    def new_work_version(
         self,
         work_id: str,
         handler: SceneHandler,
@@ -224,39 +229,42 @@ class Engine:
         *,
         file_format: str | None = None,
     ) -> Record:
-        return self.versions.version_up(
+        """Save the open scene as the next work version (TM4's Increment Version)."""
+        return self.work_versions.new_work_version(
             work_id, self.principal, handler, notes, derived_from, file_format=file_format
         )
 
-    def save(self, version_id: str, handler: SceneHandler) -> Record:
-        return self.versions.save(version_id, self.principal, handler)
+    def save(self, work_version_id: str, handler: SceneHandler) -> Record:
+        return self.work_versions.save(work_version_id, self.principal, handler)
 
-    def open_version(self, version_id: str) -> OpenContext:
-        return self.versions.open_version(version_id, self.principal)
+    def open_work_version(self, work_version_id: str) -> OpenContext:
+        return self.work_versions.open_work_version(work_version_id, self.principal)
 
     def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
-        """The version whose scene file is ``abs_path``, or None. An indexed lookup."""
-        return self.versions.context_for_path(abs_path, self.principal)
+        """The work version whose scene file is ``abs_path``, or None. An indexed lookup."""
+        return self.work_versions.context_for_path(abs_path, self.principal)
 
-    def is_frozen(self, version_id: str) -> bool:
-        """True once the version was published: ``save`` over it is refused."""
-        return self.versions.is_frozen(version_id, self.principal)
+    def is_frozen(self, work_version_id: str) -> bool:
+        """True once the work version was published: ``save`` over it is refused."""
+        return self.work_versions.is_frozen(work_version_id, self.principal)
 
-    def latest_version(self, work_id: str) -> Record | None:
-        return self.versions.latest(work_id, self.principal)
+    def latest_work_version(self, work_id: str) -> Record | None:
+        return self.work_versions.latest(work_id, self.principal)
 
     def abandoned_claims(
         self, work_id: str | None = None, *, stale_after: timedelta = timedelta(hours=1)
     ) -> list[Claim]:
-        return self.versions.abandoned_claims(self.principal, work_id, stale_after=stale_after)
+        return self.work_versions.abandoned_claims(self.principal, work_id, stale_after=stale_after)
 
     # Publishing ------------------------------------------------------------
-    def prepare_publish(
-        self, work_version_id: str, product_name: str, product_type: str
-    ) -> PublishTicket:
-        return self.publishing.prepare_publish(
-            work_version_id, self.principal, product_name, product_type
-        )
+    def publish_of(self, work_id: str) -> Record | None:
+        """The work's publish (created on its first publish), or None."""
+        self.authorize("read", work_id)
+        self.ctx.get(work_id, "work")
+        return self.publishing.publish_of(work_id)
+
+    def prepare_publish(self, work_version_id: str) -> PublishTicket:
+        return self.publishing.prepare_publish(work_version_id, self.principal)
 
     def commit_publish(
         self,
@@ -273,36 +281,35 @@ class Engine:
     def publish(
         self,
         work_version_id: str,
-        product_name: str,
-        product_type: str,
         elements: Any | Callable[[Path], Any],
         entry_role: str,
         inputs: Iterable[str] | None = None,
         notes: str = "",
     ) -> Record:
+        """Publish a work version into its work's publish; returns the publish version."""
         return self.publishing.publish(
-            work_version_id,
-            self.principal,
-            product_name,
-            product_type,
-            elements,
-            entry_role,
-            inputs,
-            notes,
+            work_version_id, self.principal, elements, entry_role, inputs, notes
         )
 
     def abandon_publish(self, ticket: PublishTicket, reason: str = "") -> Claim:
         """Release a prepared publish whose extraction failed. Its number is never reused."""
         return self.publishing.abandon_publish(ticket, self.principal, reason)
 
-    def resolve(self, product_id: str, pinned_number: int | None = None) -> Record | None:
-        return self.publishing.resolve(product_id, self.principal, pinned_number)
+    def promote_publish_version(self, publish_version_id: str) -> Record:
+        """Make this the promoted publish version of its publish (TM4's Promote)."""
+        return self.publishing.promote(publish_version_id, self.principal)
 
-    def verify_publish(self, publish_id: str) -> list[str]:
-        return self.publishing.verify(publish_id, self.principal)
+    def resolve(
+        self, publish_id: str, pinned_number: int | None = None, *, via: str = "live"
+    ) -> Record | None:
+        """The publish version of ``publish_id`` consumers get (``via`` live or promoted)."""
+        return self.publishing.resolve(publish_id, self.principal, pinned_number, via=via)
 
-    def consumers_of(self, publish_id: str) -> list[Record]:
-        return self.publishing.consumers_of(publish_id, self.principal)
+    def verify_publish_version(self, publish_version_id: str) -> list[str]:
+        return self.publishing.verify(publish_version_id, self.principal)
+
+    def consumers_of(self, publish_version_id: str) -> list[Record]:
+        return self.publishing.consumers_of(publish_version_id, self.principal)
 
     def inputs_of(self, record_id: str) -> list[Record]:
         return self.publishing.inputs_of(record_id, self.principal)
@@ -311,7 +318,7 @@ class Engine:
         return self.publishing.out_of_date(record_id, self.principal)
 
     # Presence --------------------------------------------------------------
-    def open_presence(self, work_id: str, version_id: str | None = None, **info: Any) -> None:
+    def open_presence(self, work_id: str, work_version_id: str | None = None, **info: Any) -> None:
         """Say "I have this work open": write this actor's presence note, fresh.
 
         Advisory only; nothing is ever blocked by presence. ``info`` is kept on
@@ -329,8 +336,8 @@ class Engine:
             "interval": self.heartbeat_interval,
             **info,
         }
-        if version_id is not None:
-            note["version_id"] = version_id
+        if work_version_id is not None:
+            note["work_version_id"] = work_version_id
         self._presence_notes[work_id] = note
         self.store.clear_presence(work_id)  # a new open restarts "since"
         self.store.write_presence(work_id, note)
@@ -338,7 +345,7 @@ class Engine:
     def heartbeat(self, work_id: str | None = None, **info: Any) -> None:
         """Refresh this actor's note for ``work_id`` (every work this engine has open
         when None), keeping its ``since``. ``info`` updates the note's display fields
-        (``version_id`` after a version up, say). A work never opened here is opened."""
+        (``work_version_id`` after a new work version, say). A work never opened here is opened."""
         if work_id is None:
             for wid, note in list(self._presence_notes.items()):
                 note.update(info)

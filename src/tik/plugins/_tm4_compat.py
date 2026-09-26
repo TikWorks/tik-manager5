@@ -161,7 +161,7 @@ class Settings:
         return copy.deepcopy(self._current_value)
 
     def apply_settings(self, force: bool = False) -> bool:
-        # Plugins never persist settings; TM5 records them in the publish instead.
+        # Plugins never persist settings; TM5 records them in the publish version instead.
         return False
 
     def __repr__(self) -> str:

@@ -87,13 +87,24 @@ def engine(make_engine):
 
 @pytest.fixture
 def shot(engine):
-    """project / SEQ01 / SH010 / anim task / maya work "main"."""
+    """project / SEQ01 / SH010 / anim task / Animation category / maya work "main".
+
+    The work is named as TM4 names it: ``anim_Animation_main``.
+    """
     project = engine.create_project("Demo")
-    seq = engine.create_folder(project.id, "SEQ01", "sequence")
-    sh = engine.create_folder(seq.id, "SH010", "shot")
-    task = engine.create_task(sh.id, "anim", "animation")
-    work = engine.create_work(task.id, "main", "maya")
-    return {"project": project, "seq": seq, "shot": sh, "task": task, "work": work}
+    seq = engine.create_subproject(project.id, "SEQ01", "sequence")
+    sh = engine.create_subproject(seq.id, "SH010", "shot")
+    task = engine.create_task(sh.id, "anim", ["Animation"])
+    (category,) = engine.children(task.id, "category")
+    work = engine.create_work(category.id, "main", "maya")
+    return {
+        "project": project,
+        "seq": seq,
+        "shot": sh,
+        "task": task,
+        "category": category,
+        "work": work,
+    }
 
 
 @pytest.fixture

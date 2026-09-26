@@ -1,12 +1,14 @@
-"""``tik verify <project_root> [--against SNAPSHOT]``: check the store and every publish.
+"""``tik verify <project_root> [--against SNAPSHOT]``: check the store and every publish
+version.
 
 Problems (exit status 1):
 
 - record files that are unreadable, half-written, too new or misnamed;
 - ``record.created`` events naming records that do not exist, records whose parent is missing;
-- publishes whose ``manifest.json`` is missing or disagrees, or whose element files are
+- publish versions whose ``manifest.json`` is missing or disagrees, or whose element files are
   missing or do not match their SHA-256;
-- ``latest/<work>`` and ``live/<product>`` pointers that name a missing record, a record of
+- ``latest/<work>``, ``live/<publish>`` and ``promoted/<publish>`` pointers that name a
+  missing record, a record of
   the wrong kind or a record of another parent;
 - claims marked recorded whose record is missing, and sync-tool conflict copies of claims;
 - with ``--against``: anything the snapshot lists that the store no longer has.
@@ -36,13 +38,17 @@ from tik.engine.index import ProjectIndex
 from tik.engine.publishing import Publishing
 from tik.store.port import ClaimState
 
-_POINTER_KINDS = {"latest": ("version", "work"), "live": ("publish", "product")}
+_POINTER_KINDS = {
+    "latest": ("work_version", "work"),
+    "live": ("publish_version", "publish"),
+    "promoted": ("publish_version", "publish"),
+}
 
 
 def register(subparsers) -> None:
     parser = subparsers.add_parser(
         "verify",
-        help="check records, publishes, pointers and claims",
+        help="check records, publish versions, pointers and claims",
         description=__doc__.split("\n\n", 1)[1] if __doc__ else None,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -60,7 +66,7 @@ def run(args: argparse.Namespace) -> int:
     notes: list[str] = []
 
     _check_records(inv, problems)
-    publishes = _check_publishes(inv, store, Path(args.project_root), problems)
+    publish_versions = _check_publish_versions(inv, store, Path(args.project_root), problems)
     _check_pointers(inv, problems, notes)
     _check_claims(inv, problems, notes)
     if args.against:
@@ -68,7 +74,7 @@ def run(args: argparse.Namespace) -> int:
 
     print(f"tik verify {args.project_root} ({metadata_root(args)})")
     print(
-        f"  checked {len(inv.records)} records, {publishes} publishes, "
+        f"  checked {len(inv.records)} records, {publish_versions} publish versions, "
         f"{len(inv.pointers)} pointers, {sum(len(c) for c in inv.claims.values())} claims, "
         f"{len(inv.event_marks())} event logs"
         + (f", against {args.against}" if args.against else "")
@@ -87,14 +93,20 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _term(kind: str) -> str:
+    """A record kind as the UI says it: ``work_version`` -> ``work version``."""
+    return kind.replace("_", " ")
+
+
 def _name(inv: Inventory, record_id: str | None) -> str:
     record = inv.records.get(record_id or "")
     if record is None:
         return str(record_id)
     name = record.body.get("name")
-    if record.kind in ("version", "publish"):
-        return f"{record.kind} v{record.body.get('number', 0):03d} ({record.id})"
-    return f"{record.kind} {name!r} ({record.id})" if name else f"{record.kind} ({record.id})"
+    term = _term(record.kind)
+    if record.kind in ("work_version", "publish_version"):
+        return f"{term} v{record.body.get('number', 0):03d} ({record.id})"
+    return f"{term} {name!r} ({record.id})" if name else f"{term} ({record.id})"
 
 
 def _check_records(inv: Inventory, problems: list[str]) -> None:
@@ -114,7 +126,7 @@ def _check_records(inv: Inventory, problems: list[str]) -> None:
             problems.append(f"{_name(inv, record.id)} has a missing parent {record.parent_id}")
 
 
-def _check_publishes(inv: Inventory, store, project_root: Path, problems: list[str]) -> int:
+def _check_publish_versions(inv: Inventory, store, project_root: Path, problems: list[str]) -> int:
     index = ProjectIndex(store, load=False)
     for record in inv.records.values():
         index.add(record)
@@ -125,10 +137,10 @@ def _check_publishes(inv: Inventory, store, project_root: Path, problems: list[s
     principal = cli_principal()
     count = 0
     for record in sorted(inv.records.values(), key=lambda r: r.id):
-        if record.kind != "publish":
+        if record.kind != "publish_version":
             continue
         count += 1
-        label = _publish_label(inv, record)
+        label = _publish_version_label(inv, record)
         try:
             found = publishing.verify(record.id, principal)
         except (TikError, KeyError, ValueError, TypeError) as exc:
@@ -138,10 +150,11 @@ def _check_publishes(inv: Inventory, store, project_root: Path, problems: list[s
     return count
 
 
-def _publish_label(inv: Inventory, publish) -> str:
-    product = inv.records.get(publish.parent_id or "")
-    product_name = product.body.get("name", "") if product else publish.parent_id
-    return f"publish {product_name} v{publish.body.get('number', 0):03d} ({publish.id})"
+def _publish_version_label(inv: Inventory, publish_version) -> str:
+    publish = inv.records.get(publish_version.parent_id or "")
+    publish_name = publish.body.get("name", "") if publish else publish_version.parent_id
+    number = publish_version.body.get("number", 0)
+    return f"publish version {publish_name} v{number:03d} ({publish_version.id})"
 
 
 def _check_pointers(inv: Inventory, problems: list[str], notes: list[str]) -> None:
@@ -155,14 +168,16 @@ def _check_pointers(inv: Inventory, problems: list[str], notes: list[str]) -> No
         kind, parent_kind = _POINTER_KINDS[prefix]
         parent = inv.records.get(stream_id)
         if parent is None:
-            problems.append(f"pointer {name}: its {parent_kind} {stream_id} is missing")
+            problems.append(f"pointer {name}: its {_term(parent_kind)} {stream_id} is missing")
         elif parent.kind != parent_kind:
-            problems.append(f"pointer {name}: {stream_id} is a {parent.kind}, not a {parent_kind}")
+            problems.append(
+                f"pointer {name}: {stream_id} is a {_term(parent.kind)}, not a {_term(parent_kind)}"
+            )
         target = inv.records.get(pointer.value)
         if target is None:
             problems.append(f"pointer {name} points at {pointer.value}, which is missing")
         elif target.kind != kind:
-            problems.append(f"pointer {name} points at a {target.kind}, not a {kind}")
+            problems.append(f"pointer {name} points at a {_term(target.kind)}, not a {_term(kind)}")
         elif target.parent_id != stream_id:
             problems.append(
                 f"pointer {name} points at {_name(inv, target.id)} of another parent "
@@ -195,7 +210,9 @@ def _check_snapshot(inv: Inventory, path: str, problems: list[str], notes: list[
         record = inv.records.get(rid)
         if record is None:
             why = "unreadable" if rid in inv.unreadable else "missing"
-            problems.append(f"since snapshot: {entry.get('kind')} record {rid} is {why}")
+            problems.append(
+                f"since snapshot: {_term(str(entry.get('kind')))} record {rid} is {why}"
+            )
         elif record.revision != entry.get("revision"):
             problems.append(f"since snapshot: record {rid} changed (records are write-once)")
     added = len(set(inv.records) - set(snap.get("records", {})))

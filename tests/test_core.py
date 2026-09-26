@@ -4,7 +4,7 @@ import pytest
 
 from tik.core import canonical
 from tik.core.errors import SchemaTooNew
-from tik.core.ids import _uuid7_polyfill, id_timestamp_ms, is_id, new_id
+from tik.core.ids import _uuid7_polyfill, derived_id, id_timestamp_ms, is_id, new_id
 from tik.core.records import SCHEMA_VERSION, Record
 
 
@@ -50,7 +50,7 @@ def test_canonical_is_stable():
 
 
 def test_record_roundtrip_and_revision():
-    rec = Record.new("task", new_id(), "arda", {"name": "anim", "step": "animation"})
+    rec = Record.new("category", new_id(), "arda", {"name": "Animation"})
     again = Record.from_dict(canonical.loads(canonical.dumps(rec.to_dict())))
     assert again == rec
     assert again.revision == rec.revision
@@ -68,3 +68,14 @@ def test_record_refuses_newer_schema():
     data["schema_version"] = SCHEMA_VERSION + 1
     with pytest.raises(SchemaTooNew):
         Record.from_dict(data)
+
+
+def test_derived_id_is_a_deterministic_uuid7():
+    parent = new_id()
+    child = derived_id(parent, "publish")
+    assert is_id(child)
+    assert child == derived_id(parent, "publish")  # every writer computes the same id
+    assert child != derived_id(parent, "other") and child != derived_id(new_id(), "publish")
+    assert id_timestamp_ms(child) == id_timestamp_ms(parent)
+    with pytest.raises(ValueError):
+        derived_id("not-an-id", "publish")

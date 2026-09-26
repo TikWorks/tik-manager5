@@ -74,20 +74,20 @@ def test_same_writes_resolve_identically(tmp_path, seed, scan_only):
     early = CacheIndex(LocalCache(tmp_path / "early.sqlite", MemoryStore("early@x", backend)))
     root = engines[0]
     project = root.create_project("Demo")
-    targets = [root.create_folder(project.id, f"F{i}", "asset").id for i in range(3)]
-    targets.append(engines[2].create_folder(project.id, "Anils", "asset").id)
+    targets = [root.create_subproject(project.id, f"F{i}", "asset").id for i in range(3)]
+    targets.append(engines[2].create_subproject(project.id, "Anils", "asset").id)
 
     values = {"label": ["A", "B", "C"], "status": ["wip", "review", "approved"]}
-    for step in range(60):
+    for tick in range(60):
         eng = rng.choice(engines)
         tid = rng.choice(targets)
         field = rng.choice(FIELDS)
         value = rng.choice([True, False]) if field == "deleted" else rng.choice(values[field])
-        if step % 7 == 3:
+        if tick % 7 == 3:
             # A clock that jumped backwards: the event seq must still decide.
             rec = Record.new("annotation", tid, eng.principal.id, {"field": field, "value": value})
             eng.ctx.write(replace(rec, created_at="2000-01-01T00:00:00.000Z"))
-        elif scan_only and step % 11 == 5:
+        elif scan_only and tick % 11 == 5:
             # A record whose event never arrived (only a scan finds it).
             rec = Record.new(
                 "annotation",

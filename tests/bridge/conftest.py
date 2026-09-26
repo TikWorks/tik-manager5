@@ -53,22 +53,29 @@ class FakeHandler(DccHandler):
         return self.scene
 
     def iter_input_stamps(self):
-        for node, (publish_id, number) in self.stamps.items():
-            yield publish_id, number, node
+        for node, (publish_version_id, number) in self.stamps.items():
+            yield publish_version_id, number, node
 
-    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
-        self.stamps[str(node)] = (publish_id, int(number))
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+        self.stamps[str(node)] = (publish_version_id, int(number))
 
 
 @pytest.fixture
 def project(tmp_path):
-    """A FileStore project: Demo / SEQ01 / SH010 / anim (animation)."""
+    """A FileStore project: Demo / SEQ01 / SH010 / anim task with the Animation category."""
     engine = open_engine(str(tmp_path), user="arda")
     proj = engine.create_project("Demo")
-    seq = engine.create_folder(proj.id, "SEQ01", "sequence")
-    shot = engine.create_folder(seq.id, "SH010", "shot")
-    task = engine.create_task(shot.id, "anim", "animation")
-    return {"root": tmp_path, "engine": engine, "task": task, "shot": shot}
+    seq = engine.create_subproject(proj.id, "SEQ01", "sequence")
+    shot = engine.create_subproject(seq.id, "SH010", "shot")
+    task = engine.create_task(shot.id, "anim", ["Animation"])
+    (category,) = engine.children(task.id, "category")
+    return {
+        "root": tmp_path,
+        "engine": engine,
+        "task": task,
+        "category": category,
+        "shot": shot,
+    }
 
 
 @pytest.fixture

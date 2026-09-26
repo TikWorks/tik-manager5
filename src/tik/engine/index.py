@@ -1,7 +1,7 @@
 """The query surface over records, built in memory from ``store.iter_records()``.
 
 Every read question the engine asks (children, current label, is deleted,
-versions of a work, consumers of a publish, grants) goes through
+work versions of a work, consumers of a publish version, grants) goes through
 ``ProjectIndex`` so the disposable SQLite cache can replace it later with the
 same methods. It catches up from event logs (``refresh``) instead of rescanning.
 """
@@ -17,7 +17,7 @@ from typing import Any, Protocol, runtime_checkable
 from tik.core.annotations import AnnotationRef, annotation_actor, pick_annotation
 from tik.core.errors import RecordNotFound, RecordNotReady
 from tik.core.records import Record
-from tik.core.scenes import pick_scene_version, scene_key
+from tik.core.scenes import pick_scene_work_version, scene_key
 from tik.store.port import Event, StorePort
 
 __all__ = [
@@ -26,7 +26,7 @@ __all__ = [
     "ProjectIndex",
     "EventPos",
     "scene_key",
-    "pick_scene_version",
+    "pick_scene_work_version",
 ]
 
 ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted"})
@@ -49,7 +49,7 @@ class IndexPort(Protocol):
       ``find`` returns None instead.
     - ``children`` never returns annotations, is ordered by id and hides deleted
       records unless ``include_deleted``.
-    - ``versions`` and ``publishes`` are ordered by claimed ``body.number``.
+    - ``work_versions`` and ``publish_versions`` are ordered by claimed ``body.number``.
     - ``label`` is the resolved ``label`` annotation, else ``body.name``, else "".
     - annotation values follow ``tik.core.annotations.pick_annotation``.
     """
@@ -99,22 +99,26 @@ class IndexPort(Protocol):
 
     def is_deleted(self, record_id: str) -> bool: ...
 
-    def versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]: ...
+    def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]: ...
 
-    def latest_version(self, work_id: str) -> Record | None: ...
+    def latest_work_version(self, work_id: str) -> Record | None: ...
 
-    def publishes(self, product_id: str, *, include_deleted: bool = False) -> list[Record]: ...
+    def publish_versions(
+        self, publish_id: str, *, include_deleted: bool = False
+    ) -> list[Record]: ...
 
-    def publishes_of_version(self, version_id: str) -> list[Record]: ...
+    def publish_versions_of_work_version(self, work_version_id: str) -> list[Record]: ...
 
-    def version_by_scene_path(self, rel_path: str) -> Record | None:
-        """The live (not deleted) version whose ``scene_path`` is ``rel_path``.
+    def work_version_by_scene_path(self, rel_path: str) -> Record | None:
+        """The live (not deleted) work version whose ``scene_path`` is ``rel_path``.
 
         An indexed lookup, matched through ``scene_key``; None when there is none.
         """
         ...
 
-    def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]: ...
+    def consumers_of(
+        self, publish_version_id: str, *, include_deleted: bool = False
+    ) -> list[Record]: ...
 
     def grants_for(self, principal_id: str) -> list[Record]: ...
 
@@ -134,11 +138,11 @@ class ProjectIndex:
         self._annotations: dict[str, dict[str, list[Record]]] = defaultdict(
             lambda: defaultdict(list)
         )
-        # publish id -> ids of versions and publishes listing it in inputs
+        # publish version id -> ids of work versions and publish versions listing it in inputs
         self._consumers: dict[str, set[str]] = defaultdict(set)
-        # work version id -> publish ids made from it
-        self._publishes_of_version: dict[str, set[str]] = defaultdict(set)
-        # scene_key(scene_path) -> version ids
+        # work version id -> publish version ids made from it
+        self._publish_versions_of: dict[str, set[str]] = defaultdict(set)
+        # scene_key(scene_path) -> work version ids
         self._by_scene: dict[str, set[str]] = defaultdict(set)
         self._event_pos: dict[str, EventPos] = {}
         self._cursor: dict[str, int] = {}
@@ -198,13 +202,13 @@ class ProjectIndex:
                 self._annotations[record.parent_id][field].append(record)
             return
         self._children[record.parent_id].append(record.id)
-        if record.kind in ("version", "publish"):
-            for pub_id in record.body.get("inputs") or ():
-                self._consumers[pub_id].add(record.id)
-        if record.kind == "version" and isinstance(record.body.get("scene_path"), str):
+        if record.kind in ("work_version", "publish_version"):
+            for input_id in record.body.get("inputs") or ():
+                self._consumers[input_id].add(record.id)
+        if record.kind == "work_version" and isinstance(record.body.get("scene_path"), str):
             self._by_scene[scene_key(record.body["scene_path"])].add(record.id)
-        if record.kind == "publish" and record.body.get("work_version_id"):
-            self._publishes_of_version[record.body["work_version_id"]].add(record.id)
+        if record.kind == "publish_version" and record.body.get("work_version_id"):
+            self._publish_versions_of[record.body["work_version_id"]].add(record.id)
 
     # Records -------------------------------------------------------------
     def get(self, record_id: str) -> Record:
@@ -320,34 +324,36 @@ class ProjectIndex:
     def is_deleted(self, record_id: str) -> bool:
         return self.value(record_id, "deleted", False) is True
 
-    # Versions and publishes ----------------------------------------------
-    def versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
-        out = self.children(work_id, "version", include_deleted=include_deleted)
+    # Work versions and publish versions --------------------------------
+    def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
+        out = self.children(work_id, "work_version", include_deleted=include_deleted)
         return sorted(out, key=lambda r: int(r.body.get("number", 0)))
 
-    def latest_version(self, work_id: str) -> Record | None:
-        versions = self.versions(work_id)
-        return versions[-1] if versions else None
+    def latest_work_version(self, work_id: str) -> Record | None:
+        work_versions = self.work_versions(work_id)
+        return work_versions[-1] if work_versions else None
 
-    def publishes(self, product_id: str, *, include_deleted: bool = False) -> list[Record]:
-        out = self.children(product_id, "publish", include_deleted=include_deleted)
+    def publish_versions(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]:
+        out = self.children(publish_id, "publish_version", include_deleted=include_deleted)
         return sorted(out, key=lambda r: int(r.body.get("number", 0)))
 
-    def publishes_of_version(self, version_id: str) -> list[Record]:
-        """Publishes made from a work version, deleted ones included (they still froze it)."""
+    def publish_versions_of_work_version(self, work_version_id: str) -> list[Record]:
+        """Publish versions made from a work version, deleted ones included (they froze it)."""
         with self._lock:
-            ids = sorted(self._publishes_of_version.get(version_id, ()))
+            ids = sorted(self._publish_versions_of.get(work_version_id, ()))
             return [self._records[i] for i in ids]
 
-    def version_by_scene_path(self, rel_path: str) -> Record | None:
+    def work_version_by_scene_path(self, rel_path: str) -> Record | None:
         with self._lock:
             ids = sorted(self._by_scene.get(scene_key(rel_path), ()))
             found = [self._records[i] for i in ids]
-        return pick_scene_version(rel_path, [r for r in found if not self.is_deleted(r.id)])
+        return pick_scene_work_version(rel_path, [r for r in found if not self.is_deleted(r.id)])
 
-    def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]:
+    def consumers_of(
+        self, publish_version_id: str, *, include_deleted: bool = False
+    ) -> list[Record]:
         with self._lock:
-            ids = sorted(self._consumers.get(publish_id, ()))
+            ids = sorted(self._consumers.get(publish_version_id, ()))
             out = [self._records[i] for i in ids]
         if not include_deleted:
             out = [r for r in out if not self.is_deleted(r.id)]

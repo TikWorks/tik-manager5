@@ -44,7 +44,7 @@ src/tik/            engine, Python 3.11+, no runtime dependencies, never imports
   core/             ids, records, canonical JSON, errors
   store/            store port, in-memory store, file store
   cache/            disposable local index built from event logs
-  engine/           save / version up / publish rules, authorize()
+  engine/           save / increment version / publish rules, authorize()
   plugins/          plugin API v1 and the TM4 adapter
   importers/tm4/    TM4 project importer
   sidecar/          JSON-RPC server for the hub

@@ -20,7 +20,7 @@ __all__ = [
     "INTERNAL_ERROR",
     "TIK_ERROR",
     "PERMISSION_DENIED",
-    "VERSION_UP_REQUIRED",
+    "INCREMENT_VERSION_REQUIRED",
     "RECORD_NOT_FOUND",
     "RECORD_NOT_READY",
     "RECORD_EXISTS",
@@ -53,7 +53,7 @@ INTERNAL_ERROR = -32603
 # Application codes (-32000..-32099 is the implementation-defined server range).
 TIK_ERROR = -32000  # any other TikError
 PERMISSION_DENIED = -32001
-VERSION_UP_REQUIRED = -32002
+INCREMENT_VERSION_REQUIRED = -32002
 RECORD_NOT_FOUND = -32003
 RECORD_NOT_READY = -32004
 RECORD_EXISTS = -32005
@@ -102,7 +102,7 @@ class ProjectRootNotFound(InvalidParams):
 #: Most specific first. Looked up along the exception's MRO.
 ERROR_CODES: dict[type[BaseException], int] = {
     core.PermissionDenied: PERMISSION_DENIED,
-    core.VersionUpRequired: VERSION_UP_REQUIRED,
+    core.IncrementVersionRequired: INCREMENT_VERSION_REQUIRED,
     core.RecordNotFound: RECORD_NOT_FOUND,
     core.RecordNotReady: RECORD_NOT_READY,
     core.RecordExists: RECORD_EXISTS,

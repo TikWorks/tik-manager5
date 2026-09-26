@@ -20,7 +20,7 @@ public sealed class RealSidecarTests
 
         await using var connection = await SidecarConnection.ConnectAsync(Engine.Options(tmp.Sub("run")));
         Assert.True(connection.Owned);
-        Assert.Equal(1, connection.Hello.ProtocolVersion);
+        Assert.Equal(2, connection.Hello.ProtocolVersion);
         Assert.True(File.Exists(Path.Combine(tmp.Sub("run"), "sidecar.json")));
 
         var client = connection.Client;
@@ -29,18 +29,21 @@ public sealed class RealSidecarTests
         var project = Assert.Single(opened.Projects);
         Assert.Equal("Demo", project.BodyString("name"));
         var h = opened.Handle;
-        var folder = await client.CallAsync<RecordDto>("create.folder", new { handle = h, parentId = project.Id, name = "SH010", folderType = "shot" });
-        var task = await client.CallAsync<RecordDto>("create.task", new { handle = h, parentId = folder!.Id, name = "anim", step = "animation" });
-        await client.CallAsync<RecordDto>("create.work", new { handle = h, taskId = task!.Id, name = "main", dcc = "maya" });
+        var subproject = await client.CallAsync<RecordDto>("create.subproject", new { handle = h, parentId = project.Id, name = "SH010", subprojectType = "shot" });
+        var task = await client.CallAsync<RecordDto>("create.task", new { handle = h, parentId = subproject!.Id, name = "anim", categories = new[] { "Animation" } });
+        var category = await client.CallAsync<RecordDto>("create.category", new { handle = h, taskId = task!.Id, name = "Layout" });
+        await client.CallAsync<RecordDto>("create.work", new { handle = h, categoryId = category!.Id, name = "main", dcc = "maya" });
 
         var tree = TreeBuilder.Build((await client.CallAsync<TreeResult>("project.tree", new { handle = h }))!.Nodes);
         var shot = Assert.Single(tree.Roots);
         Assert.Equal("SH010", shot.Label);
-        Assert.Equal("anim", Assert.Single(shot.Children).Label);
-        Assert.Equal("main", Assert.Single(tree.Works(task.Id)).Label);
+        var anim = Assert.Single(shot.Children);
+        Assert.Equal("anim", anim.Label);
+        Assert.Equal(["Animation", "Layout"], anim.Children.Select(c => c.Label));
+        Assert.Equal("anim_Layout_main", Assert.Single(tree.Works(category.Id)).Label);
 
         var err = await Assert.ThrowsAsync<SidecarRpcException>(() =>
-            client.CallRawAsync("versions.details", new { handle = h, workId = task.Id }));
+            client.CallRawAsync("work_versions.details", new { handle = h, workId = task.Id }));
         Assert.Equal("WrongKind", err.Type);
         var unknown = await Assert.ThrowsAsync<SidecarRpcException>(() => client.CallRawAsync("project.tree", new { handle = "p-0000" }));
         Assert.Equal(-32020, unknown.Code);
@@ -70,17 +73,25 @@ public sealed class RealSidecarTests
         var opened = await api.OpenProjectAsync(root);
         Assert.Equal("Demo Show", opened.Projects[0].BodyString("name"));
 
-        var versions = await api.VersionsAsync(animWork);
-        Assert.Equal([1, 2, 3, 4, 5, 6], versions.Select(v => v.Record.BodyInt("number")));
-        Assert.All(versions, v => Assert.True(v.SceneExists));
-        Assert.All(versions, v => Assert.True(File.Exists(v.ThumbnailPath)));
-        Assert.True(versions[^1].Published);
+        var workVersions = await api.WorkVersionsAsync(animWork);
+        Assert.Equal([1, 2, 3, 4, 5, 6], workVersions.Select(v => v.Record.BodyInt("number")));
+        Assert.All(workVersions, v => Assert.True(v.SceneExists));
+        Assert.All(workVersions, v => Assert.True(File.Exists(v.ThumbnailPath)));
+        Assert.True(workVersions[^1].Published);
 
-        var product = sample.GetProperty("hero_geo_product_id").GetString()!;
-        var publishes = await api.PublishesAsync(product);
-        Assert.Equal(2, publishes.Publishes.Count);
-        Assert.Equal(publishes.LiveId, publishes.Publishes[1].Record.Id);
-        Assert.All(publishes.Publishes[0].Elements, e => Assert.True(e.Exists));
+        var heroModel = sample.GetProperty("hero_model_work_id").GetString()!;
+        var publish = await api.PublishVersionsAsync(heroModel);
+        Assert.Equal(sample.GetProperty("hero_model_publish_id").GetString(), publish.PublishId);
+        Assert.Equal(2, publish.PublishVersions.Count);
+        Assert.Equal(publish.LiveId, publish.PublishVersions[1].Record.Id);
+        Assert.Equal(publish.PromotedId, publish.PublishVersions[0].Record.Id);
+        Assert.True(publish.PublishVersions[0].IsPromoted);
+        Assert.All(publish.PublishVersions[0].Elements, e => Assert.True(e.Exists));
+        var animPublish = await api.PublishVersionsAsync(animWork);
+        Assert.Equal("model_Model_main", Assert.Single(Assert.Single(animPublish.PublishVersions).Inputs).PublishLabel);
+        var never = await api.PublishVersionsAsync(NeverPublished(await api.TreeAsync()));
+        Assert.Null(never.PublishId);
+        Assert.Empty(never.PublishVersions);
 
         var who = await api.WhoHasOpenAsync([animWork]);
         Assert.Equal(["Anil Demir", "Mia Chen"], who[animWork].Select(o => o.Name).Order());
@@ -90,7 +101,7 @@ public sealed class RealSidecarTests
         Assert.All(who[animWork], o => Assert.Equal("live", o.State));
 
         var hits = await api.SearchWorksAsync("SH0010");
-        Assert.Equal(4, hits.Hits.Count); // anim main + blocking, lighting, comp
+        Assert.Equal(4, hits.Hits.Count); // anim_Animation_main + blocking, light, comp
         var scene = sample.GetProperty("anim_scene").GetString()!;
         var located = await api.ContextForPathAsync(scene);
         Assert.Equal(6, located!.Number);
@@ -101,7 +112,7 @@ public sealed class RealSidecarTests
         Engine.Run("-c",
             "import sys; from tik.engine import Engine, Principal; "
             + "e = Engine.open(sys.argv[1], Principal('anil', 'Anil', 'user'), host='ws-anil'); "
-            + "e.create_folder(sys.argv[2], 'SH0030', 'shot')",
+            + "e.create_subproject(sys.argv[2], 'SH0030', 'shot')",
             root, sample.GetProperty("project_id").GetString()!);
         Assert.True(await api.WaitForChangesAsync(5000));
         Assert.Contains(await api.TreeAsync(), n => n.Label == "SH0030");
@@ -138,13 +149,20 @@ public sealed class RealSidecarTests
         var vm = new MainWindowViewModel(api, new HubSettings(), start: _ => { });
         Assert.True(await vm.OpenProjectAsync(root), vm.Error);
         Assert.NotEmpty(vm.TreeRoots);
-        var workWithVersions = vm.Tree.TaskOfWork.Keys.First();
-        Assert.True(await vm.RevealWorkAsync(workWithVersions));
+        var someWork = vm.Tree.CategoryOfWork.Keys.First();
+        Assert.True(await vm.RevealWorkAsync(someWork));
         Assert.NotNull(vm.SelectedWork);
-        var anyVersions = false;
-        foreach (var work in vm.Tree.TaskOfWork.Keys)
-            anyVersions |= (await api.VersionsAsync(work)).Count > 0;
-        Assert.True(anyVersions);
+        var anyWorkVersions = false;
+        foreach (var work in vm.Tree.CategoryOfWork.Keys)
+            anyWorkVersions |= (await api.WorkVersionsAsync(work)).Count > 0;
+        Assert.True(anyWorkVersions);
+    }
+
+    /// <summary>A work with no publish record under it.</summary>
+    private static string NeverPublished(IReadOnlyList<TreeNode> nodes)
+    {
+        var published = nodes.Where(n => n.Kind == "publish").Select(n => n.ParentId).ToHashSet();
+        return nodes.First(n => n.Kind == "work" && !published.Contains(n.Id)).Id;
     }
 
     private static void CopyTree(string from, string to)

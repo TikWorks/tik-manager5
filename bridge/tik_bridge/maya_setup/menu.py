@@ -21,8 +21,8 @@ _LAUNCH = "from tik_bridge.maya_setup import launch\n"
 ITEMS = (
     ("Panel", "Tik", _LAUNCH + "launch.show_panel()"),
     ("Save", "Save", _LAUNCH + "launch.run_action('save')"),
-    ("Version Up", "VUp", _LAUNCH + "launch.run_action('version_up')"),
-    ("Publish", "Pub", _LAUNCH + "launch.run_action('publish')"),
+    ("Increment Version", "IncV", _LAUNCH + "launch.run_action('increment_version')"),
+    ("Publish Scene", "Pub", _LAUNCH + "launch.run_action('publish')"),
     ("Hub", "Hub", _LAUNCH + "launch.run_action('open_hub')"),
 )
 

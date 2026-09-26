@@ -4,26 +4,31 @@ from pathlib import Path
 
 import pytest
 
-from tik.core.errors import PermissionDenied, PointerConflict, StoreBusy, VersionUpRequired
+from tik.core.errors import IncrementVersionRequired, PermissionDenied, PointerConflict, StoreBusy
 from tik.engine import Principal, streams
 from tik.engine.errors import DccMismatch
-from tik.engine.versions import latest_pointer
+from tik.engine.work_versions import latest_pointer
 from tik.store.port import ClaimState
 
 from .conftest import ANIL, FakeSceneHandler
 
 
-def test_version_up_happy_path(engine, shot, handler, tmp_path):
+def test_new_work_version_happy_path(engine, shot, handler, tmp_path):
     handler.stamps = ["p1", "p1", "p2"]
-    v1 = engine.version_up(shot["work"].id, handler, notes="first")
+    v1 = engine.new_work_version(shot["work"].id, handler, notes="first")
     body = v1.body
     assert body["number"] == 1
     assert body["author"] == "arda"
     assert body["derived_from"] is None
-    assert body["scene_path"] == "SEQ01/SH010/anim/animation/maya/main_v001.ma"
+    assert (
+        body["scene_path"]
+        == "SEQ01/SH010/anim/Animation/maya/anim_Animation_main/anim_Animation_main_v001.ma"
+    )
     assert body["file_format"] == ".ma"
     assert body["dcc_version"] == "2025"
-    assert body["thumbnail"] == "SEQ01/SH010/anim/animation/maya/thumbnails/main_v001.jpg"
+    assert body["thumbnail"] == (
+        "SEQ01/SH010/anim/Animation/maya/thumbnails/anim_Animation_main_v001_thumbnail.jpg"
+    )
     assert body["notes"] == "first"
     assert body["inputs"] == ["p1", "p2"]
     assert body["workstation"]
@@ -36,45 +41,45 @@ def test_version_up_happy_path(engine, shot, handler, tmp_path):
     events = [e for e in engine.store.read_events() if e.record_id == v1.id]
     assert events[0].type == "record.created"
 
-    v2 = engine.version_up(shot["work"].id, handler)
+    v2 = engine.new_work_version(shot["work"].id, handler)
     assert v2.body["number"] == 2
-    assert engine.latest_version(shot["work"].id).id == v2.id
+    assert engine.latest_work_version(shot["work"].id).id == v2.id
 
 
 def test_handler_may_write_another_format(engine, shot):
     handler = FakeSceneHandler(redirect_ext=".mb")
-    v = engine.version_up(shot["work"].id, handler)
-    assert v.body["scene_path"].endswith("main_v001.mb")
+    v = engine.new_work_version(shot["work"].id, handler)
+    assert v.body["scene_path"].endswith("anim_Animation_main/anim_Animation_main_v001.mb")
     assert v.body["file_format"] == ".mb"
 
 
 def test_thumbnail_failure_does_not_fail_save(engine, shot):
-    v = engine.version_up(shot["work"].id, FakeSceneHandler(thumbnail_ok=False))
+    v = engine.new_work_version(shot["work"].id, FakeSceneHandler(thumbnail_ok=False))
     assert v.body["thumbnail"] is None
 
 
 def test_dcc_mismatch_and_bad_format(engine, shot):
     with pytest.raises(DccMismatch):
-        engine.version_up(shot["work"].id, FakeSceneHandler(name="houdini"))
+        engine.new_work_version(shot["work"].id, FakeSceneHandler(name="houdini"))
     with pytest.raises(ValueError):
-        engine.version_up(shot["work"].id, FakeSceneHandler(), file_format=".hip")
+        engine.new_work_version(shot["work"].id, FakeSceneHandler(), file_format=".hip")
     assert engine.store.list_claims(shot["work"].id) == []
 
 
-def test_open_version_and_derived_from(engine, shot, handler, tmp_path):
-    v1 = engine.version_up(shot["work"].id, handler)
-    ctx = engine.open_version(v1.id)
+def test_open_work_version_and_derived_from(engine, shot, handler, tmp_path):
+    v1 = engine.new_work_version(shot["work"].id, handler)
+    ctx = engine.open_work_version(v1.id)
     assert ctx.abs_path == tmp_path / v1.body["scene_path"]
     assert ctx.number == 1 and ctx.work_id == shot["work"].id
     claims_before = engine.store.list_claims(shot["work"].id)
     assert engine.store.list_claims(shot["work"].id) == claims_before
-    v2 = engine.version_up(shot["work"].id, handler, derived_from=ctx)
+    v2 = engine.new_work_version(shot["work"].id, handler, derived_from=ctx)
     assert v2.body["derived_from"] == v1.id
 
 
-def test_concurrent_version_up_from_same_version(make_engine, shot, tmp_path):
+def test_concurrent_new_work_version_from_same_work_version(make_engine, shot, tmp_path):
     arda = make_engine()
-    v1 = arda.version_up(shot["work"].id, FakeSceneHandler())
+    v1 = arda.new_work_version(shot["work"].id, FakeSceneHandler())
     anil = make_engine(ANIL)
     engines = {"arda": arda, "anil": anil}
     barrier = threading.Barrier(2)
@@ -83,10 +88,10 @@ def test_concurrent_version_up_from_same_version(make_engine, shot, tmp_path):
     def run(name):
         eng = engines[name]
         try:
-            ctx = eng.open_version(v1.id)
+            ctx = eng.open_work_version(v1.id)
             barrier.wait()
-            results[name] = eng.version_up(
-                shot["work"].id, FakeSceneHandler(content=name), derived_from=ctx.version_id
+            results[name] = eng.new_work_version(
+                shot["work"].id, FakeSceneHandler(content=name), derived_from=ctx.work_version_id
             )
         except Exception as exc:  # pragma: no cover - surfaced below
             errors.append(exc)
@@ -107,7 +112,7 @@ def test_concurrent_version_up_from_same_version(make_engine, shot, tmp_path):
     assert arda.store.read_pointer(latest_pointer(shot["work"].id)).value == highest.id
 
 
-def test_many_concurrent_version_ups_get_distinct_numbers(make_engine, shot):
+def test_many_concurrent_new_work_versions_get_distinct_numbers(make_engine, shot):
     principals = [Principal(f"user{i}") for i in range(8)]
     engines = [make_engine(p) for p in principals]
     records = []
@@ -115,7 +120,7 @@ def test_many_concurrent_version_ups_get_distinct_numbers(make_engine, shot):
 
     def run(eng):
         for _ in range(3):
-            r = eng.version_up(shot["work"].id, FakeSceneHandler())
+            r = eng.new_work_version(shot["work"].id, FakeSceneHandler())
             with lock:
                 records.append(r)
 
@@ -130,57 +135,57 @@ def test_many_concurrent_version_ups_get_distinct_numbers(make_engine, shot):
 
 
 def test_save_by_author_overwrites(engine, shot, handler, tmp_path):
-    v1 = engine.version_up(shot["work"].id, handler)
-    before = {r.id for r in engine.store.iter_records("version")}
+    v1 = engine.new_work_version(shot["work"].id, handler)
+    before = {r.id for r in engine.store.iter_records("work_version")}
     assert engine.save(v1.id, handler).id == v1.id
     assert (tmp_path / v1.body["scene_path"]).read_text() == "scene (saved)"
-    assert {r.id for r in engine.store.iter_records("version")} == before
+    assert {r.id for r in engine.store.iter_records("work_version")} == before
 
 
 def test_save_refused_for_non_author(make_engine, shot, handler):
-    v1 = make_engine().version_up(shot["work"].id, handler)
-    with pytest.raises(VersionUpRequired) as info:
+    v1 = make_engine().new_work_version(shot["work"].id, handler)
+    with pytest.raises(IncrementVersionRequired) as info:
         make_engine(ANIL).save(v1.id, handler)
-    assert "arda" in info.value.reason and "version up" in info.value.reason
+    assert "arda" in info.value.reason and "increment the version" in info.value.reason
 
 
-def test_save_refused_for_published_version(make_engine, shot, handler):
+def test_save_refused_for_published_work_version(make_engine, shot, handler):
     arda = make_engine()
-    v1 = arda.version_up(shot["work"].id, handler)
+    v1 = arda.new_work_version(shot["work"].id, handler)
     # Published from another machine: arda's index learns about it on save().
     other = make_engine(actor="arda@ws2")
-    other.publish(v1.id, "anim", "animation", lambda d: [("main", _touch(d / "a.abc"))], "main")
-    with pytest.raises(VersionUpRequired) as info:
+    other.publish(v1.id, lambda d: [("main", _touch(d / "a.abc"))], "main")
+    with pytest.raises(IncrementVersionRequired) as info:
         arda.save(v1.id, handler)
     assert "published" in info.value.reason
-    assert arda.versions.is_frozen(v1.id)
+    assert arda.work_versions.is_frozen(v1.id)
 
 
 def test_dcc_failure_leaves_abandoned_claim_and_number_is_skipped(engine, shot, tmp_path):
     work = shot["work"].id
-    engine.version_up(work, FakeSceneHandler())
+    engine.new_work_version(work, FakeSceneHandler())
     with pytest.raises(RuntimeError, match="crashed"):
-        engine.version_up(work, FakeSceneHandler(fail=True))
+        engine.new_work_version(work, FakeSceneHandler(fail=True))
     claim = engine.store.list_claims(work)[-1]
     assert (claim.number, claim.state) == (2, ClaimState.CLAIMING)
-    assert not [r for r in engine.store.iter_records("version") if r.body["number"] == 2]
+    assert not [r for r in engine.store.iter_records("work_version") if r.body["number"] == 2]
     # Fresh claim, not yet stale and nothing newer recorded: not reported yet.
     assert engine.abandoned_claims(work) == []
     assert [c.number for c in engine.abandoned_claims(work, stale_after=timedelta(0))] == [2]
 
-    v3 = engine.version_up(work, FakeSceneHandler())
+    v3 = engine.new_work_version(work, FakeSceneHandler())
     assert v3.body["number"] == 3
     abandoned = engine.abandoned_claims()
     assert [(c.number, c.state) for c in abandoned] == [(2, ClaimState.ABANDONED)]
-    assert engine.latest_version(work).id == v3.id
+    assert engine.latest_work_version(work).id == v3.id
 
 
 def test_pointer_only_moves_forward(engine, shot, handler):
     work = shot["work"].id
-    v1 = engine.version_up(work, handler)
-    v2 = engine.version_up(work, handler)
+    v1 = engine.new_work_version(work, handler)
+    v2 = engine.new_work_version(work, handler)
     name = latest_pointer(work)
-    moved = streams.advance_pointer(engine.store, name, v1.id, 1, engine.versions._number_of)
+    moved = streams.advance_pointer(engine.store, name, v1.id, 1, engine.work_versions._number_of)
     assert not moved
     assert engine.store.read_pointer(name).value == v2.id
 
@@ -202,7 +207,7 @@ class _FlakyPointerStore:
 
 def test_pointer_race_rereads_and_keeps_higher_number(engine, shot, handler):
     work = shot["work"].id
-    v1 = engine.version_up(work, handler)
+    v1 = engine.new_work_version(work, handler)
     state = {"raced": False}
 
     def race(inner, name, value, expected):
@@ -210,12 +215,12 @@ def test_pointer_race_rereads_and_keeps_higher_number(engine, shot, handler):
         if not state["raced"]:
             state["raced"] = True
             other = engine.store  # same backend
-            v3 = _fake_version(engine, work, 3)
+            v3 = _fake_work_version(engine, work, 3)
             inner.swap_pointer(name, v3.id, other.read_pointer(name).revision)
             state["v3"] = v3
 
     engine.ctx.store = _FlakyPointerStore(engine.ctx.store, race)
-    v2 = engine.version_up(work, handler)
+    v2 = engine.new_work_version(work, handler)
     assert v2.body["number"] == 2
     assert engine.store.read_pointer(latest_pointer(work)).value == state["v3"].id
     assert v1.id != v2.id
@@ -226,11 +231,11 @@ def test_pointer_failure_never_fails_the_save(engine, shot, handler):
         raise StoreBusy("share unavailable")
 
     engine.ctx.store = _FlakyPointerStore(engine.ctx.store, boom)
-    v1 = engine.version_up(shot["work"].id, handler)
+    v1 = engine.new_work_version(shot["work"].id, handler)
     assert v1.body["number"] == 1
     assert engine.store.read_pointer(latest_pointer(shot["work"].id)) is None
     # latest is recomputed from records when the pointer is missing.
-    assert engine.latest_version(shot["work"].id).id == v1.id
+    assert engine.latest_work_version(shot["work"].id).id == v1.id
 
 
 def test_pointer_conflict_forever_gives_up_quietly(engine, shot, handler):
@@ -238,17 +243,17 @@ def test_pointer_conflict_forever_gives_up_quietly(engine, shot, handler):
         raise PointerConflict(name, expected, "someone")
 
     engine.ctx.store = _FlakyPointerStore(engine.ctx.store, always)
-    assert engine.version_up(shot["work"].id, handler).body["number"] == 1
+    assert engine.new_work_version(shot["work"].id, handler).body["number"] == 1
 
 
-def test_version_up_requires_permission(make_engine, shot, handler):
+def test_new_work_version_requires_permission(make_engine, shot, handler):
     class DenyAll:
         def allows(self, principal, capability, target_id):
             return False
 
     eng = make_engine(policy=DenyAll())
     with pytest.raises(PermissionDenied):
-        eng.version_up(shot["work"].id, handler)
+        eng.new_work_version(shot["work"].id, handler)
     assert eng.store.list_claims(shot["work"].id) == []
 
 
@@ -257,27 +262,27 @@ def _touch(path: Path) -> Path:
     return path
 
 
-def _fake_version(engine, work_id, number):
+def _fake_work_version(engine, work_id, number):
     from tik.core.records import Record
 
     token = f"tok-{number}"
     engine.store.claim(work_id, number, token, {"user": "x"})
-    rec = Record.new("version", work_id, "x", {"number": number, "inputs": []})
+    rec = Record.new("work_version", work_id, "x", {"number": number, "inputs": []})
     engine.ctx.write(rec)
     engine.store.promote_claim(work_id, number, token, rec.id)
     return rec
 
 
 def test_context_for_path(engine, make_engine, shot, tmp_path):
-    v1 = engine.version_up(shot["work"].id, FakeSceneHandler())
-    v2 = engine.version_up(shot["work"].id, FakeSceneHandler())
+    v1 = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+    v2 = engine.new_work_version(shot["work"].id, FakeSceneHandler())
     ctx = engine.context_for_path(tmp_path / v2.body["scene_path"])
-    assert (ctx.version_id, ctx.work_id, ctx.number) == (v2.id, shot["work"].id, 2)
+    assert (ctx.work_version_id, ctx.work_id, ctx.number) == (v2.id, shot["work"].id, 2)
     assert ctx.scene_path == v2.body["scene_path"]
     assert ctx.abs_path == tmp_path / v2.body["scene_path"]
     # Matched case-insensitively, with either separator.
     upper = str(tmp_path / v1.body["scene_path"].upper())
-    assert engine.context_for_path(upper).version_id == v1.id
+    assert engine.context_for_path(upper).work_version_id == v1.id
     # Outside the project, unknown, and deleted scenes have no context.
     assert engine.context_for_path(tmp_path.parent / "elsewhere.ma") is None
     assert engine.context_for_path(tmp_path / "SEQ01" / "nothing.ma") is None
@@ -288,21 +293,21 @@ def test_context_for_path(engine, make_engine, shot, tmp_path):
 def test_context_for_path_sees_other_machines(engine, make_engine, shot, tmp_path):
     anil = make_engine(ANIL)
     engine.context_for_path(tmp_path / "warm.ma")  # build the index before Anil saves
-    v1 = anil.version_up(shot["work"].id, FakeSceneHandler())
+    v1 = anil.new_work_version(shot["work"].id, FakeSceneHandler())
     ctx = engine.context_for_path(tmp_path / v1.body["scene_path"])
-    assert ctx is not None and ctx.version_id == v1.id
+    assert ctx is not None and ctx.work_version_id == v1.id
 
 
-def test_version_by_scene_path_prefers_exact_case(engine, shot):
+def test_work_version_by_scene_path_prefers_exact_case(engine, shot):
     from tik.core.records import Record
-    from tik.core.scenes import pick_scene_version
+    from tik.core.scenes import pick_scene_work_version
 
-    def version(path, number):
+    def work_version(path, number):
         return Record.new(
-            "version", shot["work"].id, "arda", {"scene_path": path, "number": number}
+            "work_version", shot["work"].id, "arda", {"scene_path": path, "number": number}
         )
 
-    lower, upper = version("a/b_v001.ma", 1), version("A/B_v001.ma", 2)
-    assert pick_scene_version("a/b_v001.ma", [upper, lower]) is lower
-    assert pick_scene_version("A\\B_v001.ma", [lower, upper]) is upper
-    assert pick_scene_version("x", []) is None
+    lower, upper = work_version("a/b_v001.ma", 1), work_version("A/B_v001.ma", 2)
+    assert pick_scene_work_version("a/b_v001.ma", [upper, lower]) is lower
+    assert pick_scene_work_version("A\\B_v001.ma", [lower, upper]) is upper
+    assert pick_scene_work_version("x", []) is None

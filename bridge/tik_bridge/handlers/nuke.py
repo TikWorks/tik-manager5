@@ -11,8 +11,8 @@ The thumbnail is TM4's: the active Viewer's input goes through a temporary
 Reformat into a temporary Write, which renders the current frame to a JPEG;
 both nodes are deleted and the script's modified flag is put back.
 
-Input stamps are two disabled string knobs, ``tik_publish_id`` and
-``tik_publish_number``, on a ``Tik`` tab of the node that loads the publish: a
+Input stamps are two disabled string knobs, ``tik_publish_version_id`` and
+``tik_publish_version_number``, on a ``Tik`` tab of the node that loads the publish: a
 Read, ReadGeo or Precomp node, or the top nodes pasted from a published script.
 
 Python 3.9 syntax: this file runs inside Nuke.
@@ -36,8 +36,8 @@ __all__ = [
 
 NUKE_FORMATS = [".nk", ".nknc", ".nkind"]
 
-STAMP_ID_KNOB = "tik_publish_id"
-STAMP_NUMBER_KNOB = "tik_publish_number"
+STAMP_ID_KNOB = "tik_publish_version_id"
+STAMP_NUMBER_KNOB = "tik_publish_version_number"
 STAMP_TAB_KNOB = "tik_tab"
 
 SCRIPT_EXTENSIONS = tuple(NUKE_FORMATS)
@@ -204,11 +204,11 @@ class NukeHandler(DccHandler):
         knob.setValue(value)
         knob.setEnabled(False)
 
-    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         if isinstance(node, str):
             node = _nuke().toNode(node)
-        self._set_locked_string(node, STAMP_ID_KNOB, "Publish Id", str(publish_id))
-        self._set_locked_string(node, STAMP_NUMBER_KNOB, "Publish Number", str(int(number)))
+        self._set_locked_string(node, STAMP_ID_KNOB, "Publish Version Id", str(publish_version_id))
+        self._set_locked_string(node, STAMP_NUMBER_KNOB, "Publish Version Number", str(int(number)))
 
     def iter_input_stamps(self):
         for node in _nuke().allNodes(recurseGroups=True):
@@ -248,12 +248,12 @@ class NukeHandler(DccHandler):
         node["file"].fromUserText(str(abs_path).replace("\\", "/"))
         return node
 
-    def ingest(self, abs_path: str, publish_id: str, number: int, mode: str = "reference"):
+    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "reference"):
         """Bring a published file in and stamp what loads it. Returns node names.
 
         A script is a Precomp (``mode="reference"``) or pasted (``"import"``, as
         TM4); pasted nodes that already carry a stamp keep it (they load an
-        upstream publish). Geometry is a ReadGeo; anything else is a Read.
+        upstream publish version). Geometry is a ReadGeo; anything else is a Read.
         """
         if mode not in ("reference", "import"):
             raise ValueError("mode must be 'reference' or 'import', not %r" % mode)
@@ -268,5 +268,5 @@ class NukeHandler(DccHandler):
         else:
             nodes = [self.read_images(abs_path)]
         for node in nodes:
-            self.write_input_stamp(node, publish_id, number)
+            self.write_input_stamp(node, publish_version_id, number)
         return [node.fullName() for node in nodes]

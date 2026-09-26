@@ -19,15 +19,15 @@ from tik_bridge.houdini_setup import launch
 launch.run_action('save')
 ]]></scriptCode>
       </scriptItem>
-      <scriptItem id="tik5_version_up">
-        <label>Version Up</label>
+      <scriptItem id="tik5_increment_version">
+        <label>Increment Version</label>
         <scriptCode><![CDATA[
 from tik_bridge.houdini_setup import launch
-launch.run_action('version_up')
+launch.run_action('increment_version')
 ]]></scriptCode>
       </scriptItem>
       <scriptItem id="tik5_publish">
-        <label>Publish</label>
+        <label>Publish Scene</label>
         <scriptCode><![CDATA[
 from tik_bridge.houdini_setup import launch
 launch.run_action('publish')

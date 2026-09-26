@@ -1,10 +1,10 @@
 """A small sample TM5 project for the hub's tests and screenshots.
 
-    python sample_project.py build ROOT      # project, versions, thumbnails, publishes, presence
+    python sample_project.py build ROOT      # project, work versions, publishes, presence
     python sample_project.py heartbeat ROOT  # other users' DCCs beat once (presence turns live)
 
-Versions and publishes are written in-process, as the DCC panel does: the sidecar
-does not serve scene-writing calls. Thumbnails are small generated PNGs.
+Work versions and publish versions are written in-process, as the DCC panel does: the
+sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
 """
 
 from __future__ import annotations
@@ -102,13 +102,13 @@ def build(root: Path) -> dict:
     root.mkdir(parents=True, exist_ok=True)
     engine = Engine.open(root, ARDA, host="ws-arda")
     project = engine.create_project("Demo Show")
-    assets = engine.create_folder(project.id, "Assets", "asset")
-    hero = engine.create_folder(assets.id, "Hero", "character")
-    prop = engine.create_folder(assets.id, "Lantern", "prop")
-    seqs = engine.create_folder(project.id, "Sequences", "sequence")
-    seq = engine.create_folder(seqs.id, "SEQ010", "sequence")
-    sh10 = engine.create_folder(seq.id, "SH0010", "shot")
-    sh20 = engine.create_folder(seq.id, "SH0020", "shot")
+    assets = engine.create_subproject(project.id, "Assets", "asset")
+    hero = engine.create_subproject(assets.id, "Hero", "character")
+    prop = engine.create_subproject(assets.id, "Lantern", "prop")
+    seqs = engine.create_subproject(project.id, "Sequences", "sequence")
+    seq = engine.create_subproject(seqs.id, "SEQ010", "sequence")
+    sh10 = engine.create_subproject(seq.id, "SH0010", "shot")
+    sh20 = engine.create_subproject(seq.id, "SH0020", "shot")
 
     notes = [
         "Blocked in the primary forms",
@@ -118,45 +118,55 @@ def build(root: Path) -> dict:
         "Final cleanup",
         "Client notes: larger lantern",
     ]
-    ids: dict[str, str] = {}
+    categories: dict[str, str] = {}
 
-    def work(parent, task_name, step, work_name, dcc, count, hue):
-        task_id = ids.get(f"{parent.id}/{task_name}")
-        if task_id is None:
-            task_id = engine.create_task(parent.id, task_name, step).id
-            ids[f"{parent.id}/{task_name}"] = task_id
-        w = engine.create_work(task_id, work_name, dcc)
+    def task(parent, name, category_names):
+        t = engine.create_task(parent.id, name, category_names)
+        for c in engine.children(t.id, "category"):
+            categories[f"{parent.id}/{name}/{c.body['name']}"] = c.id
+        return t
+
+    task(hero, "model", ["Model", "LookDev"])
+    task(hero, "rig", ["Rig"])
+    task(prop, "model", ["Model"])
+    anim_task = task(sh10, "anim", ["Layout", "Animation"])
+    task(sh10, "light", ["Lighting"])
+    task(sh10, "comp", ["Comp"])
+    task(sh20, "anim", ["Layout", "Animation"])
+
+    def work(parent, task_name, category, work_name, dcc, count, hue):
+        category_id = categories[f"{parent.id}/{task_name}/{category}"]
+        w = engine.create_work(category_id, work_name, dcc)
         h = handler(dcc, hue)
-        versions = [engine.version_up(w.id, h, notes[i % len(notes)]) for i in range(count)]
-        return w, versions
+        work_versions = [
+            engine.new_work_version(w.id, h, notes[i % len(notes)]) for i in range(count)
+        ]
+        return w, work_versions
 
-    hero_model, hero_versions = work(hero, "model", "model", "main", "maya", 4, 0.58)
-    work(hero, "model", "model", "sculpt", "blender", 2, 0.72)
-    work(hero, "rig", "rig", "main", "maya", 3, 0.62)
-    work(prop, "model", "model", "main", "maya", 2, 0.1)
-    anim, anim_versions = work(sh10, "animation", "animation", "main", "maya", 6, 0.03)
-    work(sh10, "animation", "animation", "blocking", "maya", 2, 0.95)
-    light, _ = work(sh10, "lighting", "lighting", "main", "houdini", 2, 0.66)
-    work(sh10, "comp", "comp", "main", "nuke", 3, 0.5)
-    work(sh20, "layout", "layout", "main", "maya", 1, 0.3)
+    hero_model, hero_versions = work(hero, "model", "Model", "main", "maya", 4, 0.58)
+    work(hero, "model", "Model", "sculpt", "blender", 2, 0.72)
+    work(hero, "rig", "Rig", "main", "maya", 3, 0.62)
+    work(prop, "model", "Model", "main", "maya", 2, 0.1)
+    anim, anim_versions = work(sh10, "anim", "Animation", "main", "maya", 6, 0.03)
+    work(sh10, "anim", "Animation", "blocking", "maya", 2, 0.95)
+    light, _ = work(sh10, "light", "Lighting", "main", "houdini", 2, 0.66)
+    work(sh10, "comp", "Comp", "main", "nuke", 3, 0.5)
+    work(sh20, "anim", "Layout", "main", "maya", 1, 0.3)
 
     def extract(directory: Path):
         (directory / "hero.abc").write_bytes(b"alembic" * 2000)
         (directory / "hero_preview.mov").write_bytes(b"mov" * 5000)
         return [("cache", directory / "hero.abc"), ("preview", directory / "hero_preview.mov")]
 
-    geo1 = engine.publish(
-        hero_versions[2].id, "heroGeo", "alembic", extract, "cache", notes="First"
-    )
-    geo2 = engine.publish(hero_versions[3].id, "heroGeo", "alembic", extract, "cache", notes="Topo")
+    geo1 = engine.publish(hero_versions[2].id, extract, "cache", notes="First")
+    geo2 = engine.publish(hero_versions[3].id, extract, "cache", notes="Topo")
+    engine.promote_publish_version(geo1.id)
 
     def anim_extract(directory: Path):
         (directory / "anim.abc").write_bytes(b"anim" * 4000)
         return [("cache", directory / "anim.abc")]
 
-    engine.publish(
-        anim_versions[-1].id, "animCache", "alembic", anim_extract, "cache", inputs=[geo2.id]
-    )
+    engine.publish(anim_versions[-1].id, anim_extract, "cache", inputs=[geo2.id])
 
     # Other artists have works open (presence notes, as their DCC panels write them).
     anil = Engine.open(root, ANIL, host="ws-anil")
@@ -168,12 +178,16 @@ def build(root: Path) -> dict:
     return {
         "project_id": project.id,
         "anim_work_id": anim.id,
-        "anim_task_id": anim.parent_id,
+        "anim_work_name": anim.body["name"],
+        "anim_category_id": anim.parent_id,
+        "anim_task_id": anim_task.id,
         "hero_model_work_id": hero_model.id,
+        "hero_model_work_name": hero_model.body["name"],
+        "hero_model_category_id": hero_model.parent_id,
         "hero_model_latest": hero_versions[-1].id,
-        "hero_geo_product_id": geo1.parent_id,
+        "hero_model_publish_id": geo1.parent_id,
         "anim_scene": str(root / anim_versions[-1].body["scene_path"]),
-        "versions_in_anim": len(anim_versions),
+        "work_versions_in_anim": len(anim_versions),
     }
 
 

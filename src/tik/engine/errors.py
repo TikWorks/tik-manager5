@@ -22,7 +22,7 @@ class NameCollision(TikError):
 
 
 class WrongKind(TikError, ValueError):
-    """A record of an unexpected kind was passed (e.g. a task id where a work id belongs)."""
+    """A record of an unexpected kind was passed (e.g. a category id where a work id belongs)."""
 
 
 class DccMismatch(TikError):
@@ -30,4 +30,4 @@ class DccMismatch(TikError):
 
 
 class PublishError(TikError):
-    """A publish package is malformed: missing file, duplicate role, file outside the package."""
+    """A publish version package is malformed: missing file, duplicate role, stray file."""

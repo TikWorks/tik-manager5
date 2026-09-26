@@ -1,5 +1,9 @@
 """TM4 -> TM5 importer: plan (dry run) and apply through the StorePort.
 
+TM4's hierarchy maps one to one: subprojects, tasks, categories, works, work
+versions, publishes (one per work that has publish versions) and publish
+versions each become a record of the same kind.
+
 Every TM5 record the importer writes carries ``meta.tm4`` with the TM4 numeric
 ``id`` (when TM4 had one), the source JSON ``path`` and an import ``key``. The key
 is what makes re-imports idempotent: records whose key is already in the store
@@ -8,17 +12,21 @@ using TM4 for a while and import again to bring over only what is new.
 
 Import keys (paths relative to the TM4 project root, POSIX):
 
-==========  =================================================================
-project     ``project``
-folder      ``folder:<subproject path>``
-task        ``task:<subproject path>/<task name>/<category>``
-work        ``work:<.twork path>``
-version     ``version:<.twork path>#<index in the versions list>``
-product     ``product:<.twork path>``
-publish     ``publish:<.tpub path>``
-principal   ``principal:<user name>``
-annotation  ``annotation:<field>=<value>:<target key>``
-==========  =================================================================
+===============  ============================================================
+project          ``project``
+subproject       ``subproject:<subproject path>``
+task             ``task:<subproject path>/<task name>``
+category         ``category:<subproject path>/<task name>/<category>``
+work             ``work:<.twork path>``
+work_version     ``work_version:<.twork path>#<index in TM4 versions>``
+publish          ``publish:<.twork path>``
+publish_version  ``publish_version:<.tpub path>``
+principal        ``principal:<user name>``
+annotation       ``annotation:<field>=<value>:<target key>``
+===============  ============================================================
+
+A publish gets the id the engine would give it (``publish_id_for(work id)``), so an
+import and a TM5 publish of the same work never make two publishes.
 """
 
 from __future__ import annotations
@@ -32,11 +40,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tik.core.errors import ClaimCollision, PointerConflict, RecordNotFound
+from tik.core.errors import ClaimCollision, PointerConflict, RecordExists, RecordNotFound
 from tik.core.ids import new_id
 from tik.core.records import Record
+from tik.engine.publishing import live_pointer, promoted_pointer, publish_id_for
+from tik.engine.work_versions import latest_pointer
 from tik.importers.tm4.checks import run_checks
-from tik.importers.tm4.reader import TM4Project, Version, Work, read_project
+from tik.importers.tm4.reader import PublishVersion, TM4Project, Work, WorkVersion, read_project
 from tik.importers.tm4.report import Code, ImportResult, PlanReport, Problem, Severity
 from tik.store.port import StorePort
 
@@ -199,7 +209,7 @@ class TM4Importer:
                 if parent_id is None:
                     result.skipped[op.kind] += 1
                     continue  # the parent was not imported; already reported
-            record_id = new_id()
+            record_id = publish_id_for(parent_id) if op.kind == "publish" else new_id()
             stream_id = None
             if op.claim is not None:
                 stream_id = result.id_map[op.claim[0]]
@@ -232,7 +242,15 @@ class TM4Importer:
                 id=record_id,
                 host=op.host or host,
             )
-            store.put_record(record)
+            try:
+                store.put_record(record)
+            except RecordExists:
+                if op.kind != "publish":
+                    raise
+                # TM5 published this work already: its publish is the one to use.
+                result.id_map[op.key] = record_id
+                result.skipped[op.kind] += 1
+                continue
             if op.claim is not None and stream_id is not None:
                 store.promote_claim(stream_id, op.claim[1], _token(op.key), record_id)
             store.append_event(
@@ -264,28 +282,33 @@ class TM4Importer:
     # ------------------------------------------------------------------ pointers
     def _set_pointers(self, store: StorePort, result: ImportResult) -> None:
         m = self.model
-        pubs_by_work: dict[str, list] = {}
-        for p in m.publishes.values():
-            if p.key in result.id_map:
-                pubs_by_work.setdefault(p.work_key, []).append(p)
+        by_work: dict[str, list[PublishVersion]] = {}
+        for pv in m.publish_versions.values():
+            if pv.key in result.id_map:
+                by_work.setdefault(pv.work_key, []).append(pv)
         for work in m.works.values():
             work_id = result.id_map.get(work.key)
             if work_id is None:
                 continue
-            candidates = [v for v in work.versions if v.key in result.id_map]
+            candidates = [v for v in work.work_versions if v.key in result.id_map]
             live = [v for v in candidates if not v.deleted] or candidates
             if live:
                 best = max(live, key=lambda v: v.number)
-                self._swap_up(store, f"latest/{work_id}", result.id_map[best.key], result, True)
+                self._swap_up(store, latest_pointer(work_id), result.id_map[best.key], result, True)
 
-            product_id = result.id_map.get(f"product:{work.source}")
-            if product_id is None:
+            publish_id = result.id_map.get(f"publish:{work.source}")
+            if publish_id is None:
                 continue
-            active = [p for p in pubs_by_work.get(work.key, []) if not p.deleted]
-            flagged = [p for p in active if p.live]
-            choice = flagged[-1] if flagged else max(active, key=lambda p: p.number, default=None)
+            active = [pv for pv in by_work.get(work.key, []) if not pv.deleted]
+            flagged = [pv for pv in active if pv.live]
+            choice = flagged[-1] if flagged else max(active, key=lambda pv: pv.number, default=None)
             if choice is not None:
-                self._swap_up(store, f"live/{product_id}", result.id_map[choice.key], result, False)
+                name = live_pointer(publish_id)
+                self._swap_up(store, name, result.id_map[choice.key], result, False)
+            promoted = [pv for pv in active if pv.promoted]
+            if promoted:
+                name = promoted_pointer(publish_id)
+                self._swap_up(store, name, result.id_map[promoted[-1].key], result, False)
 
     @staticmethod
     def _swap_up(
@@ -293,8 +316,9 @@ class TM4Importer:
     ) -> None:
         """Point ``name`` at ``value`` unless TM5 already points somewhere it should keep.
 
-        ``latest`` never moves to a lower number (TM5 may have saved newer versions).
-        ``live`` follows TM4 only while it still points at an imported publish.
+        ``latest`` never moves to a lower number (TM5 may have saved newer work versions).
+        ``live`` and ``promoted`` follow TM4 only while they still point at an imported
+        publish version.
         """
         for _ in range(3):
             current = store.read_pointer(name)
@@ -348,7 +372,7 @@ class _Builder:
                     "permission_level": user.permission_level,
                 },
             )
-        self.folders()
+        self.subprojects()
         self.tasks()
         for work in m.works.values():
             self.work(work)
@@ -393,70 +417,81 @@ class _Builder:
             {"id": m.tm4_id, "path": m.structure_source},
         )
 
-    def folders(self) -> None:
+    def subprojects(self) -> None:
         for sub in self.m.subs.values():  # breadth-first: parents come first
             self.op(
                 sub.key,
-                "folder",
+                "subproject",
                 sub.parent_key or self.m.key,
-                {"name": sub.name, "folder_type": sub.folder_type},
+                {"name": sub.name, "subproject_type": sub.subproject_type},
                 {"id": sub.tm4_id, "path": sub.source, "subproject": sub.path},
             )
             self.deletion(sub.key, sub.deleted, sub.source)
 
     def tasks(self) -> None:
-        for step in self.m.steps.values():
-            task = self.m.tasks[step.task_key]
+        for task in self.m.tasks.values():
             self.op(
-                step.key,
+                task.key,
                 "task",
                 task.sub_key or self.m.key,
-                {"name": task.name, "step": step.category.lower()},
-                {"id": task.tm4_id, "path": task.source, "category": step.category},
+                {"name": task.name},
+                {"id": task.tm4_id, "path": task.source},
                 created_by=task.creator,
             )
-            self.deletion(step.key, task.deleted or not step.listed, task.source)
+            self.deletion(task.key, task.deleted, task.source)
             if task.state == "omitted":
-                self.annotate(step.key, "status", "omitted", task.source)
+                self.annotate(task.key, "status", "omitted", task.source)
             if task.nice_name != task.name:
-                self.annotate(step.key, "label", task.nice_name, task.source)
+                self.annotate(task.key, "label", task.nice_name, task.source)
+        for category in self.m.categories.values():
+            task = self.m.tasks[category.task_key]
+            self.op(
+                category.key,
+                "category",
+                task.key,
+                {"name": category.name},
+                {"id": None, "path": task.source, "category": category.name},
+                created_by=task.creator,
+            )
+            # A category with works that the task no longer lists was removed in TM4.
+            self.deletion(category.key, not category.listed, task.source)
 
     def work(self, work: Work) -> None:
         self.op(
             work.key,
             "work",
-            work.step_key,
+            work.category_key,
             {"name": work.name, "dcc": work.dcc},
             {"id": work.tm4_id, "path": work.source, "dcc_version": work.dcc_version},
             created_by=work.creator,
         )
-        for v in sorted(work.versions, key=lambda v: v.number):
-            self.version(work, v)
-        all_deleted = bool(work.versions) and all(v.deleted for v in work.versions)
+        for v in sorted(work.work_versions, key=lambda v: v.number):
+            self.work_version(work, v)
+        all_deleted = bool(work.work_versions) and all(v.deleted for v in work.work_versions)
         self.deletion(work.key, all_deleted, work.source)
         if work.state == "omitted":
             self.annotate(work.key, "status", "omitted", work.source)
 
-        pubs = sorted(
-            (p for p in self.m.publishes.values() if p.work_key == work.key),
-            key=lambda p: p.number,
+        pvs = sorted(
+            (pv for pv in self.m.publish_versions.values() if pv.work_key == work.key),
+            key=lambda pv: pv.number,
         )
-        if not pubs:
+        if not pvs:
             return
-        product_key = f"product:{work.source}"
+        publish_key = f"publish:{work.source}"
         self.op(
-            product_key,
-            "product",
-            work.step_key,
-            {"name": work.name, "product_type": work.category.lower()},
+            publish_key,
+            "publish",
+            work.key,
+            {"name": work.name},
             {"id": work.tm4_id, "path": work.source},
             created_by=work.creator,
         )
-        for pub in pubs:
-            self.publish(work, product_key, pub)
-        self.deletion(product_key, all(p.deleted for p in pubs), work.source)
+        for pv in pvs:
+            self.publish_version(work, publish_key, pv)
+        self.deletion(publish_key, all(pv.deleted for pv in pvs), work.source)
 
-    def version(self, work: Work, v: Version) -> None:
+    def work_version(self, work: Work, v: WorkVersion) -> None:
         body = {
             "number": v.number,
             "author": v.user,
@@ -480,7 +515,7 @@ class _Builder:
         }
         self.op(
             v.key,
-            "version",
+            "work_version",
             work.key,
             body,
             tm4,
@@ -490,22 +525,22 @@ class _Builder:
         )
         self.deletion(v.key, v.deleted, work.source)
 
-    def publish(self, work: Work, product_key: str, pub) -> None:
+    def publish_version(self, work: Work, publish_key: str, pub: PublishVersion) -> None:
         wv = pub.work_version
-        matches = [v for v in work.versions if v.original_number == wv and v.number == wv]
-        version_key = matches[0].key if matches else None
-        if version_key is None and wv not in (None, 0):
+        matches = [v for v in work.work_versions if v.original_number == wv and v.number == wv]
+        work_version_key = matches[0].key if matches else None
+        if work_version_key is None and wv not in (None, 0):
             self.problems.append(
                 Problem(
                     Code.UNMAPPED_WORK_VERSION,
                     Severity.WARNING,
-                    f"publish v{pub.number:03d} of {work.name} names work version {wv!r}, "
+                    f"publish version v{pub.number:03d} of {work.name} names work version {wv!r}, "
                     "which was not found; work_version_id left null",
                     pub.source,
                 )
             )
 
-        def body(ids: Ids, pub=pub, version_key=version_key) -> dict[str, Any]:
+        def body(ids: Ids, pub=pub, work_version_key=work_version_key) -> dict[str, Any]:
             elements = []
             for el in pub.elements:
                 sha, size = None, None
@@ -521,7 +556,7 @@ class _Builder:
             return {
                 "number": pub.number,
                 "author": pub.creator,
-                "work_version_id": ids.get(version_key) if version_key else None,
+                "work_version_id": ids.get(work_version_key) if work_version_key else None,
                 "entry": "source" if "source" in roles else (roles[0] if roles else None),
                 "elements": elements,
                 "inputs": [],
@@ -545,13 +580,11 @@ class _Builder:
         }
         self.op(
             pub.key,
-            "publish",
-            product_key,
+            "publish_version",
+            publish_key,
             body,
             tm4,
             created_by=pub.creator,
-            claim=(product_key, pub.number),
+            claim=(publish_key, pub.number),
         )
         self.deletion(pub.key, pub.deleted, pub.source)
-        if pub.promoted:
-            self.annotate(pub.key, "tag", "promoted", pub.source)

@@ -8,8 +8,9 @@ using Tik.Hub.Services;
 namespace Tik.Hub.ViewModels;
 
 /// <summary>
-/// The hub window: project picker, folder/task tree, works with versions, products with
-/// publishes, presence, search and the Open / Reveal actions. UI-free: views bind to it, tests
+/// The hub window: project picker, the subproject / task / category tree, a category's works
+/// with their work versions and their publish's publish versions, presence, search and the
+/// Open / Reveal actions. UI-free: views bind to it, tests
 /// drive it with a fake <see cref="IHubApi"/>.
 /// </summary>
 public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
@@ -27,8 +28,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private CancellationTokenSource? _live;
     private CancellationTokenSource? _searchDelay;
     private int _worksLoad;
-    private int _versionsLoad;
-    private int _publishesLoad;
+    private int _workVersionsLoad;
+    private int _publishVersionsLoad;
     private bool _selecting;
 
     public MainWindowViewModel(
@@ -115,7 +116,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         StopLiveUpdates();
         IsProjectOpen = false;
         TreeRoots.Clear();
-        ClearTask();
+        ClearCategory();
         SearchText = "";
     }
 
@@ -192,16 +193,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private TreeItemViewModel? _selectedTreeItem;
 
     [ObservableProperty]
-    private string _taskTitle = "";
+    private string _categoryTitle = "";
 
     [ObservableProperty]
-    private string _taskBreadcrumb = "";
+    private string _categoryBreadcrumb = "";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowTaskHint))]
-    private bool _hasTask;
+    [NotifyPropertyChangedFor(nameof(ShowCategoryHint))]
+    private bool _hasCategory;
 
-    public bool ShowTaskHint => !HasTask && !IsSearchActive;
+    public bool ShowCategoryHint => !HasCategory && !IsSearchActive;
 
     public async Task ReloadTreeAsync()
     {
@@ -239,68 +240,61 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             return;
         foreach (var parent in value?.Lineage().SkipLast(1) ?? [])
             parent.IsExpanded = true; // a selection made in code must be visible
-        LastLoad = value is { IsTask: true } ? LoadTaskAsync(value) : Task.CompletedTask;
-        if (value is not { IsTask: true })
+        LastLoad = value is { IsCategory: true } ? LoadCategoryAsync(value) : Task.CompletedTask;
+        if (value is not { IsCategory: true })
         {
-            ClearTask();
+            ClearCategory();
             if (value is not null)
-                TaskTitle = value.Label;
+                CategoryTitle = value.Label;
         }
     }
 
-    private void ClearTask()
+    private void ClearCategory()
     {
         Works.Clear();
-        Products.Clear();
-        Versions.Clear();
-        Publishes.Clear();
+        WorkVersions.Clear();
+        PublishVersions.Clear();
         SelectedWork = null;
-        SelectedProduct = null;
-        HasTask = false;
-        TaskTitle = "";
-        TaskBreadcrumb = "";
+        OnPropertyChanged(nameof(HasPublishVersions));
+        HasCategory = false;
+        CategoryTitle = "";
+        CategoryBreadcrumb = "";
     }
 
-    /// <summary>Fill works and products for a task (from the tree; no round trip) and presence.</summary>
-    public async Task LoadTaskAsync(TreeItemViewModel task, string? selectWorkId = null)
+    /// <summary>
+    /// Fill a category's works (from the tree; no round trip), then the selected work's work
+    /// versions and publish versions, and presence.
+    /// </summary>
+    public async Task LoadCategoryAsync(TreeItemViewModel category, string? selectWorkId = null)
     {
         var load = ++_worksLoad;
         var keepWork = selectWorkId ?? SelectedWork?.Id;
-        var keepVersion = SelectedVersion?.Id;
-        var keepProduct = SelectedProduct?.Id;
+        var keepWorkVersion = SelectedWorkVersion?.Id;
+        var keepPublishVersion = SelectedPublishVersion?.Id;
         Works.Clear();
-        Products.Clear();
-        Versions.Clear();
-        Publishes.Clear();
-        foreach (var node in _tree.Works(task.Id))
+        WorkVersions.Clear();
+        PublishVersions.Clear();
+        foreach (var node in _tree.Works(category.Id))
             Works.Add(new WorkViewModel(node));
-        foreach (var node in _tree.Products(task.Id))
-            Products.Add(new ProductViewModel(node));
-        HasTask = true;
+        HasCategory = true;
         IsSearchActive = false;
-        TaskTitle = task.Label;
-        TaskBreadcrumb = string.Join("  ›  ", task.Lineage().Where(i => i.Kind != "project").Select(i => i.Label).SkipLast(1));
+        CategoryTitle = category.Label;
+        CategoryBreadcrumb = string.Join("  ›  ", category.Lineage().Where(i => i.Kind != "project").Select(i => i.Label).SkipLast(1));
         OnPropertyChanged(nameof(HasWorks));
-        OnPropertyChanged(nameof(HasProducts));
+        OnPropertyChanged(nameof(HasPublishVersions));
         var work = Works.FirstOrDefault(w => w.Id == keepWork) ?? Works.FirstOrDefault();
         if (work is not null)
         {
             _selecting = true;
             SelectedWork = work;
             _selecting = false;
-            await LoadVersionsAsync(work, keepVersion);
+            await LoadWorkVersionsAsync(work, keepWorkVersion);
+            if (load == _worksLoad)
+                await LoadPublishVersionsAsync(work, keepPublishVersion);
         }
         else
         {
             SelectedWork = null;
-        }
-        if (Products.Count > 0 && load == _worksLoad)
-        {
-            var product = Products.FirstOrDefault(p => p.Id == keepProduct) ?? Products[0];
-            _selecting = true;
-            SelectedProduct = product;
-            _selecting = false;
-            await LoadPublishesAsync(product);
         }
         if (load == _worksLoad)
             await RefreshPresenceAsync();
@@ -317,15 +311,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     public bool HasSelectedWork => SelectedWork is not null;
 
-    public ObservableCollection<VersionViewModel> Versions { get; } = [];
+    public ObservableCollection<WorkVersionViewModel> WorkVersions { get; } = [];
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelectedVersion))]
+    [NotifyPropertyChangedFor(nameof(HasSelectedWorkVersion))]
     [NotifyCanExecuteChangedFor(nameof(OpenInDccCommand))]
-    [NotifyCanExecuteChangedFor(nameof(RevealVersionCommand))]
-    private VersionViewModel? _selectedVersion;
+    [NotifyCanExecuteChangedFor(nameof(RevealWorkVersionCommand))]
+    private WorkVersionViewModel? _selectedWorkVersion;
 
-    public bool HasSelectedVersion => SelectedVersion is not null;
+    public bool HasSelectedWorkVersion => SelectedWorkVersion is not null;
 
     [ObservableProperty]
     private int _selectedTab;
@@ -334,25 +328,36 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     {
         if (_selecting)
             return;
-        LastLoad = value is null ? Task.CompletedTask : LoadVersionsAsync(value);
+        LastLoad = value is null ? Task.CompletedTask : LoadWorkAsync(value);
         if (value is null)
-            Versions.Clear();
+        {
+            WorkVersions.Clear();
+            PublishVersions.Clear();
+            OnPropertyChanged(nameof(HasPublishVersions));
+        }
     }
 
-    public async Task LoadVersionsAsync(WorkViewModel work, string? selectVersionId = null)
+    /// <summary>A work's work versions and its publish's publish versions.</summary>
+    public async Task LoadWorkAsync(WorkViewModel work)
     {
-        var load = ++_versionsLoad;
+        await LoadWorkVersionsAsync(work);
+        await LoadPublishVersionsAsync(work);
+    }
+
+    public async Task LoadWorkVersionsAsync(WorkViewModel work, string? selectWorkVersionId = null)
+    {
+        var load = ++_workVersionsLoad;
         try
         {
-            var versions = VersionOrdering.NewestFirst(await _api.VersionsAsync(work.Id));
-            if (load != _versionsLoad)
+            var versions = NumberOrdering.NewestFirst(await _api.WorkVersionsAsync(work.Id));
+            if (load != _workVersionsLoad)
                 return; // a newer selection won
-            Versions.Clear();
+            WorkVersions.Clear();
             foreach (var v in versions)
-                Versions.Add(new VersionViewModel(v));
-            SelectedVersion = Versions.FirstOrDefault(v => v.Id == selectVersionId) ?? Versions.FirstOrDefault();
-            OnPropertyChanged(nameof(HasVersions));
-            MarkOpenVersions();
+                WorkVersions.Add(new WorkVersionViewModel(v));
+            SelectedWorkVersion = WorkVersions.FirstOrDefault(v => v.Id == selectWorkVersionId) ?? WorkVersions.FirstOrDefault();
+            OnPropertyChanged(nameof(HasWorkVersions));
+            MarkOpenWorkVersions();
         }
         catch (SidecarException ex)
         {
@@ -360,43 +365,34 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
     }
 
-    public bool HasVersions => Versions.Count > 0;
+    public bool HasWorkVersions => WorkVersions.Count > 0;
 
-    // Products and publishes --------------------------------------------------------------------
-    public ObservableCollection<ProductViewModel> Products { get; } = [];
+    // Publish versions ---------------------------------------------------------------------
+    /// <summary>The selected work's publish versions (its one publish), newest first.</summary>
+    public ObservableCollection<PublishVersionViewModel> PublishVersions { get; } = [];
 
-    public bool HasProducts => Products.Count > 0;
-
-    [ObservableProperty]
-    private ProductViewModel? _selectedProduct;
-
-    public ObservableCollection<PublishViewModel> Publishes { get; } = [];
+    public bool HasPublishVersions => PublishVersions.Count > 0;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(RevealPublishCommand))]
-    private PublishViewModel? _selectedPublish;
+    [NotifyCanExecuteChangedFor(nameof(RevealPublishVersionCommand))]
+    private PublishVersionViewModel? _selectedPublishVersion;
 
-    partial void OnSelectedProductChanged(ProductViewModel? value)
+    /// <summary>Load a work's publish versions; the live one is selected unless one is kept.</summary>
+    public async Task LoadPublishVersionsAsync(WorkViewModel work, string? selectPublishVersionId = null)
     {
-        if (_selecting)
-            return;
-        LastLoad = value is null ? Task.CompletedTask : LoadPublishesAsync(value);
-        if (value is null)
-            Publishes.Clear();
-    }
-
-    public async Task LoadPublishesAsync(ProductViewModel product)
-    {
-        var load = ++_publishesLoad;
+        var load = ++_publishVersionsLoad;
         try
         {
-            var result = await _api.PublishesAsync(product.Id);
-            if (load != _publishesLoad)
+            var result = await _api.PublishVersionsAsync(work.Id);
+            if (load != _publishVersionsLoad)
                 return;
-            Publishes.Clear();
-            foreach (var p in VersionOrdering.NewestFirst(result.Publishes))
-                Publishes.Add(new PublishViewModel(p));
-            SelectedPublish = Publishes.FirstOrDefault(p => p.IsLive) ?? Publishes.FirstOrDefault();
+            PublishVersions.Clear();
+            foreach (var p in NumberOrdering.NewestFirst(result.PublishVersions))
+                PublishVersions.Add(new PublishVersionViewModel(p));
+            SelectedPublishVersion = PublishVersions.FirstOrDefault(p => p.Id == selectPublishVersionId)
+                ?? PublishVersions.FirstOrDefault(p => p.IsLive)
+                ?? PublishVersions.FirstOrDefault();
+            OnPropertyChanged(nameof(HasPublishVersions));
         }
         catch (SidecarException ex)
         {
@@ -416,7 +412,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             var now = _now();
             foreach (var work in works)
                 work.SetPresence(seen.TryGetValue(work.Id, out var notes) ? notes : [], now, _zone);
-            MarkOpenVersions();
+            MarkOpenWorkVersions();
         }
         catch (SidecarException ex)
         {
@@ -424,12 +420,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
     }
 
-    /// <summary>Tag each listed version with who has exactly that version open.</summary>
-    private void MarkOpenVersions()
+    /// <summary>Tag each listed work version with who has exactly that work version open.</summary>
+    private void MarkOpenWorkVersions()
     {
         var notes = SelectedWork?.Presence.Where(p => !p.IsStale).ToList() ?? [];
-        foreach (var version in Versions)
-            version.OpenBy = string.Join(", ", notes.Where(p => p.Note.VersionId == version.Id).Select(p => p.Note.Name));
+        foreach (var version in WorkVersions)
+            version.OpenBy = string.Join(", ", notes.Where(p => p.Note.WorkVersionId == version.Id).Select(p => p.Note.Name));
     }
 
     // Search -------------------------------------------------------------------------------
@@ -437,13 +433,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private string _searchText = "";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowTaskHint))]
-    [NotifyPropertyChangedFor(nameof(ShowTaskPanel))]
+    [NotifyPropertyChangedFor(nameof(ShowCategoryHint))]
+    [NotifyPropertyChangedFor(nameof(ShowCategoryPanel))]
     private bool _isSearchActive;
 
-    public bool ShowTaskPanel => HasTask && !IsSearchActive;
+    public bool ShowCategoryPanel => HasCategory && !IsSearchActive;
 
-    partial void OnHasTaskChanged(bool value) => OnPropertyChanged(nameof(ShowTaskPanel));
+    partial void OnHasCategoryChanged(bool value) => OnPropertyChanged(nameof(ShowCategoryPanel));
 
     public ObservableCollection<SearchHitViewModel> SearchResults { get; } = [];
 
@@ -480,8 +476,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     public TimeSpan SearchDelay { get; set; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// A path to a scene file jumps straight to its version; anything else searches works by
-    /// work, task and folder names.
+    /// A path to a scene file jumps straight to its work version; anything else searches works
+    /// by work, category, task and subproject names.
     /// </summary>
     public async Task SearchAsync(string query, CancellationToken ct = default)
     {
@@ -495,8 +491,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 var found = await _api.ContextForPathAsync(trimmed, ct);
                 if (found is not null)
                 {
-                    await RevealWorkAsync(found.WorkId, found.VersionId);
-                    SearchSummary = $"{Path.GetFileName(trimmed)} is {Display.VersionNumber(found.Number)}";
+                    await RevealWorkAsync(found.WorkId, found.WorkVersionId);
+                    SearchSummary = $"{Path.GetFileName(trimmed)} is {Display.Number(found.Number)}";
                     return;
                 }
             }
@@ -526,65 +522,65 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [RelayCommand]
     private void ClearSearch() => SearchText = "";
 
-    /// <summary>Select a work (and optionally a version) in the tree and lists.</summary>
-    public async Task<bool> RevealWorkAsync(string workId, string? versionId = null)
+    /// <summary>Select a work (and optionally a work version) in the tree and lists.</summary>
+    public async Task<bool> RevealWorkAsync(string workId, string? workVersionId = null)
     {
-        if (!_tree.TaskOfWork.TryGetValue(workId, out var taskId))
+        if (!_tree.CategoryOfWork.TryGetValue(workId, out var categoryId))
         {
             await ReloadTreeAsync(); // written since the tree was loaded?
-            if (!_tree.TaskOfWork.TryGetValue(workId, out taskId))
+            if (!_tree.CategoryOfWork.TryGetValue(workId, out categoryId))
             {
                 Error = "That work is not in this project's tree (deleted?).";
                 return false;
             }
         }
-        var task = _tree.Items[taskId];
-        foreach (var item in task.Lineage())
+        var category = _tree.Items[categoryId];
+        foreach (var item in category.Lineage())
             item.IsExpanded = true;
         _selecting = true;
-        SelectedTreeItem = task;
+        SelectedTreeItem = category;
         _selecting = false;
         IsSearchActive = false;
         SelectedTab = 0;
-        await LoadTaskAsync(task, workId);
-        if (versionId is not null && SelectedVersion?.Id != versionId)
-            SelectedVersion = Versions.FirstOrDefault(v => v.Id == versionId) ?? SelectedVersion;
+        await LoadCategoryAsync(category, workId);
+        if (workVersionId is not null && SelectedWorkVersion?.Id != workVersionId)
+            SelectedWorkVersion = WorkVersions.FirstOrDefault(v => v.Id == workVersionId) ?? SelectedWorkVersion;
         return true;
     }
 
-    /// <summary>Focus a version or work id (TIK_FOCUS_ID from the DCC panel's "Open hub").</summary>
+    /// <summary>Focus a work version or work id (TIK_FOCUS_ID from the DCC panel's "Open hub").</summary>
     public async Task FocusAsync(string id)
     {
-        if (_tree.TaskOfWork.ContainsKey(id))
+        if (_tree.CategoryOfWork.ContainsKey(id))
         {
             await RevealWorkAsync(id);
             return;
         }
         try
         {
-            var version = await _api.OpenVersionAsync(id);
-            await RevealWorkAsync(version.WorkId, version.VersionId);
+            var version = await _api.OpenWorkVersionAsync(id);
+            await RevealWorkAsync(version.WorkId, version.WorkVersionId);
         }
         catch (SidecarException)
         {
-            // Not a version either; leave the selection alone.
+            // Not a work version either; leave the selection alone.
         }
     }
 
     // Actions --------------------------------------------------------------------------------
-    private bool CanActOnVersion() => SelectedVersion is not null;
+    private bool CanActOnWorkVersion() => SelectedWorkVersion is not null;
 
-    [RelayCommand(CanExecute = nameof(CanActOnVersion))]
+    [RelayCommand(CanExecute = nameof(CanActOnWorkVersion))]
     private async Task OpenInDcc()
     {
-        var version = SelectedVersion;
+        var version = SelectedWorkVersion;
         var work = SelectedWork;
         if (version is null || work is null)
             return;
         Error = "";
         try
         {
-            var location = await _api.OpenVersionAsync(version.Id);
+            var location = await _api.OpenWorkVersionAsync(version.Id);
             if (!File.Exists(location.AbsPath))
             {
                 Error = $"The scene file is missing: {location.AbsPath}";
@@ -611,20 +607,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanActOnVersion))]
-    private void RevealVersion()
+    [RelayCommand(CanExecute = nameof(CanActOnWorkVersion))]
+    private void RevealWorkVersion()
     {
-        var path = SelectedVersion?.AbsPath;
+        var path = SelectedWorkVersion?.AbsPath;
         if (path is not null)
             Reveal(path);
     }
 
-    private bool CanRevealPublish() => SelectedPublish?.Folder is not null;
+    private bool CanRevealPublishVersion() => SelectedPublishVersion?.Folder is not null;
 
-    [RelayCommand(CanExecute = nameof(CanRevealPublish))]
-    private void RevealPublish()
+    [RelayCommand(CanExecute = nameof(CanRevealPublishVersion))]
+    private void RevealPublishVersion()
     {
-        var path = SelectedPublish?.Folder;
+        var path = SelectedPublishVersion?.Folder;
         if (path is not null)
             Reveal(path);
     }
@@ -656,8 +652,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         try
         {
             await ReloadTreeAsync();
-            if (SelectedTreeItem is { IsTask: true } task)
-                await LoadTaskAsync(task);
+            if (SelectedTreeItem is { IsCategory: true } category)
+                await LoadCategoryAsync(category);
             Status = "Up to date";
         }
         catch (SidecarException ex)

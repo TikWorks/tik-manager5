@@ -314,18 +314,18 @@ def test_session_over_nuke_handler(nuke, project):
     handler = NukeHandler()
     nuke.viewer = Viewer(Node(nuke, "Grade", "Grade1"))
     session = Session(project["engine"], handler)
-    result = session.new_work(project["task"].id, "comp", "from nuke")
+    result = session.new_work(project["category"].id, "comp", "from nuke")
     assert result.ok, result.message
-    assert result.version.body["file_format"] == ".nk"
-    assert result.version.body["dcc_version"] == "15.1v2"
-    assert result.version.body["thumbnail"]
-    assert Path(nuke.root_node["name"].value()).name == "comp_v001.nk"
-    assert session.context().label == "SH010 / animation / v001, yours"
+    assert result.work_version.body["file_format"] == ".nk"
+    assert result.work_version.body["dcc_version"] == "15.1v2"
+    assert result.work_version.body["thumbnail"]
+    assert Path(nuke.root_node["name"].value()).name == "anim_Animation_comp_v001.nk"
+    assert session.context().label == "anim / Animation / v001, yours"
 
     handler.ingest("/pub/plate.####.exr", "pub-plate", 3)
-    up = session.version_up("with the plate")
+    up = session.increment_version("with the plate")
     assert up.ok, up.message
-    assert up.version.body["inputs"] == ["pub-plate"]
+    assert up.work_version.body["inputs"] == ["pub-plate"]
     assert session.publish("first").ok
 
 
@@ -368,4 +368,4 @@ def test_nuke_menu_install(nuke):
     nuke.menu = lambda name: Menu() if name in ("Nuke", "Nodes") else None
     assert len(menu.install()) == 2
     assert added.count(("menu", "Tik Manager")) == 2
-    assert ("command", "Publish") in added
+    assert ("command", "Publish Scene") in added

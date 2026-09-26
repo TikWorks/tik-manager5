@@ -239,10 +239,10 @@ def test_stamps_round_trip(maya, tmp_path):
     assert tops == ["|imported_grp"]
     # A stamp inside a referenced file belongs to the upstream publish: ignored.
     cmds.add_node("rig:upstream", referenced=True)
-    cmds.nodes["rig:upstream"]["attrs"]["tikPublishId"] = ["pub-model", True]
+    cmds.nodes["rig:upstream"]["attrs"]["tikPublishVersionId"] = ["pub-model", True]
 
-    assert cmds.nodes["rigRN"]["attrs"]["tikPublishId"] == ["pub-rig", True]
-    assert cmds.nodes["rigRN"]["attrs"]["tikPublishNumber"] == ["4", True]
+    assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionId"] == ["pub-rig", True]
+    assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["4", True]
     assert handler.read_input_stamps() == ["pub-rig", "pub-set"]
     assert sorted(handler.iter_input_stamps()) == [
         ("pub-rig", 4, "rigRN"),
@@ -251,7 +251,7 @@ def test_stamps_round_trip(maya, tmp_path):
 
     # Re-stamping a locked attribute unlocks, sets and locks again.
     handler.write_input_stamp("rigRN", "pub-rig", 5)
-    assert cmds.nodes["rigRN"]["attrs"]["tikPublishNumber"] == ["5", True]
+    assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["5", True]
 
 
 def test_modified_scene_detection(maya):
@@ -286,10 +286,10 @@ def test_session_over_maya_handler(maya, project):
     cmds, _ = maya
     handler = MayaHandler()
     session = Session(project["engine"], handler)
-    result = session.new_work(project["task"].id, "main", "from maya")
+    result = session.new_work(project["category"].id, "main", "from maya")
     assert result.ok, result.message
-    version = result.version
-    assert version.body["dcc_version"] == "2025"
-    assert version.body["thumbnail"]
-    assert Path(cmds.scene).name == "main_v001.ma"
-    assert session.context().label == "SH010 / animation / v001, yours"
+    work_version = result.work_version
+    assert work_version.body["dcc_version"] == "2025"
+    assert work_version.body["thumbnail"]
+    assert Path(cmds.scene).name == "anim_Animation_main_v001.ma"
+    assert session.context().label == "anim / Animation / v001, yours"

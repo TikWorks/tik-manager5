@@ -16,7 +16,7 @@ public static class Display
         var other => char.ToUpperInvariant(other[0]) + other[1..],
     };
 
-    public static string VersionNumber(int number) => $"v{number:000}";
+    public static string Number(int number) => $"v{number:000}";
 
     /// <summary>
     /// A writer's ISO-8601 UTC timestamp in the viewer's time zone: "10:02" today,
@@ -64,7 +64,7 @@ public static class PresenceText
         string.IsNullOrEmpty(o.Host) ? o.Name : $"{o.Name} ({o.Host})";
 
     private static string What(OpenBy o) =>
-        o.VersionNumber is int n ? Display.VersionNumber(n) : "this";
+        o.WorkVersionNumber is int n ? Display.Number(n) : "this";
 
     private static string In(OpenBy o) =>
         string.IsNullOrEmpty(o.Dcc) ? "" : $" in {Display.DccName(o.Dcc)}";

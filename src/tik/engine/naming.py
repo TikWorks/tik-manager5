@@ -24,10 +24,13 @@ __all__ = [
     "collision_key",
     "find_collision",
     "normalize_extension",
-    "version_file_name",
+    "construct_work_name",
+    "work_version_file_name",
+    "work_dir_component",
     "work_file_path",
     "thumbnail_path",
     "publish_dir",
+    "publish_version_dir",
     "PUBLISH_DIR",
     "THUMBNAIL_DIR",
 ]
@@ -47,9 +50,9 @@ RESERVED_NAMES = frozenset(
     | {f"LPT{d}" for d in "123456789¹²³"}
 )
 
-#: Directory beside the DCC folders that holds publish packages.
+#: Directory inside a DCC folder that holds the publishes of its works (TM4's layout).
 PUBLISH_DIR = "publish"
-#: Directory inside a DCC folder that holds version thumbnails.
+#: Directory inside a DCC folder that holds work version thumbnails.
 THUMBNAIL_DIR = "thumbnails"
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -114,67 +117,100 @@ def normalize_extension(file_format: str) -> str:
     return "." + sanitize_component(ext)
 
 
-def version_file_name(work_name: str, number: int, file_format: str) -> str:
+def construct_work_name(task_name: str, category_name: str, name: str = "") -> str:
+    """TM4's work name: ``<task>_<category>_<name>`` (``<task>_<category>`` when ``name`` is empty).
+
+    The name the artist types becomes part of it; what TM4 shows and writes to
+    disk is this constructed name.
+    """
+    parts = [task_name, category_name]
+    if name:
+        parts.append(name)
+    return "_".join(parts)
+
+
+def work_version_file_name(work_name: str, number: int, file_format: str) -> str:
     """``<work name>_v<NNN><ext>``."""
     if number < 1:
-        raise ValueError("version numbers start at 1")
+        raise ValueError("work version numbers start at 1")
     return f"{sanitize_component(work_name)}_v{number:03d}{normalize_extension(file_format)}"
 
 
-def _task_parts(folder_names: Sequence[str], task_name: str, step: str) -> list[str]:
-    return [sanitize_component(n) for n in (*folder_names, task_name, step)]
+def _category_parts(
+    subproject_names: Sequence[str], task_name: str, category_name: str
+) -> list[str]:
+    return [sanitize_component(n) for n in (*subproject_names, task_name, category_name)]
 
 
-def _dcc_component(dcc: str) -> str:
-    part = sanitize_component(dcc)
-    if part.casefold() == PUBLISH_DIR:
-        raise InvalidName(f"{dcc!r} cannot be a DCC folder: it is the publish folder name")
+def work_dir_component(work_name: str) -> str:
+    """The work's folder under its DCC folder. ``publish`` and ``thumbnails`` are taken."""
+    part = sanitize_component(work_name)
+    if part.casefold() in (PUBLISH_DIR, THUMBNAIL_DIR):
+        raise InvalidName(f"{work_name!r} cannot be a work name: that folder is reserved")
     return part
 
 
 def work_file_path(
-    folder_names: Sequence[str],
+    subproject_names: Sequence[str],
     task_name: str,
-    step: str,
+    category_name: str,
     dcc: str,
     work_name: str,
     number: int,
     file_format: str,
 ) -> str:
-    """``<folders...>/<task>/<step>/<dcc>/<work>_v<NNN>.<ext>``, relative to the project root."""
-    parts = _task_parts(folder_names, task_name, step)
-    parts.append(_dcc_component(dcc))
-    parts.append(version_file_name(work_name, number, file_format))
+    """``<subprojects...>/<task>/<category>/<dcc>/<work>/<work>_v<NNN>.<ext>`` (TM4's layout),
+    relative to the project root."""
+    parts = _category_parts(subproject_names, task_name, category_name)
+    parts.append(sanitize_component(dcc))
+    parts.append(work_dir_component(work_name))
+    parts.append(work_version_file_name(work_name, number, file_format))
     return "/".join(parts)
 
 
 def thumbnail_path(
-    folder_names: Sequence[str],
+    subproject_names: Sequence[str],
     task_name: str,
-    step: str,
+    category_name: str,
     dcc: str,
     work_name: str,
     number: int,
     extension: str = ".jpg",
 ) -> str:
-    """``<folders...>/<task>/<step>/<dcc>/thumbnails/<work>_v<NNN>.jpg``."""
-    parts = _task_parts(folder_names, task_name, step)
-    parts.append(_dcc_component(dcc))
+    """``<subprojects...>/<task>/<category>/<dcc>/thumbnails/<work>_v<NNN>_thumbnail.jpg``."""
+    if number < 1:
+        raise ValueError("work version numbers start at 1")
+    parts = _category_parts(subproject_names, task_name, category_name)
+    parts.append(sanitize_component(dcc))
     parts.append(THUMBNAIL_DIR)
-    parts.append(version_file_name(work_name, number, extension))
+    stem = f"{sanitize_component(work_name)}_v{number:03d}_thumbnail"
+    parts.append(stem + normalize_extension(extension))
     return "/".join(parts)
 
 
 def publish_dir(
-    folder_names: Sequence[str],
+    subproject_names: Sequence[str],
     task_name: str,
-    step: str,
-    product_name: str,
+    category_name: str,
+    dcc: str,
+    work_name: str,
+) -> str:
+    """TM4's publish folder of a work: ``<subprojects>/<task>/<category>/<dcc>/publish/<work>``."""
+    parts = _category_parts(subproject_names, task_name, category_name)
+    parts.extend([sanitize_component(dcc), PUBLISH_DIR, sanitize_component(work_name)])
+    return "/".join(parts)
+
+
+def publish_version_dir(
+    subproject_names: Sequence[str],
+    task_name: str,
+    category_name: str,
+    dcc: str,
+    work_name: str,
     number: int,
 ) -> str:
-    """``<folders...>/<task>/<step>/publish/<product>/v<NNN>``, relative to the project root."""
+    """``<publish folder>/v<NNN>``: one publish version's package, relative to the project root."""
     if number < 1:
-        raise ValueError("publish numbers start at 1")
-    parts = _task_parts(folder_names, task_name, step)
-    parts.extend([PUBLISH_DIR, sanitize_component(product_name), f"v{number:03d}"])
-    return "/".join(parts)
+        raise ValueError("publish version numbers start at 1")
+    base = publish_dir(subproject_names, task_name, category_name, dcc, work_name)
+    return f"{base}/v{number:03d}"

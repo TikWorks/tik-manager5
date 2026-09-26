@@ -10,15 +10,32 @@ from tik.sidecar.errors import InvalidParams
 from ..engine.conftest import FakeSceneHandler
 
 
-def test_project_tree(opened):
+def _extract(directory):
+    (directory / "cache.abc").write_bytes(b"abc")
+    return [("cache", directory / "cache.abc")]
+
+
+def test_project_tree(api, opened):
     c = opened["call"]
-    product = c("create.product", task_id=opened["task"]["id"], name="cam", product_type="camera")
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    publish_id = engine.publish(v1.id, _extract, "cache").parent_id
     nodes = c("project.tree")["nodes"]
     by_id = {n["id"]: n for n in nodes}
-    assert [n["kind"] for n in nodes] == ["project", "folder", "folder", "task", "work", "product"]
+    # Ordered by id. A publish's id is derived from its work's, so it sorts anywhere
+    # within the millisecond its work was created: leave it out of the order check.
+    assert [n["kind"] for n in nodes if n["kind"] != "publish"] == [
+        "project",
+        "subproject",
+        "subproject",
+        "task",
+        "category",
+        "work",
+    ]
+    assert [n["id"] for n in nodes if n["kind"] == "publish"] == [publish_id]
     assert by_id[opened["shot"]["id"]] == {
         "id": opened["shot"]["id"],
-        "kind": "folder",
+        "kind": "subproject",
         "parent_id": opened["seq"]["id"],
         "name": "SH010",
         "label": "SH010",
@@ -26,26 +43,28 @@ def test_project_tree(opened):
         "status": None,
         "deleted": False,
     }
-    assert by_id[opened["task"]["id"]]["type"] == "animation"
+    assert by_id[opened["task"]["id"]]["type"] == ""
+    assert by_id[opened["category"]["id"]]["name"] == "Animation"
     assert by_id[opened["work"]["id"]]["type"] == "maya"
-    assert by_id[product["id"]]["type"] == "camera"
+    assert by_id[publish_id]["parent_id"] == opened["work"]["id"]
+    assert by_id[publish_id]["name"] == "anim_Animation_main"
 
     c("annotations.set", target_id=opened["shot"]["id"], field="label", value="Shot 10")
-    c("annotations.set", target_id=product["id"], field="deleted", value=True)
+    c("annotations.set", target_id=publish_id, field="deleted", value=True)
     nodes = c("project.tree")["nodes"]
     assert {n["id"]: n["label"] for n in nodes}[opened["shot"]["id"]] == "Shot 10"
-    assert product["id"] not in {n["id"] for n in nodes}
+    assert publish_id not in {n["id"] for n in nodes}
     everything = c("project.tree", include_deleted=True)["nodes"]
-    assert {n["id"]: n["deleted"] for n in everything}[product["id"]] is True
+    assert {n["id"]: n["deleted"] for n in everything}[publish_id] is True
 
 
-def test_versions_details(api, opened, tmp_path):
+def test_work_versions_details(api, opened, tmp_path):
     c = opened["call"]
     work_id = opened["work"]["id"]
     engine = api.project(opened["handle"]).engine
-    v1 = engine.version_up(work_id, FakeSceneHandler(), notes="blocking")
-    v2 = engine.version_up(work_id, FakeSceneHandler(thumbnail_ok=False))
-    details = c("versions.details", work_id=work_id)["versions"]
+    v1 = engine.new_work_version(work_id, FakeSceneHandler(), notes="blocking")
+    v2 = engine.new_work_version(work_id, FakeSceneHandler(thumbnail_ok=False))
+    details = c("work_versions.details", work_id=work_id)["work_versions"]
     assert [d["record"]["body"]["number"] for d in details] == [1, 2]
     first, second = details
     assert first["record"]["id"] == v1.id
@@ -56,14 +75,16 @@ def test_versions_details(api, opened, tmp_path):
     assert second["thumbnail_path"] is None
 
     (tmp_path / v2.body["scene_path"]).unlink()
-    assert c("versions.details", work_id=work_id)["versions"][1]["scene_exists"] is False
+    details = c("work_versions.details", work_id=work_id)["work_versions"]
+    assert details[1]["scene_exists"] is False
 
     c("annotations.set", target_id=v2.id, field="deleted", value=True)
-    assert len(c("versions.details", work_id=work_id)["versions"]) == 1
-    assert len(c("versions.details", work_id=work_id, include_deleted=True)["versions"]) == 2
+    assert len(c("work_versions.details", work_id=work_id)["work_versions"]) == 1
+    everything = c("work_versions.details", work_id=work_id, include_deleted=True)
+    assert len(everything["work_versions"]) == 2
 
 
-def test_versions_details_refuses_paths_outside_the_root(api, opened, tmp_path):
+def test_work_versions_details_refuses_paths_outside_the_root(api, opened, tmp_path):
     from tik.sidecar.api import _project_file
 
     engine = api.project(opened["handle"]).engine
@@ -74,30 +95,40 @@ def test_versions_details_refuses_paths_outside_the_root(api, opened, tmp_path):
     assert inside == {"abs_path": str(tmp_path / "a" / "b.ma"), "exists": False}
 
 
-def test_versions_details_wrong_kind(opened):
+def test_work_versions_details_wrong_kind(opened):
     from tik.engine.errors import WrongKind
 
     with pytest.raises(WrongKind):
-        opened["call"]("versions.details", work_id=opened["task"]["id"])
+        opened["call"]("work_versions.details", work_id=opened["task"]["id"])
 
 
-def test_publishes_details(api, opened, tmp_path):
+def test_publish_versions_details(api, opened, tmp_path):
     c = opened["call"]
     work_id = opened["work"]["id"]
     engine = api.project(opened["handle"]).engine
-    v1 = engine.version_up(work_id, FakeSceneHandler())
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
 
     def extract(directory):
         (directory / "cache.abc").write_bytes(b"abc")
         (directory / "preview.mov").write_bytes(b"mov")
         return [("cache", directory / "cache.abc"), ("preview", directory / "preview.mov")]
 
-    pub1 = engine.publish(v1.id, "animCache", "alembic", extract, "cache")
-    pub2 = engine.publish(v1.id, "animCache", "alembic", extract, "cache", inputs=[pub1.id])
-    result = c("publishes.details", product_id=pub1.parent_id)
-    assert result["live_id"] == pub2.id
-    first, second = result["publishes"]
+    empty = c("publish_versions.details", work_id=work_id)
+    assert empty == {
+        "publish_id": None,
+        "live_id": None,
+        "promoted_id": None,
+        "publish_versions": [],
+    }
+    pub1 = engine.publish(v1.id, extract, "cache")
+    pub2 = engine.publish(v1.id, extract, "cache", inputs=[pub1.id])
+    engine.promote_publish_version(pub1.id)
+    result = c("publish_versions.details", work_id=work_id)
+    assert result["publish_id"] == pub1.parent_id
+    assert result["live_id"] == pub2.id and result["promoted_id"] == pub1.id
+    first, second = result["publish_versions"]
     assert first["record"]["id"] == pub1.id and first["is_live"] is False
+    assert first["is_promoted"] is True and second["is_promoted"] is False
     assert second["is_live"] is True
     roles = {e["role"]: e for e in first["elements"]}
     assert roles["cache"]["entry"] is True and roles["preview"]["entry"] is False
@@ -105,16 +136,21 @@ def test_publishes_details(api, opened, tmp_path):
     assert roles["cache"]["abs_path"] == str(tmp_path / roles["cache"]["path"])
     assert roles["cache"]["size"] == 3
     assert second["inputs"] == [
-        {"id": pub1.id, "number": 1, "product_id": pub1.parent_id, "product_label": "animCache"}
+        {
+            "id": pub1.id,
+            "number": 1,
+            "publish_id": pub1.parent_id,
+            "publish_label": "anim_Animation_main",
+        }
     ]
     assert first["thumbnail_path"] is None
 
 
-def test_publishes_details_wrong_kind(opened):
+def test_publish_versions_details_wrong_kind(opened):
     from tik.engine.errors import WrongKind
 
     with pytest.raises(WrongKind):
-        opened["call"]("publishes.details", product_id=opened["work"]["id"])
+        opened["call"]("publish_versions.details", work_id=opened["category"]["id"])
 
 
 def test_presence_who_has_open(api, rpc, opened, tmp_path):
@@ -125,7 +161,7 @@ def test_presence_who_has_open(api, rpc, opened, tmp_path):
     # Anil opens the work from his own engine (same backend, another actor).
     anil = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
     anil_engine = api.project(anil["handle"]).engine
-    v1 = anil_engine.version_up(work_id, FakeSceneHandler())
+    v1 = anil_engine.new_work_version(work_id, FakeSceneHandler())
     anil_engine.open_presence(work_id, v1.id, dcc="maya")
     # The hub's own actor (the artist's DCC on this machine) is shown too, by default.
     mine = api.project(opened["handle"]).engine
@@ -138,9 +174,9 @@ def test_presence_who_has_open(api, rpc, opened, tmp_path):
     assert anil_note["dcc"] == "maya"
     assert anil_note["actor"] == "anil@ws1"
     assert anil_note["beat"] == 1
-    assert anil_note["version_id"] == v1.id and anil_note["version_number"] == 1
+    assert anil_note["work_version_id"] == v1.id and anil_note["work_version_number"] == 1
     arda_note = next(s for s in seen if s["user"] == "arda")
-    assert arda_note["version_id"] is None and arda_note["version_number"] is None
+    assert arda_note["work_version_id"] is None and arda_note["work_version_number"] is None
     assert anil_note["since"]
 
     anil_engine.heartbeat(work_id)
@@ -163,22 +199,27 @@ def test_presence_rejects_bad_ids(opened):
 def test_search_works(api, opened):
     c = opened["call"]
     engine = api.project(opened["handle"]).engine
-    v1 = engine.version_up(opened["work"]["id"], FakeSceneHandler())
-    other_task = c("create.task", parent_id=opened["seq"]["id"], name="layout", step="layout")
-    other = c("create.work", task_id=other_task["id"], name="blockout", dcc="blender")
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    other_task = c("create.task", parent_id=opened["seq"]["id"], name="layout", categories=["Lo"])
+    (other_category,) = c("records.children", parent_id=other_task["id"], kind="category")[
+        "records"
+    ]
+    other = c("create.work", category_id=other_category["id"], name="blockout", dcc="blender")
 
     by_work = c("search.works", query="MAIN")["hits"]
     assert [h["work"]["id"] for h in by_work] == [opened["work"]["id"]]
     hit = by_work[0]
     assert hit["matched"] == "work"
     assert hit["task_id"] == opened["task"]["id"]
-    assert [p["label"] for p in hit["path"]] == ["Demo", "SEQ01", "SH010", "anim"]
+    assert hit["category_id"] == opened["category"]["id"]
+    assert [p["label"] for p in hit["path"]] == ["Demo", "SEQ01", "SH010", "anim", "Animation"]
     assert hit["latest"]["id"] == v1.id
 
-    assert [h["matched"] for h in c("search.works", query="anim")["hits"]] == ["task"]
-    by_folder = c("search.works", query="seq01")["hits"]
-    assert {h["work"]["id"] for h in by_folder} == {opened["work"]["id"], other["id"]}
-    assert all(h["matched"] == "folder" for h in by_folder)
+    # Work names carry the task and category (anim_Animation_main): match on the work first.
+    assert [h["matched"] for h in c("search.works", query="animation")["hits"]] == ["work"]
+    by_subproject = c("search.works", query="seq01")["hits"]
+    assert {h["work"]["id"] for h in by_subproject} == {opened["work"]["id"], other["id"]}
+    assert all(h["matched"] == "subproject" for h in by_subproject)
     assert c("search.works", query="seq01", limit=1)["truncated"] is True
     assert c("search.works", query="blockout")["hits"][0]["latest"] is None
 
@@ -191,12 +232,13 @@ def test_search_works(api, opened):
 def test_context_for_path(api, opened, tmp_path):
     c = opened["call"]
     engine = api.project(opened["handle"]).engine
-    v1 = engine.version_up(opened["work"]["id"], FakeSceneHandler())
-    found = c("versions.context_for_path", path=str(tmp_path / v1.body["scene_path"]))
-    assert found["version_id"] == v1.id and found["number"] == 1
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    found = c("work_versions.context_for_path", path=str(tmp_path / v1.body["scene_path"]))
+    assert found["work_version_id"] == v1.id and found["number"] == 1
     assert found["work_id"] == opened["work"]["id"]
-    assert c("versions.context_for_path", path=str(tmp_path / "nothing.ma")) is None
-    assert c("versions.context_for_path", path=str(tmp_path.parent / "outside.ma")) is None
+    assert c("work_versions.context_for_path", path=str(tmp_path / "nothing.ma")) is None
+    outside = str(tmp_path.parent / "outside.ma")
+    assert c("work_versions.context_for_path", path=outside) is None
 
 
 def test_hub_methods_over_file_store(tmp_path):
@@ -209,12 +251,14 @@ def test_hub_methods_over_file_store(tmp_path):
     project = rpc.call("create.project", {"handle": handle, "name": "Demo"})
     task = rpc.call(
         "create.task",
-        {"handle": handle, "parent_id": project["id"], "name": "model", "step": "model"},
+        {"handle": handle, "parent_id": project["id"], "name": "model", "categories": ["Model"]},
     )
+    category = rpc.call("create.category", {"handle": handle, "task_id": task["id"], "name": "Rig"})
     rpc.call(
-        "create.work", {"handle": handle, "task_id": task["id"], "name": "hero", "dcc": "maya"}
+        "create.work",
+        {"handle": handle, "category_id": category["id"], "name": "hero", "dcc": "maya"},
     )
     kinds = [n["kind"] for n in rpc.call("project.tree", {"handle": handle})["nodes"]]
-    assert kinds == ["project", "task", "work"]
+    assert kinds == ["project", "task", "category", "category", "work"]
     hits = rpc.call("search.works", {"handle": handle, "query": "hero"})["hits"]
     assert len(hits) == 1

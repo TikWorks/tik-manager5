@@ -49,13 +49,13 @@ def run_action(action: str, notes: str = ""):
     session = make_session()
     if session is None:
         return None
-    if action == "version_up" and hou.isUIAvailable():
+    if action == "increment_version" and hou.isUIAvailable():
         button, text = hou.ui.readInput(
             "Notes:",
             buttons=("Save", "Cancel"),
             default_choice=0,
             close_choice=1,
-            title="Version Up",
+            title="Increment Version",
         )
         if button != 0:
             return None

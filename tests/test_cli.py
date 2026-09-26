@@ -10,7 +10,7 @@ import pytest
 from tik.cli import main
 from tik.engine import Engine, Principal
 from tik.engine.publishing import MANIFEST_NAME
-from tik.engine.versions import latest_pointer
+from tik.engine.work_versions import latest_pointer
 from tik.store.fs import FileStore
 from tik.store.fs.conflicts import claim_filename
 from tik.store.fs.names import encode_component
@@ -56,8 +56,8 @@ def test_init_creates_project(tmp_path, capsys):
     assert (root / ".tik" / "events").is_dir()
     # The engine can pick it up from here.
     eng = Engine.open(root, Principal("arda"))
-    folder = eng.create_folder(projects[0].id, "assets", "asset")
-    assert eng.children(projects[0].id)[0].id == folder.id
+    subproject = eng.create_subproject(projects[0].id, "assets", "asset")
+    assert eng.children(projects[0].id)[0].id == subproject.id
 
 
 def test_init_refuses_existing_project(tmp_path, capsys):
@@ -93,9 +93,12 @@ def test_info_counts(project, capsys):
 
     code, out, _ = _run(capsys, "info", root, "--json")
     doc = json.loads(out)
-    assert doc["records"]["version"] == 7  # 5 model + 2 anim
-    assert doc["records"]["publish"] == 2
-    assert doc["records"]["folder"] == 4
+    assert doc["records"]["work_version"] == 7  # 5 model + 2 anim
+    assert doc["records"]["publish_version"] == 2
+    assert doc["records"]["publish"] == 1  # one per work, and only the model work published
+    assert doc["records"]["subproject"] == 4
+    assert doc["records"]["task"] == 2
+    assert doc["records"]["category"] == 2
     assert doc["records"]["annotation"] == 5
     assert doc["total_records"] == sum(doc["records"].values())
     assert [(c["stream_id"], c["number"]) for c in doc["abandoned_claims"]] == [
@@ -130,7 +133,7 @@ def test_verify_clean_project(project, capsys):
     code, out, _ = _run(capsys, "verify", root)
     assert code == 0, out
     assert out.rstrip().endswith("OK")
-    assert "2 publishes" in out
+    assert "2 publish versions" in out
     assert "abandoned claim" in out  # a note, not a problem
 
 
@@ -145,8 +148,8 @@ def test_verify_detects_tampered_and_missing_package_files(project, capsys):
     code, out, _ = _run(capsys, "verify", root)
     assert code == 1
     assert "does not match its hash" in out
-    assert "chairGeo v001" in out
-    assert f"chairGeo v002 ({ids['geo2']}): {MANIFEST_NAME} is missing" in out
+    assert "publish version model_Model_main v001" in out
+    assert f"model_Model_main v002 ({ids['geo2']}): {MANIFEST_NAME} is missing" in out
     assert out.rstrip().endswith("FAILED")
 
 
@@ -155,13 +158,17 @@ def test_verify_detects_bad_pointers(project, capsys):
     store = _store(root)
     name = latest_pointer(ids["anim_work"])
     current = store.read_pointer(name)
-    store.swap_pointer(name, ids["model_latest"], current.revision)  # a version of another work
-    live = f"live/{ids['product']}"
-    store.swap_pointer(live, ids["consumer"], store.read_pointer(live).revision)  # wrong kind
+    # A work version of another work, then a work version where a publish version belongs.
+    store.swap_pointer(name, ids["model_latest"], current.revision)
+    live = f"live/{ids['publish']}"
+    store.swap_pointer(live, ids["consumer"], store.read_pointer(live).revision)
+    promoted = f"promoted/{ids['publish']}"
+    store.swap_pointer(promoted, ids["model_work"], store.read_pointer(promoted).revision)
     code, out, _ = _run(capsys, "verify", root)
     assert code == 1
-    assert f"pointer {name} points at version v005" in out and "another parent" in out
-    assert f"pointer {live} points at a version, not a publish" in out
+    assert f"pointer {name} points at work version v005" in out and "another parent" in out
+    assert f"pointer {live} points at a work version, not a publish version" in out
+    assert f"pointer {promoted} points at a work, not a publish version" in out
 
 
 def test_verify_detects_unreadable_and_missing_records(project, capsys):
@@ -193,9 +200,10 @@ def test_snapshot_lists_everything(project, tmp_path, capsys):
     for rid, entry in doc["records"].items():
         assert entry["revision"] == records[rid].revision
         assert entry["kind"] == records[rid].kind
-    assert len(doc["claims"]) == 5 + 3 + 2  # model versions, anim claims, publishes
+    assert len(doc["claims"]) == 5 + 3 + 2  # model work versions, anim, publish versions
     assert doc["pointers"][latest_pointer(ids["model_work"])]["value"] == ids["model_latest"]
-    assert doc["pointers"][f"live/{ids['product']}"]["value"] == ids["geo2"]
+    assert doc["pointers"][f"live/{ids['publish']}"]["value"] == ids["geo2"]
+    assert doc["pointers"][f"promoted/{ids['publish']}"]["value"] == ids["geo1"]
     assert doc["event_marks"] == {"anil@ws1": 2, "arda@ws1": len(records) - 2}
 
     code, out, _ = _run(capsys, "snapshot", root, "--out", "-")
@@ -222,7 +230,7 @@ def test_verify_against_snapshot_after_a_bad_restore(project, tmp_path, capsys):
     code, out, _ = _run(capsys, "verify", root, "--against", snap)
     assert code == 0 and "1 records were added after the snapshot" in out
 
-    # A restore that lost a folder's worth of metadata.
+    # A restore that lost a directory's worth of metadata.
     meta = root / ".tik"
     store = _store(root)
     store.record_path(ids["geo1"]).unlink()
@@ -231,7 +239,7 @@ def test_verify_against_snapshot_after_a_bad_restore(project, tmp_path, capsys):
     shutil.rmtree(meta / "events" / encode_component("anil@ws1"))
     code, out, _ = _run(capsys, "verify", root, "--against", snap)
     assert code == 1
-    assert f"since snapshot: publish record {ids['geo1']} is missing" in out
+    assert f"since snapshot: publish version record {ids['geo1']} is missing" in out
     assert f"since snapshot: pointer {latest_pointer(ids['model_work'])} is missing" in out
     assert f"since snapshot: claim {ids['anim_work']}/v00003 is missing" in out
     assert "since snapshot: event log anil@ws1 ends at seq 0, the snapshot saw 2" in out

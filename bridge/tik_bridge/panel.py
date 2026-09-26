@@ -15,12 +15,16 @@ __all__ = ["TikPanel", "PANEL_OBJECT_NAME", "BUTTONS"]
 
 PANEL_OBJECT_NAME = "TikManager5Panel"
 
-#: (action, button label, tooltip), in panel order.
+#: (action, button label, tooltip), in panel order. Labels are Tik Manager 4's.
 BUTTONS = (
-    ("save", "Save", "Save over the open version (versions up if the engine says it must)."),
-    ("version_up", "Version Up", "Save the next version of this work."),
-    ("new_work", "New Work", "Start a new work under a task from this scene."),
-    ("publish", "Publish", "Validate, extract and publish the open version."),
+    (
+        "save",
+        "Save",
+        "Save over the open work version (increments the version if the engine says it must).",
+    ),
+    ("increment_version", "Increment Version", "Save the next work version of this work."),
+    ("new_work", "Save New Work", "Start a new work in a category from this scene."),
+    ("publish", "Publish Scene", "Validate, extract and publish the open work version."),
     ("open_hub", "Hub", "Open the Tik Manager hub."),
 )
 
@@ -51,7 +55,7 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         layout.addWidget(self.context_label)
 
         self.notes = widgets.QPlainTextEdit()
-        self.notes.setPlaceholderText("Notes for this version or publish")
+        self.notes.setPlaceholderText("Notes for this work version or publish version")
         self.notes.setMaximumHeight(70)
         layout.addWidget(self.notes)
 
@@ -97,7 +101,7 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
             self.context_label.setToolTip(ctx.long_label)
         has_context = ctx is not None
         self.buttons["save"].setEnabled(has_context)
-        self.buttons["version_up"].setEnabled(has_context)
+        self.buttons["increment_version"].setEnabled(has_context)
         self.buttons["publish"].setEnabled(has_context)
 
     def heartbeat(self) -> None:
@@ -117,8 +121,8 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         notes = self.notes_text()
         if action == "save":
             result = self.session.save(notes)
-        elif action == "version_up":
-            result = self.session.version_up(notes)
+        elif action == "increment_version":
+            result = self.session.increment_version(notes)
         elif action == "publish":
             result = self.session.publish(notes)
         elif action == "open_hub":
@@ -127,35 +131,39 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
             picked = self.ask_new_work()
             if picked is None:
                 return None
-            task_id, name = picked
-            result = self.session.new_work(task_id, name, notes)
+            category_id, name = picked
+            result = self.session.new_work(category_id, name, notes)
         else:
             raise ValueError("unknown panel action %r" % action)
         self.show_result(result)
         return result
 
     def ask_new_work(self):
-        """Ask for a task and a work name. Returns ``(task_id, name)`` or None."""
+        """Ask for a category and a work name. Returns ``(category_id, name)`` or None."""
         widgets = qt.QtWidgets
-        tasks = self.session.tasks()
-        if not tasks:
-            self.show_message("The project has no tasks yet. Create one in the hub.", _ERROR_STYLE)
+        categories = self.session.categories()
+        if not categories:
+            self.show_message(
+                "The project has no task categories yet. Create a task in the hub.", _ERROR_STYLE
+            )
             return None
-        labels = [t.label for t in tasks]
-        label, ok = widgets.QInputDialog.getItem(self, "New Work", "Task:", labels, 0, False)
+        labels = [c.label for c in categories]
+        label, ok = widgets.QInputDialog.getItem(
+            self, "Save New Work", "Category:", labels, 0, False
+        )
         if not ok:
             return None
-        name, ok = widgets.QInputDialog.getText(self, "New Work", "Work name:", text="main")
-        if not ok or not name.strip():
+        name, ok = widgets.QInputDialog.getText(self, "Save New Work", "Name:", text="main")
+        if not ok:
             return None
-        return tasks[labels.index(label)].task_id, name.strip()
+        return categories[labels.index(label)].category_id, name.strip()
 
     def show_result(self, result: ActionResult) -> None:
         self.last_result = result
         if not result.ok:
             style = _ERROR_STYLE
         elif result.fell_back:
-            style = _WARN_STYLE  # Save became Version Up: the artist must notice
+            style = _WARN_STYLE  # Save became Increment Version: the artist must notice
         else:
             style = _OK_STYLE
         text = result.message

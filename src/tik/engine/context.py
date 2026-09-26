@@ -59,13 +59,26 @@ class EngineContext:
         root = Path(os.path.abspath(self.project_root))
         return absolute.relative_to(root).as_posix()
 
-    def task_path_names(self, task: Record) -> tuple[list[str], str, str]:
-        """(folder names from the top, task name, step) used to build paths.
+    def category_path_names(self, category: Record) -> tuple[list[str], str, str]:
+        """(subproject names from the top, task name, category name) used to build paths.
 
         Uses the names records were created with: renaming never moves files.
         """
-        folders = [
-            r.body.get("name", "") for r in self.index.ancestors(task.id) if r.kind == "folder"
+        task = self.get(category.parent_id or "", "task")
+        subprojects = [
+            r.body.get("name", "") for r in self.index.ancestors(task.id) if r.kind == "subproject"
         ]
-        folders.reverse()
-        return folders, task.body.get("name", ""), task.body.get("step", "")
+        subprojects.reverse()
+        return subprojects, task.body.get("name", ""), category.body.get("name", "")
+
+    def work_path_names(self, work: Record) -> tuple[list[str], str, str, str, str]:
+        """(subproject names, task name, category name, dcc, work name) of a work."""
+        category = self.get(work.parent_id or "", "category")
+        subprojects, task_name, category_name = self.category_path_names(category)
+        return (
+            subprojects,
+            task_name,
+            category_name,
+            work.body.get("dcc", ""),
+            work.body.get("name", ""),
+        )

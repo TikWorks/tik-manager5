@@ -23,7 +23,7 @@ __all__ = [
     "refresh",
     "run",
     "show_qt_panel",
-    "task_items",
+    "category_items",
 ]
 
 Report = Tuple[str, str]
@@ -68,23 +68,24 @@ def run(action: str, notes: str = "", handler=None) -> Report:
     return report
 
 
-def new_work(task_id: str, name: str, notes: str = "", handler=None) -> Report:
+def new_work(category_id: str, name: str, notes: str = "", handler=None) -> Report:
+    """TM4's Save New Work: the open file becomes work ``name`` in ``category_id``."""
     session, why = make_session(handler)
     if session is None:
         return "ERROR", str(why)
-    if not task_id or not name.strip():
-        return "ERROR", "Pick a task and name the work."
-    report = _report(session.new_work(task_id, name.strip(), notes))
+    if not category_id:
+        return "ERROR", "Pick a category for the work."
+    report = _report(session.new_work(category_id, name.strip(), notes))
     _refreshed(handler)
     return report
 
 
-def task_items(handler=None) -> List[Tuple[str, str, str]]:
-    """``EnumProperty`` items for the New Work task picker."""
+def category_items(handler=None) -> List[Tuple[str, str, str]]:
+    """``EnumProperty`` items for the Save New Work category picker."""
     session, _why = make_session(handler)
     if session is None:
         return []
-    return [(t.task_id, t.label, "") for t in session.tasks()]
+    return [(c.category_id, c.label, "") for c in session.categories()]
 
 
 def context_label(handler=None, refresh: bool = False) -> str:

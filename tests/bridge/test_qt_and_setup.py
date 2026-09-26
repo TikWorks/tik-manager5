@@ -90,31 +90,31 @@ def test_panel_smoke(session, project, handler):
     assert panel.context_label.text() == "Untitled scene"
     assert not panel.buttons["save"].isEnabled()
 
-    # New Work, with the dialog answered.
-    task_id = project["task"].id
-    panel.ask_new_work = lambda: (task_id, "main")
+    # Save New Work, with the dialog answered.
+    category_id = project["category"].id
+    panel.ask_new_work = lambda: (category_id, "main")
     panel.notes.setPlainText("first pass")
     result = panel.run("new_work")
     assert result.ok
-    assert panel.context_label.text() == "SH010 / animation / v001, yours"
+    assert panel.context_label.text() == "anim / Animation / v001, yours"
     assert panel.buttons["save"].isEnabled()
     assert panel.notes_text() == ""
 
-    # Publish, then Save: the panel says Save became Version Up.
+    # Publish, then Save: the panel says Save became Increment Version.
     panel.buttons["publish"].click()
     assert panel.last_result.ok, panel.last_result.message
     handler.modified = True
     panel.buttons["save"].click()
     assert panel.last_result.fell_back
-    assert panel.status.text().startswith("Save became Version Up:")
+    assert panel.status.text().startswith("Save became Increment Version:")
     assert "bold" in panel.status.styleSheet()
-    assert panel.context_label.text() == "SH010 / animation / v002, yours"
+    assert panel.context_label.text() == "anim / Animation / v002, yours"
 
     session.hub_command = None
     panel.run("open_hub")
     assert not panel.last_result.ok
     assert "not configured" in panel.status.text()
-    assert "SH010" in panel.context_label.text()  # a failed action keeps the context
+    assert "Animation" in panel.context_label.text()  # a failed action keeps the context
 
     # Presence: the timer heartbeats, closing the panel clears the note.
     engine = project["engine"]

@@ -8,39 +8,46 @@ namespace Tik.Hub.Tests;
 public sealed class TreeBuilderTests
 {
     [Fact]
-    public void Folders_come_before_tasks_and_labels_sort_case_insensitively()
+    public void Subprojects_come_before_tasks_and_categories_keep_their_order()
     {
         var project = Make.Node("project", null, "Demo");
-        var shots = Make.Node("folder", project.Id, "shots", "sequence");
-        var assets = Make.Node("folder", project.Id, "Assets", "asset");
-        var topTask = Make.Node("task", project.Id, "admin", "admin");
-        var sh20 = Make.Node("folder", shots.Id, "SH020", "shot");
-        var sh10 = Make.Node("folder", shots.Id, "SH010", "shot");
-        var anim = Make.Node("task", sh10.Id, "anim", "animation");
-        var layout = Make.Node("task", sh10.Id, "Layout", "layout");
-        var workB = Make.Node("work", anim.Id, "blocking", "maya");
-        var workA = Make.Node("work", anim.Id, "Alt", "houdini");
-        var product = Make.Node("product", anim.Id, "animCache", "alembic");
+        var shots = Make.Node("subproject", project.Id, "shots", "sequence");
+        var assets = Make.Node("subproject", project.Id, "Assets", "asset");
+        var topTask = Make.Node("task", project.Id, "admin");
+        var sh20 = Make.Node("subproject", shots.Id, "SH020", "shot");
+        var sh10 = Make.Node("subproject", shots.Id, "SH010", "shot");
+        var anim = Make.Node("task", sh10.Id, "anim");
+        var layout = Make.Node("task", sh10.Id, "Layout");
+        // Made first, so listed first: a task's categories keep TM4's order, not the alphabet.
+        var rig = Make.Node("category", anim.Id, "Rig");
+        var model = Make.Node("category", anim.Id, "Model");
+        var workB = Make.Node("work", rig.Id, "blocking", "maya");
+        var workA = Make.Node("work", rig.Id, "Alt", "houdini");
+        var publish = Make.Node("publish", workB.Id, "blocking", "maya");
 
-        var tree = TreeBuilder.Build([project, shots, assets, topTask, sh20, sh10, anim, layout, workB, workA, product]);
+        var tree = TreeBuilder.Build([project, shots, assets, topTask, sh20, sh10, anim, layout, model, rig, workB, workA, publish]);
 
         Assert.Equal(["Assets", "shots", "admin"], tree.Roots.Select(r => r.Label));
         var shotsItem = tree.Roots[1];
         Assert.Equal(["SH010", "SH020"], shotsItem.Children.Select(c => c.Label));
         Assert.Equal(["anim", "Layout"], shotsItem.Children[0].Children.Select(c => c.Label));
-        Assert.Equal(["Alt", "blocking"], tree.Works(anim.Id).Select(w => w.Label));
-        Assert.Equal(["animCache"], tree.Products(anim.Id).Select(p => p.Label));
-        Assert.Equal(anim.Id, tree.TaskOfWork[workB.Id]);
-        Assert.Empty(tree.Works(layout.Id));
-        Assert.Equal("Demo  ›  shots  ›  SH010  ›  anim", tree.Items[anim.Id].Breadcrumb);
+        Assert.Equal(["Rig", "Model"], tree.Items[anim.Id].Children.Select(c => c.Label));
+        Assert.Empty(tree.Items[rig.Id].Children);
+        Assert.Equal(["Alt", "blocking"], tree.Works(rig.Id).Select(w => w.Label));
+        Assert.Equal(rig.Id, tree.CategoryOfWork[workB.Id]);
+        Assert.Empty(tree.Works(model.Id));
+        Assert.Empty(tree.Works(anim.Id));
+        Assert.False(tree.Items.ContainsKey(publish.Id));
+        Assert.Equal("Demo  ›  shots  ›  SH010  ›  anim  ›  Rig", tree.Items[rig.Id].Breadcrumb);
         Assert.True(tree.Items[anim.Id].IsTask);
+        Assert.True(tree.Items[rig.Id].IsCategory);
     }
 
     [Fact]
     public void Orphans_and_deleted_nodes_are_dropped_with_their_subtree()
     {
         var project = Make.Node("project", null, "Demo");
-        var gone = Make.Node("folder", project.Id, "Old", "asset", deleted: true);
+        var gone = Make.Node("subproject", project.Id, "Old", "asset", deleted: true);
         var underGone = Make.Node("task", gone.Id, "model", "model");
         var orphan = Make.Node("task", Make.Id(), "lost", "model");
         var kept = Make.Node("task", project.Id, "kept", "model");
@@ -63,25 +70,25 @@ public sealed class TreeBuilderTests
     }
 }
 
-public sealed class VersionOrderingTests
+public sealed class NumberOrderingTests
 {
     [Fact]
     public void Newest_first_by_claimed_number_not_by_clock()
     {
         var work = Make.Id();
         // Machine clocks disagree: v3 claims an earlier timestamp than v1.
-        var v1 = Make.Version(work, 1, "2026-09-26T12:00:00Z");
-        var v3 = Make.Version(work, 3, "2026-09-26T08:00:00Z");
-        var v2 = Make.Version(work, 2, "2026-09-27T00:00:00Z");
-        var v10 = Make.Version(work, 10, "2020-01-01T00:00:00Z");
-        var sorted = VersionOrdering.NewestFirst([v1, v3, v2, v10]);
+        var v1 = Make.WorkVersion(work, 1, "2026-09-26T12:00:00Z");
+        var v3 = Make.WorkVersion(work, 3, "2026-09-26T08:00:00Z");
+        var v2 = Make.WorkVersion(work, 2, "2026-09-27T00:00:00Z");
+        var v10 = Make.WorkVersion(work, 10, "2020-01-01T00:00:00Z");
+        var sorted = NumberOrdering.NewestFirst([v1, v3, v2, v10]);
         Assert.Equal([10, 3, 2, 1], sorted.Select(v => v.Record.BodyInt("number")));
     }
 
     [Fact]
-    public void Version_view_model_formats_its_fields()
+    public void Work_version_view_model_formats_its_fields()
     {
-        var vm = new VersionViewModel(Make.Version(Make.Id(), 7));
+        var vm = new WorkVersionViewModel(Make.WorkVersion(Make.Id(), 7));
         Assert.Equal("v007", vm.NumberText);
         Assert.Equal("arda", vm.Author);
         Assert.Equal("note 7", vm.Notes);
@@ -155,25 +162,26 @@ public sealed class MainWindowViewModelTests
 {
     private readonly FakeHubApi _api = new();
     private readonly List<ProcessStartInfo> _started = [];
-    private readonly TreeNode _project, _shot, _anim, _layout, _main, _blocking, _cache;
+    private readonly TreeNode _project, _shot, _anim, _animation, _layout, _main, _blocking, _publish;
 
     public MainWindowViewModelTests()
     {
         _project = Make.Node("project", null, "Demo");
-        _shot = Make.Node("folder", _project.Id, "SH010", "shot");
-        _anim = Make.Node("task", _shot.Id, "anim", "animation");
-        _layout = Make.Node("task", _shot.Id, "layout", "layout");
-        _main = Make.Node("work", _anim.Id, "main", "maya");
-        _blocking = Make.Node("work", _anim.Id, "blocking", "maya");
-        _cache = Make.Node("product", _anim.Id, "animCache", "alembic");
-        _api.Nodes.AddRange([_project, _shot, _anim, _layout, _main, _blocking, _cache]);
-        _api.Versions[_main.Id] = [Make.Version(_main.Id, 1), Make.Version(_main.Id, 3), Make.Version(_main.Id, 2)];
+        _shot = Make.Node("subproject", _project.Id, "SH010", "shot");
+        _anim = Make.Node("task", _shot.Id, "anim");
+        _animation = Make.Node("category", _anim.Id, "Animation");
+        _layout = Make.Node("task", _shot.Id, "layout");
+        _main = Make.Node("work", _animation.Id, "main", "maya");
+        _blocking = Make.Node("work", _animation.Id, "blocking", "maya");
+        _publish = Make.Node("publish", _main.Id, "main", "maya");
+        _api.Nodes.AddRange([_project, _shot, _anim, _animation, _layout, _main, _blocking, _publish]);
+        _api.WorkVersions[_main.Id] = [Make.WorkVersion(_main.Id, 1), Make.WorkVersion(_main.Id, 3), Make.WorkVersion(_main.Id, 2)];
         _api.Presence[_main.Id] = [Make.Presence("Anil", "live")];
-        var pub1 = new PublishDetail(Make.Record("publish", _cache.Id, new { number = 1, author = "arda" }), false, false,
+        var pub1 = new PublishVersionDetail(Make.Record("publish_version", _publish.Id, new { number = 1, author = "arda" }), false, true, false,
             [new PublishElement("cache", "a/v001/anim.abc", "/jobs/demo/a/v001/anim.abc", true, 2048, "x", true)], [], null);
-        var pub2 = new PublishDetail(Make.Record("publish", _cache.Id, new { number = 2, author = "arda" }), true, false, [],
+        var pub2 = new PublishVersionDetail(Make.Record("publish_version", _publish.Id, new { number = 2, author = "arda" }), true, false, false, [],
             [new PublishInput(Make.Id(), 4, Make.Id(), "heroGeo")], null);
-        _api.Publishes[_cache.Id] = new PublishDetailsResult(pub2.Record.Id, [pub1, pub2]);
+        _api.PublishVersions[_main.Id] = new PublishVersionDetailsResult(_publish.Id, pub2.Record.Id, pub1.Record.Id, [pub1, pub2]);
     }
 
     private MainWindowViewModel Vm(HubSettings? settings = null, DccResolver? resolver = null) =>
@@ -205,59 +213,68 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Selecting_a_task_lists_works_versions_products_and_presence()
+    public async Task Selecting_a_category_lists_works_work_versions_publish_versions_and_presence()
     {
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
-        vm.SelectedTreeItem = vm.Tree.Items[_anim.Id];
+        vm.SelectedTreeItem = vm.Tree.Items[_animation.Id];
         await vm.LastLoad;
 
-        Assert.Equal("anim", vm.TaskTitle);
-        Assert.Equal("SH010", vm.TaskBreadcrumb);
+        Assert.Equal("Animation", vm.CategoryTitle);
+        Assert.Equal("SH010  ›  anim", vm.CategoryBreadcrumb);
         Assert.Equal(["blocking", "main"], vm.Works.Select(w => w.Label));
         Assert.Equal("blocking", vm.SelectedWork!.Label);
-        Assert.Empty(vm.Versions);
+        Assert.Empty(vm.WorkVersions);
+        Assert.False(vm.HasPublishVersions); // blocking was never published
 
         vm.SelectedWork = vm.Works.Single(w => w.Label == "main");
         await vm.LastLoad;
-        Assert.Equal(["v003", "v002", "v001"], vm.Versions.Select(v => v.NumberText));
-        Assert.Equal("v003", vm.SelectedVersion!.NumberText);
+        Assert.Equal(["v003", "v002", "v001"], vm.WorkVersions.Select(v => v.NumberText));
+        Assert.Equal("v003", vm.SelectedWorkVersion!.NumberText);
 
         var main = vm.Works.Single(w => w.Label == "main");
         Assert.True(main.HasPresence);
         Assert.Equal("Open by Anil", main.PresenceSummary);
         Assert.Equal("Anil (ws-anil) has had this open in Maya since 10:02", main.Presence.Single().Label);
-        Assert.All(vm.Versions, v => Assert.False(v.IsOpenByOthers));
+        Assert.All(vm.WorkVersions, v => Assert.False(v.IsOpenByOthers));
 
-        var v2 = vm.Versions.Single(v => v.Number == 2);
-        _api.Presence[_main.Id] = [Make.Presence("Anil", "live") with { VersionId = v2.Id, VersionNumber = 2 }, Make.Presence("Old", "stale") with { VersionId = v2.Id }];
+        var v2 = vm.WorkVersions.Single(v => v.Number == 2);
+        _api.Presence[_main.Id] = [Make.Presence("Anil", "live") with { WorkVersionId = v2.Id, WorkVersionNumber = 2 }, Make.Presence("Old", "stale") with { WorkVersionId = v2.Id }];
         await vm.RefreshPresenceAsync();
         Assert.Equal("Anil", v2.OpenBy);
         Assert.Equal("Anil (ws-anil) has had v002 open in Maya since 10:02", main.Presence[0].Label);
 
-        Assert.Equal(["animCache"], vm.Products.Select(p => p.Label));
-        Assert.Equal(["v002", "v001"], vm.Publishes.Select(p => p.NumberText));
-        Assert.True(vm.SelectedPublish!.IsLive);
-        Assert.Equal(["heroGeo v004"], vm.SelectedPublish.Inputs);
-        Assert.Equal("2.0 KB", vm.Publishes[1].Elements.Single().Size);
+        Assert.True(vm.HasPublishVersions);
+        Assert.Equal(["v002", "v001"], vm.PublishVersions.Select(p => p.NumberText));
+        Assert.True(vm.SelectedPublishVersion!.IsLive);
+        Assert.False(vm.SelectedPublishVersion.IsPromoted);
+        Assert.True(vm.PublishVersions[1].IsPromoted);
+        Assert.Equal(["heroGeo v004"], vm.SelectedPublishVersion.Inputs);
+        Assert.Equal("2.0 KB", vm.PublishVersions[1].Elements.Single().Size);
     }
 
     [Fact]
-    public async Task Selecting_a_folder_clears_the_task_panel()
+    public async Task Selecting_a_subproject_or_task_clears_the_category_panel()
     {
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
-        vm.SelectedTreeItem = vm.Tree.Items[_anim.Id];
-        await vm.LastLoad;
+        await vm.RevealWorkAsync(_main.Id);
+        Assert.True(vm.HasPublishVersions);
         vm.SelectedTreeItem = vm.Tree.Items[_shot.Id];
         await vm.LastLoad;
-        Assert.False(vm.HasTask);
+        Assert.False(vm.HasCategory);
         Assert.Empty(vm.Works);
-        Assert.Empty(vm.Versions);
+        Assert.Empty(vm.WorkVersions);
+        Assert.Empty(vm.PublishVersions);
+
+        vm.SelectedTreeItem = vm.Tree.Items[_anim.Id];
+        await vm.LastLoad;
+        Assert.False(vm.HasCategory);
+        Assert.Equal("anim", vm.CategoryTitle);
     }
 
     [Fact]
-    public async Task Search_finds_works_by_folder_and_opens_a_hit()
+    public async Task Search_finds_works_by_subproject_and_opens_a_hit()
     {
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
@@ -266,14 +283,14 @@ public sealed class MainWindowViewModelTests
         Assert.True(vm.IsSearchActive);
         Assert.Equal("2 works", vm.SearchSummary);
         var hit = vm.SearchResults.Single(h => h.Label == "main");
-        Assert.Equal("SH010  ›  anim", hit.Where);
+        Assert.Equal("SH010  ›  anim  ›  Animation", hit.Where);
         Assert.Equal("v003", hit.Latest);
 
         await vm.OpenSearchHitCommand.ExecuteAsync(hit);
         Assert.False(vm.IsSearchActive);
-        Assert.Same(vm.Tree.Items[_anim.Id], vm.SelectedTreeItem);
+        Assert.Same(vm.Tree.Items[_animation.Id], vm.SelectedTreeItem);
         Assert.Equal("main", vm.SelectedWork!.Label);
-        Assert.Equal(3, vm.SelectedVersion!.Number);
+        Assert.Equal(3, vm.SelectedWorkVersion!.Number);
 
         vm.SearchText = "nothing-like-this";
         await vm.LastLoad;
@@ -284,29 +301,29 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Pasting_a_scene_path_jumps_to_its_version()
+    public async Task Pasting_a_scene_path_jumps_to_its_work_version()
     {
-        var v2 = _api.Versions[_main.Id].Single(v => v.Record.BodyInt("number") == 2);
-        _api.Locations[v2.Record.Id] = new VersionLocation(v2.Record.Id, _main.Id, 2, "a/main_v002.ma", "/jobs/demo/a/main_v002.ma");
+        var v2 = _api.WorkVersions[_main.Id].Single(v => v.Record.BodyInt("number") == 2);
+        _api.Locations[v2.Record.Id] = new WorkVersionLocation(v2.Record.Id, _main.Id, 2, "a/main_v002.ma", "/jobs/demo/a/main_v002.ma");
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
         await vm.SearchAsync("/jobs/demo/a/main_v002.ma");
         Assert.Equal("main", vm.SelectedWork!.Label);
-        Assert.Equal(2, vm.SelectedVersion!.Number);
+        Assert.Equal(2, vm.SelectedWorkVersion!.Number);
         Assert.Equal("main_v002.ma is v002", vm.SearchSummary);
     }
 
     [Fact]
-    public async Task Focus_by_version_id_selects_it()
+    public async Task Focus_by_work_version_id_selects_it()
     {
-        var v1 = _api.Versions[_main.Id].Single(v => v.Record.BodyInt("number") == 1);
-        _api.Locations[v1.Record.Id] = new VersionLocation(v1.Record.Id, _main.Id, 1, "a/main_v001.ma", "/jobs/demo/a/main_v001.ma");
+        var v1 = _api.WorkVersions[_main.Id].Single(v => v.Record.BodyInt("number") == 1);
+        _api.Locations[v1.Record.Id] = new WorkVersionLocation(v1.Record.Id, _main.Id, 1, "a/main_v001.ma", "/jobs/demo/a/main_v001.ma");
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
         await vm.FocusAsync(v1.Record.Id);
-        Assert.Equal(1, vm.SelectedVersion!.Number);
+        Assert.Equal(1, vm.SelectedWorkVersion!.Number);
         await vm.FocusAsync("not-an-id"); // ignored
-        Assert.Equal(1, vm.SelectedVersion!.Number);
+        Assert.Equal(1, vm.SelectedWorkVersion!.Number);
     }
 
     [Fact]
@@ -315,8 +332,8 @@ public sealed class MainWindowViewModelTests
         using var tmp = new TempDir();
         var scene = tmp.Sub("main_v003.ma");
         File.WriteAllText(scene, "maya scene");
-        var v3 = _api.Versions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);
-        _api.Locations[v3.Record.Id] = new VersionLocation(v3.Record.Id, _main.Id, 3, "a/main_v003.ma", scene);
+        var v3 = _api.WorkVersions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);
+        _api.Locations[v3.Record.Id] = new WorkVersionLocation(v3.Record.Id, _main.Id, 3, "a/main_v003.ma", scene);
         var settings = new HubSettings();
         settings.DccExecutables["maya"] = "/opt/maya/bin/maya";
         var resolver = new DccResolver(settings.DccExecutables, new FakeFileSystem("/opt/maya/bin/maya"), HostOs.Linux, _ => null);
@@ -340,8 +357,8 @@ public sealed class MainWindowViewModelTests
         using var tmp = new TempDir();
         var scene = tmp.Sub("main_v003.ma");
         File.WriteAllText(scene, "maya scene");
-        var v3 = _api.Versions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);
-        _api.Locations[v3.Record.Id] = new VersionLocation(v3.Record.Id, _main.Id, 3, "a/main_v003.ma", scene);
+        var v3 = _api.WorkVersions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);
+        _api.Locations[v3.Record.Id] = new WorkVersionLocation(v3.Record.Id, _main.Id, 3, "a/main_v003.ma", scene);
         var vm = Vm(resolver: new DccResolver(new Dictionary<string, string>(), new FakeFileSystem(), HostOs.Linux, _ => null));
         await vm.OpenProjectAsync("/jobs/demo");
         await vm.RevealWorkAsync(_main.Id);
@@ -354,8 +371,8 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Open_in_dcc_refuses_a_missing_scene_file()
     {
-        var v3 = _api.Versions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);
-        _api.Locations[v3.Record.Id] = new VersionLocation(v3.Record.Id, _main.Id, 3, "a/x.ma", "/nonexistent/x.ma");
+        var v3 = _api.WorkVersions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);
+        _api.Locations[v3.Record.Id] = new WorkVersionLocation(v3.Record.Id, _main.Id, 3, "a/x.ma", "/nonexistent/x.ma");
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
         await vm.RevealWorkAsync(_main.Id);
@@ -370,7 +387,7 @@ public sealed class MainWindowViewModelTests
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
         await vm.RevealWorkAsync(_main.Id);
-        vm.RevealVersionCommand.Execute(null);
+        vm.RevealWorkVersionCommand.Execute(null);
         var started = Assert.Single(_started);
         Assert.Contains(started.FileName, new[] { "explorer.exe", "open", "xdg-open" });
     }
@@ -394,13 +411,13 @@ public sealed class MainWindowViewModelTests
         var vm = Vm();
         await vm.OpenProjectAsync("/jobs/demo");
         await vm.RevealWorkAsync(_main.Id);
-        vm.SelectedVersion = vm.Versions.Single(v => v.Number == 2);
-        _api.Nodes.Add(Make.Node("work", _anim.Id, "cleanup", "maya"));
+        vm.SelectedWorkVersion = vm.WorkVersions.Single(v => v.Number == 2);
+        _api.Nodes.Add(Make.Node("work", _animation.Id, "cleanup", "maya"));
         await vm.RefreshCommand.ExecuteAsync(null);
         Assert.Equal(["blocking", "cleanup", "main"], vm.Works.Select(w => w.Label));
         Assert.Equal("main", vm.SelectedWork!.Label);
-        Assert.Equal(2, vm.SelectedVersion!.Number);
-        Assert.Equal(_anim.Id, vm.SelectedTreeItem!.Id);
+        Assert.Equal(2, vm.SelectedWorkVersion!.Number);
+        Assert.Equal(_animation.Id, vm.SelectedTreeItem!.Id);
     }
 
     [Fact]

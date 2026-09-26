@@ -24,7 +24,7 @@ from tik.plugins import (
 )
 
 CALLS: list[str] = []
-PUBLISH_ID = "0192f0c1-7a5e-7c2b-9d3e-4f5a6b7c8d9e"
+PUBLISH_VERSION_ID = "0192f0c1-7a5e-7c2b-9d3e-4f5a6b7c8d9e"
 
 
 class Passes(Validator):
@@ -107,7 +107,7 @@ class Cache(Extractor):
 
     def extract(self, output_dir, context):
         CALLS.append("cache")
-        path = output_dir / f"{context.name}_v{context.version:03d}.abc"
+        path = output_dir / f"{context.name}_v{context.publish_version:03d}.abc"
         path.write_text(f"{context.settings['frames']} {context.settings['format']}")
         return [self.element(path)]
 
@@ -218,7 +218,7 @@ def test_missing_validator_blocks(registry):
 
 def test_run_extracts_into_output_dir_after_validation(registry, tmp_path):
     runner = PublishRunner(registry, "maya", studio_settings={"cache": {"frames": 48}})
-    ctx = runner.context(name="hero", version=7)
+    ctx = runner.context(name="hero", publish_version=7)
     out = tmp_path / "pub" / "v007"
     result = runner.run(
         out,
@@ -246,7 +246,7 @@ def test_extractor_failures_are_collected(registry, tmp_path):
     runner = PublishRunner(registry, "maya")
     result = runner.run(
         tmp_path / "out",
-        runner.context(name="a", version=1),
+        runner.context(name="a", publish_version=1),
         validators=[],
         extractors=["broken", "liar", "escapes", "source", "ghost"],
     )
@@ -268,7 +268,10 @@ def test_unknown_studio_settings_are_warned(registry, tmp_path):
     runner = PublishRunner(registry, "maya", studio_settings={"cache": {"fps": 24}})
     with pytest.warns(SettingsWarning, match="fps"):
         result = runner.run(
-            tmp_path, runner.context(name="a", version=1), validators=[], extractors=["cache"]
+            tmp_path,
+            runner.context(name="a", publish_version=1),
+            validators=[],
+            extractors=["cache"],
         )
     assert result.warnings == ["cache: unknown setting 'fps' ignored"]
 
@@ -316,9 +319,11 @@ def test_ingest_returns_input_stamp(tmp_path):
     abc.write_text("x")
     transport = RecordingTransport()
     stamp = run_ingest(
-        AbcIn(), IngestRequest(PUBLISH_ID, 7, "cache", abc, mode="reference"), transport=transport
+        AbcIn(),
+        IngestRequest(PUBLISH_VERSION_ID, 7, "cache", abc, mode="reference"),
+        transport=transport,
     )
-    assert stamp.to_dict() == {"publish_id": PUBLISH_ID, "number": 7}
+    assert stamp.to_dict() == {"publish_version_id": PUBLISH_VERSION_ID, "number": 7}
     assert CALLS == ["ingest:reference:hero_v007.abc"]
     assert transport.events == [("local", "hero_v007.abc")]
 
@@ -327,11 +332,11 @@ def test_ingest_checks_acceptance_and_stamp(tmp_path):
     abc = tmp_path / "a.abc"
     abc.write_text("x")
     with pytest.raises(PluginFailure, match="cannot import"):
-        run_ingest(AbcIn(), IngestRequest(PUBLISH_ID, 1, "source", abc))
+        run_ingest(AbcIn(), IngestRequest(PUBLISH_VERSION_ID, 1, "source", abc))
     with pytest.raises(PluginFailure, match="cannot import"):
-        run_ingest(AbcIn(), IngestRequest(PUBLISH_ID, 1, "cache", tmp_path / "a.fbx"))
+        run_ingest(AbcIn(), IngestRequest(PUBLISH_VERSION_ID, 1, "cache", tmp_path / "a.fbx"))
     with pytest.raises(PluginFailure, match="stamped"):
-        run_ingest(WrongStamp(), IngestRequest(PUBLISH_ID, 1, "cache", abc))
+        run_ingest(WrongStamp(), IngestRequest(PUBLISH_VERSION_ID, 1, "cache", abc))
 
 
 def test_no_settings_warnings_without_overrides(registry, tmp_path):
@@ -339,5 +344,8 @@ def test_no_settings_warnings_without_overrides(registry, tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         runner.run(
-            tmp_path, runner.context(name="a", version=1), validators=[], extractors=["cache"]
+            tmp_path,
+            runner.context(name="a", publish_version=1),
+            validators=[],
+            extractors=["cache"],
         )

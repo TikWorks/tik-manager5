@@ -1,6 +1,6 @@
 """``SceneHandler``: the one protocol the engine needs from a DCC.
 
-The engine's save flow (``tik.engine.versions``) calls exactly these members.
+The engine's save flow (``tik.engine.work_versions``) calls exactly these members.
 The plugin API's ``tik.plugins.dcc.DccHandler`` extends this protocol with the
 rest of the scene surface (open, frame ranges, fps, previews), and the bridge's
 ``tik_bridge.handlers.base.DccHandler`` implements both, so one handler object
@@ -35,7 +35,7 @@ class SceneHandler(Protocol):
     formats: Sequence[str]
 
     def version(self) -> str:
-        """The DCC's version string, recorded on every version."""
+        """The DCC's version string, recorded on every work version."""
         ...
 
     def save_as(self, path: str | os.PathLike[str]) -> str:
@@ -51,5 +51,5 @@ class SceneHandler(Protocol):
         ...
 
     def read_input_stamps(self) -> list[str]:
-        """Publish ids the open scene loaded or referenced."""
+        """Publish version ids the open scene loaded or referenced."""
         ...

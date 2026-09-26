@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from tik.core.errors import PermissionDenied, VersionUpRequired
+from tik.core.errors import IncrementVersionRequired, PermissionDenied
 from tik.core.ids import new_id
 from tik.engine import Principal
 from tik.sidecar import errors as codes
@@ -26,20 +26,25 @@ def _req(method, params=None, id=1):
 # engine.* ----------------------------------------------------------------------
 def test_hello(rpc):
     hello = rpc.call("engine.hello")
-    assert hello["protocol_version"] == 1
+    assert hello["protocol_version"] == 2
     assert hello["principal"] == {"id": "arda", "name": "Arda", "type": "user"}
     methods = hello["capabilities"]["methods"]
     for name in (
         "project.open",
         "records.children",
-        "versions.list",
-        "publishes.resolve",
+        "work_versions.list",
+        "publishes.of_work",
+        "publish_versions.resolve",
+        "publish_versions.promote",
+        "create.subproject",
+        "create.category",
         "annotations.set",
         "events.poll",
     ):
         assert name in methods
-    assert "versions.version_up" not in methods
-    assert "versions.version_up" in hello["capabilities"]["in_process_only"]
+    assert "work_versions.new_work_version" not in methods
+    assert "work_versions.new_work_version" in hello["capabilities"]["in_process_only"]
+    assert "publish_versions.publish" in hello["capabilities"]["in_process_only"]
 
 
 def test_describe_covers_every_method(rpc):
@@ -117,7 +122,7 @@ def test_records_queries(opened):
     assert not found["truncated"]
     assert c("records.search", kind="work")["records"][0]["id"] == opened["work"]["id"]
     under = c("records.search", under_id=opened["shot"]["id"])["records"]
-    assert {r["kind"] for r in under} == {"folder", "task", "work"}
+    assert {r["kind"] for r in under} == {"subproject", "task", "category", "work"}
     assert c("records.search", limit=1)["truncated"] is True
 
     c("annotations.set", target_id=opened["seq"]["id"], field="deleted", value=True)
@@ -133,65 +138,92 @@ def test_records_queries(opened):
     assert c("records.search", query="SEQ01")["records"] == []
 
 
-def test_versions_and_publishes(api, opened, tmp_path):
+def test_work_versions_and_publish_versions(api, opened, tmp_path):
     c = opened["call"]
     work_id = opened["work"]["id"]
-    assert c("versions.list", work_id=work_id) == {"records": []}
-    assert c("versions.latest", work_id=work_id) is None
+    assert c("work_versions.list", work_id=work_id) == {"records": []}
+    assert c("work_versions.latest", work_id=work_id) is None
+    assert c("publishes.of_work", work_id=work_id) is None
 
     # Scene-writing calls happen in-process (the DCC panel); the hub only reads.
     engine = api.project(opened["handle"]).engine
-    v1 = engine.version_up(work_id, FakeSceneHandler())
-    v2 = engine.version_up(work_id, FakeSceneHandler())
-    listed = c("versions.list", work_id=work_id)["records"]
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
+    v2 = engine.new_work_version(work_id, FakeSceneHandler())
+    listed = c("work_versions.list", work_id=work_id)["records"]
     assert [v["body"]["number"] for v in listed] == [1, 2]
-    assert c("versions.latest", work_id=work_id)["id"] == v2.id
-    opened_v1 = c("versions.open", version_id=v1.id)
-    assert opened_v1["number"] == 1
+    assert c("work_versions.latest", work_id=work_id)["id"] == v2.id
+    opened_v1 = c("work_versions.open", work_version_id=v1.id)
+    assert opened_v1["number"] == 1 and opened_v1["work_version_id"] == v1.id
     assert opened_v1["abs_path"] == str(tmp_path / v1.body["scene_path"])
-    assert c("versions.abandoned_claims", work_id=work_id) == {"claims": []}
-    assert c("versions.abandoned_claims", stale_after_seconds=0) == {"claims": []}
+    assert c("work_versions.abandoned_claims", work_id=work_id) == {"claims": []}
+    assert c("work_versions.abandoned_claims", stale_after_seconds=0) == {"claims": []}
 
     def extract(directory):
         (directory / "cache.abc").write_bytes(b"abc")
         return [("cache", directory / "cache.abc")]
 
-    pub = engine.publish(v1.id, "animCache", "alembic", extract, "cache")
-    product_id = pub.parent_id
-    assert c("publishes.list", product_id=product_id)["records"][0]["id"] == pub.id
-    assert c("publishes.resolve", product_id=product_id)["id"] == pub.id
-    assert c("publishes.resolve", product_id=product_id, pinned_number=1)["id"] == pub.id
-    assert c("publishes.verify", publish_id=pub.id) == {"ok": True, "problems": []}
+    pub = engine.publish(v1.id, extract, "cache")
+    publish_id = pub.parent_id
+    publish = c("publishes.of_work", work_id=work_id)
+    assert publish["id"] == publish_id and publish["kind"] == "publish"
+    assert publish["body"]["name"] == opened["work"]["body"]["name"]
+    assert c("publish_versions.list", publish_id=publish_id)["records"][0]["id"] == pub.id
+    assert c("publish_versions.resolve", publish_id=publish_id)["id"] == pub.id
+    assert c("publish_versions.resolve", publish_id=publish_id, pinned_number=1)["id"] == pub.id
+    assert c("publish_versions.resolve", publish_id=publish_id, via="promoted") is None
+    assert c("publish_versions.verify", publish_version_id=pub.id) == {"ok": True, "problems": []}
 
-    consumer = engine.version_up(work_id, FakeSceneHandler(stamps=[pub.id]))
-    assert [r["id"] for r in c("publishes.consumers_of", publish_id=pub.id)["records"]] == [
-        consumer.id
-    ]
-    assert [r["id"] for r in c("publishes.inputs_of", record_id=consumer.id)["records"]] == [pub.id]
-    assert c("publishes.out_of_date", record_id=consumer.id) == {"items": []}
-    pub2 = engine.publish(v2.id, "animCache", "alembic", extract, "cache")
-    stale = c("publishes.out_of_date", record_id=consumer.id)["items"]
+    consumer = engine.new_work_version(work_id, FakeSceneHandler(stamps=[pub.id]))
+    consumers = c("publish_versions.consumers_of", publish_version_id=pub.id)["records"]
+    assert [r["id"] for r in consumers] == [consumer.id]
+    inputs = c("publish_versions.inputs_of", record_id=consumer.id)["records"]
+    assert [r["id"] for r in inputs] == [pub.id]
+    assert c("publish_versions.out_of_date", record_id=consumer.id) == {"items": []}
+    pub2 = engine.publish(v2.id, extract, "cache")
+    stale = c("publish_versions.out_of_date", record_id=consumer.id)["items"]
     assert stale == [{"input": pub.to_dict(), "current": pub2.to_dict()}]
 
+    # Promote is independent of live: v001 promoted while v002 is live.
+    assert c("publish_versions.promote", publish_version_id=pub.id)["id"] == pub.id
+    promoted = c("publish_versions.resolve", publish_id=publish_id, via="promoted")
+    assert promoted["id"] == pub.id
+    assert c("publish_versions.resolve", publish_id=publish_id)["id"] == pub2.id
+
     (tmp_path / pub.body["elements"][0]["path"]).write_bytes(b"tampered")
-    verified = c("publishes.verify", publish_id=pub.id)
+    verified = c("publish_versions.verify", publish_version_id=pub.id)
     assert verified["ok"] is False and verified["problems"]
 
 
-def test_create_product(opened):
+def test_create_task_with_categories_and_create_category(opened, rpc):
     c = opened["call"]
-    product = c("create.product", task_id=opened["task"]["id"], name="cam", product_type="camera")
-    assert product["kind"] == "product"
-    assert c("publishes.resolve", product_id=product["id"]) is None
+    task = c("create.task", parent_id=opened["shot"]["id"], name="model", categories=["Model"])
+    layout = c("create.category", task_id=task["id"], name="Rig")
+    kids = c("records.children", parent_id=task["id"], kind="category")["records"]
+    assert [k["body"]["name"] for k in kids] == ["Model", "Rig"]
+    assert layout["kind"] == "category" and layout["parent_id"] == task["id"]
+    work = c("create.work", category_id=layout["id"], name="", dcc="maya")
+    assert work["body"]["name"] == "model_Rig"
+    bad = rpc.handle(
+        _req(
+            "create.task",
+            {
+                "handle": opened["handle"],
+                "parent_id": opened["shot"]["id"],
+                "name": "x",
+                "categories": [1],
+            },
+        )
+    )
+    assert bad["error"]["code"] == codes.INVALID_PARAMS
 
 
 # Events --------------------------------------------------------------------------
 def test_events_poll(opened):
     c = opened["call"]
     first = c("events.poll", after=None)
-    assert len(first["events"]) == 5 and first["more"] is False
+    assert len(first["events"]) == 6 and first["more"] is False
     assert {e["type"] for e in first["events"]} == {"record.created"}
-    assert first["cursor"] == {"arda@ws1": 5}
+    assert first["cursor"] == {"arda@ws1": 6}
     assert c("events.poll", after=first["cursor"]) == {
         "events": [],
         "cursor": first["cursor"],
@@ -213,7 +245,7 @@ def test_events_poll_sees_other_writers(rpc, api, tmp_path, opened):
     tip = opened["call"]("events.cursor")["cursor"]
     rec = rpc.call(
         "create.task",
-        {"handle": other["handle"], "parent_id": opened["shot"]["id"], "name": "lay", "step": "lo"},
+        {"handle": other["handle"], "parent_id": opened["shot"]["id"], "name": "lay"},
     )
     polled = opened["call"]("events.poll", after=tip, wait_ms=2000)
     assert [(e["actor"], e["record_id"]) for e in polled["events"]] == [("anil@ws1", rec["id"])]
@@ -290,18 +322,18 @@ def test_engine_errors_are_mapped(opened, rpc):
     assert missing["error"]["code"] == codes.RECORD_NOT_FOUND
     assert missing["error"]["data"]["type"] == "RecordNotFound"
     wrong = rpc.handle(
-        _req("versions.list", {"handle": opened["handle"], "work_id": opened["task"]["id"]})
+        _req("work_versions.list", {"handle": opened["handle"], "work_id": opened["task"]["id"]})
     )
     assert wrong["error"]["code"] == codes.INVALID_VALUE
     assert wrong["error"]["data"]["type"] == "WrongKind"
     clash = rpc.handle(
         _req(
-            "create.folder",
+            "create.subproject",
             {
                 "handle": opened["handle"],
                 "parent_id": opened["project"]["id"],
                 "name": "seq01",
-                "folder_type": "sequence",
+                "subproject_type": "sequence",
             },
         )
     )
@@ -339,13 +371,13 @@ def test_invalid_principal(rpc, tmp_path):
         assert response["error"]["code"] == codes.INVALID_PARAMS
 
 
-def test_permission_and_version_up_are_distinguishable():
+def test_permission_and_increment_version_are_distinguishable():
     denied = error_for(PermissionDenied("no"))
-    frozen = error_for(VersionUpRequired("frozen by a publish"))
+    frozen = error_for(IncrementVersionRequired("frozen by a publish"))
     assert denied["code"] == codes.PERMISSION_DENIED
-    assert frozen["code"] == codes.VERSION_UP_REQUIRED
+    assert frozen["code"] == codes.INCREMENT_VERSION_REQUIRED
     assert denied["code"] != frozen["code"]
-    assert frozen["data"] == {"type": "VersionUpRequired", "reason": "frozen by a publish"}
+    assert frozen["data"] == {"type": "IncrementVersionRequired", "reason": "frozen by a publish"}
 
 
 def test_internal_errors_do_not_leak(api, caplog):
@@ -378,14 +410,14 @@ def test_file_store_default(tmp_path):
     assert opened["metadata_root"] == str(tmp_path / ".tik")
     h = opened["handle"]
     project = rpc.call("create.project", {"handle": h, "name": "Demo"})
-    folder = rpc.call(
-        "create.folder",
-        {"handle": h, "parent_id": project["id"], "name": "Assets", "folder_type": "asset"},
+    subproject = rpc.call(
+        "create.subproject",
+        {"handle": h, "parent_id": project["id"], "name": "Assets", "subproject_type": "asset"},
     )
     assert (tmp_path / ".tik" / "records").is_dir()
     # A second handle (another process would do the same) reads what the first wrote.
     other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
     kids = rpc.call("records.children", {"handle": other["handle"], "parent_id": project["id"]})
-    assert [k["id"] for k in kids["records"]] == [folder["id"]]
+    assert [k["id"] for k in kids["records"]] == [subproject["id"]]
     polled = rpc.call("events.poll", {"handle": other["handle"]})
     assert [e["actor"] for e in polled["events"]] == ["arda@ws1", "arda@ws1"]

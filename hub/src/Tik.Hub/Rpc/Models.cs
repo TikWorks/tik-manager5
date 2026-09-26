@@ -68,7 +68,7 @@ public sealed record TreeNode(
 
 public sealed record TreeResult(List<TreeNode> Nodes);
 
-public sealed record VersionDetail(
+public sealed record WorkVersionDetail(
     RecordDto Record,
     string? AbsPath,
     bool SceneExists,
@@ -77,7 +77,7 @@ public sealed record VersionDetail(
     bool Deleted,
     bool Published);
 
-public sealed record VersionDetailsResult(List<VersionDetail> Versions);
+public sealed record WorkVersionDetailsResult(List<WorkVersionDetail> WorkVersions);
 
 public sealed record PublishElement(
     string Role,
@@ -88,17 +88,27 @@ public sealed record PublishElement(
     string? Sha256,
     bool Entry);
 
-public sealed record PublishInput(string Id, int? Number, string? ProductId, string? ProductLabel);
+/// <summary>A publish version another one consumed, named by its publish.</summary>
+public sealed record PublishInput(string Id, int? Number, string? PublishId, string? PublishLabel);
 
-public sealed record PublishDetail(
+public sealed record PublishVersionDetail(
     RecordDto Record,
     bool IsLive,
+    bool IsPromoted,
     bool Deleted,
     List<PublishElement> Elements,
     List<PublishInput> Inputs,
     string? ThumbnailPath);
 
-public sealed record PublishDetailsResult(string? LiveId, List<PublishDetail> Publishes);
+/// <summary>A work's publish and its publish versions; <c>PublishId</c> is null before the first publish.</summary>
+public sealed record PublishVersionDetailsResult(
+    string? PublishId,
+    string? LiveId,
+    string? PromotedId,
+    List<PublishVersionDetail> PublishVersions)
+{
+    public static PublishVersionDetailsResult Empty { get; } = new(null, null, null, []);
+}
 
 public sealed record OpenBy(
     string Actor,
@@ -110,8 +120,8 @@ public sealed record OpenBy(
     string HeartbeatAt,
     int Beat,
     string State,
-    string? VersionId,
-    int? VersionNumber,
+    string? WorkVersionId,
+    int? WorkVersionNumber,
     string? Dcc);
 
 public sealed record WhoHasOpenResult(Dictionary<string, List<OpenBy>> Works);
@@ -121,6 +131,7 @@ public sealed record PathStep(string Id, string Kind, string Label);
 public sealed record WorkHit(
     RecordDto Work,
     string Label,
+    string CategoryId,
     string TaskId,
     List<PathStep> Path,
     string Matched,
@@ -128,7 +139,7 @@ public sealed record WorkHit(
 
 public sealed record SearchWorksResult(List<WorkHit> Hits, bool Truncated);
 
-public sealed record VersionLocation(string VersionId, string WorkId, int Number, string ScenePath, string AbsPath);
+public sealed record WorkVersionLocation(string WorkVersionId, string WorkId, int Number, string ScenePath, string AbsPath);
 
 public sealed record EventDto(string Actor, int Seq, string Type, string At, string? RecordId, JsonElement Payload);
 

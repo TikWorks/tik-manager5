@@ -80,36 +80,50 @@ def test_collision_ignores_unusable_existing_names():
     assert naming.find_collision("x", ["", "..", "y"]) is None
 
 
+def test_construct_work_name_is_tm4s():
+    assert naming.construct_work_name("anim", "Animation", "main") == "anim_Animation_main"
+    assert naming.construct_work_name("anim", "Animation", "") == "anim_Animation"
+
+
 def test_work_file_path():
-    path = naming.work_file_path(["SEQ01", "SH010"], "anim", "animation", "maya", "main", 7, "ma")
-    assert path == "SEQ01/SH010/anim/animation/maya/main_v007.ma"
+    work = "anim_Animation_main"
+    path = naming.work_file_path(["SEQ01", "SH010"], "anim", "Animation", "maya", work, 7, "ma")
+    assert path == f"SEQ01/SH010/anim/Animation/maya/{work}/{work}_v007.ma"
 
 
 def test_work_file_path_sanitizes_every_component():
-    path = naming.work_file_path(["CON", "a:b"], "task ", "step.", "maya", "aux", 12, ".MA")
-    assert path == "CON_/a_b/task/step/maya/aux__v012.MA"
+    path = naming.work_file_path(["CON", "a:b"], "task ", "cat.", "maya", "aux", 12, ".MA")
+    assert path == "CON_/a_b/task/cat/maya/aux_/aux__v012.MA"
 
 
-def test_version_numbers_above_999_keep_all_digits():
-    assert naming.version_file_name("w", 1234, ".ma") == "w_v1234.ma"
+def test_work_version_numbers_above_999_keep_all_digits():
+    assert naming.work_version_file_name("w", 1234, ".ma") == "w_v1234.ma"
     with pytest.raises(ValueError):
-        naming.version_file_name("w", 0, ".ma")
+        naming.work_version_file_name("w", 0, ".ma")
 
 
 def test_publish_dir_and_thumbnail():
+    work = "anim_Animation_main"
     assert (
-        naming.publish_dir(["SEQ01"], "anim", "animation", "cache", 3)
-        == "SEQ01/anim/animation/publish/cache/v003"
+        naming.publish_dir(["SEQ01"], "anim", "Animation", "maya", work)
+        == f"SEQ01/anim/Animation/maya/publish/{work}"
     )
     assert (
-        naming.thumbnail_path([], "anim", "animation", "maya", "main", 2)
-        == "anim/animation/maya/thumbnails/main_v002.jpg"
+        naming.publish_version_dir(["SEQ01"], "anim", "Animation", "maya", work, 3)
+        == f"SEQ01/anim/Animation/maya/publish/{work}/v003"
     )
+    assert (
+        naming.thumbnail_path([], "anim", "Animation", "maya", work, 2)
+        == f"anim/Animation/maya/thumbnails/{work}_v002_thumbnail.jpg"
+    )
+    with pytest.raises(ValueError):
+        naming.publish_version_dir([], "t", "c", "maya", "w", 0)
 
 
-def test_dcc_named_publish_is_refused():
+@pytest.mark.parametrize("name", ["publish", "Thumbnails"])
+def test_reserved_work_folder_names_are_refused(name):
     with pytest.raises(InvalidName):
-        naming.work_file_path([], "t", "s", "Publish", "w", 1, ".ma")
+        naming.work_file_path([], "t", "c", "maya", name, 1, ".ma")
 
 
 def test_empty_extension_is_invalid():

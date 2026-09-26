@@ -80,10 +80,10 @@ def run_action(action: str, notes: str = ""):
         return None
     if action == "save":
         result = session.save(notes)
-    elif action == "version_up":
+    elif action == "increment_version":
         if not cmds.about(batch=True):
             reply = cmds.promptDialog(
-                title="Version Up",
+                title="Increment Version",
                 message="Notes:",
                 button=["Save", "Cancel"],
                 defaultButton="Save",
@@ -93,7 +93,7 @@ def run_action(action: str, notes: str = ""):
             if reply != "Save":
                 return None
             notes = cmds.promptDialog(query=True, text=True)
-        result = session.version_up(notes)
+        result = session.increment_version(notes)
     elif action == "publish":
         result = session.publish(notes)
     elif action == "open_hub":

@@ -56,7 +56,7 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 def claim_filename(number: int) -> str:
     """The canonical file name of claim ``number``: ``v00006.claim``."""
     if number < 1:
-        raise ValueError("version numbers start at 1")
+        raise ValueError("claim numbers start at 1")
     return f"v{number:05d}{CLAIM_SUFFIX}"
 
 

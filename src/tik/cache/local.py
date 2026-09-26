@@ -8,8 +8,8 @@ cache only makes it fast to browse. Rules:
 - ``refresh()`` catches up from the event logs using a per-actor high-water mark.
 - ``rebuild()`` is the full recovery path: take event marks, then scan every record.
 - Every write is an idempotent upsert, so seeing a record twice is harmless.
-- Nothing is ever ordered by wall clock across machines. Versions and publishes order by
-  their claimed number; annotations order by (actor, seq) within one actor only.
+- Nothing is ever ordered by wall clock across machines. Work versions and publish versions
+  order by their claimed number; annotations order by (actor, seq) within one actor only.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from typing import Any
 from tik.core.annotations import AnnotationRef, fallback_actor, pick_annotation
 from tik.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik.core.records import Record
-from tik.core.scenes import pick_scene_version, scene_key
+from tik.core.scenes import pick_scene_work_version, scene_key
 from tik.store.port import StorePort
 
 __all__ = [
@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 
 #: Bump whenever the table layout or the meaning of a column changes. A cache file with any
 #: other version is deleted and rebuilt, never migrated.
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 3
 
 #: Annotation fields whose resolved value is materialized on the records table.
 _MATERIALIZED_FIELDS = ("label", "deleted")
@@ -77,11 +77,11 @@ CREATE INDEX records_scene_key ON records (scene_key) WHERE scene_key IS NOT NUL
 CREATE INDEX records_work_version ON records (work_version_id) WHERE work_version_id IS NOT NULL;
 CREATE TABLE inputs (
     from_id TEXT NOT NULL,
-    publish_id TEXT NOT NULL,
+    publish_version_id TEXT NOT NULL,
     position INTEGER NOT NULL,
-    PRIMARY KEY (from_id, publish_id)
+    PRIMARY KEY (from_id, publish_version_id)
 );
-CREATE INDEX inputs_publish ON inputs (publish_id);
+CREATE INDEX inputs_publish_version ON inputs (publish_version_id);
 CREATE TABLE annotations (
     id TEXT PRIMARY KEY,
     target_id TEXT NOT NULL,
@@ -119,7 +119,7 @@ class RefreshSummary:
 
 
 def _number(record: Record) -> int | None:
-    if record.kind not in ("version", "publish"):
+    if record.kind not in ("work_version", "publish_version"):
         return None
     value = record.body.get("number")
     return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -131,12 +131,12 @@ def _base_label(record: Record) -> str | None:
 
 
 def _scene_key(record: Record) -> str | None:
-    path = record.body.get("scene_path") if record.kind == "version" else None
+    path = record.body.get("scene_path") if record.kind == "work_version" else None
     return scene_key(path) if isinstance(path, str) else None
 
 
 def _work_version_id(record: Record) -> str | None:
-    value = record.body.get("work_version_id") if record.kind == "publish" else None
+    value = record.body.get("work_version_id") if record.kind == "publish_version" else None
     return value if isinstance(value, str) and value else None
 
 
@@ -503,11 +503,12 @@ class LocalCache:
                 _work_version_id(record),
             ),
         )
-        if record.kind in ("version", "publish"):
+        if record.kind in ("work_version", "publish_version"):
             conn.execute("DELETE FROM inputs WHERE from_id=?", (record.id,))
             inputs = record.body.get("inputs") or []
             conn.executemany(
-                "INSERT OR IGNORE INTO inputs (from_id, publish_id, position) VALUES (?,?,?)",
+                "INSERT OR IGNORE INTO inputs (from_id, publish_version_id, position) "
+                "VALUES (?,?,?)",
                 [(record.id, pid, i) for i, pid in enumerate(inputs) if isinstance(pid, str)],
             )
         if record.kind == "annotation" and record.parent_id:
@@ -645,13 +646,13 @@ class LocalCache:
             sql += " AND deleted=0"
         return self._records(sql + " ORDER BY number IS NULL, number, id", (parent_id, kind))
 
-    def versions(self, work_id: str, include_deleted: bool = False) -> list[Record]:
-        """A work's versions ordered by claimed ``body.number`` (then id, for duplicates)."""
-        return self._numbered(work_id, "version", include_deleted)
+    def work_versions(self, work_id: str, include_deleted: bool = False) -> list[Record]:
+        """A work's work versions ordered by claimed ``body.number`` (then id, for duplicates)."""
+        return self._numbered(work_id, "work_version", include_deleted)
 
-    def latest_version(self, work_id: str, include_deleted: bool = False) -> Record | None:
-        """The version with the highest claimed number. Never read from the pointer."""
-        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE parent_id=? AND kind='version'"
+    def latest_work_version(self, work_id: str, include_deleted: bool = False) -> Record | None:
+        """The work version with the highest claimed number. Never read from the pointer."""
+        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE parent_id=? AND kind='work_version'"
         if not include_deleted:
             sql += " AND deleted=0"
         found = self._records(
@@ -659,42 +660,45 @@ class LocalCache:
         )
         return found[0] if found else None
 
-    def publishes(self, product_id: str, include_deleted: bool = False) -> list[Record]:
-        """A product's publishes ordered by claimed ``body.number``."""
-        return self._numbered(product_id, "publish", include_deleted)
+    def publish_versions(self, publish_id: str, include_deleted: bool = False) -> list[Record]:
+        """A publish's publish versions ordered by claimed ``body.number``."""
+        return self._numbered(publish_id, "publish_version", include_deleted)
 
-    def version_by_scene_path(self, rel_path: str) -> Record | None:
-        """The live version whose ``scene_path`` matches ``rel_path`` (see ``scene_key``)."""
+    def work_version_by_scene_path(self, rel_path: str) -> Record | None:
+        """The live work version whose ``scene_path`` matches ``rel_path`` (see ``scene_key``)."""
         found = self._records(
             f"SELECT {_RECORD_COLUMNS} FROM records "
-            "WHERE scene_key=? AND kind='version' AND deleted=0",
+            "WHERE scene_key=? AND kind='work_version' AND deleted=0",
             (scene_key(rel_path),),
         )
-        return pick_scene_version(rel_path, found)
+        return pick_scene_work_version(rel_path, found)
 
-    def publishes_of_version(self, version_id: str) -> list[Record]:
-        """Publishes made from a work version, deleted ones included, ordered by id."""
+    def publish_versions_of_work_version(self, work_version_id: str) -> list[Record]:
+        """Publish versions made from a work version, deleted ones included, ordered by id."""
         return self._records(
             f"SELECT {_RECORD_COLUMNS} FROM records "
-            "WHERE work_version_id=? AND kind='publish' ORDER BY id",
-            (version_id,),
+            "WHERE work_version_id=? AND kind='publish_version' ORDER BY id",
+            (work_version_id,),
         )
 
-    def consumers_of(self, publish_id: str) -> list[Record]:
-        """Versions and publishes whose ``inputs`` list ``publish_id``, ordered by id."""
+    def consumers_of(self, publish_version_id: str) -> list[Record]:
+        """Work versions and publish versions whose ``inputs`` list ``publish_version_id``,
+        ordered by id."""
         return self._records(
             f"SELECT {', '.join('r.' + c.strip() for c in _RECORD_COLUMNS.split(','))} "
-            "FROM inputs i JOIN records r ON r.id = i.from_id WHERE i.publish_id=? "
+            "FROM inputs i JOIN records r ON r.id = i.from_id WHERE i.publish_version_id=? "
             "ORDER BY r.id",
-            (publish_id,),
+            (publish_version_id,),
         )
 
     def inputs_of(self, record_id: str) -> list[str]:
-        """The publish ids a version or publish lists as ``inputs``, in body order."""
+        """The publish version ids a work version or publish version lists as ``inputs``,
+        in body order."""
         return [
             r[0]
             for r in self._conn().execute(
-                "SELECT publish_id FROM inputs WHERE from_id=? ORDER BY position", (record_id,)
+                "SELECT publish_version_id FROM inputs WHERE from_id=? ORDER BY position",
+                (record_id,),
             )
         ]
 

@@ -10,8 +10,33 @@ from .conftest import ANIL
 
 def test_hierarchy_and_children(engine, shot):
     assert [r.id for r in engine.children(shot["project"].id)] == [shot["seq"].id]
-    assert [r.id for r in engine.children(shot["task"].id, "work")] == [shot["work"].id]
+    assert [r.id for r in engine.children(shot["task"].id)] == [shot["category"].id]
+    assert [r.id for r in engine.children(shot["category"].id, "work")] == [shot["work"].id]
     assert engine.label(shot["shot"].id) == "SH010"
+    assert shot["seq"].kind == "subproject"
+    assert shot["seq"].body == {"name": "SEQ01", "subproject_type": "sequence"}
+    assert shot["task"].body == {"name": "anim"}
+    assert shot["category"].kind == "category"
+    assert shot["category"].body == {"name": "Animation"}
+    assert shot["work"].body == {"name": "anim_Animation_main", "dcc": "maya"}
+
+
+def test_create_category_and_task_categories(engine, shot):
+    task = engine.create_task(shot["shot"].id, "model", ["Model", "Rig", "LookDev"])
+    names = [c.body["name"] for c in engine.children(task.id, "category")]
+    assert names == ["Model", "Rig", "LookDev"]
+    layout = engine.create_category(shot["task"].id, "Layout")
+    assert layout.kind == "category" and layout.parent_id == shot["task"].id
+    with pytest.raises(NameCollision):
+        engine.create_category(shot["task"].id, "animation")
+    with pytest.raises(NameCollision):  # duplicates in one call are refused before writing
+        engine.create_task(shot["shot"].id, "fx", ["Sim", "SIM"])
+    assert "fx" not in [r.body["name"] for r in engine.children(shot["shot"].id)]
+    with pytest.raises(WrongKind):
+        engine.create_category(shot["shot"].id, "Layout")
+    # A work with no name of its own is named <task>_<category>.
+    bare = engine.create_work(layout.id, "", "maya")
+    assert bare.body["name"] == "anim_Layout"
 
 
 def test_every_record_emits_created_event(engine, shot):
@@ -25,32 +50,36 @@ def test_every_record_emits_created_event(engine, shot):
 def test_parent_kind_enforced(engine, shot):
     with pytest.raises(WrongKind):
         engine.create_work(shot["shot"].id, "w", "maya")
+    with pytest.raises(WrongKind):  # a work's parent is a category, not a task
+        engine.create_work(shot["task"].id, "w", "maya")
     with pytest.raises(WrongKind):
-        engine.create_folder(shot["task"].id, "f", "asset")
+        engine.create_subproject(shot["task"].id, "f", "asset")
 
 
 def test_sibling_name_collision_is_case_insensitive(engine, shot):
     with pytest.raises(NameCollision):
-        engine.create_folder(shot["seq"].id, "sh010", "shot")
-    with pytest.raises(NameCollision):  # tasks and folders share a directory
-        engine.create_task(shot["seq"].id, "Sh010", "layout")
+        engine.create_subproject(shot["seq"].id, "sh010", "shot")
+    with pytest.raises(NameCollision):  # tasks and subprojects share a directory
+        engine.create_task(shot["seq"].id, "Sh010")
     with pytest.raises(NameCollision):
-        engine.create_work(shot["task"].id, "MAIN", "maya")
+        engine.create_work(shot["category"].id, "MAIN", "maya")
     # Same work name in another DCC lives in another folder.
-    engine.create_work(shot["task"].id, "main", "houdini")
+    engine.create_work(shot["category"].id, "main", "houdini")
 
 
 def test_deleted_sibling_still_collides(engine, shot):
     engine.annotate(shot["shot"].id, "deleted", True)
     with pytest.raises(NameCollision):
-        engine.create_folder(shot["seq"].id, "SH010", "shot")
+        engine.create_subproject(shot["seq"].id, "SH010", "shot")
 
 
 def test_invalid_names_refused(engine, shot):
     with pytest.raises(InvalidName):
-        engine.create_folder(shot["project"].id, "..", "asset")
+        engine.create_subproject(shot["project"].id, "..", "asset")
     with pytest.raises(InvalidName):
-        engine.create_work(shot["task"].id, "w", "publish")
+        engine.create_work(shot["category"].id, "w", "..")
+    with pytest.raises(InvalidName):
+        engine.create_category(shot["task"].id, "..")
 
 
 def test_label_status_deleted(engine, shot):
@@ -119,7 +148,7 @@ def test_actor_order_uses_event_seq_not_clock(engine, shot, tmp_path_factory):
 def test_index_catches_up_from_other_writers(make_engine, shot):
     arda = make_engine()
     anil = make_engine(ANIL)
-    task = anil.create_task(shot["shot"].id, "fx", "fx")
+    task = anil.create_task(shot["shot"].id, "fx", ["FX"])
     assert task.id not in {r.id for r in arda.index.children(shot["shot"].id)}
     arda.refresh()
     assert task.id in {r.id for r in arda.index.children(shot["shot"].id)}

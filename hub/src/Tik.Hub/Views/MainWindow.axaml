@@ -28,7 +28,7 @@
 
         <TextBox Grid.Column="2" Classes="search" Width="520" HorizontalAlignment="Center"
                  IsVisible="{Binding IsProjectOpen}"
-                 Watermark="Find a work by work, task or folder name, or paste a scene path"
+                 Watermark="Find a work by work, category, task or sub-project name, or paste a scene path"
                  Text="{Binding SearchText}">
           <TextBox.InnerLeftContent>
             <TextBlock Text="⌕" Margin="10,0,0,0" FontSize="15" VerticalAlignment="Center"
@@ -91,7 +91,7 @@
       <!-- Tree -->
       <Border Classes="panel" Grid.Column="0" Padding="6,10">
         <Grid RowDefinitions="Auto,*">
-          <TextBlock Classes="section" Text="FOLDERS AND TASKS" Margin="10,0,0,8" />
+          <TextBlock Classes="section" Text="SUB-PROJECTS AND TASKS" Margin="10,0,0,8" />
           <TreeView Grid.Row="1" ItemsSource="{Binding TreeRoots}" SelectedItem="{Binding SelectedTreeItem}">
             <TreeView.Styles>
               <Style Selector="TreeViewItem" x:DataType="vm:TreeItemViewModel">
@@ -114,12 +114,12 @@
 
       <GridSplitter Grid.Column="1" ResizeDirection="Columns" />
 
-      <!-- Task: works and publishes -->
+      <!-- Category: works, work versions and publish versions -->
       <Border Classes="panel" Grid.Column="2" Padding="16,12">
         <Grid>
-          <StackPanel IsVisible="{Binding ShowTaskHint}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
-            <TextBlock Classes="h2" Text="Pick a task" HorizontalAlignment="Center" />
-            <TextBlock Classes="muted" Text="Works and publishes of the task show here." HorizontalAlignment="Center" />
+          <StackPanel IsVisible="{Binding ShowCategoryHint}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
+            <TextBlock Classes="h2" Text="Pick a category" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" Text="The category's works and their publishes show here." HorizontalAlignment="Center" />
           </StackPanel>
 
           <!-- Search results -->
@@ -149,10 +149,10 @@
             </ScrollViewer>
           </Grid>
 
-          <Grid RowDefinitions="Auto,*" IsVisible="{Binding ShowTaskPanel}">
+          <Grid RowDefinitions="Auto,*" IsVisible="{Binding ShowCategoryPanel}">
             <StackPanel Spacing="2" Margin="0,0,0,6">
-              <TextBlock Classes="muted small" Text="{Binding TaskBreadcrumb}" />
-              <TextBlock Classes="h1" Text="{Binding TaskTitle}" />
+              <TextBlock Classes="muted small" Text="{Binding CategoryBreadcrumb}" />
+              <TextBlock Classes="h1" Text="{Binding CategoryTitle}" />
             </StackPanel>
             <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedTab}" Padding="0,8,0,0">
               <TabItem Header="Works">
@@ -183,11 +183,11 @@
                   </Grid>
                   <Grid Grid.Column="2" RowDefinitions="Auto,*">
                     <TextBlock Classes="section" Text="VERSIONS" Margin="4,0,0,6" />
-                    <TextBlock Grid.Row="1" Classes="muted" Text="No versions yet. Save one from the DCC panel." Margin="4"
-                               IsVisible="{Binding !HasVersions}" />
-                    <ListBox Grid.Row="1" ItemsSource="{Binding Versions}" SelectedItem="{Binding SelectedVersion}">
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No work versions yet. Save one from the DCC panel." Margin="4"
+                               IsVisible="{Binding !HasWorkVersions}" />
+                    <ListBox Grid.Row="1" ItemsSource="{Binding WorkVersions}" SelectedItem="{Binding SelectedWorkVersion}">
                       <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="vm:VersionViewModel">
+                        <DataTemplate x:DataType="vm:WorkVersionViewModel">
                           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
                             <Border Width="112" Height="63" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource HubThumb}">
                               <Panel>
@@ -222,31 +222,37 @@
                 </Grid>
               </TabItem>
 
-              <TabItem Header="Publishes">
+              <TabItem Header="Publish">
                 <Grid ColumnDefinitions="230,12,*">
                   <Grid RowDefinitions="Auto,*">
-                    <TextBlock Classes="section" Text="PRODUCTS" Margin="4,0,0,6" />
-                    <TextBlock Grid.Row="1" Classes="muted" Text="Nothing published yet" Margin="4" IsVisible="{Binding !HasProducts}" />
-                    <ListBox Grid.Row="1" ItemsSource="{Binding Products}" SelectedItem="{Binding SelectedProduct}">
+                    <TextBlock Classes="section" Text="WORKS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet" Margin="4" IsVisible="{Binding !HasWorks}" />
+                    <ListBox Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}">
                       <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="vm:ProductViewModel">
-                          <StackPanel Spacing="1">
-                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
-                            <TextBlock Text="{Binding Type}" Classes="muted small" />
-                          </StackPanel>
+                        <DataTemplate x:DataType="vm:WorkViewModel">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding DccName}" Classes="muted small" />
+                            </StackPanel>
+                          </Grid>
                         </DataTemplate>
                       </ListBox.ItemTemplate>
                     </ListBox>
                   </Grid>
                   <Grid Grid.Column="2" RowDefinitions="Auto,*">
-                    <TextBlock Classes="section" Text="PUBLISHES" Margin="4,0,0,6" />
-                    <ListBox Grid.Row="1" ItemsSource="{Binding Publishes}" SelectedItem="{Binding SelectedPublish}">
+                    <TextBlock Classes="section" Text="PUBLISH VERSIONS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="Nothing published yet" Margin="4"
+                               IsVisible="{Binding !HasPublishVersions}" />
+                    <ListBox Grid.Row="1" ItemsSource="{Binding PublishVersions}" SelectedItem="{Binding SelectedPublishVersion}">
                       <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="vm:PublishViewModel">
+                        <DataTemplate x:DataType="vm:PublishVersionViewModel">
                           <StackPanel Spacing="3">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                               <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
                               <Border Classes="badge accent" IsVisible="{Binding IsLive}"><TextBlock Text="live" /></Border>
+                              <Border Classes="badge" IsVisible="{Binding IsPromoted}"><TextBlock Text="promoted" /></Border>
                             </StackPanel>
                             <TextBlock Text="{Binding Meta}" Classes="muted small" />
                             <TextBlock Text="{Binding Notes}" Classes="small" IsVisible="{Binding HasNotes}" TextTrimming="CharacterEllipsis" />
@@ -267,36 +273,36 @@
       <!-- Details -->
       <Border Classes="panel" Grid.Column="4" Padding="16">
         <Panel>
-          <!-- Version details -->
+          <!-- Work version details -->
           <ScrollViewer IsVisible="{Binding SelectedTab, Converter={x:Static views:Converters.IsZero}}">
-            <StackPanel Spacing="14" IsVisible="{Binding HasSelectedVersion}">
+            <StackPanel Spacing="14" IsVisible="{Binding HasSelectedWorkVersion}">
               <Border CornerRadius="10" ClipToBounds="True" Background="{DynamicResource HubThumb}" Height="206">
                 <Panel>
                   <TextBlock Text="No thumbnail" Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                  <Image Source="{Binding SelectedVersion.ThumbnailPath, Converter={StaticResource Thumbnail}, FallbackValue={x:Null}}"
+                  <Image Source="{Binding SelectedWorkVersion.ThumbnailPath, Converter={StaticResource Thumbnail}, FallbackValue={x:Null}}"
                          Stretch="UniformToFill" />
                 </Panel>
               </Border>
               <StackPanel Spacing="2">
                 <TextBlock Classes="muted small" Text="{Binding SelectedWork.Label, FallbackValue=''}" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <TextBlock Classes="h1" Text="{Binding SelectedVersion.NumberText, FallbackValue=''}" />
-                  <Border Classes="badge accent" IsVisible="{Binding SelectedVersion.Published, FallbackValue=False}">
+                  <TextBlock Classes="h1" Text="{Binding SelectedWorkVersion.NumberText, FallbackValue=''}" />
+                  <Border Classes="badge accent" IsVisible="{Binding SelectedWorkVersion.Published, FallbackValue=False}">
                     <TextBlock Text="published" />
                   </Border>
                 </StackPanel>
-                <TextBlock Classes="muted" Text="{Binding SelectedVersion.Meta, FallbackValue=''}" TextWrapping="Wrap" />
+                <TextBlock Classes="muted" Text="{Binding SelectedWorkVersion.Meta, FallbackValue=''}" TextWrapping="Wrap" />
               </StackPanel>
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <Button Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                         Command="{Binding OpenInDccCommand}">
                   <TextBlock Text="{Binding SelectedWork.DccName, StringFormat='Open in {0}', FallbackValue='Open'}" />
                 </Button>
-                <Button Grid.Column="1" Content="Reveal" Command="{Binding RevealVersionCommand}" />
+                <Button Grid.Column="1" Content="Reveal" Command="{Binding RevealWorkVersionCommand}" />
               </Grid>
-              <StackPanel Spacing="6" IsVisible="{Binding SelectedVersion.HasNotes, FallbackValue=False}">
+              <StackPanel Spacing="6" IsVisible="{Binding SelectedWorkVersion.HasNotes, FallbackValue=False}">
                 <TextBlock Classes="section" Text="NOTES" />
-                <TextBlock Text="{Binding SelectedVersion.Notes, FallbackValue=''}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding SelectedWorkVersion.Notes, FallbackValue=''}" TextWrapping="Wrap" />
               </StackPanel>
               <StackPanel Spacing="6">
                 <TextBlock Classes="section" Text="WHO HAS THIS OPEN" />
@@ -324,33 +330,36 @@
               </StackPanel>
               <StackPanel Spacing="6">
                 <TextBlock Classes="section" Text="SCENE FILE" />
-                <SelectableTextBlock Classes="mono" Text="{Binding SelectedVersion.AbsPath, FallbackValue=''}" TextWrapping="Wrap"
+                <SelectableTextBlock Classes="mono" Text="{Binding SelectedWorkVersion.AbsPath, FallbackValue=''}" TextWrapping="Wrap"
                                      Foreground="{DynamicResource HubMuted}" />
               </StackPanel>
             </StackPanel>
           </ScrollViewer>
 
-          <!-- Publish details -->
+          <!-- Publish version details -->
           <ScrollViewer IsVisible="{Binding SelectedTab, Converter={x:Static views:Converters.IsOne}}">
-            <StackPanel Spacing="14" IsVisible="{Binding SelectedPublish, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <StackPanel Spacing="14" IsVisible="{Binding SelectedPublishVersion, Converter={x:Static ObjectConverters.IsNotNull}}">
               <StackPanel Spacing="2">
-                <TextBlock Classes="muted small" Text="{Binding SelectedProduct.Label, FallbackValue=''}" />
+                <TextBlock Classes="muted small" Text="{Binding SelectedWork.Label, FallbackValue=''}" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <TextBlock Classes="h1" Text="{Binding SelectedPublish.NumberText, FallbackValue=''}" />
-                  <Border Classes="badge accent" IsVisible="{Binding SelectedPublish.IsLive, FallbackValue=False}">
+                  <TextBlock Classes="h1" Text="{Binding SelectedPublishVersion.NumberText, FallbackValue=''}" />
+                  <Border Classes="badge accent" IsVisible="{Binding SelectedPublishVersion.IsLive, FallbackValue=False}">
                     <TextBlock Text="live" />
                   </Border>
+                  <Border Classes="badge" IsVisible="{Binding SelectedPublishVersion.IsPromoted, FallbackValue=False}">
+                    <TextBlock Text="promoted" />
+                  </Border>
                 </StackPanel>
-                <TextBlock Classes="muted" Text="{Binding SelectedPublish.Meta, FallbackValue=''}" />
+                <TextBlock Classes="muted" Text="{Binding SelectedPublishVersion.Meta, FallbackValue=''}" />
               </StackPanel>
-              <Button Content="Reveal package" HorizontalAlignment="Left" Command="{Binding RevealPublishCommand}" />
-              <StackPanel Spacing="6" IsVisible="{Binding SelectedPublish.HasNotes, FallbackValue=False}">
+              <Button Content="Reveal folder" HorizontalAlignment="Left" Command="{Binding RevealPublishVersionCommand}" />
+              <StackPanel Spacing="6" IsVisible="{Binding SelectedPublishVersion.HasNotes, FallbackValue=False}">
                 <TextBlock Classes="section" Text="NOTES" />
-                <TextBlock Text="{Binding SelectedPublish.Notes, FallbackValue=''}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding SelectedPublishVersion.Notes, FallbackValue=''}" TextWrapping="Wrap" />
               </StackPanel>
               <StackPanel Spacing="6">
                 <TextBlock Classes="section" Text="ELEMENTS" />
-                <ItemsControl ItemsSource="{Binding SelectedPublish.Elements, FallbackValue={x:Null}}">
+                <ItemsControl ItemsSource="{Binding SelectedPublishVersion.Elements, FallbackValue={x:Null}}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:ElementViewModel">
                       <Button Classes="link" Padding="6"
@@ -368,8 +377,8 @@
               </StackPanel>
               <StackPanel Spacing="6">
                 <TextBlock Classes="section" Text="INPUTS" />
-                <TextBlock Classes="muted" Text="None" IsVisible="{Binding !SelectedPublish.HasInputs, FallbackValue=True}" />
-                <ItemsControl ItemsSource="{Binding SelectedPublish.Inputs, FallbackValue={x:Null}}">
+                <TextBlock Classes="muted" Text="None" IsVisible="{Binding !SelectedPublishVersion.HasInputs, FallbackValue=True}" />
+                <ItemsControl ItemsSource="{Binding SelectedPublishVersion.Inputs, FallbackValue={x:Null}}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="x:String">
                       <Border Classes="chip" Margin="0,2" HorizontalAlignment="Left"><TextBlock Text="{Binding}" Classes="small" /></Border>

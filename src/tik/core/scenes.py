@@ -1,4 +1,4 @@
-"""Matching a scene file back to its version record, shared by every index."""
+"""Matching a scene file back to its work version record, shared by every index."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 from tik.core.records import Record
 
-__all__ = ["scene_key", "pick_scene_version"]
+__all__ = ["scene_key", "pick_scene_work_version"]
 
 
 def scene_key(rel_path: str) -> str:
@@ -18,8 +18,8 @@ def scene_key(rel_path: str) -> str:
     return str(rel_path).replace("\\", "/").casefold()
 
 
-def pick_scene_version(rel_path: str, candidates: Iterable[Record]) -> Record | None:
-    """The one version for a scene path among live candidates sharing its key.
+def pick_scene_work_version(rel_path: str, candidates: Iterable[Record]) -> Record | None:
+    """The one work version for a scene path among live candidates sharing its key.
 
     An exact-case match wins, then the highest claimed number, then the greatest id.
     """

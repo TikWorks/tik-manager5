@@ -35,8 +35,8 @@ __all__ = ["DccHandler", "FrameRanges", "STAMP_ID_ATTR", "STAMP_NUMBER_ATTR"]
 LOG = logging.getLogger(__name__)
 
 #: Attribute names of an input stamp on a DCC node.
-STAMP_ID_ATTR = "tikPublishId"
-STAMP_NUMBER_ATTR = "tikPublishNumber"
+STAMP_ID_ATTR = "tikPublishVersionId"
+STAMP_NUMBER_ATTR = "tikPublishVersionNumber"
 
 
 class FrameRanges(NamedTuple):
@@ -92,7 +92,7 @@ class DccHandler:
     # -- identity ------------------------------------------------------------
 
     def version(self) -> str:
-        """The DCC's version string, recorded on every version."""
+        """The DCC's version string, recorded on every work version."""
         return str(self.get_dcc_version() or "")
 
     def get_dcc_version(self) -> str:
@@ -118,7 +118,7 @@ class DccHandler:
     def save(self, path=None) -> None:
         """Save the open scene over ``path`` (the current scene when omitted).
 
-        The engine calls this for a plain save of an existing version. If the
+        The engine calls this for a plain save of an existing work version. If the
         open scene is not ``path`` it is renamed first, like TM4's save_as.
         """
         target = os.fspath(path) if path else self.current_scene()
@@ -148,11 +148,11 @@ class DccHandler:
         return abs_path if written and os.path.isfile(abs_path) else None
 
     def read_input_stamps(self) -> List[str]:
-        """Publish ids the open scene loaded or referenced, deduplicated, in scene order."""
+        """Publish version ids the open scene loaded or referenced, deduplicated, in scene order."""
         seen: List[str] = []
-        for publish_id, _number, _node in self.iter_input_stamps():
-            if publish_id and publish_id not in seen:
-                seen.append(publish_id)
+        for publish_version_id, _number, _node in self.iter_input_stamps():
+            if publish_version_id and publish_version_id not in seen:
+                seen.append(publish_version_id)
         return seen
 
     def get_scene_file(self) -> Optional[str]:
@@ -198,11 +198,11 @@ class DccHandler:
     # -- input stamps (ingest) -------------------------------------------------------
 
     def iter_input_stamps(self):
-        """Yield ``(publish_id, number, node)`` for every stamp in the open scene."""
+        """Yield ``(publish_version_id, number, node)`` for every stamp in the open scene."""
         return iter(())
 
-    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
-        """Mark ``node`` (a reference or an imported top node) as coming from a publish."""
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+        """Mark ``node`` (a reference or an imported top node) as coming from a publish version."""
         raise NotImplementedError("%s cannot stamp scene nodes" % self.name)
 
     # -- hooks, as TM4's MainCore -------------------------------------------------

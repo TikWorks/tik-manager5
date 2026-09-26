@@ -37,9 +37,9 @@ def test_add_before_build_is_ignored(tmp_path):
 def test_cache_index_matches_project_index_edges(tmp_path):
     store = MemoryStore("arda@ws1")
     project = make(store, "project", None, {"name": "P"})
-    folder = make(store, "folder", project.id, {"name": "F", "folder_type": "asset"})
-    annotate(store, folder, "note", "one")
-    annotate(store, folder, "note", "two")
+    subproject = make(store, "subproject", project.id, {"name": "F", "subproject_type": "asset"})
+    annotate(store, subproject, "note", "one")
+    annotate(store, subproject, "note", "two")
     grant = make(store, "grant", project.id, {"principal_id": "x", "scope_id": project.id})
     annotate(store, grant, "deleted", True)
     make(store, "project", None, {"name": "Q"})
@@ -47,14 +47,14 @@ def test_cache_index_matches_project_index_edges(tmp_path):
     memory = ProjectIndex(store)
     cache = CacheIndex(LocalCache(tmp_path / "c.sqlite", store))
     # Written after both indexes were built, with no event: only get() finds it.
-    hidden = make(store, "folder", project.id, {"name": "H"}, event=False)
+    hidden = make(store, "subproject", project.id, {"name": "H"}, event=False)
     for index in (memory, cache):
         assert sorted(r.body["name"] for r in index.children(None)) == ["P", "Q"]
-        assert index.children(folder.id) == []
-        assert index.children(folder.id, "annotation") == []
-        assert sorted(r.body["value"] for r in index.notes(folder.id)) == ["one", "two"]
+        assert index.children(subproject.id) == []
+        assert index.children(subproject.id, "annotation") == []
+        assert sorted(r.body["value"] for r in index.notes(subproject.id)) == ["one", "two"]
         assert index.grants_for("x") == []
-        assert index.lineage(folder.id) == [folder.id, project.id]
+        assert index.lineage(subproject.id) == [subproject.id, project.id]
         assert index.get(hidden.id) == hidden
         assert index.label(hidden.id) == "H"
         assert index.find("not-an-id") is None

@@ -29,11 +29,11 @@ def _saver(root: str, actor: str, stream_id: str, start, hardlinks: bool) -> Non
             except ClaimCollision:
                 continue
         record = Record.new(
-            "version", stream_id, actor, {"number": number, "author": actor}, id=new_id()
+            "work_version", stream_id, actor, {"number": number, "author": actor}, id=new_id()
         )
         store.put_record(record)
         store.promote_claim(stream_id, number, token, record.id)
-        store.append_event("record.created", record.id, {"kind": "version"})
+        store.append_event("record.created", record.id, {"kind": "work_version"})
 
 
 @pytest.mark.slow
@@ -61,7 +61,7 @@ def test_parallel_saves(tmp_path, hardlinks):
     assert not any(c.conflicted for c in claims)
     assert all(c.state == ClaimState.RECORDED for c in claims)
 
-    records = list(store.iter_records("version"))
+    records = list(store.iter_records("work_version"))
     assert len(records) == total
     by_id = {r.id: r for r in records}
     assert sorted(r.body["number"] for r in records) == list(range(1, total + 1))

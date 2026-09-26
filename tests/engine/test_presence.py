@@ -117,20 +117,20 @@ def test_engine_presence_round_trip(engine, make_engine, shot):
     anil = make_engine(ANIL)
     assert anil.who_has_open(work) == []
 
-    engine.open_presence(work, version_id="v-1", dcc="maya")
+    engine.open_presence(work, work_version_id="v-1", dcc="maya")
     (arda,) = anil.who_has_open(work)
     assert arda.state == ASSUMED and arda.name == "Arda" and arda.user == "arda"
-    assert arda.presence.info["version_id"] == "v-1"
+    assert arda.presence.info["work_version_id"] == "v-1"
     assert arda.presence.info["dcc"] == "maya"
     assert arda.presence.info["interval"] == engine.heartbeat_interval
     # One's own note is left out unless asked for.
     assert engine.who_has_open(work) == []
     assert [o.user for o in engine.who_has_open(work, include_self=True)] == ["arda"]
 
-    engine.heartbeat(work, version_id="v-2")
+    engine.heartbeat(work, work_version_id="v-2")
     (arda,) = anil.who_has_open(work)
     assert arda.state == LIVE and arda.presence.beat == 2
-    assert arda.presence.info["version_id"] == "v-2"
+    assert arda.presence.info["work_version_id"] == "v-2"
     assert engine.open_works() == [work]
 
     engine.close_presence(work)
@@ -170,8 +170,9 @@ def test_presence_on_file_store(tmp_path):
     root = tmp_path / "proj"
     arda = Engine.open(root, ARDA, host="ws1")
     project = arda.create_project("Demo")
-    task = arda.create_task(project.id, "anim", "animation")
-    work = arda.create_work(task.id, "main", "maya").id
+    task = arda.create_task(project.id, "anim", ["Animation"])
+    (category,) = arda.children(task.id, "category")
+    work = arda.create_work(category.id, "main", "maya").id
     anil = Engine.open(root, Principal("anil", "Anil"), host="ws2")
 
     arda.open_presence(work)

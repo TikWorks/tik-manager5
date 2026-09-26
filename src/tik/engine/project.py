@@ -1,4 +1,7 @@
-"""Creating project, folder, task, work, product, principal and grant records; annotations."""
+"""Creating project, subproject, task, category, work, principal and grant records; annotations.
+
+Publish records are created by ``tik.engine.publishing`` on a work's first publish.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ from tik.engine.index import ANNOTATION_FIELDS
 __all__ = ["Projects"]
 
 # Children whose names share one directory on disk.
-_DIR_SIBLINGS = ("folder", "task")
+_DIR_SIBLINGS = ("subproject", "task")
 
 
 class Projects:
@@ -60,50 +63,73 @@ class Projects:
         body = {"name": name, "settings": dict(settings or {})}
         return self.ctx.write(Record.new("project", None, principal.id, body))
 
-    def create_folder(
-        self, principal: Principal, parent_id: str, name: str, folder_type: str
+    def create_subproject(
+        self, principal: Principal, parent_id: str, name: str, subproject_type: str
     ) -> Record:
-        self.ctx.authorize(principal, "create_folder", parent_id)
-        self._parent(parent_id, ("project", "folder"))
-        self._require_text(folder_type, "folder_type")
+        self.ctx.authorize(principal, "create_subproject", parent_id)
+        self._parent(parent_id, ("project", "subproject"))
+        self._require_text(subproject_type, "subproject_type")
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
-        body = {"name": name, "folder_type": folder_type}
-        return self.ctx.write(Record.new("folder", parent_id, principal.id, body))
+        body = {"name": name, "subproject_type": subproject_type}
+        return self.ctx.write(Record.new("subproject", parent_id, principal.id, body))
 
-    def create_task(self, principal: Principal, parent_id: str, name: str, step: str) -> Record:
+    def create_task(
+        self,
+        principal: Principal,
+        parent_id: str,
+        name: str,
+        categories: Iterable[str] = (),
+    ) -> Record:
+        """Create a task and, as TM4 does, its first categories (``Model``, ``Rig``...)."""
         self.ctx.authorize(principal, "create_task", parent_id)
-        self._parent(parent_id, ("project", "folder"))
-        self._require_text(step, "step")
-        naming.sanitize_component(step)
+        self._parent(parent_id, ("project", "subproject"))
+        categories = list(categories)
+        for category in categories:
+            self._require_text(category, "category name")
+            naming.sanitize_component(category)
+        for i, category in enumerate(categories):
+            hit = naming.find_collision(category, categories[:i])
+            if hit is not None:
+                raise NameCollision(category, hit)
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
-        body = {"name": name, "step": step}
-        return self.ctx.write(Record.new("task", parent_id, principal.id, body))
+        body = {"name": name}
+        task = self.ctx.write(Record.new("task", parent_id, principal.id, body))
+        for category in categories:
+            self.create_category(principal, task.id, category)
+        return task
 
-    def create_work(self, principal: Principal, task_id: str, name: str, dcc: str) -> Record:
-        self.ctx.authorize(principal, "create_work", task_id)
+    def create_category(self, principal: Principal, task_id: str, name: str) -> Record:
+        self.ctx.authorize(principal, "create_category", task_id)
         self._parent(task_id, ("task",))
+        self._require_text(name, "category name")
+        self._check_collision(name, self._siblings(task_id, ("category",)))
+        body = {"name": name}
+        return self.ctx.write(Record.new("category", task_id, principal.id, body))
+
+    def create_work(self, principal: Principal, category_id: str, name: str, dcc: str) -> Record:
+        """Create a work named as TM4 names it: ``<task>_<category>_<name>``.
+
+        ``name`` is what the artist typed (it may be empty); the record keeps the
+        constructed name, which is also the work's folder and file name on disk.
+        """
+        self.ctx.authorize(principal, "create_work", category_id)
+        category = self._parent(category_id, ("category",))
         self._require_text(dcc, "dcc")
+        if not isinstance(name, str):
+            raise InvalidName("work name must be a string")
+        _subprojects, task_name, category_name = self.ctx.category_path_names(category)
+        full_name = naming.construct_work_name(task_name, category_name, name.strip())
+        naming.sanitize_component(dcc)
+        naming.work_dir_component(full_name)
         dcc_key = naming.collision_key(dcc)
-        if dcc_key == naming.PUBLISH_DIR:
-            raise InvalidName(f"{dcc!r} is reserved for the publish folder")
         same_dcc = [
             w
-            for w in self._siblings(task_id, ("work",))
+            for w in self._siblings(category_id, ("work",))
             if naming.collision_key(w.body.get("dcc", "_")) == dcc_key
         ]
-        self._check_collision(name, same_dcc)
-        body = {"name": name, "dcc": dcc}
-        return self.ctx.write(Record.new("work", task_id, principal.id, body))
-
-    def create_product(
-        self, principal: Principal, task_id: str, name: str, product_type: str
-    ) -> Record:
-        self.ctx.authorize(principal, "create_product", task_id)
-        self._parent(task_id, ("task",))
-        self._require_text(product_type, "product_type")
-        self._check_collision(name, self._siblings(task_id, ("product",)))
-        body = {"name": name, "product_type": product_type}
-        return self.ctx.write(Record.new("product", task_id, principal.id, body))
+        self._check_collision(full_name, same_dcc)
+        body = {"name": full_name, "dcc": dcc}
+        return self.ctx.write(Record.new("work", category_id, principal.id, body))
 
     # Access control records ------------------------------------------------
     def create_principal(

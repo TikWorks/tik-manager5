@@ -54,7 +54,7 @@ class Receipt:
 
 class ClaimState(StrEnum):
     CLAIMING = "claiming"  # number reserved, DCC is saving
-    RECORDED = "recorded"  # version record written; claim promoted
+    RECORDED = "recorded"  # its record (work or publish version) written; claim promoted
     #: Written by the owner (``abandon_claim``) when its save or extraction failed, or
     #: derived by readers: claiming for too long with no record. Never reused either way.
     ABANDONED = "abandoned"
@@ -166,7 +166,7 @@ class StorePort(Protocol):
         ...
 
     def promote_claim(self, stream_id: str, number: int, owner_token: str, record_id: str) -> Claim:
-        """Mark a claim recorded once its version record exists.
+        """Mark a claim recorded once its record (a work or publish version) exists.
 
         Raises ``ClaimNotOwned`` for another owner's claim, or one its owner abandoned.
         """

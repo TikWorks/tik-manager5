@@ -17,7 +17,7 @@ from tik_bridge.session import EngineUnavailable, Session, find_project_root, op
 __all__ = ["ACTIONS", "make_session", "run_action", "show_floating_panel"]
 
 #: The actions a menu, shelf or add-on button can run without the panel.
-ACTIONS = ("save", "version_up", "publish", "open_hub")
+ACTIONS = ("save", "increment_version", "publish", "open_hub")
 
 
 def make_session(handler, tell: Callable[[str], None]) -> Optional[Session]:
@@ -38,8 +38,8 @@ def run_action(session: Session, action: str, notes: str = ""):
     """Run one of ``ACTIONS`` and return its ``ActionResult``."""
     if action == "save":
         return session.save(notes)
-    if action == "version_up":
-        return session.version_up(notes)
+    if action == "increment_version":
+        return session.increment_version(notes)
     if action == "publish":
         return session.publish(notes)
     if action == "open_hub":

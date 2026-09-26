@@ -8,7 +8,7 @@ Each method is registered with a description of its params and result. The
 description drives parameter validation, ``engine.describe`` and the protocol
 document (``docs/sidecar-protocol.md``).
 
-Scene-writing operations (``version_up``, ``save``, ``publish``) need a live DCC
+Scene-writing operations (``new_work_version``, ``save``, ``publish``) need a live DCC
 scene handler, so they are not exposed here. The DCC panel calls them on its own
 in-process ``Engine``.
 """
@@ -38,6 +38,7 @@ from tik.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
 from tik.engine.errors import WrongKind
 from tik.engine.index import ANNOTATION_FIELDS
 from tik.engine.presence import OpenBy
+from tik.engine.publishing import RESOLVE_VIA
 from tik.sidecar.errors import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
@@ -66,10 +67,14 @@ __all__ = [
 LOG = logging.getLogger(__name__)
 
 #: Bumped when a method's params or result change incompatibly.
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 
 #: Engine operations deliberately not served to the hub in this phase.
-IN_PROCESS_ONLY = ("versions.version_up", "versions.save", "publishes.publish")
+IN_PROCESS_ONLY = (
+    "work_versions.new_work_version",
+    "work_versions.save",
+    "publish_versions.publish",
+)
 
 MAX_EVENT_LIMIT = 10_000
 MAX_WAIT_MS = 30_000
@@ -690,51 +695,10 @@ def _records_search(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     return {**_records(out), "truncated": truncated}
 
 
-# versions.* -------------------------------------------------------------------
-@method(
-    "versions.list",
-    "Versions of a work, ordered by version number.",
-    (
-        HANDLE,
-        Param("work_id", "id"),
-        Param("include_deleted", "boolean", required=False, default=False),
-    ),
-    result="{records: Record[]}",
-)
-def _versions_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    project, engine = _engine(api, p)
-    with project.lock:
-        _require_kind(engine, p["work_id"], "work")
-        engine.refresh()
-        return _records(
-            engine.index.versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
-        )
-
-
-@method(
-    "versions.latest",
-    "The latest version of a work, or null if it has none.",
-    (HANDLE, Param("work_id", "id")),
-    result="Record | null",
-)
-def _versions_latest(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
-    project, engine = _engine(api, p)
-    with project.lock:
-        return record_dict(engine.latest_version(p["work_id"]))
-
-
-@method(
-    "versions.open",
-    "Where a version's scene file is. Claims nothing; the DCC opens the file itself.",
-    (HANDLE, Param("version_id", "id")),
-    result="{version_id, work_id, number, scene_path, abs_path}",
-)
-def _versions_open(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    project, engine = _engine(api, p)
-    with project.lock:
-        ctx = engine.open_version(p["version_id"])
+# work_versions.* --------------------------------------------------------------
+def _location(ctx) -> dict[str, Any]:
     return {
-        "version_id": ctx.version_id,
+        "work_version_id": ctx.work_version_id,
         "work_id": ctx.work_id,
         "number": ctx.number,
         "scene_path": ctx.scene_path,
@@ -743,8 +707,53 @@ def _versions_open(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 @method(
-    "versions.abandoned_claims",
-    "Version numbers claimed but never recorded (a DCC crashed mid-save).",
+    "work_versions.list",
+    "Work versions of a work, ordered by number.",
+    (
+        HANDLE,
+        Param("work_id", "id"),
+        Param("include_deleted", "boolean", required=False, default=False),
+    ),
+    result="{records: Record[]}",
+)
+def _work_versions_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        _require_kind(engine, p["work_id"], "work")
+        engine.refresh()
+        return _records(
+            engine.index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
+        )
+
+
+@method(
+    "work_versions.latest",
+    "The latest work version of a work, or null if it has none.",
+    (HANDLE, Param("work_id", "id")),
+    result="Record | null",
+)
+def _work_versions_latest(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.latest_work_version(p["work_id"]))
+
+
+@method(
+    "work_versions.open",
+    "Where a work version's scene file is. Claims nothing; the DCC opens the file itself.",
+    (HANDLE, Param("work_version_id", "id")),
+    result="WorkVersionLocation",
+)
+def _work_versions_open(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        ctx = engine.open_work_version(p["work_version_id"])
+    return _location(ctx)
+
+
+@method(
+    "work_versions.abandoned_claims",
+    "Work version numbers claimed but never recorded (a DCC crashed mid-save).",
     (
         HANDLE,
         Param("work_id", "id", required=False, nullable=True, description="Null: every work."),
@@ -752,7 +761,7 @@ def _versions_open(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     ),
     result="{claims: Claim[]}",
 )
-def _versions_abandoned(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _work_versions_abandoned(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     if p["stale_after_seconds"] < 0:
         raise InvalidParams("stale_after_seconds must not be negative")
     project, engine = _engine(api, p)
@@ -763,75 +772,104 @@ def _versions_abandoned(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     return {"claims": [_claim_dict(c) for c in claims]}
 
 
-# publishes.* ------------------------------------------------------------------
+# publishes.* and publish_versions.* -------------------------------------------
 @method(
-    "publishes.list",
-    "Publishes of a product, ordered by publish number.",
+    "publishes.of_work",
+    "The work's publish (named after the work, created on its first publish), or null.",
+    (HANDLE, Param("work_id", "id")),
+    result="Record | null",
+)
+def _publishes_of_work(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return record_dict(engine.publish_of(p["work_id"]))
+
+
+@method(
+    "publish_versions.list",
+    "Publish versions of a publish, ordered by number.",
     (
         HANDLE,
-        Param("product_id", "id"),
+        Param("publish_id", "id"),
         Param("include_deleted", "boolean", required=False, default=False),
     ),
     result="{records: Record[]}",
 )
-def _publishes_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _publish_versions_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        _require_kind(engine, p["product_id"], "product")
+        _require_kind(engine, p["publish_id"], "publish")
         engine.refresh()
         return _records(
-            engine.index.publishes(p["product_id"], include_deleted=bool(p["include_deleted"]))
+            engine.index.publish_versions(
+                p["publish_id"], include_deleted=bool(p["include_deleted"])
+            )
         )
 
 
 @method(
-    "publishes.resolve",
-    "The publish consumers get: pinned_number if given, else the live one. Null when the "
-    "product has no publish.",
+    "publish_versions.resolve",
+    "The publish version consumers get: pinned_number if given, else the live one (via "
+    "live) or the promoted one (via promoted). Null when there is none.",
     (
         HANDLE,
-        Param("product_id", "id"),
+        Param("publish_id", "id"),
         Param("pinned_number", "integer", required=False, nullable=True),
+        Param("via", "string", required=False, default="live", enum=RESOLVE_VIA),
     ),
     result="Record | null",
 )
-def _publishes_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+def _publish_versions_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.resolve(p["product_id"], p["pinned_number"]))
+        return record_dict(engine.resolve(p["publish_id"], p["pinned_number"], via=p["via"]))
 
 
 @method(
-    "publishes.consumers_of",
-    "Versions and publishes whose inputs include this publish.",
-    (HANDLE, Param("publish_id", "id")),
+    "publish_versions.promote",
+    "Make a publish version the promoted one of its publish (TM4's Promote).",
+    (HANDLE, Param("publish_version_id", "id")),
+    result="Record (the promoted publish version)",
+)
+def _publish_versions_promote(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.promote_publish_version(p["publish_version_id"]))
+
+
+@method(
+    "publish_versions.consumers_of",
+    "Work versions and publish versions whose inputs include this publish version.",
+    (HANDLE, Param("publish_version_id", "id")),
     result="{records: Record[]}",
 )
-def _publishes_consumers(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _publish_versions_consumers(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        return _records(engine.consumers_of(p["publish_id"]))
+        return _records(engine.consumers_of(p["publish_version_id"]))
 
 
 @method(
-    "publishes.inputs_of",
-    "The publishes a version or publish consumed.",
+    "publish_versions.inputs_of",
+    "The publish versions a work version or publish version consumed.",
     (HANDLE, Param("record_id", "id")),
     result="{records: Record[]}",
 )
-def _publishes_inputs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _publish_versions_inputs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         return _records(engine.inputs_of(p["record_id"]))
 
 
 @method(
-    "publishes.out_of_date",
-    "Inputs of a version or publish that are no longer their product's live publish.",
+    "publish_versions.out_of_date",
+    "Inputs of a work version or publish version that are no longer their publish's live "
+    "publish version.",
     (HANDLE, Param("record_id", "id")),
     result="{items: {input: Record, current: Record | null}[]}",
 )
-def _publishes_out_of_date(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _publish_versions_out_of_date(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         stale = engine.out_of_date(p["record_id"])
@@ -841,15 +879,15 @@ def _publishes_out_of_date(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
 
 
 @method(
-    "publishes.verify",
-    "Re-hash a publish package against its record and manifest.",
-    (HANDLE, Param("publish_id", "id")),
+    "publish_versions.verify",
+    "Re-hash a publish version package against its record and manifest.",
+    (HANDLE, Param("publish_version_id", "id")),
     result="{ok: boolean, problems: string[]}",
 )
-def _publishes_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _publish_versions_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        problems = engine.verify_publish(p["publish_id"])
+        problems = engine.verify_publish_version(p["publish_version_id"])
     return {"ok": not problems, "problems": problems}
 
 
@@ -913,66 +951,92 @@ def _create_project(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None
 
 
 @method(
-    "create.folder",
-    "Create a folder under a project or folder.",
+    "create.subproject",
+    "Create a subproject under a project or subproject.",
     (
         HANDLE,
         Param("parent_id", "id"),
         Param("name", "string"),
-        Param("folder_type", "string", description="asset, sequence, shot, ... or a studio type"),
+        Param(
+            "subproject_type",
+            "string",
+            description="asset, sequence, shot, ..., global or a studio type",
+        ),
     ),
     result="Record",
 )
-def _create_folder(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+def _create_subproject(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.create_folder(p["parent_id"], p["name"], p["folder_type"]))
+        return record_dict(
+            engine.create_subproject(p["parent_id"], p["name"], p["subproject_type"])
+        )
 
 
 @method(
     "create.task",
-    "Create a task under a folder or project.",
-    (HANDLE, Param("parent_id", "id"), Param("name", "string"), Param("step", "string")),
-    result="Record",
+    "Create a task under a subproject or project, with its first categories.",
+    (
+        HANDLE,
+        Param("parent_id", "id"),
+        Param("name", "string"),
+        Param(
+            "categories",
+            "array",
+            required=False,
+            default=[],
+            description="Category names to create in the task (Model, Rig, ...).",
+        ),
+    ),
+    result="Record (the task)",
 )
 def _create_task(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    categories = p["categories"]
+    if not all(isinstance(c, str) for c in categories):
+        raise InvalidParams("categories must be strings")
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.create_task(p["parent_id"], p["name"], p["step"]))
+        return record_dict(engine.create_task(p["parent_id"], p["name"], categories))
+
+
+@method(
+    "create.category",
+    "Create a category (Model, Rig, ...) in a task.",
+    (HANDLE, Param("task_id", "id"), Param("name", "string")),
+    result="Record",
+)
+def _create_category(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.create_category(p["task_id"], p["name"]))
 
 
 @method(
     "create.work",
-    "Create a work (one artist stream of scene files in one DCC) under a task.",
-    (HANDLE, Param("task_id", "id"), Param("name", "string"), Param("dcc", "string")),
+    "Create a work (one artist stream of scene files in one DCC) in a category. It is "
+    "named <task>_<category>_<name>, as TM4 names works.",
+    (
+        HANDLE,
+        Param("category_id", "id"),
+        Param("name", "string", description="What the artist typed; may be empty."),
+        Param("dcc", "string"),
+    ),
     result="Record",
 )
 def _create_work(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.create_work(p["task_id"], p["name"], p["dcc"]))
-
-
-@method(
-    "create.product",
-    "Create a product (the stable handle consumers reference) under a task.",
-    (HANDLE, Param("task_id", "id"), Param("name", "string"), Param("product_type", "string")),
-    result="Record",
-)
-def _create_product(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
-    project, engine = _engine(api, p)
-    with project.lock:
-        return record_dict(engine.create_product(p["task_id"], p["name"], p["product_type"]))
+        return record_dict(engine.create_work(p["category_id"], p["name"], p["dcc"]))
 
 
 # Hub views --------------------------------------------------------------------
-#: Record kinds ``project.tree`` returns: everything above versions and publishes.
-TREE_KINDS = ("project", "folder", "task", "work", "product")
+#: Record kinds ``project.tree`` returns: everything above work versions and publish versions.
+TREE_KINDS = ("project", "subproject", "task", "category", "work", "publish")
 
 
 def _type_of(record: Record) -> str:
     body = record.body
-    for key in ("folder_type", "step", "dcc", "product_type"):
+    for key in ("subproject_type", "dcc"):
         value = body.get(key)
         if isinstance(value, str):
             return value
@@ -1006,8 +1070,8 @@ def _readable(engine: Engine, record_id: str) -> bool:
 
 @method(
     "project.tree",
-    "Every project, folder, task, work and product in one call, with current labels: "
-    "enough to draw the whole browser tree without one round trip per node.",
+    "Every project, subproject, task, category, work and publish in one call, with current "
+    "labels: enough to draw the whole browser tree without one round trip per node.",
     (HANDLE, Param("include_deleted", "boolean", required=False, default=False)),
     result="{nodes: TreeNode[]}",
 )
@@ -1040,47 +1104,48 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 @method(
-    "versions.details",
-    "Versions of a work (ordered by number) with the absolute scene path, whether the "
+    "work_versions.details",
+    "Work versions of a work (ordered by number) with the absolute scene path, whether the "
     "scene file exists, and the absolute thumbnail path when the image exists.",
     (
         HANDLE,
         Param("work_id", "id"),
         Param("include_deleted", "boolean", required=False, default=False),
     ),
-    result="{versions: VersionDetail[]}",
+    result="{work_versions: WorkVersionDetail[]}",
 )
-def _versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     out = []
     with project.lock:
         _require_kind(engine, p["work_id"], "work")
         engine.refresh()
         index = engine.index
-        for version in index.versions(p["work_id"], include_deleted=bool(p["include_deleted"])):
-            scene = _project_file(engine, version.body.get("scene_path"))
+        found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
+        for work_version in found:
+            scene = _project_file(engine, work_version.body.get("scene_path"))
             out.append(
                 {
-                    "record": version.to_dict(),
+                    "record": work_version.to_dict(),
                     "abs_path": scene["abs_path"] if scene else None,
                     "scene_exists": bool(scene and scene["exists"]),
-                    "thumbnail_path": _existing(engine, version.body.get("thumbnail")),
-                    "status": index.status(version.id),
-                    "deleted": index.is_deleted(version.id),
-                    "published": bool(index.publishes_of_version(version.id)),
+                    "thumbnail_path": _existing(engine, work_version.body.get("thumbnail")),
+                    "status": index.status(work_version.id),
+                    "deleted": index.is_deleted(work_version.id),
+                    "published": bool(index.publish_versions_of_work_version(work_version.id)),
                 }
             )
-    return {"versions": out}
+    return {"work_versions": out}
 
 
 def _input_dict(index, input_id: Any) -> dict[str, Any]:
     source = index.find(input_id) if isinstance(input_id, str) else None
-    product = index.find(source.parent_id) if source and source.parent_id else None
+    publish = index.find(source.parent_id) if source and source.parent_id else None
     return {
         "id": input_id,
         "number": None if source is None else source.body.get("number"),
-        "product_id": None if product is None else product.id,
-        "product_label": None if product is None else index.label(product.id),
+        "publish_id": None if publish is None else publish.id,
+        "publish_label": None if publish is None else index.label(publish.id),
     }
 
 
@@ -1098,26 +1163,38 @@ def _element_dict(engine: Engine, element: Mapping[str, Any], entry: Any) -> dic
 
 
 @method(
-    "publishes.details",
-    "Publishes of a product (ordered by number) with element files resolved to absolute "
-    "paths, their inputs named, and which publish is live.",
+    "publish_versions.details",
+    "Publish versions of a work's publish (ordered by number) with element files resolved "
+    "to absolute paths, their inputs named, and which one is live and which promoted. "
+    "Empty (publish_id null) before the work's first publish.",
     (
         HANDLE,
-        Param("product_id", "id"),
+        Param("work_id", "id"),
         Param("include_deleted", "boolean", required=False, default=False),
     ),
-    result="{live_id: Id | null, publishes: PublishDetail[]}",
+    result="{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null, "
+    "publish_versions: PublishVersionDetail[]}",
 )
-def _publishes_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     out = []
     with project.lock:
-        _require_kind(engine, p["product_id"], "product")
+        _require_kind(engine, p["work_id"], "work")
         engine.refresh()
         index = engine.index
-        live = engine.resolve(p["product_id"])
-        for pub in index.publishes(p["product_id"], include_deleted=bool(p["include_deleted"])):
-            body = pub.body
+        publish = engine.publish_of(p["work_id"])
+        if publish is None:
+            return {
+                "publish_id": None,
+                "live_id": None,
+                "promoted_id": None,
+                "publish_versions": [],
+            }
+        live = engine.resolve(publish.id)
+        promoted = engine.resolve(publish.id, via="promoted")
+        found = index.publish_versions(publish.id, include_deleted=bool(p["include_deleted"]))
+        for pv in found:
+            body = pv.body
             elements = [
                 _element_dict(engine, e, body.get("entry"))
                 for e in body.get("elements") or []
@@ -1125,23 +1202,35 @@ def _publishes_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             ]
             out.append(
                 {
-                    "record": pub.to_dict(),
-                    "is_live": live is not None and live.id == pub.id,
-                    "deleted": index.is_deleted(pub.id),
+                    "record": pv.to_dict(),
+                    "is_live": live is not None and live.id == pv.id,
+                    "is_promoted": promoted is not None and promoted.id == pv.id,
+                    "deleted": index.is_deleted(pv.id),
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
                     "thumbnail_path": _existing(engine, body.get("thumbnail")),
                 }
             )
-    return {"live_id": None if live is None else live.id, "publishes": out}
+    return {
+        "publish_id": publish.id,
+        "live_id": None if live is None else live.id,
+        "promoted_id": None if promoted is None else promoted.id,
+        "publish_versions": out,
+    }
 
 
 def _open_by_dict(seen: OpenBy, index) -> dict[str, Any]:
     note = seen.presence
-    version_id = note.info.get("version_id")
-    version = index.find(version_id) if isinstance(version_id, str) and is_id(version_id) else None
+    work_version_id = note.info.get("work_version_id")
+    work_version = (
+        index.find(work_version_id)
+        if isinstance(work_version_id, str) and is_id(work_version_id)
+        else None
+    )
     number = (
-        version.body.get("number") if version is not None and version.kind == "version" else None
+        work_version.body.get("number")
+        if work_version is not None and work_version.kind == "work_version"
+        else None
     )
     return {
         "actor": note.actor,
@@ -1153,8 +1242,8 @@ def _open_by_dict(seen: OpenBy, index) -> dict[str, Any]:
         "heartbeat_at": note.heartbeat_at,
         "beat": note.beat,
         "state": seen.state,
-        "version_id": version_id,
-        "version_number": number,
+        "work_version_id": work_version_id,
+        "work_version_number": number,
         "dcc": note.info.get("dcc"),
     }
 
@@ -1196,8 +1285,8 @@ def _presence_who(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 @method(
     "search.works",
-    "Works whose own label, task label or any folder label above them contains the "
-    "query (case-insensitive), with their place in the tree and latest version.",
+    "Works whose own label, category, task or any subproject label above them contains the "
+    "query (case-insensitive), with their place in the tree and latest work version.",
     (
         HANDLE,
         Param("query", "string", description="Substring to find; must not be blank."),
@@ -1237,39 +1326,33 @@ def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 {"id": r.id, "kind": r.kind, "label": index.label(r.id)}
                 for r in reversed(chain[1:])
             ]
+            category = chain[1] if len(chain) > 1 else None
             hits.append(
                 {
                     "work": work.to_dict(),
                     "label": index.label(work.id),
-                    "task_id": work.parent_id,
+                    "category_id": work.parent_id,
+                    "task_id": None if category is None else category.parent_id,
                     "path": path,
                     "matched": matched,
-                    "latest": record_dict(index.latest_version(work.id)),
+                    "latest": record_dict(index.latest_work_version(work.id)),
                 }
             )
     return {"hits": hits, "truncated": truncated}
 
 
 @method(
-    "versions.context_for_path",
-    "The version whose scene file is this absolute path, or null (outside the project, "
-    "unknown or deleted).",
+    "work_versions.context_for_path",
+    "The work version whose scene file is this absolute path, or null (outside the "
+    "project, unknown or deleted).",
     (HANDLE, Param("path", "string", description="Absolute path of a scene file.")),
-    result="{version_id, work_id, number, scene_path, abs_path} | null",
+    result="WorkVersionLocation | null",
 )
-def _versions_context_for_path(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+def _work_versions_context_for_path(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
         ctx = engine.context_for_path(p["path"])
-    if ctx is None:
-        return None
-    return {
-        "version_id": ctx.version_id,
-        "work_id": ctx.work_id,
-        "number": ctx.number,
-        "scene_path": ctx.scene_path,
-        "abs_path": str(ctx.abs_path),
-    }
+    return None if ctx is None else _location(ctx)
 
 
 # events.* ---------------------------------------------------------------------

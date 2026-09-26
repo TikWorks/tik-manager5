@@ -28,17 +28,19 @@ def rpc(api):
 
 @pytest.fixture
 def opened(rpc, tmp_path):
-    """An opened project with project / SEQ01 / SH010 / anim task / maya work "main"."""
+    """An opened project: project / SEQ01 / SH010 / anim task / Animation category /
+    maya work "anim_Animation_main"."""
     handle = rpc.call("project.open", {"project_root": str(tmp_path)})["handle"]
 
     def c(method, **params):
         return rpc.call(method, {"handle": handle, **params})
 
     project = c("create.project", name="Demo")
-    seq = c("create.folder", parent_id=project["id"], name="SEQ01", folder_type="sequence")
-    shot = c("create.folder", parent_id=seq["id"], name="SH010", folder_type="shot")
-    task = c("create.task", parent_id=shot["id"], name="anim", step="animation")
-    work = c("create.work", task_id=task["id"], name="main", dcc="maya")
+    seq = c("create.subproject", parent_id=project["id"], name="SEQ01", subproject_type="sequence")
+    shot = c("create.subproject", parent_id=seq["id"], name="SH010", subproject_type="shot")
+    task = c("create.task", parent_id=shot["id"], name="anim", categories=["Animation"])
+    (category,) = c("records.children", parent_id=task["id"], kind="category")["records"]
+    work = c("create.work", category_id=category["id"], name="main", dcc="maya")
     return {
         "handle": handle,
         "call": c,
@@ -46,5 +48,6 @@ def opened(rpc, tmp_path):
         "seq": seq,
         "shot": shot,
         "task": task,
+        "category": category,
         "work": work,
     }
