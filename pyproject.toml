@@ -25,6 +25,7 @@ packages = ["src/tik"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["bridge"]
 addopts = "-ra"
 markers = [
     "slow: long-running concurrency or scale tests",
