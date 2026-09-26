@@ -1,0 +1,533 @@
+"""``FileStore``: the Phase 1 store on a plain folder (local disk, SMB/NFS share, sync folder).
+
+Layout under the metadata root (by default ``<project>/.tik/``)::
+
+    records/<yyyy-mm>/<xx>/<id>.json         write-once records; yyyy-mm from the UUIDv7
+                                             timestamp, xx = last two hex chars of the id
+    claims/<stream>/v00006.claim             one file per claimed number, exclusive create
+    pointers/latest/<work_id>.json           {"value", "revision"}, replaced atomically
+    events/<actor>/000000000001.jsonl        one append-only log per actor, in segments
+
+Every path is derived from an id or name alone, so reads never search. Names
+that reach the disk go through ``names.encode_component``. Files starting with
+a dot (temp files, lock files) are invisible to every listing.
+
+Nothing here orders by wall clock. ``claimed_at`` is only used to derive
+``ABANDONED`` for display, with a threshold (24 h) far wider than any clock skew.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import threading
+import time
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from tik.core import canonical
+from tik.core.errors import (
+    ClaimCollision,
+    ClaimNotOwned,
+    PointerConflict,
+    RecordExists,
+    RecordNotFound,
+    RecordNotReady,
+)
+from tik.core.ids import id_timestamp_ms, is_id
+from tik.core.records import Record, utc_now
+from tik.store.fs import atomic
+from tik.store.fs.conflicts import claim_filename, parse_claim_filename
+from tik.store.fs.lock import FileLock
+from tik.store.fs.names import decode_component, encode_component
+from tik.store.port import (
+    Capabilities,
+    Claim,
+    ClaimState,
+    Event,
+    Pointer,
+    Receipt,
+    Visibility,
+)
+
+__all__ = ["FileStore"]
+
+_O_BINARY = getattr(os, "O_BINARY", 0)
+_SEGMENT = re.compile(r"^(\d{12,})\.jsonl$")
+_MISSING = object()
+
+
+def _load_json(raw: bytes) -> Any:
+    """Parse a file's bytes; ``None`` when the file is empty or cut short (not written yet)."""
+    if not raw.strip():
+        return None
+    try:
+        return canonical.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _parse_segment(raw: bytes) -> tuple[list[dict[str, Any]], int]:
+    """Events in a segment, and the byte offset just past the last complete line.
+
+    A line without its trailing newline is a torn write (crash or a write still
+    in flight) and is ignored. A complete line that does not parse is skipped.
+    """
+    events: list[dict[str, Any]] = []
+    end = raw.rfind(b"\n") + 1
+    for line in raw[:end].splitlines():
+        if not line.strip():
+            continue
+        try:
+            data = canonical.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("seq"), int):
+            events.append(data)
+    return events, end
+
+
+class FileStore:
+    """The store port on a folder. See the module docstring for the layout."""
+
+    def __init__(
+        self,
+        root: str | os.PathLike[str],
+        actor: str,
+        *,
+        visibility: Visibility = Visibility.SHARED,
+        abandon_after: timedelta = timedelta(hours=24),
+        events_per_segment: int = 1000,
+        hardlinks: bool = True,
+        lock_stale_after: float = 10.0,
+    ):
+        """
+        ``visibility``: what receipts report. Use ``Visibility.LOCAL`` on a sync
+        folder, where a write is only on this machine until the sync tool runs.
+        ``abandon_after``: a claim still ``claiming`` after this is reported
+        ``ABANDONED``. Its number is never reused.
+        ``hardlinks``: publish write-once files by hard link (falls back
+        automatically when the filesystem refuses). ``False`` forces the
+        ``O_CREAT|O_EXCL`` path; tests use it.
+        ``lock_stale_after``: seconds a pointer or event lock may sit unchanged
+        before a waiter breaks it.
+        """
+        if events_per_segment < 1:
+            raise ValueError("events_per_segment must be at least 1")
+        self._root = Path(root)
+        self._actor = actor
+        self._actor_dir = encode_component(actor)  # validates the actor id
+        self._visibility = Visibility(visibility)
+        self._abandon_after = abandon_after
+        self._per_segment = events_per_segment
+        self._use_link = hardlinks
+        self._lock_stale_after = lock_stale_after
+        self._lock = threading.Lock()
+        # Event log state: (segment path, its size after our last append), next
+        # seq, current segment start. None until first append.
+        self._log_mark: tuple[str, int] | None = None
+        self._next_seq = 1
+        self._segment_start: int | None = None
+
+    # ------------------------------------------------------------------
+    @property
+    def capabilities(self) -> Capabilities:
+        return Capabilities(exclusive_claim=True)
+
+    @property
+    def actor(self) -> str:
+        return self._actor
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    def _publish(self, path: Path, data: bytes) -> None:
+        """Write-once create with no half-written window where hard links exist."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        linked = atomic.retry_busy(
+            lambda: atomic.publish_exclusive(path, data, use_link=self._use_link),
+            what=f"creating {path}",
+        )
+        if not linked:
+            self._use_link = False
+
+    def _replace(self, path: Path, data: bytes) -> None:
+        tmp = atomic.write_temp(path.parent, path.name, data)
+        try:
+            atomic.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    # Records ---------------------------------------------------------------
+    def record_path(self, record_id: str) -> Path:
+        """Where a record lives. Derived from the id alone."""
+        stamp = datetime.fromtimestamp(id_timestamp_ms(record_id) / 1000, UTC)
+        return self._root / "records" / f"{stamp:%Y-%m}" / record_id[-2:] / f"{record_id}.json"
+
+    def put_record(self, record: Record) -> Receipt:
+        path = self.record_path(record.id)
+        try:
+            self._publish(path, canonical.dumps(record.to_dict()))
+        except FileExistsError:
+            raise RecordExists(record.id) from None
+        return Receipt(self._visibility, record.revision)
+
+    def get_record(self, record_id: str) -> Record:
+        if not is_id(record_id):
+            raise RecordNotFound(record_id)
+        path = self.record_path(record_id)
+        try:
+            raw = atomic.read_bytes_shared(path)
+        except FileNotFoundError:
+            raise RecordNotFound(record_id) from None
+        data = _load_json(raw)
+        if not isinstance(data, dict):
+            raise RecordNotReady(record_id)
+        return Record.from_dict(data)
+
+    def iter_records(self, kind: str | None = None) -> Iterator[Record]:
+        base = self._root / "records"
+        for month in _listdir(base):
+            for shard in _listdir(base / month):
+                folder = base / month / shard
+                for name in _listdir(folder):
+                    if not name.endswith(".json"):
+                        continue
+                    try:
+                        raw = atomic.read_bytes_shared(folder / name)
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                    data = _load_json(raw)
+                    if not isinstance(data, dict):
+                        continue  # still being written; the next scan will see it
+                    if kind is None or data.get("kind") == kind:
+                        yield Record.from_dict(data)
+
+    # Claims ----------------------------------------------------------------
+    def _claims_dir(self, stream_id: str) -> Path:
+        return self._root / "claims" / encode_component(stream_id)
+
+    def claim(
+        self, stream_id: str, number: int, owner_token: str, info: Mapping[str, Any]
+    ) -> Claim:
+        path = self._claims_dir(stream_id) / claim_filename(number)
+        doc = {
+            "stream_id": stream_id,
+            "number": number,
+            "state": ClaimState.CLAIMING.value,
+            "owner_token": owner_token,
+            "user": str(info.get("user", "")),
+            "host": str(info.get("host", socket.gethostname())),
+            "pid": int(info.get("pid", os.getpid())),
+            "claimed_at": utc_now(),
+            "record_id": None,
+            "extra": {k: v for k, v in info.items() if k not in ("user", "host", "pid")},
+        }
+        data = canonical.dumps(doc)
+        for _ in range(5):
+            try:
+                self._publish(path, data)
+            except FileExistsError:
+                pass
+            else:
+                return self._claim_from_doc(stream_id, number, doc)
+            # The exclusive create failed: the number is taken. Read the claim
+            # back; an SMB client that lost the reply to our own CREATE and
+            # replayed it lands here too, and must get its claim back.
+            existing = self._read_claim(path, attempts=40)
+            if existing is _MISSING:
+                continue  # a failed writer removed its partial file; try again
+            if isinstance(existing, dict) and existing.get("owner_token") == owner_token:
+                return self._claim_from_doc(stream_id, number, existing)
+            owner = (
+                {"user": existing.get("user", ""), "host": existing.get("host", "")}
+                if isinstance(existing, dict)
+                else {}
+            )
+            raise ClaimCollision(stream_id, number, owner)
+        raise ClaimCollision(stream_id, number)
+
+    def promote_claim(self, stream_id: str, number: int, owner_token: str, record_id: str) -> Claim:
+        path = self._claims_dir(stream_id) / claim_filename(number)
+        existing = self._read_claim(path, attempts=40)
+        if not isinstance(existing, dict) or existing.get("owner_token") != owner_token:
+            raise ClaimNotOwned(f"v{number:03d} of {stream_id}")
+        doc = dict(existing, state=ClaimState.RECORDED.value, record_id=record_id)
+        self._replace(path, canonical.dumps(doc))
+        return self._claim_from_doc(stream_id, number, doc)
+
+    def list_claims(self, stream_id: str) -> list[Claim]:
+        folder = self._claims_dir(stream_id)
+        found: list[tuple[int, bool, str, Claim]] = []
+        for name in _listdir(folder):
+            parsed = parse_claim_filename(name)
+            if parsed is None:
+                continue
+            doc = self._read_claim(folder / name, attempts=4)
+            if doc is _MISSING:
+                continue
+            if not isinstance(doc, dict):
+                # Created but not written yet (only possible without hard links).
+                # The number is taken all the same, so it is listed.
+                doc = {"owner_token": "", "extra": {"unreadable": True}}
+            claim = self._claim_from_doc(stream_id, parsed.number, doc, parsed.conflicted)
+            found.append((parsed.number, parsed.conflicted, name, claim))
+        found.sort(key=lambda item: item[:3])
+        return [item[3] for item in found]
+
+    def highest_claimed(self, stream_id: str) -> int:
+        # File names are enough: a claim counts from the moment it exists.
+        numbers = (parse_claim_filename(n) for n in _listdir(self._claims_dir(stream_id)))
+        return max((p.number for p in numbers if p is not None), default=0)
+
+    def _read_claim(self, path: Path, attempts: int) -> Any:
+        """The claim's JSON dict, ``_MISSING``, or ``None`` if it stayed unreadable.
+
+        An empty or cut-short claim is a writer between create and write; it
+        gets a short grace period before we give up on it.
+        """
+        for attempt in range(attempts):
+            try:
+                raw = atomic.read_bytes_shared(path)
+            except FileNotFoundError:
+                return _MISSING
+            except PermissionError:
+                raw = b""  # Windows: momentarily held by a replace or scanner
+            doc = _load_json(raw)
+            if isinstance(doc, dict):
+                return doc
+            if attempt + 1 < attempts:
+                time.sleep(0.025)
+        return None
+
+    def _claim_from_doc(
+        self, stream_id: str, number: int, doc: Mapping[str, Any], conflicted: bool = False
+    ) -> Claim:
+        try:
+            state = ClaimState(doc.get("state", ClaimState.CLAIMING.value))
+        except ValueError:
+            state = ClaimState.CLAIMING
+        claimed_at = str(doc.get("claimed_at", ""))
+        if state is ClaimState.CLAIMING and self._is_abandoned(claimed_at):
+            state = ClaimState.ABANDONED
+        return Claim(
+            stream_id=stream_id,
+            number=number,
+            owner_token=str(doc.get("owner_token", "")),
+            state=state,
+            user=str(doc.get("user", "")),
+            host=str(doc.get("host", "")),
+            pid=int(doc.get("pid", 0) or 0),
+            claimed_at=claimed_at,
+            record_id=doc.get("record_id"),
+            conflicted=conflicted,
+            extra=dict(doc.get("extra") or {}),
+        )
+
+    def _is_abandoned(self, claimed_at: str) -> bool:
+        try:
+            when = datetime.fromisoformat(claimed_at)
+        except ValueError:
+            return False
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return datetime.now(UTC) - when > self._abandon_after
+
+    # Pointers --------------------------------------------------------------
+    def pointer_path(self, name: str) -> Path:
+        parts = name.split("/")
+        if not name or any(not p for p in parts):
+            raise ValueError(f"bad pointer name {name!r}")
+        encoded = [encode_component(p) for p in parts]
+        return self._root.joinpath("pointers", *encoded[:-1], encoded[-1] + ".json")
+
+    def _read_pointer_doc(self, path: Path) -> dict[str, Any] | None:
+        # Pointers are only ever replaced atomically, so an unreadable one is
+        # a transient oddity (a scanner, an SMB hiccup). Retry, then give up.
+        for _ in range(20):
+            try:
+                raw = atomic.read_bytes_shared(path)
+            except FileNotFoundError:
+                return None
+            except PermissionError:
+                raw = b""
+            doc = _load_json(raw)
+            if isinstance(doc, dict) and "value" in doc and "revision" in doc:
+                return doc
+            time.sleep(0.025)
+        raise RecordNotReady(f"pointer file {path} is unreadable")
+
+    def read_pointer(self, name: str) -> Pointer | None:
+        doc = self._read_pointer_doc(self.pointer_path(name))
+        if doc is None:
+            return None
+        return Pointer(name, str(doc["value"]), str(doc["revision"]))
+
+    def swap_pointer(self, name: str, value: str, expected_revision: str | None) -> Receipt:
+        """Compare-and-swap a pointer.
+
+        The compare and the replace are two steps on a plain filesystem. Every
+        FileStore takes a short lock file (``.<name>.json.lock``) around them,
+        which makes the swap exact between cooperating writers. The remaining
+        window is a lock broken as stale (a holder frozen for ``lock_stale_after``
+        seconds) or a sync folder, where each machine locks its own copy; there
+        the last writer wins. That is accepted: pointers are hints, always
+        recomputable from records.
+
+        The revision is ``content_hash({name, value, prev})``, stored in the
+        file next to the value. Writing the same value again still yields a new
+        revision, so a stale expected revision can never match by accident.
+        """
+        path = self.pointer_path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(path.with_name(f".{path.name}.lock"), stale_after=self._lock_stale_after)
+        with lock:
+            current = self._read_pointer_doc(path)
+            actual = str(current["revision"]) if current else None
+            if actual != expected_revision:
+                raise PointerConflict(name, expected_revision, actual)
+            revision = canonical.content_hash({"name": name, "value": value, "prev": actual})
+            self._replace(path, canonical.dumps({"value": value, "revision": revision}))
+        return Receipt(self._visibility, revision)
+
+    # Events ----------------------------------------------------------------
+    def _events_root(self) -> Path:
+        return self._root / "events"
+
+    def append_event(
+        self, type: str, record_id: str | None = None, payload: Mapping[str, Any] | None = None
+    ) -> Event:
+        folder = self._events_root() / self._actor_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        # The thread lock orders this process; the file lock covers another
+        # process running as the same actor (two DCCs on one workstation).
+        with self._lock, FileLock(folder / ".append.lock", stale_after=self._lock_stale_after):
+            self._sync_log_state(folder)
+            seq = self._next_seq
+            if self._segment_start is None or seq - self._segment_start >= self._per_segment:
+                self._segment_start = seq
+            path = folder / f"{self._segment_start:012d}.jsonl"
+            event = Event(
+                actor=self._actor,
+                seq=seq,
+                type=type,
+                at=utc_now(),
+                record_id=record_id,
+                payload=dict(payload or {}),
+            )
+            line = canonical.dumps(
+                {
+                    "actor": event.actor,
+                    "seq": event.seq,
+                    "type": event.type,
+                    "at": event.at,
+                    "record_id": event.record_id,
+                    "payload": dict(event.payload),
+                }
+            )
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_BINARY, 0o644)
+                try:
+                    atomic.write_all(fd, line)
+                    size = os.fstat(fd).st_size
+                finally:
+                    os.close(fd)
+            except BaseException:
+                self._log_mark = None  # re-read (and repair) the log on the next append
+                raise
+            self._next_seq = seq + 1
+            self._log_mark = (path.name, size)
+            return event
+
+    def _sync_log_state(self, folder: Path) -> None:
+        """Make ``_next_seq`` match the log on disk, recovering from a crash if needed.
+
+        Cheap when nothing changed: one listing and one stat. Otherwise reads
+        backwards from the last segment. A torn last line is cut off (this log
+        is ours alone) so the next line starts clean.
+        """
+        segments = _segments(folder)
+        if not segments:
+            self._next_seq, self._segment_start, self._log_mark = 1, None, None
+            return
+        start, last = segments[-1]
+        size = last.stat().st_size
+        if self._log_mark == (last.name, size):
+            return
+        for index in range(len(segments) - 1, -1, -1):
+            seg_start, seg_path = segments[index]
+            raw = atomic.read_bytes_shared(seg_path)
+            events, end = _parse_segment(raw)
+            if index == len(segments) - 1 and end < len(raw):
+                os.truncate(seg_path, end)
+                size = end
+            if events:
+                self._next_seq = max(e["seq"] for e in events) + 1
+                break
+            if index == 0:
+                self._next_seq = seg_start
+        # Keep appending to the last segment (roll-over is decided by count).
+        self._segment_start = start
+        self._next_seq = max(self._next_seq, start)
+        self._log_mark = (last.name, size)
+
+    def read_events(self, after: Mapping[str, int] | None = None) -> list[Event]:
+        after = after or {}
+        out: list[Event] = []
+        base = self._events_root()
+        for dirname in _listdir(base):
+            try:
+                actor = decode_component(dirname)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            floor = after.get(actor, 0)
+            segments = _segments(base / dirname)
+            for index, (_, path) in enumerate(segments):
+                # Segment i holds seqs below the start of segment i+1.
+                if index + 1 < len(segments) and segments[index + 1][0] - 1 <= floor:
+                    continue
+                try:
+                    raw = atomic.read_bytes_shared(path)
+                except FileNotFoundError:
+                    continue
+                for data in _parse_segment(raw)[0]:
+                    if data["seq"] > floor:
+                        out.append(
+                            Event(
+                                actor=actor,
+                                seq=data["seq"],
+                                type=str(data.get("type", "")),
+                                at=str(data.get("at", "")),
+                                record_id=data.get("record_id"),
+                                payload=dict(data.get("payload") or {}),
+                            )
+                        )
+        out.sort(key=lambda e: (e.actor, e.seq))
+        return out
+
+
+def _listdir(folder: Path) -> list[str]:
+    """Sorted visible entries of ``folder``; empty if it does not exist."""
+    try:
+        names = os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return sorted(n for n in names if not n.startswith("."))
+
+
+def _segments(folder: Path) -> list[tuple[int, Path]]:
+    found = []
+    for name in _listdir(folder):
+        m = _SEGMENT.match(name)
+        if m:
+            found.append((int(m.group(1)), folder / name))
+    found.sort()
+    return found

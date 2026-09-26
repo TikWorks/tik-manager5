@@ -1,0 +1,305 @@
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from tik.core import canonical
+from tik.core.errors import ClaimCollision, RecordNotReady
+from tik.core.ids import new_id
+from tik.core.records import Record
+from tik.store.fs import FileStore
+from tik.store.fs.names import decode_component, encode_component
+from tik.store.port import ClaimState, Visibility
+
+from .store_contract import StoreContract
+
+
+class TestFileStore(StoreContract):
+    @pytest.fixture(autouse=True)
+    def _root(self, tmp_path):
+        self.root = tmp_path / ".tik"
+
+    def make_store(self, actor):
+        return FileStore(self.root, actor)
+
+
+class TestFileStoreWithoutHardlinks(TestFileStore):
+    """The O_CREAT|O_EXCL fallback used on filesystems without hard links."""
+
+    def make_store(self, actor):
+        return FileStore(self.root, actor, hardlinks=False)
+
+
+@pytest.fixture
+def root(tmp_path):
+    return tmp_path / ".tik"
+
+
+# Records -------------------------------------------------------------------
+def test_record_path_is_sharded_by_month_and_id(root):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+    path = store.record_path(rec.id)
+    assert path.is_file()
+    month = datetime.now(UTC).strftime("%Y-%m")
+    assert path.relative_to(root).parts == ("records", month, rec.id[-2:], f"{rec.id}.json")
+    assert canonical.loads(path.read_bytes())["kind"] == "task"
+    # No temp files are left behind.
+    assert os.listdir(path.parent) == [path.name]
+
+
+@pytest.mark.parametrize("content", [b"", b'{"kind":"task","id":"'])
+def test_truncated_record_is_not_ready(root, content):
+    store = FileStore(root, "a")
+    rid = new_id()
+    path = store.record_path(rid)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    with pytest.raises(RecordNotReady):
+        store.get_record(rid)
+    # iter_records skips it instead of failing.
+    assert list(store.iter_records()) == []
+
+
+def test_receipt_visibility(root):
+    assert FileStore(root, "a").put_record(Record.new("task", None, "a")).visibility == (
+        Visibility.SHARED
+    )
+    local = FileStore(root, "a", visibility=Visibility.LOCAL)
+    assert local.put_record(Record.new("task", None, "a")).visibility == Visibility.LOCAL
+
+
+def test_capabilities(root):
+    caps = FileStore(root, "a").capabilities
+    assert caps.exclusive_claim
+    assert not (caps.locks or caps.realtime or caps.enforced_permissions or caps.durable_ack)
+
+
+# Claims --------------------------------------------------------------------
+def test_claim_file_layout(root):
+    store = FileStore(root, "a")
+    stream = new_id()
+    store.claim(stream, 6, "tok", {"user": "arda", "host": "ws1", "pid": 42, "dcc": "maya"})
+    path = root / "claims" / stream / "v00006.claim"
+    doc = canonical.loads(path.read_bytes())
+    assert doc["state"] == "claiming"
+    assert doc["owner_token"] == "tok"
+    assert (doc["user"], doc["host"], doc["pid"], doc["record_id"]) == ("arda", "ws1", 42, None)
+    assert doc["extra"] == {"dcc": "maya"}
+    assert os.listdir(path.parent) == ["v00006.claim"]
+
+
+def test_claim_replay_from_another_store_object(root):
+    """An SMB reconnect replays our CREATE: the file exists, and it is ours."""
+    stream = new_id()
+    first = FileStore(root, "a").claim(stream, 1, "tok", {"user": "arda"})
+    again = FileStore(root, "a").claim(stream, 1, "tok", {"user": "arda"})
+    assert again == first
+
+
+def test_claim_collision_reports_owner(root):
+    stream = new_id()
+    FileStore(root, "a").claim(stream, 1, "tok-a", {"user": "arda", "host": "ws1"})
+    with pytest.raises(ClaimCollision) as info:
+        FileStore(root, "b").claim(stream, 1, "tok-b", {"user": "anil"})
+    assert info.value.owner == {"user": "arda", "host": "ws1"}
+
+
+def test_claim_collision_with_unwritten_claim(root):
+    """A claim file that stays empty still owns its number."""
+    store = FileStore(root, "a")
+    stream = new_id()
+    folder = root / "claims" / stream
+    folder.mkdir(parents=True)
+    (folder / "v00001.claim").write_bytes(b"")
+    with pytest.raises(ClaimCollision):
+        store.claim(stream, 1, "tok", {})
+    assert store.highest_claimed(stream) == 1
+    [claim] = store.list_claims(stream)
+    assert claim.number == 1 and claim.state == ClaimState.CLAIMING
+    assert claim.extra == {"unreadable": True}
+
+
+def test_abandoned_claim_is_derived(root):
+    stream = new_id()
+    store = FileStore(root, "a", abandon_after=timedelta(hours=24))
+    store.claim(stream, 1, "tok", {"user": "arda"})
+    store.claim(stream, 2, "tok2", {"user": "arda"})
+    store.promote_claim(stream, 2, "tok2", new_id())
+    # Age both claims by two days.
+    old = (datetime.now(UTC) - timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    for n in (1, 2):
+        path = root / "claims" / stream / f"v{n:05d}.claim"
+        doc = canonical.loads(path.read_bytes())
+        doc["claimed_at"] = old
+        path.write_bytes(canonical.dumps(doc))
+    states = {c.number: c.state for c in store.list_claims(stream)}
+    assert states == {1: ClaimState.ABANDONED, 2: ClaimState.RECORDED}
+    # The file itself still says "claiming": abandonment is a reader's view.
+    assert canonical.loads((root / "claims" / stream / "v00001.claim").read_bytes())["state"] == (
+        "claiming"
+    )
+    # A generous threshold sees it as live, and the number is never reused.
+    assert FileStore(root, "a", abandon_after=timedelta(days=7)).list_claims(stream)[0].state == (
+        ClaimState.CLAIMING
+    )
+    with pytest.raises(ClaimCollision):
+        FileStore(root, "b").claim(stream, 1, "tok-b", {})
+
+
+@pytest.mark.parametrize(
+    "copy_name, vendor",
+    [
+        ("v00001 (Arda's conflicted copy 2026-09-25).claim", "dropbox"),
+        ("v00001 (1).claim", "gdrive"),
+        ("v00001-WS-ARDA.claim", "onedrive"),
+    ],
+)
+def test_list_claims_surfaces_conflict_copies(root, copy_name, vendor):
+    store = FileStore(root, "a")
+    stream = new_id()
+    store.claim(stream, 1, "tok-a", {"user": "arda"})
+    folder = root / "claims" / stream
+    doc = canonical.loads((folder / "v00001.claim").read_bytes())
+    doc.update(owner_token="tok-b", user="anil")
+    (folder / copy_name).write_bytes(canonical.dumps(doc))
+    claims = store.list_claims(stream)
+    assert [(c.number, c.owner_token, c.conflicted) for c in claims] == [
+        (1, "tok-a", False),
+        (1, "tok-b", True),
+    ]
+    assert store.highest_claimed(stream) == 1
+
+
+def test_conflict_copy_counts_for_highest_claimed(root):
+    store = FileStore(root, "a")
+    stream = new_id()
+    folder = root / "claims" / stream
+    folder.mkdir(parents=True)
+    (folder / "v00007 (1).claim").write_bytes(b"{}\n")
+    assert store.highest_claimed(stream) == 7
+
+
+# Pointers ------------------------------------------------------------------
+def test_pointer_file_layout(root):
+    store = FileStore(root, "a")
+    work = new_id()
+    receipt = store.swap_pointer(f"latest/{work}", "v1", None)
+    path = root / "pointers" / "latest" / f"{work}.json"
+    assert canonical.loads(path.read_bytes()) == {"value": "v1", "revision": receipt.revision}
+    # Lock and temp files are gone.
+    assert os.listdir(path.parent) == [path.name]
+
+
+def test_pointer_same_value_gets_new_revision(root):
+    store = FileStore(root, "a")
+    r1 = store.swap_pointer("live/x", "v1", None).revision
+    r2 = store.swap_pointer("live/x", "v2", r1).revision
+    r3 = store.swap_pointer("live/x", "v1", r2).revision
+    assert len({r1, r2, r3}) == 3
+
+
+def test_stale_pointer_lock_is_broken(root):
+    store = FileStore(root, "a", lock_stale_after=0.2)
+    path = store.pointer_path("live/x")
+    path.parent.mkdir(parents=True)
+    (path.parent / f".{path.name}.lock").write_bytes(b'{"token":"crashed"}\n')
+    assert store.swap_pointer("live/x", "v1", None).revision
+    assert store.read_pointer("live/x").value == "v1"
+
+
+@pytest.mark.parametrize("name", ["", "a//b", "/a", "a/"])
+def test_bad_pointer_names(root, name):
+    with pytest.raises(ValueError):
+        FileStore(root, "a").pointer_path(name)
+
+
+# Events --------------------------------------------------------------------
+def test_events_roll_segments_and_resume(root):
+    store = FileStore(root, "arda@ws1", events_per_segment=3)
+    for _ in range(7):
+        store.append_event("x")
+    folder = root / "events" / encode_component("arda@ws1")
+    assert sorted(os.listdir(folder)) == [
+        "000000000001.jsonl",
+        "000000000004.jsonl",
+        "000000000007.jsonl",
+    ]
+    # A new process resumes the sequence.
+    again = FileStore(root, "arda@ws1", events_per_segment=3)
+    assert again.append_event("y").seq == 8
+    assert [e.seq for e in again.read_events()] == list(range(1, 9))
+    assert [e.seq for e in again.read_events({"arda@ws1": 5})] == [6, 7, 8]
+
+
+def test_read_events_skips_old_segments(root, monkeypatch):
+    store = FileStore(root, "a", events_per_segment=2)
+    for _ in range(6):
+        store.append_event("x")
+    from tik.store.fs import atomic
+
+    opened = []
+    real = atomic.read_bytes_shared
+
+    def spy(path):
+        opened.append(os.path.basename(path))
+        return real(path)
+
+    monkeypatch.setattr(atomic, "read_bytes_shared", spy)
+    assert [e.seq for e in store.read_events({"a": 4})] == [5, 6]
+    assert opened == ["000000000005.jsonl"]
+
+
+def test_torn_event_line_is_ignored_and_repaired(root):
+    store = FileStore(root, "a")
+    store.append_event("one")
+    store.append_event("two")
+    segment = root / "events" / "a" / "000000000001.jsonl"
+    with open(segment, "ab") as fh:
+        fh.write(b'{"actor":"a","seq":3,"ty')  # crash mid-write
+    reader = FileStore(root, "b")
+    assert [e.seq for e in reader.read_events()] == [1, 2]
+    # The writer (restarted) resumes at 3 and its new line is not glued to the torn one.
+    restarted = FileStore(root, "a")
+    assert restarted.append_event("three").seq == 3
+    assert [(e.seq, e.type) for e in reader.read_events()] == [
+        (1, "one"),
+        (2, "two"),
+        (3, "three"),
+    ]
+
+
+def test_append_notices_other_process_with_same_actor(root):
+    a1, a2 = FileStore(root, "a"), FileStore(root, "a")
+    assert a1.append_event("x").seq == 1
+    assert a2.append_event("x").seq == 2
+    assert a1.append_event("x").seq == 3
+
+
+@pytest.mark.parametrize(
+    "actor", ["arda", "Arda", "arda@WS-01", "CON", "nul.txt", ".hidden", "trail.", "a/b\\c:d", "ü"]
+)
+def test_actor_names_round_trip(root, actor):
+    encoded = encode_component(actor)
+    assert decode_component(encoded) == actor
+    assert "/" not in encoded and "\\" not in encoded and ":" not in encoded
+    assert not encoded.startswith(".") and not encoded.endswith(".")
+    assert encoded.split(".")[0].lower() not in {"con", "nul"}
+    store = FileStore(root, actor)
+    store.append_event("x")
+    assert [(e.actor, e.seq) for e in store.read_events()] == [(actor, 1)]
+
+
+def test_actor_case_is_kept_apart(root):
+    FileStore(root, "arda").append_event("x")
+    FileStore(root, "Arda").append_event("y")
+    assert [(e.actor, e.type) for e in FileStore(root, "z").read_events()] == [
+        ("Arda", "y"),
+        ("arda", "x"),
+    ]
+
+
+def test_empty_actor_is_rejected(root):
+    with pytest.raises(ValueError):
+        FileStore(root, "")
