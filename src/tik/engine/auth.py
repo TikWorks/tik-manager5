@@ -8,6 +8,7 @@ gateway and server enforce ``GrantPolicy``, which evaluates ``grant`` records.
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -15,7 +16,8 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from tik.core.errors import PermissionDenied
 
 if TYPE_CHECKING:
-    from tik.engine.index import ProjectIndex
+    from tik.cache.local import LocalCache
+    from tik.engine.index import IndexPort
     from tik.store.port import StorePort
 
 __all__ = [
@@ -28,6 +30,7 @@ __all__ = [
     "GrantPolicy",
     "capability_for",
     "authorize",
+    "actor_for",
 ]
 
 CAPABILITIES = frozenset(
@@ -76,6 +79,20 @@ class Principal:
         return self.name or self.id
 
 
+def actor_for(principal: Principal | str, host: str | None = None) -> str:
+    """The store actor id the engine writes as: ``<principal id>@<host>``.
+
+    ``host`` defaults to this machine's name, which is also what records are stamped
+    with, so an annotation's event actor equals its ``created_by@host`` (see
+    ``tik.core.annotations``). One actor per user per machine; two DCCs of the same
+    user on one workstation share it (the store serializes their appends).
+    """
+    pid = principal.id if isinstance(principal, Principal) else str(principal)
+    if not pid:
+        raise ValueError("a principal needs an id")
+    return f"{pid}@{host or socket.gethostname()}"
+
+
 def capability_for(action: str) -> str:
     if action in CAPABILITIES:
         return action
@@ -115,12 +132,12 @@ class GrantPolicy:
 
     def __init__(
         self,
-        source: StorePort | ProjectIndex,
+        source: StorePort | IndexPort | LocalCache,
         member_defaults: Iterable[str] = DEFAULT_MEMBER_CAPABILITIES,
     ):
-        from tik.engine.index import ProjectIndex
+        from tik.engine.cache_index import as_index
 
-        self.index = source if isinstance(source, ProjectIndex) else ProjectIndex(source)
+        self.index = as_index(source)
         self.member_defaults = frozenset(member_defaults)
         unknown = self.member_defaults - CAPABILITIES
         if unknown:

@@ -1,7 +1,8 @@
 import pytest
 
+from tik.cache import LocalCache
 from tik.core.records import Record
-from tik.engine import Principal, ProjectIndex
+from tik.engine import CacheIndex, IndexPort, Principal, ProjectIndex, actor_for
 from tik.engine.errors import InvalidName, NameCollision, WrongKind
 
 from .conftest import ANIL
@@ -100,7 +101,7 @@ def test_greatest_id_wins_among_non_creators(make_engine, shot):
     assert anil.index.current(sh, "status").id == last.id
 
 
-def test_actor_order_uses_event_seq_not_clock(engine, shot):
+def test_actor_order_uses_event_seq_not_clock(engine, shot, tmp_path_factory):
     sh = shot["shot"].id
     # Two annotations from one actor whose created_at runs backwards (clock jump).
     first = Record.new("annotation", sh, "arda", {"field": "status", "value": "old"})
@@ -111,6 +112,8 @@ def test_actor_order_uses_event_seq_not_clock(engine, shot):
     assert engine.status(sh) == "new"
     # A fresh index built only from the store agrees.
     assert ProjectIndex(engine.store).status(sh) == "new"
+    cache = LocalCache(tmp_path_factory.mktemp("fresh") / "c.sqlite", engine.store)
+    assert CacheIndex(cache).status(sh) == "new"
 
 
 def test_index_catches_up_from_other_writers(make_engine, shot):
@@ -128,3 +131,18 @@ def test_grant_requires_scope_in_project(engine, shot):
         engine.create_grant(other.id, "x", shot["shot"].id, ["read_meta"])
     with pytest.raises(ValueError):
         engine.create_grant(shot["project"].id, "x", shot["shot"].id, ["fly"])
+
+
+def test_engine_uses_requested_index(engine, index_kind):
+    expected = CacheIndex if index_kind == "cache" else ProjectIndex
+    assert isinstance(engine.index, expected)
+    assert isinstance(engine.index, IndexPort)
+
+
+def test_records_are_stamped_with_actor_host(engine, shot):
+    """The store actor is ``<principal>@<host>`` and records carry that host."""
+    assert engine.store.actor == actor_for(engine.principal, "ws") == "arda@ws"
+    created = {e.record_id: e.actor for e in engine.store.read_events()}
+    for record in shot.values():
+        assert record.host == "ws"
+        assert created[record.id] == f"{record.created_by}@{record.host}"

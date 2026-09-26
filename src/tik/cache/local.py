@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tik.core.annotations import AnnotationRef, fallback_actor, pick_annotation
 from tik.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik.core.records import Record
 from tik.store.port import StorePort
@@ -112,50 +113,6 @@ class RefreshSummary:
     rebuilt: bool = False
 
 
-@dataclass(frozen=True)
-class AnnotationRef:
-    """The parts of an annotation record the resolution rule needs."""
-
-    id: str
-    created_by: str
-    created_at: str
-    actor: str
-    seq: int | None
-    value: Any
-
-
-def _fallback_actor(created_by: str, host: str) -> str:
-    """Actor for a record that no event names (found only by a rebuild scan)."""
-    return f"{created_by}@{host}"
-
-
-def _within_actor_key(ann: AnnotationRef) -> tuple:
-    # Event seq orders one actor's writes. created_at is only compared within one actor,
-    # i.e. one machine's clock, and only when the event seq is unknown.
-    return (ann.seq is not None, ann.seq or 0, ann.created_at, ann.id)
-
-
-def pick_annotation(
-    annotations: Iterable[AnnotationRef], target_created_by: str | None
-) -> list[AnnotationRef]:
-    """Apply the docs/schema.md "Annotations" rule.
-
-    Returns every actor's latest annotation, the preferred one first: the one written by the
-    target's ``created_by``, then the lexically greatest record id. Wall clocks are never
-    compared between actors.
-    """
-    latest: dict[str, AnnotationRef] = {}
-    for ann in annotations:
-        current = latest.get(ann.actor)
-        if current is None or _within_actor_key(ann) > _within_actor_key(current):
-            latest[ann.actor] = ann
-    return sorted(
-        latest.values(),
-        key=lambda a: (a.created_by == target_created_by, a.id),
-        reverse=True,
-    )
-
-
 def _number(record: Record) -> int | None:
     if record.kind not in ("version", "publish"):
         return None
@@ -215,6 +172,11 @@ class LocalCache:
     @property
     def path(self) -> Path:
         return self._path
+
+    @property
+    def store(self) -> StorePort:
+        """The store this cache indexes."""
+        return self._store
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
@@ -389,6 +351,23 @@ class LocalCache:
                 rebuilt=True,
             )
 
+    def add(self, record: Record, event: tuple[str, int] | None = None) -> None:
+        """Index a record this process just wrote, without waiting for ``refresh()``.
+
+        ``event`` is the ``(actor, seq)`` of its ``record.created`` event. Marks are not
+        advanced: the next refresh reads that event again and only re-attaches it. A cache
+        that is not built yet ignores the call; its first refresh rebuilds and finds the record.
+        """
+        with self._write_lock:
+            if not self.is_built:
+                return
+            with self._write() as conn:
+                self._upsert(conn, record, event)
+                dirty = {record.id}
+                if record.kind == "annotation" and record.parent_id:
+                    dirty.add(record.parent_id)
+                self._recompute(conn, dirty)
+
     def _fetch_and_index(
         self, conn: sqlite3.Connection, todo: Mapping[str, tuple[str, int, int]]
     ) -> tuple[int, int, set[str]]:
@@ -474,7 +453,7 @@ class LocalCache:
         if event is not None:
             actor, seq = event
         else:
-            actor, seq = _fallback_actor(record.created_by, record.host), None
+            actor, seq = fallback_actor(record.created_by, record.host), None
         label = _base_label(record)
         conn.execute(
             "INSERT INTO records (id, kind, parent_id, schema_version, created_by, created_at, "
@@ -580,6 +559,17 @@ class LocalCache:
     def get(self, record_id: str) -> Record | None:
         found = self._records(f"SELECT {_RECORD_COLUMNS} FROM records WHERE id=?", (record_id,))
         return found[0] if found else None
+
+    def records(self, kind: str | None = None, include_deleted: bool = True) -> list[Record]:
+        """Every indexed record, optionally of one kind, ordered by id."""
+        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE 1=1"
+        params: list[Any] = []
+        if kind is not None:
+            sql += " AND kind=?"
+            params.append(kind)
+        if not include_deleted:
+            sql += " AND deleted=0"
+        return self._records(sql + " ORDER BY id", params)
 
     def children(
         self, parent_id: str, kind: str | None = None, include_deleted: bool = False

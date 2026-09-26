@@ -8,34 +8,45 @@ one principal; the operation classes underneath (``Projects``, ``Versions``,
 from __future__ import annotations
 
 import os
+import socket
 from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from tik.cache.local import LocalCache
 from tik.core.records import Record
 from tik.engine.auth import (
     AllowAllPolicy,
     GrantPolicy,
     Policy,
     Principal,
+    actor_for,
     authorize,
 )
+from tik.engine.cache_index import CacheIndex, as_index
 from tik.engine.context import EngineContext
-from tik.engine.index import ProjectIndex
+from tik.engine.index import IndexPort, ProjectIndex
 from tik.engine.project import Projects
 from tik.engine.publishing import OutOfDate, Publishing, PublishTicket
 from tik.engine.versions import OpenContext, SceneHandler, Versions
 from tik.store.port import Claim, StorePort
 
+#: The metadata folder inside a project root (docs/decisions/0001, decision 2).
+METADATA_DIR = ".tik"
+
 __all__ = [
+    "METADATA_DIR",
     "Engine",
     "Principal",
     "Policy",
     "AllowAllPolicy",
     "GrantPolicy",
     "authorize",
+    "actor_for",
+    "IndexPort",
     "ProjectIndex",
+    "CacheIndex",
     "SceneHandler",
     "OpenContext",
     "PublishTicket",
@@ -51,30 +62,71 @@ class Engine:
         principal: Principal,
         policy: Policy | None = None,
         *,
-        index: ProjectIndex | None = None,
+        index: IndexPort | LocalCache | None = None,
+        host: str | None = None,
         thumbnail_size: tuple[int, int] = (220, 124),
     ):
+        """``index`` is any ``IndexPort``, or a ``LocalCache`` (wrapped in ``CacheIndex``).
+        By default the policy's index is reused when it reads this store, else a
+        ``ProjectIndex`` is built.
+
+        ``host`` is stamped on every record. By default it is taken from the store
+        actor when that is ``actor_for(principal, host)``, so the event actor of every
+        record equals its ``created_by@host``; otherwise it is this machine's name.
+        """
         if index is None:
             index = getattr(policy, "index", None)
-            if not (isinstance(index, ProjectIndex) and index.store is store):
+            if index is None or getattr(index, "store", None) is not store:
                 index = ProjectIndex(store)
+        else:
+            index = as_index(index)
+        if host is None:
+            prefix = f"{principal.id}@"
+            actor = store.actor
+            host = actor[len(prefix) :] if actor.startswith(prefix) else socket.gethostname()
         self.principal = principal
         self.ctx = EngineContext(
             store=store,
             project_root=Path(project_root),
             policy=policy if policy is not None else AllowAllPolicy(),
             index=index,
+            host=host,
         )
         self.projects = Projects(self.ctx)
         self.versions = Versions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
+
+    @classmethod
+    def open(
+        cls,
+        project_root: str | os.PathLike[str],
+        principal: Principal,
+        policy: Policy | None = None,
+        *,
+        metadata_root: str | os.PathLike[str] | None = None,
+        host: str | None = None,
+        cache_path: str | os.PathLike[str] | None = None,
+        **store_options: Any,
+    ) -> Engine:
+        """An engine on a project folder: ``FileStore(<root>/.tik, actor_for(principal, host))``.
+
+        ``cache_path`` indexes through a ``LocalCache`` at that path instead of memory.
+        """
+        from tik.store.fs import FileStore
+
+        root = Path(project_root)
+        meta = Path(metadata_root) if metadata_root is not None else root / METADATA_DIR
+        host = host or socket.gethostname()
+        store = FileStore(meta, actor_for(principal, host), **store_options)
+        index = LocalCache(cache_path, store) if cache_path is not None else None
+        return cls(store, root, principal, policy, index=index, host=host)
 
     @property
     def store(self) -> StorePort:
         return self.ctx.store
 
     @property
-    def index(self) -> ProjectIndex:
+    def index(self) -> IndexPort:
         return self.ctx.index
 
     @property
