@@ -1,0 +1,1043 @@
+"""The transport-free sidecar API: a registry of JSON-RPC methods over ``Engine``.
+
+Nothing here knows about HTTP. A transport hands :meth:`Dispatcher.handle_bytes`
+the raw request body and writes back what it returns, so the same methods can
+be served over a named pipe later without changes.
+
+Each method is registered with a description of its params and result. The
+description drives parameter validation, ``engine.describe`` and the protocol
+document (``docs/sidecar-protocol.md``).
+
+Scene-writing operations (``version_up``, ``save``, ``publish``) need a live DCC
+scene handler, so they are not exposed here. The DCC panel calls them on its own
+in-process ``Engine``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import platform
+import secrets
+import socket
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+from tik import __version__
+from tik.core.errors import PermissionDenied
+from tik.core.ids import is_id
+from tik.core.records import Record
+from tik.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
+from tik.engine.errors import WrongKind
+from tik.engine.index import ANNOTATION_FIELDS
+from tik.sidecar.errors import (
+    INTERNAL_ERROR,
+    INVALID_REQUEST,
+    PARSE_ERROR,
+    InvalidParams,
+    MethodNotFound,
+    ProjectRootNotFound,
+    UnknownHandle,
+    error_for,
+)
+from tik.store.port import Claim, Event, StorePort
+
+__all__ = [
+    "PROTOCOL_VERSION",
+    "IN_PROCESS_ONLY",
+    "Param",
+    "Method",
+    "REGISTRY",
+    "OpenProject",
+    "SidecarApi",
+    "Dispatcher",
+    "file_store_factory",
+    "record_dict",
+]
+
+LOG = logging.getLogger(__name__)
+
+#: Bumped when a method's params or result change incompatibly.
+PROTOCOL_VERSION = 1
+
+#: Engine operations deliberately not served to the hub in this phase.
+IN_PROCESS_ONLY = ("versions.version_up", "versions.save", "publishes.publish")
+
+MAX_EVENT_LIMIT = 10_000
+MAX_WAIT_MS = 30_000
+MAX_SEARCH_LIMIT = 5_000
+
+StoreFactory = Callable[[Path, str], StorePort]
+
+
+def file_store_factory(project_root: Path, actor: str) -> StorePort:
+    """The default store: ``FileStore`` at ``<project_root>/.tik`` (decision 0001.2)."""
+    from tik.store.fs import FileStore
+
+    return FileStore(project_root / ".tik", actor)
+
+
+# Serialization ----------------------------------------------------------------
+def record_dict(record: Record | None) -> dict[str, Any] | None:
+    return None if record is None else record.to_dict()
+
+
+def _records(records) -> dict[str, Any]:
+    return {"records": [r.to_dict() for r in records]}
+
+
+def _event_dict(event: Event) -> dict[str, Any]:
+    return {
+        "actor": event.actor,
+        "seq": event.seq,
+        "type": event.type,
+        "at": event.at,
+        "record_id": event.record_id,
+        "payload": dict(event.payload),
+    }
+
+
+def _claim_dict(claim: Claim) -> dict[str, Any]:
+    return {
+        "stream_id": claim.stream_id,
+        "number": claim.number,
+        "state": str(claim.state),
+        "user": claim.user,
+        "host": claim.host,
+        "pid": claim.pid,
+        "claimed_at": claim.claimed_at,
+        "record_id": claim.record_id,
+        "conflicted": claim.conflicted,
+        "extra": dict(claim.extra),
+    }
+
+
+def _principal_dict(principal: Principal) -> dict[str, str]:
+    return {"id": principal.id, "name": principal.name, "type": principal.type}
+
+
+# Registry ---------------------------------------------------------------------
+_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "id": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "object": (dict,),
+    "array": (list,),
+}
+
+
+@dataclass(frozen=True)
+class Param:
+    """One named parameter. ``type`` is one of string, id, integer, number, boolean,
+    object, array, principal or any. ``id`` is a UUIDv7 string."""
+
+    name: str
+    type: str
+    required: bool = True
+    nullable: bool = False
+    default: Any = None
+    description: str = ""
+    enum: tuple[Any, ...] | None = None
+
+    def check(self, value: Any) -> Any:
+        if value is None:
+            if self.nullable:
+                return None
+            raise InvalidParams(f"{self.name} must not be null")
+        if self.type in ("any", "principal"):
+            return value
+        kinds = _TYPES[self.type]
+        ok = isinstance(value, kinds) and not (
+            isinstance(value, bool) and self.type in ("integer", "number")
+        )
+        if not ok:
+            raise InvalidParams(f"{self.name} must be of type {self.type}")
+        if self.type == "id" and not is_id(value):
+            raise InvalidParams(f"{self.name} must be a UUIDv7 id")
+        if self.enum is not None and value not in self.enum:
+            raise InvalidParams(f"{self.name} must be one of {list(self.enum)}")
+        return value
+
+    def describe(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "type": self.type,
+            "required": self.required,
+            "nullable": self.nullable,
+            "description": self.description,
+        }
+        if not self.required:
+            out["default"] = self.default
+        if self.enum is not None:
+            out["enum"] = list(self.enum)
+        return out
+
+
+@dataclass(frozen=True)
+class Method:
+    name: str
+    func: Callable[[SidecarApi, dict[str, Any]], Any]
+    params: tuple[Param, ...]
+    result: str
+    summary: str
+
+    def bind(self, raw: Any) -> dict[str, Any]:
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise InvalidParams("params must be an object (by-name parameters)")
+        known = {p.name for p in self.params}
+        unknown = sorted(set(raw) - known)
+        if unknown:
+            raise InvalidParams(f"unknown params for {self.name}: {', '.join(unknown)}")
+        bound: dict[str, Any] = {}
+        for param in self.params:
+            if param.name in raw:
+                bound[param.name] = param.check(raw[param.name])
+            elif param.required:
+                raise InvalidParams(f"{self.name} needs param {param.name!r}")
+            else:
+                bound[param.name] = param.default
+        return bound
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "summary": self.summary,
+            "params": [p.describe() for p in self.params],
+            "result": self.result,
+        }
+
+
+REGISTRY: dict[str, Method] = {}
+
+HANDLE = Param("handle", "string", description="A handle returned by project.open.")
+
+
+def method(name: str, summary: str, params: tuple[Param, ...] = (), result: str = "null"):
+    def register(func):
+        if name in REGISTRY:
+            raise ValueError(f"method {name} registered twice")
+        REGISTRY[name] = Method(name, func, tuple(params), result, summary)
+        return func
+
+    return register
+
+
+# State ------------------------------------------------------------------------
+@dataclass
+class OpenProject:
+    handle: str
+    project_root: Path
+    engine: Engine
+    actor: str
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def describe(self) -> dict[str, Any]:
+        store_root = getattr(self.engine.store, "root", None)
+        return {
+            "handle": self.handle,
+            "project_root": str(self.project_root),
+            "metadata_root": None if store_root is None else str(store_root),
+            "actor": self.actor,
+            "principal": _principal_dict(self.engine.principal),
+        }
+
+
+class SidecarApi:
+    """The state the methods act on: open projects and the default principal."""
+
+    def __init__(
+        self,
+        principal: Principal | None = None,
+        *,
+        store_factory: StoreFactory = file_store_factory,
+        host: str | None = None,
+        on_shutdown: Callable[[], None] | None = None,
+    ):
+        self.principal = principal or default_principal()
+        self.store_factory = store_factory
+        self.host = host or socket.gethostname()
+        self.on_shutdown = on_shutdown
+        self._projects: dict[str, OpenProject] = {}
+        self._lock = threading.Lock()
+
+    # Projects ----------------------------------------------------------------
+    def open(
+        self, project_root: str | os.PathLike[str], principal: Principal | None = None, policy=None
+    ) -> OpenProject:
+        root = Path(project_root)
+        if not root.is_dir():
+            raise ProjectRootNotFound(f"project root {str(root)!r} is not an existing directory")
+        principal = principal or self.principal
+        actor = f"{principal.id}@{self.host}"
+        store = self.store_factory(root, actor)
+        if policy == "grants":
+            engine_policy = GrantPolicy(store)
+        else:
+            engine_policy = AllowAllPolicy()
+        engine = Engine(store, root, principal, engine_policy)
+        return self.attach(engine, actor=actor)
+
+    def attach(self, engine: Engine, *, actor: str | None = None) -> OpenProject:
+        """Register an existing engine and return its handle."""
+        handle = "p-" + secrets.token_hex(8)
+        project = OpenProject(handle, engine.project_root, engine, actor or engine.store.actor)
+        with self._lock:
+            self._projects[handle] = project
+        return project
+
+    def project(self, handle: str) -> OpenProject:
+        with self._lock:
+            project = self._projects.get(handle)
+        if project is None:
+            raise UnknownHandle(f"no open project with handle {handle!r}")
+        return project
+
+    def close(self, handle: str) -> bool:
+        with self._lock:
+            return self._projects.pop(handle, None) is not None
+
+    def projects(self) -> list[OpenProject]:
+        with self._lock:
+            return list(self._projects.values())
+
+    def close_all(self) -> None:
+        with self._lock:
+            self._projects.clear()
+
+
+def default_principal() -> Principal:
+    import getpass
+
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001 - no login name in some service contexts
+        user = "unknown"
+    return Principal(user.lower() or "unknown", user, "user")
+
+
+def parse_principal(value: Any) -> Principal | None:
+    if value is None:
+        return None
+    try:
+        if isinstance(value, str):
+            return Principal(value, value, "user")
+        if isinstance(value, dict):
+            unknown = set(value) - {"id", "name", "type"}
+            if unknown:
+                raise InvalidParams(f"unknown principal fields: {', '.join(sorted(unknown))}")
+            pid, name, ptype = value.get("id"), value.get("name", ""), value.get("type", "user")
+            if not isinstance(pid, str) or not isinstance(name, str) or not isinstance(ptype, str):
+                raise InvalidParams("principal id, name and type must be strings")
+            return Principal(pid, name, ptype)
+    except ValueError as exc:
+        raise InvalidParams(f"invalid principal: {exc}") from None
+    raise InvalidParams("principal must be a string id or {id, name, type}")
+
+
+# Dispatcher -------------------------------------------------------------------
+class Dispatcher:
+    """Turns JSON-RPC 2.0 requests into method calls on a :class:`SidecarApi`."""
+
+    def __init__(self, api: SidecarApi, registry: Mapping[str, Method] | None = None):
+        self.api = api
+        self.registry = REGISTRY if registry is None else registry
+
+    def handle_bytes(self, body: bytes) -> bytes | None:
+        """Handle a raw request body. Returns the response body, or None (notifications)."""
+        try:
+            message = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            response: Any = _error_response(None, PARSE_ERROR, "parse error", "ParseError")
+        else:
+            response = self.handle(message)
+        if response is None:
+            return None
+        return json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    def handle(self, message: Any) -> Any:
+        """Handle a decoded request (object or batch array)."""
+        if isinstance(message, list):
+            if not message:
+                return _error_response(None, INVALID_REQUEST, "empty batch", "InvalidRequest")
+            out = [r for r in (self._handle_one(m) for m in message) if r is not None]
+            return out or None
+        return self._handle_one(message)
+
+    def _handle_one(self, request: Any) -> dict[str, Any] | None:
+        if not isinstance(request, dict):
+            return _error_response(None, INVALID_REQUEST, "invalid request", "InvalidRequest")
+        req_id = request.get("id")
+        has_id = "id" in request
+        if (
+            request.get("jsonrpc") != "2.0"
+            or not isinstance(request.get("method"), str)
+            or (has_id and not _valid_id(req_id))
+        ):
+            rid = req_id if _valid_id(req_id) else None
+            return _error_response(rid, INVALID_REQUEST, "invalid request", "InvalidRequest")
+        try:
+            result = self.call(request["method"], request.get("params"))
+        except Exception as exc:  # noqa: BLE001 - every failure becomes an error object
+            if not has_id:
+                if error_for(exc) is None:
+                    LOG.exception("notification %s failed", request["method"])
+                return None
+            return {"jsonrpc": "2.0", "id": req_id, "error": self._error(exc, request["method"])}
+        if not has_id:
+            return None
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+    def call(self, name: str, params: Any = None) -> Any:
+        """Call a method by name with by-name params. Raises on failure."""
+        entry = self.registry.get(name)
+        if entry is None:
+            raise MethodNotFound(f"method not found: {name}")
+        bound = entry.bind(params)
+        return entry.func(self.api, bound)
+
+    @staticmethod
+    def _error(exc: BaseException, method_name: str) -> dict[str, Any]:
+        mapped = error_for(exc)
+        if mapped is not None:
+            return mapped
+        incident = secrets.token_hex(4)
+        LOG.exception("sidecar method %s failed (incident %s)", method_name, incident)
+        return {
+            "code": INTERNAL_ERROR,
+            "message": f"internal error (incident {incident}; see the sidecar log)",
+            "data": {"type": "InternalError", "incident": incident},
+        }
+
+
+def _valid_id(value: Any) -> bool:
+    return value is None or (isinstance(value, (str, int)) and not isinstance(value, bool))
+
+
+def _error_response(req_id: Any, code: int, message: str, type_name: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": code, "message": message, "data": {"type": type_name}},
+    }
+
+
+# Helpers used by methods ------------------------------------------------------
+def _engine(api: SidecarApi, p: dict[str, Any]) -> tuple[OpenProject, Engine]:
+    project = api.project(p["handle"])
+    return project, project.engine
+
+
+def _require_kind(engine: Engine, record_id: str, kind: str) -> Record:
+    record = engine.get(record_id)
+    if record.kind != kind:
+        raise WrongKind(f"{record_id} is a {record.kind}, expected a {kind}")
+    return record
+
+
+def _state(engine: Engine, record_id: str) -> dict[str, Any]:
+    engine.authorize("read", record_id)
+    index = engine.index
+    return {
+        "label": index.label(record_id),
+        "status": index.status(record_id),
+        "tags": index.tags(record_id),
+        "deleted": index.is_deleted(record_id),
+    }
+
+
+# engine.* ---------------------------------------------------------------------
+@method(
+    "engine.hello",
+    "Versions, capabilities and the sidecar's default principal. Call first.",
+    result="Hello",
+)
+def _hello(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": "tik-sidecar",
+        "protocol_version": PROTOCOL_VERSION,
+        "engine_version": __version__,
+        "python_version": platform.python_version(),
+        "platform": sys.platform,
+        "pid": os.getpid(),
+        "host": api.host,
+        "principal": _principal_dict(api.principal),
+        "capabilities": {
+            "methods": sorted(REGISTRY),
+            "batch": True,
+            "events_wait": True,
+            "policies": ["allow_all", "grants"],
+            "in_process_only": list(IN_PROCESS_ONLY),
+        },
+    }
+
+
+@method("engine.ping", "Liveness check; also resets the idle timer.", result='{"pong": true}')
+def _ping(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return {"pong": True}
+
+
+@method(
+    "engine.describe",
+    "Every method with its params and result type (machine-readable form of the protocol doc).",
+    result="{methods: MethodDescription[]}",
+)
+def _describe(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return {"methods": [REGISTRY[name].describe() for name in sorted(REGISTRY)]}
+
+
+@method(
+    "engine.shutdown",
+    "Ask the sidecar to exit after replying. Open projects are closed.",
+    result='{"shutting_down": true}',
+)
+def _shutdown(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    api.close_all()
+    if api.on_shutdown is not None:
+        api.on_shutdown()
+    return {"shutting_down": True}
+
+
+# project.* --------------------------------------------------------------------
+@method(
+    "project.open",
+    "Open a project folder. Metadata lives at <project_root>/.tik. Returns a handle for "
+    "every other call. Opening the same root twice gives two independent handles.",
+    (
+        Param("project_root", "string", description="Absolute path of the project folder."),
+        Param(
+            "principal",
+            "principal",
+            required=False,
+            nullable=True,
+            description="Who acts: a string id or {id, name, type}. "
+            "Defaults to the sidecar's principal (engine.hello).",
+        ),
+        Param(
+            "policy",
+            "string",
+            required=False,
+            default="allow_all",
+            enum=("allow_all", "grants"),
+            description="allow_all (solo and plain share) or grants (evaluate grant records).",
+        ),
+    ),
+    result="OpenProject & {projects: Record[]}",
+)
+def _project_open(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    principal = parse_principal(p["principal"])
+    project = api.open(p["project_root"], principal, p["policy"])
+    engine = project.engine
+    with project.lock:
+        roots = engine.index.children(None, "project")
+    return {**project.describe(), "projects": [r.to_dict() for r in roots]}
+
+
+@method(
+    "project.close",
+    "Forget a handle. Idempotent.",
+    (HANDLE,),
+    result="{closed: boolean}",
+)
+def _project_close(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return {"closed": api.close(p["handle"])}
+
+
+@method("project.list", "Handles open in this sidecar.", result="{projects: OpenProject[]}")
+def _project_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return {"projects": [proj.describe() for proj in api.projects()]}
+
+
+@method(
+    "project.refresh",
+    "Catch the index up with records other writers created (events.poll also does this).",
+    (HANDLE,),
+    result='{"refreshed": true}',
+)
+def _project_refresh(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+    return {"refreshed": True}
+
+
+# records.* --------------------------------------------------------------------
+@method(
+    "records.get",
+    "One record by id.",
+    (HANDLE, Param("record_id", "id")),
+    result="Record",
+)
+def _records_get(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.get(p["record_id"]))
+
+
+@method(
+    "records.children",
+    "Direct children of a record (never annotations), oldest first. parent_id null lists "
+    "project records.",
+    (
+        HANDLE,
+        Param("parent_id", "id", nullable=True, description="Parent id, or null for roots."),
+        Param("kind", "string", required=False, nullable=True, description="Only this kind."),
+        Param("include_deleted", "boolean", required=False, default=False),
+    ),
+    result="{records: Record[]}",
+)
+def _records_children(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        if p["parent_id"] is None:
+            engine.authorize("read", None)
+            found = engine.index.children(None, p["kind"], include_deleted=p["include_deleted"])
+        else:
+            found = engine.children(p["parent_id"], p["kind"], include_deleted=p["include_deleted"])
+    return _records(found)
+
+
+@method(
+    "records.label",
+    "The current display label (a label annotation, else body.name).",
+    (HANDLE, Param("record_id", "id")),
+    result="{label: string}",
+)
+def _records_label(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"label": engine.label(p["record_id"])}
+
+
+@method(
+    "records.state",
+    "Current label, status, tags and deleted flag for many records at once.",
+    (HANDLE, Param("record_ids", "array", description="Record ids (at most 5000).")),
+    result="{states: {<record_id>: RecordState}}",
+)
+def _records_state(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    ids = p["record_ids"]
+    if len(ids) > MAX_SEARCH_LIMIT or not all(is_id(i) for i in ids):
+        raise InvalidParams("record_ids must be at most 5000 UUIDv7 ids")
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"states": {rid: _state(engine, rid) for rid in ids}}
+
+
+@method(
+    "records.search",
+    "Records whose label or name contains the query (case-insensitive). Records the "
+    "principal may not read are left out. Annotations are never returned.",
+    (
+        HANDLE,
+        Param("query", "string", required=False, default="", description="Empty matches all."),
+        Param("kind", "string", required=False, nullable=True),
+        Param(
+            "under_id",
+            "id",
+            required=False,
+            nullable=True,
+            description="Only records at or below this record.",
+        ),
+        Param("include_deleted", "boolean", required=False, default=False),
+        Param("limit", "integer", required=False, default=200, description="1..5000"),
+    ),
+    result="{records: Record[], truncated: boolean}",
+)
+def _records_search(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    limit = p["limit"]
+    if not 1 <= limit <= MAX_SEARCH_LIMIT:
+        raise InvalidParams(f"limit must be between 1 and {MAX_SEARCH_LIMIT}")
+    needle = p["query"].casefold()
+    project, engine = _engine(api, p)
+    out: list[Record] = []
+    truncated = False
+    with project.lock:
+        engine.refresh()
+        index = engine.index
+        for record in sorted(index.records(p["kind"]), key=lambda r: r.id):
+            if record.kind == "annotation":
+                continue
+            if p["under_id"] is not None and p["under_id"] not in index.lineage(record.id):
+                continue
+            if not p["include_deleted"] and index.is_deleted(record.id):
+                continue
+            if needle:
+                name = str(record.body.get("name", ""))
+                if needle not in index.label(record.id).casefold() and needle not in (
+                    name.casefold()
+                ):
+                    continue
+            try:
+                engine.authorize("read", record.id)
+            except PermissionDenied:
+                continue
+            if len(out) >= limit:
+                truncated = True
+                break
+            out.append(record)
+    return {**_records(out), "truncated": truncated}
+
+
+# versions.* -------------------------------------------------------------------
+@method(
+    "versions.list",
+    "Versions of a work, ordered by version number.",
+    (
+        HANDLE,
+        Param("work_id", "id"),
+        Param("include_deleted", "boolean", required=False, default=False),
+    ),
+    result="{records: Record[]}",
+)
+def _versions_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        _require_kind(engine, p["work_id"], "work")
+        engine.refresh()
+        return _records(
+            engine.index.versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
+        )
+
+
+@method(
+    "versions.latest",
+    "The latest version of a work, or null if it has none.",
+    (HANDLE, Param("work_id", "id")),
+    result="Record | null",
+)
+def _versions_latest(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.latest_version(p["work_id"]))
+
+
+@method(
+    "versions.open",
+    "Where a version's scene file is. Claims nothing; the DCC opens the file itself.",
+    (HANDLE, Param("version_id", "id")),
+    result="{version_id, work_id, number, scene_path, abs_path}",
+)
+def _versions_open(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        ctx = engine.open_version(p["version_id"])
+    return {
+        "version_id": ctx.version_id,
+        "work_id": ctx.work_id,
+        "number": ctx.number,
+        "scene_path": ctx.scene_path,
+        "abs_path": str(ctx.abs_path),
+    }
+
+
+@method(
+    "versions.abandoned_claims",
+    "Version numbers claimed but never recorded (a DCC crashed mid-save).",
+    (
+        HANDLE,
+        Param("work_id", "id", required=False, nullable=True, description="Null: every work."),
+        Param("stale_after_seconds", "number", required=False, default=3600),
+    ),
+    result="{claims: Claim[]}",
+)
+def _versions_abandoned(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    if p["stale_after_seconds"] < 0:
+        raise InvalidParams("stale_after_seconds must not be negative")
+    project, engine = _engine(api, p)
+    with project.lock:
+        claims = engine.abandoned_claims(
+            p["work_id"], stale_after=timedelta(seconds=p["stale_after_seconds"])
+        )
+    return {"claims": [_claim_dict(c) for c in claims]}
+
+
+# publishes.* ------------------------------------------------------------------
+@method(
+    "publishes.list",
+    "Publishes of a product, ordered by publish number.",
+    (
+        HANDLE,
+        Param("product_id", "id"),
+        Param("include_deleted", "boolean", required=False, default=False),
+    ),
+    result="{records: Record[]}",
+)
+def _publishes_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        _require_kind(engine, p["product_id"], "product")
+        engine.refresh()
+        return _records(
+            engine.index.publishes(p["product_id"], include_deleted=bool(p["include_deleted"]))
+        )
+
+
+@method(
+    "publishes.resolve",
+    "The publish consumers get: pinned_number if given, else the live one. Null when the "
+    "product has no publish.",
+    (
+        HANDLE,
+        Param("product_id", "id"),
+        Param("pinned_number", "integer", required=False, nullable=True),
+    ),
+    result="Record | null",
+)
+def _publishes_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.resolve(p["product_id"], p["pinned_number"]))
+
+
+@method(
+    "publishes.consumers_of",
+    "Versions and publishes whose inputs include this publish.",
+    (HANDLE, Param("publish_id", "id")),
+    result="{records: Record[]}",
+)
+def _publishes_consumers(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return _records(engine.consumers_of(p["publish_id"]))
+
+
+@method(
+    "publishes.inputs_of",
+    "The publishes a version or publish consumed.",
+    (HANDLE, Param("record_id", "id")),
+    result="{records: Record[]}",
+)
+def _publishes_inputs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return _records(engine.inputs_of(p["record_id"]))
+
+
+@method(
+    "publishes.out_of_date",
+    "Inputs of a version or publish that are no longer their product's live publish.",
+    (HANDLE, Param("record_id", "id")),
+    result="{items: {input: Record, current: Record | null}[]}",
+)
+def _publishes_out_of_date(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        stale = engine.out_of_date(p["record_id"])
+    return {
+        "items": [{"input": s.input.to_dict(), "current": record_dict(s.current)} for s in stale]
+    }
+
+
+@method(
+    "publishes.verify",
+    "Re-hash a publish package against its record and manifest.",
+    (HANDLE, Param("publish_id", "id")),
+    result="{ok: boolean, problems: string[]}",
+)
+def _publishes_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        problems = engine.verify_publish(p["publish_id"])
+    return {"ok": not problems, "problems": problems}
+
+
+# annotations.* ----------------------------------------------------------------
+@method(
+    "annotations.set",
+    "Write one annotation (label, status, note, tag or deleted) on a record.",
+    (
+        HANDLE,
+        Param("target_id", "id"),
+        Param("field", "string", enum=tuple(sorted(ANNOTATION_FIELDS))),
+        Param(
+            "value",
+            "any",
+            nullable=True,
+            description="label: non-empty string; status/note: string or null; "
+            "tag: string or string[]; deleted: boolean.",
+        ),
+    ),
+    result="Record (the annotation)",
+)
+def _annotations_set(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.annotate(p["target_id"], p["field"], p["value"]))
+
+
+@method(
+    "annotations.list",
+    "Every annotation of one field on a record (notes are a log; read them here).",
+    (
+        HANDLE,
+        Param("target_id", "id"),
+        Param("field", "string", enum=tuple(sorted(ANNOTATION_FIELDS))),
+    ),
+    result="{records: Record[]}",
+)
+def _annotations_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.authorize("read", p["target_id"])
+        found = engine.index.annotations(p["target_id"], p["field"])
+    return _records(sorted(found, key=lambda r: r.id))
+
+
+# create.* ---------------------------------------------------------------------
+@method(
+    "create.project",
+    "Create the project record in an opened (usually empty) project folder.",
+    (
+        HANDLE,
+        Param("name", "string"),
+        Param("settings", "object", required=False, nullable=True),
+    ),
+    result="Record",
+)
+def _create_project(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.create_project(p["name"], p["settings"]))
+
+
+@method(
+    "create.folder",
+    "Create a folder under a project or folder.",
+    (
+        HANDLE,
+        Param("parent_id", "id"),
+        Param("name", "string"),
+        Param("folder_type", "string", description="asset, sequence, shot, ... or a studio type"),
+    ),
+    result="Record",
+)
+def _create_folder(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.create_folder(p["parent_id"], p["name"], p["folder_type"]))
+
+
+@method(
+    "create.task",
+    "Create a task under a folder or project.",
+    (HANDLE, Param("parent_id", "id"), Param("name", "string"), Param("step", "string")),
+    result="Record",
+)
+def _create_task(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.create_task(p["parent_id"], p["name"], p["step"]))
+
+
+@method(
+    "create.work",
+    "Create a work (one artist stream of scene files in one DCC) under a task.",
+    (HANDLE, Param("task_id", "id"), Param("name", "string"), Param("dcc", "string")),
+    result="Record",
+)
+def _create_work(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.create_work(p["task_id"], p["name"], p["dcc"]))
+
+
+@method(
+    "create.product",
+    "Create a product (the stable handle consumers reference) under a task.",
+    (HANDLE, Param("task_id", "id"), Param("name", "string"), Param("product_type", "string")),
+    result="Record",
+)
+def _create_product(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.create_product(p["task_id"], p["name"], p["product_type"]))
+
+
+# events.* ---------------------------------------------------------------------
+def _check_cursor(after: Any) -> dict[str, int]:
+    if after is None:
+        return {}
+    if not isinstance(after, dict) or not all(
+        isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+        for k, v in after.items()
+    ):
+        raise InvalidParams("after must be an object mapping actor id to a non-negative seq")
+    return dict(after)
+
+
+def _tip(engine: Engine) -> dict[str, int]:
+    cursor: dict[str, int] = {}
+    for event in engine.store.read_events():
+        if event.seq > cursor.get(event.actor, 0):
+            cursor[event.actor] = event.seq
+    return cursor
+
+
+@method(
+    "events.cursor",
+    "The current end of every actor's event log. Start polling from here to skip history.",
+    (HANDLE,),
+    result="{cursor: {<actor>: seq}}",
+)
+def _events_cursor(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"cursor": _tip(engine)}
+
+
+@method(
+    "events.poll",
+    "Events after a cursor, sorted by actor then seq (no global order exists). Pass the "
+    "returned cursor to the next call. Also refreshes the index so new records are "
+    "readable. With wait_ms the call waits up to that long for the first event.",
+    (
+        HANDLE,
+        Param(
+            "after",
+            "object",
+            required=False,
+            nullable=True,
+            description="{<actor>: last seen seq}. Null or {} means from the beginning.",
+        ),
+        Param("limit", "integer", required=False, default=1000, description="1..10000"),
+        Param("wait_ms", "integer", required=False, default=0, description="0..30000"),
+    ),
+    result="{events: Event[], cursor: {<actor>: seq}, more: boolean}",
+)
+def _events_poll(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    after = _check_cursor(p["after"])
+    limit, wait_ms = p["limit"], p["wait_ms"]
+    if not 1 <= limit <= MAX_EVENT_LIMIT:
+        raise InvalidParams(f"limit must be between 1 and {MAX_EVENT_LIMIT}")
+    if not 0 <= wait_ms <= MAX_WAIT_MS:
+        raise InvalidParams(f"wait_ms must be between 0 and {MAX_WAIT_MS}")
+    project, engine = _engine(api, p)
+    deadline = time.monotonic() + wait_ms / 1000
+    while True:
+        with project.lock:
+            engine.authorize("read", None)
+            events = engine.store.read_events(after)
+            if events:
+                engine.refresh()
+        if events or time.monotonic() >= deadline:
+            break
+        time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        api.project(p["handle"])  # stop waiting if the handle was closed meanwhile
+    more = len(events) > limit
+    events = events[:limit]
+    cursor = dict(after)
+    for event in events:
+        if event.seq > cursor.get(event.actor, 0):
+            cursor[event.actor] = event.seq
+    return {"events": [_event_dict(e) for e in events], "cursor": cursor, "more": more}
