@@ -11,7 +11,13 @@ public sealed class SidecarClientTests : IDisposable
 {
     private readonly HttpListener _listener = new();
     private readonly CancellationTokenSource _stop = new();
-    private readonly List<(HttpListenerRequest Request, string Body)> _seen = [];
+    private readonly List<(SeenRequest Request, string Body)> _seen = [];
+
+    /// <summary>What a test checks about a request, copied before the response closes it
+    /// (Windows disposes the HttpListenerRequest with the response).</summary>
+    private sealed record SeenRequest(
+        string HttpMethod, Uri? Url, System.Collections.Specialized.NameValueCollection Headers,
+        string? ContentType, long ContentLength64);
 
     public SidecarClientTests()
     {
@@ -52,7 +58,10 @@ public sealed class SidecarClientTests : IDisposable
             using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
             var body = await reader.ReadToEndAsync();
             lock (_seen)
-                _seen.Add((ctx.Request, body));
+                _seen.Add((new SeenRequest(
+                    ctx.Request.HttpMethod, ctx.Request.Url,
+                    new System.Collections.Specialized.NameValueCollection(ctx.Request.Headers),
+                    ctx.Request.ContentType, ctx.Request.ContentLength64), body));
             var (status, reply) = ctx.Request.Headers["Authorization"] == "Bearer secret"
                 ? Respond((JsonObject)JsonNode.Parse(body)!)
                 : (401, "{\"error\": \"missing or invalid bearer token\"}");
