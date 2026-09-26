@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from tik.core.errors import TikError
 
-__all__ = ["InvalidName", "NameCollision", "WrongKind", "DccMismatch", "PublishError"]
+__all__ = [
+    "InvalidName",
+    "NameCollision",
+    "WrongKind",
+    "ParentDeleted",
+    "DccMismatch",
+    "PublishError",
+]
 
 
 class InvalidName(TikError, ValueError):
@@ -14,8 +21,14 @@ class InvalidName(TikError, ValueError):
 class NameCollision(TikError):
     """A sibling already uses this name on disk (compared case-insensitively)."""
 
-    def __init__(self, name: str, existing: str, existing_id: str | None = None):
-        super().__init__(f"{name!r} collides with existing {existing!r} on disk")
+    def __init__(
+        self,
+        name: str,
+        existing: str,
+        existing_id: str | None = None,
+        message: str | None = None,
+    ):
+        super().__init__(message or f"{name!r} collides with existing {existing!r} on disk")
         self.name = name
         self.existing = existing
         self.existing_id = existing_id
@@ -23,6 +36,10 @@ class NameCollision(TikError):
 
 class WrongKind(TikError, ValueError):
     """A record of an unexpected kind was passed (e.g. a category id where a work id belongs)."""
+
+
+class ParentDeleted(TikError, ValueError):
+    """A record under a deleted record cannot be restored on its own: restore the parent."""
 
 
 class DccMismatch(TikError):

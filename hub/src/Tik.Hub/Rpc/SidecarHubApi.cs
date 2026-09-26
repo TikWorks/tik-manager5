@@ -17,6 +17,9 @@ public sealed class SidecarHubApi : IHubApi
 
     public SidecarConnection? Connection => _connection;
 
+    /// <summary>The open project's handle (null before OpenProjectAsync).</summary>
+    public string? Handle => _handle;
+
     public async Task<Hello> ConnectAsync(CancellationToken ct = default)
     {
         await _connectLock.WaitAsync(ct).ConfigureAwait(false);
@@ -102,9 +105,35 @@ public sealed class SidecarHubApi : IHubApi
         }
     }
 
-    public Task<IReadOnlyList<TreeNode>> TreeAsync(CancellationToken ct = default) =>
+    public Task<IReadOnlyList<TreeNode>> TreeAsync(bool includeDeleted = false, CancellationToken ct = default) =>
         RunAsync<IReadOnlyList<TreeNode>>(async (c, h) =>
-            (await c.CallAsync<TreeResult>("project.tree", new { handle = h }, ct).ConfigureAwait(false))?.Nodes ?? [], ct);
+            (await c.CallAsync<TreeResult>("project.tree", new { handle = h, includeDeleted }, ct).ConfigureAwait(false))?.Nodes ?? [], ct);
+
+    private Task<RecordDto> WriteAsync(string method, Func<string, object> parameters, CancellationToken ct) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<RecordDto>(method, parameters(h), ct).ConfigureAwait(false)
+            ?? throw new SidecarException($"{method} returned nothing"), ct);
+
+    public Task<RecordDto> CreateSubprojectAsync(string parentId, string name, string subprojectType, CancellationToken ct = default) =>
+        WriteAsync("create.subproject", h => new { handle = h, parentId, name, subprojectType }, ct);
+
+    public Task<RecordDto> CreateTaskAsync(string parentId, string name, IReadOnlyList<string> categories, CancellationToken ct = default) =>
+        WriteAsync("create.task", h => new { handle = h, parentId, name, categories }, ct);
+
+    public Task<RecordDto> CreateCategoryAsync(string taskId, string name, CancellationToken ct = default) =>
+        WriteAsync("create.category", h => new { handle = h, taskId, name }, ct);
+
+    public Task<RecordDto> RenameAsync(string recordId, string label, CancellationToken ct = default) =>
+        WriteAsync("structure.rename", h => new { handle = h, recordId, label }, ct);
+
+    public Task<RecordDto> DeleteAsync(string recordId, CancellationToken ct = default) =>
+        WriteAsync("structure.delete", h => new { handle = h, recordId }, ct);
+
+    public Task<RecordDto> RestoreAsync(string recordId, CancellationToken ct = default) =>
+        WriteAsync("structure.restore", h => new { handle = h, recordId }, ct);
+
+    public Task<RecordDto> SetSubprojectTypeAsync(string subprojectId, string subprojectType, CancellationToken ct = default) =>
+        WriteAsync("subproject.set_type", h => new { handle = h, subprojectId, subprojectType }, ct);
 
     public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default) =>
         RunAsync<IReadOnlyList<WorkVersionDetail>>(async (c, h) =>

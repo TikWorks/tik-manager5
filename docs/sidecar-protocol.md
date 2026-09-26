@@ -154,7 +154,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
 | -32005 | `RecordExists` | write-once record id already taken |
 | -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
-| -32007 | `InvalidName`, `WrongKind` | a name cannot become a path, or an id of the wrong kind was given (category id where a work id belongs) |
+| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), or a record under a deleted one was restored on its own |
 | -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
 | -32009 | `ClaimNotOwned` | |
 | -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
@@ -406,10 +406,10 @@ every file. Can be slow for large packages; use a longer HTTP timeout.
 |---|---|---|
 | `handle` | string | |
 | `target_id` | Id | the record to annotate (not an annotation) |
-| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` | |
-| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives) |
+| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"subproject_type"` | |
+| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only |
 
-→ the new annotation `Record`. Capabilities: `label`/`deleted` need `configure`;
+→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type` need `configure`;
 `status`/`note`/`tag` need `review`.
 
 #### `annotations.list`
@@ -431,6 +431,30 @@ case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`
 
 There is no `create.publish`: a work's publish is created by its first publish.
 
+Names typed for a subproject, task or category must be non-empty, must not start or
+end with a space or end with a dot, and must not contain `< > : " / \ | ? *` or
+control characters (`InvalidName`). They must also be unique among the live siblings
+of the same kind by label, and a new one must not land on a folder a sibling
+subproject or task (deleted ones included) already owns on disk (`NameCollision`,
+case-insensitive). `message` says which rule refused it, in words a person can act on.
+
+### structure (editing subprojects, tasks and categories)
+
+Records are write-once, so every edit is an annotation on the record. Each method
+returns the annotation `Record`, needs `configure`, and emits a `record.created`
+event, so other hubs see the change through `events.poll`. `WrongKind` if the id is
+not a subproject, task or category.
+
+| method | params | |
+|---|---|---|
+| `structure.rename` | `handle`, `record_id: Id`, `label: string` | a `label` annotation. Only the label changes: folders on disk keep the name the record was created with. Same name rules as above, against the live siblings of the same kind (the record itself excluded, so a case-only rename is fine) |
+| `structure.delete` | `handle`, `record_id: Id` | a `deleted: true` annotation. The record and everything under it leave `project.tree` (unless `include_deleted`), `records.children` and `search.works`. No file is deleted or moved |
+| `structure.restore` | `handle`, `record_id: Id` | a `deleted: false` annotation. Refused with `ParentDeleted` (-32007) while a record above it is deleted (restore that first), and with `NameCollision` when a live sibling of the same kind now has its label |
+| `subproject.set_type` | `handle`, `subproject_id: Id`, `subproject_type: string` | a `subproject_type` annotation; `project.tree` reports the new type. Non-empty, no outer spaces |
+
+`annotations.set` with `field` `label`, `deleted` or `subproject_type` on these kinds
+applies the same rules, so no client can get around them.
+
 ### hub views
 
 Read-only calls shaped for the hub's browser, so it draws a page in one or two
@@ -440,8 +464,11 @@ would leave the project root is reported as `null`.
 #### `project.tree`
 `{handle, include_deleted?: boolean = false}` → `{nodes: TreeNode[]}`: every
 project, subproject, task, category, work and publish, oldest first (by id). Records the
-principal may not read are left out. A node whose parent is missing (deleted, or
-not readable) should be dropped by the client together with its subtree.
+principal may not read are left out. Without `include_deleted`, a deleted node and
+everything under it are left out. With it, deleted nodes come back with
+`deleted: true` and their children with their own flag; a client showing deleted
+items dims a node when it or any node above it is deleted. A node whose parent is
+missing (not readable) should be dropped by the client together with its subtree.
 
 ```ts
 TreeNode = {
@@ -449,7 +476,8 @@ TreeNode = {
   parent_id: Id | null,
   name: string,          // body.name
   label: string,         // current label (annotation or name)
-  type: string,          // subproject_type for a subproject, dcc for a work or publish, else ""
+  type: string,          // current subproject_type (annotation, else body) for a subproject,
+                         // dcc for a work or publish, else ""
   status: string | null, deleted: boolean
 }
 ```

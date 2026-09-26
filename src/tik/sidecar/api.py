@@ -1029,13 +1029,71 @@ def _create_work(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
         return record_dict(engine.create_work(p["category_id"], p["name"], p["dcc"]))
 
 
+# structure.* and subproject.* ---------------------------------------------------
+@method(
+    "structure.rename",
+    "Rename a subproject, task or category: a label annotation. Folders on disk keep the "
+    "name the record was created with. The label must be a usable name and unique among "
+    "the live siblings of the same kind (case-insensitive).",
+    (HANDLE, Param("record_id", "id"), Param("label", "string")),
+    result="Record (the label annotation)",
+)
+def _structure_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.rename(p["record_id"], p["label"]))
+
+
+@method(
+    "structure.delete",
+    "Delete a subproject, task or category: a deleted annotation. It and everything under "
+    "it leave the tree; no file on disk is touched. structure.restore undoes it.",
+    (HANDLE, Param("record_id", "id")),
+    result="Record (the deleted annotation)",
+)
+def _structure_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.delete(p["record_id"]))
+
+
+@method(
+    "structure.restore",
+    "Restore a deleted subproject, task or category. Refused (ParentDeleted) while a record "
+    "above it is deleted, and (NameCollision) when a live sibling of the same kind has "
+    "taken its label.",
+    (HANDLE, Param("record_id", "id")),
+    result="Record (the deleted=false annotation)",
+)
+def _structure_restore(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.restore(p["record_id"]))
+
+
+@method(
+    "subproject.set_type",
+    "Change a subproject's type (asset, shot, ...): a subproject_type annotation.",
+    (HANDLE, Param("subproject_id", "id"), Param("subproject_type", "string")),
+    result="Record (the subproject_type annotation)",
+)
+def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.set_subproject_type(p["subproject_id"], p["subproject_type"]))
+
+
 # Hub views --------------------------------------------------------------------
 #: Record kinds ``project.tree`` returns: everything above work versions and publish versions.
 TREE_KINDS = ("project", "subproject", "task", "category", "work", "publish")
 
 
-def _type_of(record: Record) -> str:
+def _type_of(record: Record, index=None) -> str:
     body = record.body
+    if record.kind == "subproject" and index is not None:
+        value = index.value(record.id, "subproject_type", body.get("subproject_type"))
+        if isinstance(value, str):
+            return value
     for key in ("subproject_type", "dcc"):
         value = body.get(key)
         if isinstance(value, str):
@@ -1082,9 +1140,26 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         engine.refresh()
         index = engine.index
         records = [r for kind in TREE_KINDS for r in index.records(kind)]
+        hidden: dict[str, bool] = {}
+
+        def under_deleted(record_id: str) -> bool:
+            """The record or one above it is deleted (memoized walk up the tree)."""
+            if record_id in hidden:
+                return hidden[record_id]
+            hidden[record_id] = False  # guards against a parent cycle in bad data
+            found = index.find(record_id)
+            if found is None:
+                answer = False
+            elif index.is_deleted(record_id):
+                answer = True
+            else:
+                answer = found.parent_id is not None and under_deleted(found.parent_id)
+            hidden[record_id] = answer
+            return answer
+
         for record in sorted(records, key=lambda r: r.id):
             deleted = index.is_deleted(record.id)
-            if deleted and not p["include_deleted"]:
+            if not p["include_deleted"] and under_deleted(record.id):
                 continue
             if not _readable(engine, record.id):
                 continue
@@ -1095,7 +1170,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "parent_id": record.parent_id,
                     "name": str(record.body.get("name", "")),
                     "label": index.label(record.id),
-                    "type": _type_of(record),
+                    "type": _type_of(record, index),
                     "status": index.status(record.id),
                     "deleted": deleted,
                 }

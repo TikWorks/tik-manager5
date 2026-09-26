@@ -21,6 +21,7 @@ __all__ = [
     "RESERVED_NAMES",
     "ILLEGAL_CHARS",
     "sanitize_component",
+    "check_name",
     "collision_key",
     "find_collision",
     "normalize_extension",
@@ -86,6 +87,29 @@ def sanitize_component(name: str, *, max_length: int = MAX_COMPONENT_LENGTH) -> 
             # Only reachable with a tiny max_length; keep the reserved-name fix.
             text = text[:max_length]
     return text
+
+
+def check_name(name: object, what: str = "name") -> str:
+    """Refuse a typed subproject, task or category name that would not survive as a folder.
+
+    Stricter than ``sanitize_component``, which repairs names (the TM4 importer needs
+    that): a name typed now must be non-empty, must not start or end with whitespace,
+    must not end with a dot and must not hold ``<>:"/\\|?*`` or control characters.
+    Returns the name unchanged. Raises ``InvalidName`` with a sentence a person can act on.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise InvalidName(f"{what} must not be empty")
+    if name != name.strip():
+        raise InvalidName(f"{what} {name!r} must not start or end with a space")
+    bad = sorted({ch for ch in name if ch in ILLEGAL_CHARS})
+    if bad:
+        raise InvalidName(f"{what} {name!r} cannot contain {' '.join(bad)}")
+    if _CONTROL.search(name):
+        raise InvalidName(f"{what} {name!r} cannot contain control characters")
+    if name.endswith("."):
+        raise InvalidName(f"{what} {name!r} must not end with a dot")
+    sanitize_component(name)
+    return name
 
 
 def collision_key(name: str) -> str:

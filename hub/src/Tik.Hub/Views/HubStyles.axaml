@@ -131,6 +131,42 @@
     <Setter Property="Background" Value="{DynamicResource HubHover}" />
   </Style>
 
+  <Style Selector="Button.primary.danger">
+    <Setter Property="Background" Value="{DynamicResource HubDanger}" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Button.primary.danger:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubDanger}" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <!-- Small bordered buttons above the tree and in dialog rows -->
+  <Style Selector="Button.tool">
+    <Setter Property="Padding" Value="8,3" />
+    <Setter Property="Margin" Value="0,0,4,4" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Grid > Button.tool">
+    <Setter Property="Margin" Value="0" />
+  </Style>
+  <Style Selector="Button.chip">
+    <Setter Property="CornerRadius" Value="11" />
+    <Setter Property="Padding" Value="10,2" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+  </Style>
+
+  <!-- Deleted items, shown with Show deleted -->
+  <Style Selector=":is(Panel).dimmed">
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
+  <Style Selector="TextBlock.deleted">
+    <Setter Property="TextDecorations" Value="Strikethrough" />
+  </Style>
+
   <!-- Inputs -->
   <Style Selector="TextBox">
     <Setter Property="CornerRadius" Value="8" />

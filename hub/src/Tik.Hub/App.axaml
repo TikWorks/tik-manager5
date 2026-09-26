@@ -23,6 +23,7 @@
           <SolidColorBrush x:Key="HubDanger" Color="#F2555A" />
           <SolidColorBrush x:Key="HubDangerSoft" Color="#3A1F24" />
           <SolidColorBrush x:Key="HubThumb" Color="#262B36" />
+          <SolidColorBrush x:Key="HubScrim" Color="#A0080A0E" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
           <SolidColorBrush x:Key="HubBackground" Color="#F3F4F7" />
@@ -41,6 +42,7 @@
           <SolidColorBrush x:Key="HubDanger" Color="#D93A40" />
           <SolidColorBrush x:Key="HubDangerSoft" Color="#FDECEC" />
           <SolidColorBrush x:Key="HubThumb" Color="#E6E9F0" />
+          <SolidColorBrush x:Key="HubScrim" Color="#66101828" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <views:PathToBitmapConverter x:Key="Thumbnail" />

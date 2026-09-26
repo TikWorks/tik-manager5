@@ -83,6 +83,8 @@ def test_same_writes_resolve_identically(tmp_path, seed, scan_only):
         tid = rng.choice(targets)
         field = rng.choice(FIELDS)
         value = rng.choice([True, False]) if field == "deleted" else rng.choice(values[field])
+        if field == "label":
+            value = f"{value}{targets.index(tid)}"  # sibling labels stay unique (engine rule)
         if tick % 7 == 3:
             # A clock that jumped backwards: the event seq must still decide.
             rec = Record.new("annotation", tid, eng.principal.id, {"field": field, "value": value})

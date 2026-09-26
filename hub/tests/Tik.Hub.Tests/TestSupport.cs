@@ -168,12 +168,95 @@ public sealed class FakeHubApi : IHubApi
     public Task<OpenProjectResult> OpenProjectAsync(string projectRoot, CancellationToken ct = default)
     {
         Calls.Add($"open {projectRoot}");
-        var projects = IsProject ? new List<RecordDto> { Make.Record("project", null, new { name = "Demo" }) } : [];
+        // The project record is the project node in Nodes, so new subprojects land under it.
+        var node = Nodes.FirstOrDefault(n => n.Kind == "project");
+        var projects = IsProject ? new List<RecordDto> { Make.Record("project", null, new { name = node?.Name ?? "Demo" }, id: node?.Id) } : [];
         return Task.FromResult(new OpenProjectResult("p-1", projectRoot, projectRoot + "/.tik", "arda@ws1", new Principal("arda", "Arda", "user"), projects));
     }
 
-    public Task<IReadOnlyList<TreeNode>> TreeAsync(CancellationToken ct = default) =>
+    public Task<IReadOnlyList<TreeNode>> TreeAsync(bool includeDeleted = false, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<TreeNode>>(Nodes.ToList());
+
+    // Structure edits: in memory, with the engine's sibling-label rule.
+    private RecordDto Write(string kind, string? parentId, object body)
+    {
+        var record = Make.Record(kind, parentId, body);
+        Calls.Add($"{kind} {parentId}");
+        return record;
+    }
+
+    private void CheckFree(string? parentId, string kind, string name, string? exceptId = null)
+    {
+        var hit = Nodes.FirstOrDefault(n => n.ParentId == parentId && n.Kind == kind && !n.Deleted && n.Id != exceptId
+            && string.Equals(n.Label, name, StringComparison.OrdinalIgnoreCase));
+        if (hit is not null)
+            throw new SidecarRpcException(-32006, $"there is already a {kind} named '{hit.Label}' here", "NameCollision", null);
+    }
+
+    private TreeNode Add(string kind, string parentId, string name, string type = "")
+    {
+        CheckFree(parentId, kind, name);
+        var node = Make.Node(kind, parentId, name, type);
+        Nodes.Add(node);
+        return node;
+    }
+
+    private void Replace(string id, Func<TreeNode, TreeNode> change)
+    {
+        var i = Nodes.FindIndex(n => n.Id == id);
+        Nodes[i] = change(Nodes[i]);
+    }
+
+    public Task<RecordDto> CreateSubprojectAsync(string parentId, string name, string subprojectType, CancellationToken ct = default)
+    {
+        var node = Add("subproject", parentId, name, subprojectType);
+        Calls.Add($"create.subproject {name} {subprojectType}");
+        return Task.FromResult(Make.Record("subproject", parentId, new { name, subprojectType }, id: node.Id));
+    }
+
+    public Task<RecordDto> CreateTaskAsync(string parentId, string name, IReadOnlyList<string> categories, CancellationToken ct = default)
+    {
+        var node = Add("task", parentId, name);
+        foreach (var c in categories)
+            Add("category", node.Id, c);
+        Calls.Add($"create.task {name} {string.Join(",", categories)}");
+        return Task.FromResult(Make.Record("task", parentId, new { name }, id: node.Id));
+    }
+
+    public Task<RecordDto> CreateCategoryAsync(string taskId, string name, CancellationToken ct = default)
+    {
+        var node = Add("category", taskId, name);
+        Calls.Add($"create.category {name}");
+        return Task.FromResult(Make.Record("category", taskId, new { name }, id: node.Id));
+    }
+
+    public Task<RecordDto> RenameAsync(string recordId, string label, CancellationToken ct = default)
+    {
+        var node = Nodes.First(n => n.Id == recordId);
+        CheckFree(node.ParentId, node.Kind, label, recordId);
+        Replace(recordId, n => n with { Label = label });
+        return Task.FromResult(Write("annotation", recordId, new { field = "label", value = label }));
+    }
+
+    public Task<RecordDto> DeleteAsync(string recordId, CancellationToken ct = default)
+    {
+        Replace(recordId, n => n with { Deleted = true });
+        return Task.FromResult(Write("annotation", recordId, new { field = "deleted", value = true }));
+    }
+
+    public Task<RecordDto> RestoreAsync(string recordId, CancellationToken ct = default)
+    {
+        var node = Nodes.First(n => n.Id == recordId);
+        CheckFree(node.ParentId, node.Kind, node.Label, recordId);
+        Replace(recordId, n => n with { Deleted = false });
+        return Task.FromResult(Write("annotation", recordId, new { field = "deleted", value = false }));
+    }
+
+    public Task<RecordDto> SetSubprojectTypeAsync(string subprojectId, string subprojectType, CancellationToken ct = default)
+    {
+        Replace(subprojectId, n => n with { Type = subprojectType });
+        return Task.FromResult(Write("annotation", subprojectId, new { field = "subproject_type", value = subprojectType }));
+    }
 
     public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default)
     {

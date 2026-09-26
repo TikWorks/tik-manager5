@@ -29,7 +29,7 @@ __all__ = [
     "pick_scene_work_version",
 ]
 
-ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted"})
+ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted", "subproject_type"})
 
 
 @dataclass(frozen=True)

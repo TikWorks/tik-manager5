@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version` |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`), `value` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`), `value` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
 
@@ -82,7 +82,27 @@ annotation is kept and shown, not just the picked one.
 
 The name a record was created with (`body.name`) is its label until a `label`
 annotation replaces it. `deleted` with value `true` is a tombstone; `false`
-revives.
+revives. A subproject's type is `body.subproject_type` until a `subproject_type`
+annotation (subprojects only) replaces it.
+
+### Editing the structure
+
+Subprojects, tasks and categories are created, renamed, deleted and restored by
+people (the hub's tree, `tik create` / `rename` / `delete` / `restore`). The engine
+(`tik.engine.project`) holds these rules for every client, `annotations.set`
+included:
+
+- A typed name is non-empty, does not start or end with a space or end with a dot,
+  and has none of `< > : " / \ | ? *` or control characters.
+- Labels are unique among the **live** siblings of the same kind, compared
+  case-insensitively after sanitizing. A new subproject or task also must not land
+  on a folder a sibling subproject or task already owns, deleted ones included.
+- Renaming writes a `label` annotation. Folders and files on disk keep the name the
+  record was created with; nothing moves.
+- Deleting writes `deleted: true`. The record and everything under it leave
+  listings; nothing on disk is deleted. Restoring writes `deleted: false` and is
+  refused while a record above it is deleted or when a live sibling of the same
+  kind has taken its label.
 
 ## Streams, claims and pointers
 

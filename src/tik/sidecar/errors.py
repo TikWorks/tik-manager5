@@ -58,7 +58,7 @@ RECORD_NOT_FOUND = -32003
 RECORD_NOT_READY = -32004
 RECORD_EXISTS = -32005
 NAME_COLLISION = -32006
-INVALID_VALUE = -32007  # InvalidName, WrongKind: the request named the wrong thing
+INVALID_VALUE = -32007  # InvalidName, WrongKind, ParentDeleted: the request named the wrong thing
 CLAIM_COLLISION = -32008
 CLAIM_NOT_OWNED = -32009
 POINTER_CONFLICT = -32010
@@ -109,6 +109,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     engine_errors.NameCollision: NAME_COLLISION,
     engine_errors.InvalidName: INVALID_VALUE,
     engine_errors.WrongKind: INVALID_VALUE,
+    engine_errors.ParentDeleted: INVALID_VALUE,
     core.ClaimCollision: CLAIM_COLLISION,
     core.ClaimNotOwned: CLAIM_NOT_OWNED,
     core.PointerConflict: POINTER_CONFLICT,

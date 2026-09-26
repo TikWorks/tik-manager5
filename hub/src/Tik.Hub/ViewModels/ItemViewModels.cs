@@ -15,7 +15,19 @@ public sealed partial class TreeItemViewModel(TreeNode node, TreeItemViewModel? 
     public string Type => Node.Type;
     public bool IsTask => Node.Kind == "task";
     public bool IsCategory => Node.Kind == "category";
+    public bool IsSubproject => Node.Kind == "subproject";
+    public bool IsProject => Node.Kind == "project";
     public ObservableCollection<TreeItemViewModel> Children { get; } = [];
+
+    /// <summary>This record itself is deleted (it can be restored).</summary>
+    public bool IsDeleted => Node.Deleted;
+
+    /// <summary>Deleted, or under a deleted record: drawn dimmed when deleted items are shown.</summary>
+    public bool IsDimmed => IsDeleted || (Parent?.IsDimmed ?? false);
+
+    /// <summary>Under a deleted record but not deleted itself: restore the parent instead.</summary>
+    public bool IsHiddenByParent => !IsDeleted && (Parent?.IsDimmed ?? false);
+
 
     /// <summary>A badge: project, subproject (asset or shot/sequence), task, category.</summary>
     public string Glyph => Node.Kind switch
@@ -31,7 +43,7 @@ public sealed partial class TreeItemViewModel(TreeNode node, TreeItemViewModel? 
         },
     };
 
-    public string Subtitle => Node.Type;
+    public string Subtitle => IsDeleted ? (Node.Type.Length > 0 ? $"{Node.Type} · deleted" : "deleted") : Node.Type;
 
     [ObservableProperty]
     private bool _isExpanded;

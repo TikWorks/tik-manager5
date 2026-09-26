@@ -86,13 +86,31 @@
     </Grid>
 
     <!-- Browser -->
-    <Grid Grid.Row="1" IsVisible="{Binding IsProjectOpen}" Margin="12" ColumnDefinitions="270,8,*,8,400">
+    <Grid Grid.Row="1" IsVisible="{Binding IsProjectOpen}" Margin="12" ColumnDefinitions="300,8,*,8,400">
 
-      <!-- Tree -->
+      <!-- Tree: subprojects, tasks and categories. Right-click a row (or the empty space for
+           the top level) for New Subproject, New Task, Edit, Delete; the same sit above it. -->
       <Border Classes="panel" Grid.Column="0" Padding="6,10">
-        <Grid RowDefinitions="Auto,*">
-          <TextBlock Classes="section" Text="SUB-PROJECTS AND TASKS" Margin="10,0,0,8" />
-          <TreeView Grid.Row="1" ItemsSource="{Binding TreeRoots}" SelectedItem="{Binding SelectedTreeItem}">
+        <Grid RowDefinitions="Auto,Auto,*,Auto">
+          <TextBlock Classes="section" Text="SUB-PROJECTS AND TASKS" Margin="10,0,0,6" />
+          <WrapPanel Grid.Row="1" Margin="6,0,6,6">
+            <Button x:Name="NewSubprojectButton" Classes="tool" Content="+ Subproject" Command="{Binding NewSubprojectCommand}"
+                    ToolTip.Tip="New Subproject: inside the selected subproject, or at the top level" />
+            <Button x:Name="NewTaskButton" Classes="tool" Content="+ Task" Command="{Binding NewTaskCommand}"
+                    ToolTip.Tip="New Task: inside the selected subproject, or at the top level" />
+            <Button x:Name="EditButton" Classes="tool" Content="Edit" Command="{Binding EditCommand}"
+                    ToolTip.Tip="Edit the selected subproject or task, or rename a category" />
+            <Button x:Name="DeleteButton" Classes="tool" Content="Delete" Command="{Binding DeleteCommand}"
+                    IsVisible="{Binding IsSelectedLive}" ToolTip.Tip="Delete the selected item (no files are removed)" />
+            <Button x:Name="RestoreButton" Classes="tool" Content="Restore" Command="{Binding RestoreCommand}"
+                    IsVisible="{Binding IsSelectedDeleted}" ToolTip.Tip="Bring the deleted item back" />
+          </WrapPanel>
+          <TreeView x:Name="Tree" Grid.Row="2" ItemsSource="{Binding TreeRoots}" SelectedItem="{Binding SelectedTreeItem}"
+                    Background="Transparent">
+            <TreeView.KeyBindings>
+              <KeyBinding Gesture="F2" Command="{Binding EditCommand}" />
+              <KeyBinding Gesture="Delete" Command="{Binding DeleteCommand}" />
+            </TreeView.KeyBindings>
             <TreeView.Styles>
               <Style Selector="TreeViewItem" x:DataType="vm:TreeItemViewModel">
                 <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
@@ -100,15 +118,23 @@
             </TreeView.Styles>
             <TreeView.ItemTemplate>
               <TreeDataTemplate DataType="vm:TreeItemViewModel" ItemsSource="{Binding Children}">
-                <StackPanel Orientation="Horizontal" Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8" Classes.dimmed="{Binding IsDimmed}">
                   <TextBlock Text="{Binding Glyph}" Foreground="{DynamicResource HubAccent}" FontSize="11"
                              VerticalAlignment="Center" />
-                  <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Label}" VerticalAlignment="Center" Classes.deleted="{Binding IsDeleted}" />
                   <TextBlock Text="{Binding Subtitle}" Classes="muted small" VerticalAlignment="Center" />
                 </StackPanel>
               </TreeDataTemplate>
             </TreeView.ItemTemplate>
           </TreeView>
+          <StackPanel Grid.Row="2" IsVisible="{Binding IsTreeEmpty}" IsHitTestVisible="False" Spacing="6"
+                      VerticalAlignment="Center" Margin="18,0">
+            <TextBlock Classes="h2" Text="No subprojects yet" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" TextWrapping="Wrap" TextAlignment="Center"
+                       Text="Add one with + Subproject or + Task above, or right-click here." />
+          </StackPanel>
+          <CheckBox x:Name="ShowDeletedToggle" Grid.Row="3" Content="Show deleted" IsChecked="{Binding ShowDeleted}"
+                    Margin="10,6,0,0" FontSize="12" ToolTip.Tip="Show deleted items, dimmed, so they can be restored" />
         </Grid>
       </Border>
 
@@ -118,8 +144,8 @@
       <Border Classes="panel" Grid.Column="2" Padding="16,12">
         <Grid>
           <StackPanel IsVisible="{Binding ShowCategoryHint}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
-            <TextBlock Classes="h2" Text="Pick a category" HorizontalAlignment="Center" />
-            <TextBlock Classes="muted" Text="The category's works and their publishes show here." HorizontalAlignment="Center" />
+            <TextBlock Classes="h2" Text="{Binding HintTitle}" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" Text="{Binding HintText}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="440" />
           </StackPanel>
 
           <!-- Search results -->
@@ -412,6 +438,135 @@
         </StackPanel>
       </StackPanel>
     </Border>
+
+    <!-- Dialogs (New Subproject, New Task, Edit, Rename, Delete), modal over the window -->
+    <Grid Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding HasDialog}" Background="{DynamicResource HubScrim}">
+      <Border x:Name="DialogCard" Classes="card" Width="500" MaxHeight="760" HorizontalAlignment="Center"
+              VerticalAlignment="Center" Padding="24,20">
+        <Grid RowDefinitions="Auto,*,Auto,Auto">
+          <TextBlock x:Name="DialogTitle" Classes="h1" Text="{Binding Dialog.Title, FallbackValue=''}" Margin="0,0,0,12" />
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <ContentControl Content="{Binding Dialog}">
+              <ContentControl.DataTemplates>
+
+                <DataTemplate DataType="vm:SubprojectDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. Assets, Hero, SEQ010, SH0010" />
+                      <TextBlock Classes="muted small" IsVisible="{Binding IsEdit}" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; folders on disk keep their names." />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="TYPE" />
+                      <TextBox x:Name="DialogType" Text="{Binding Type}" Watermark="asset, shot, ... or a studio type" />
+                      <ItemsControl ItemsSource="{Binding Types}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Content="{Binding}" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:SubprojectDialogViewModel)DataContext).PickTypeCommand}"
+                                    CommandParameter="{Binding}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:TaskDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. model, anim, lighting" />
+                      <TextBlock Classes="muted small" IsVisible="{Binding IsEdit}" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; folders on disk keep their names." />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="CATEGORIES" />
+                      <ItemsControl x:Name="CategoryRows" ItemsSource="{Binding Categories}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:CategoryRowViewModel">
+                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,2" Classes.dimmed="{Binding IsDeleted}">
+                              <TextBox x:Name="CategoryName" Text="{Binding Name}" IsEnabled="{Binding IsLive}" />
+                              <TextBlock Grid.Column="1" Text="{Binding State}" Classes="muted small" VerticalAlignment="Center"
+                                         IsVisible="{Binding HasState}" />
+                              <Button Grid.Column="2" x:Name="CategoryDelete" Classes="tool" Content="{Binding RemoveText}" IsVisible="{Binding IsLive}"
+                                      Command="{Binding $parent[ItemsControl].((vm:TaskDialogViewModel)DataContext).RemoveCategoryCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Grid.Column="2" x:Name="CategoryRestore" Classes="tool" Content="Restore" IsVisible="{Binding IsDeleted}"
+                                      Command="{Binding $parent[ItemsControl].((vm:TaskDialogViewModel)DataContext).RestoreCategoryCommand}"
+                                      CommandParameter="{Binding}" />
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,4,0,0">
+                        <TextBox x:Name="NewCategoryName" Text="{Binding NewCategoryName}" Watermark="Add a category, e.g. LookDev">
+                          <TextBox.KeyBindings>
+                            <KeyBinding Gesture="Enter" Command="{Binding AddCategoryCommand}" />
+                          </TextBox.KeyBindings>
+                        </TextBox>
+                        <Button Grid.Column="1" x:Name="AddCategoryButton" Content="Add" Command="{Binding AddCategoryCommand}" />
+                      </Grid>
+                      <ItemsControl ItemsSource="{Binding Presets}" IsVisible="{Binding HasPresets}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Content="{Binding StringFormat='+ {0}'}" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:TaskDialogViewModel)DataContext).AddCategoryCommand}"
+                                    CommandParameter="{Binding}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:RenameDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" />
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; folders on disk keep their names." />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:DeleteDialogViewModel">
+                  <StackPanel Spacing="10">
+                    <TextBlock x:Name="DeleteQuestion" Text="{Binding Question}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Consequence}" TextWrapping="Wrap" />
+                    <TextBlock Classes="muted" Text="{Binding Reassurance}" TextWrapping="Wrap" />
+                  </StackPanel>
+                </DataTemplate>
+
+              </ContentControl.DataTemplates>
+            </ContentControl>
+          </ScrollViewer>
+          <Border Grid.Row="2" IsVisible="{Binding Dialog.HasError, FallbackValue=False}" Background="{DynamicResource HubDangerSoft}"
+                  CornerRadius="8" Padding="10,7" Margin="0,12,0,0">
+            <TextBlock x:Name="DialogError" Text="{Binding Dialog.Error, FallbackValue=''}" Foreground="{DynamicResource HubDanger}"
+                       TextWrapping="Wrap" />
+          </Border>
+          <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0">
+            <Button x:Name="DialogCancel" Content="Cancel" Command="{Binding Dialog.CancelCommand, FallbackValue={x:Null}}"
+                    IsCancel="True" />
+            <Button x:Name="DialogSubmit" Classes="primary" Classes.danger="{Binding Dialog.IsDanger, FallbackValue=False}"
+                    Content="{Binding Dialog.SubmitText, FallbackValue='OK'}"
+                    Command="{Binding Dialog.SubmitCommand, FallbackValue={x:Null}}" IsDefault="True" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
 
     <!-- Status bar -->
     <Border Grid.Row="2" Background="{DynamicResource HubSurface}" BorderBrush="{DynamicResource HubBorder}"

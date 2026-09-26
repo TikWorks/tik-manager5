@@ -25,6 +25,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private readonly Func<DateTimeOffset> _now;
     private readonly TimeZoneInfo _zone;
     private ProjectTree _tree = new();
+    private IReadOnlyList<TreeNode> _nodes = [];
+    private string? _projectId;
     private CancellationTokenSource? _live;
     private CancellationTokenSource? _searchDelay;
     private int _worksLoad;
@@ -70,6 +72,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowPicker))]
+    [NotifyPropertyChangedFor(nameof(IsTreeEmpty))]
+    [NotifyCanExecuteChangedFor(nameof(NewSubprojectCommand))]
+    [NotifyCanExecuteChangedFor(nameof(NewTaskCommand))]
     private bool _isProjectOpen;
 
     public bool ShowPicker => !IsProjectOpen;
@@ -115,6 +120,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     {
         StopLiveUpdates();
         IsProjectOpen = false;
+        Dialog = null;
         TreeRoots.Clear();
         ClearCategory();
         SearchText = "";
@@ -142,6 +148,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             }
             ProjectRoot = opened.ProjectRoot;
             ProjectName = string.Join(", ", opened.Projects.Select(p => p.BodyString("name")));
+            _projectId = opened.Projects[0].Id;
+            Dialog = null;
             await ReloadTreeAsync();
             IsProjectOpen = true;
             RememberRecent(opened.ProjectRoot);
@@ -190,7 +198,34 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     public ProjectTree Tree => _tree;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSelectedDeleted))]
+    [NotifyPropertyChangedFor(nameof(HintTitle))]
+    [NotifyPropertyChangedFor(nameof(HintText))]
+    [NotifyPropertyChangedFor(nameof(IsSelectedLive))]
+    [NotifyCanExecuteChangedFor(nameof(EditCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DeleteCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RestoreCommand))]
     private TreeItemViewModel? _selectedTreeItem;
+
+    /// <summary>The selected item is itself deleted (the toolbar offers Restore).</summary>
+    public bool IsSelectedDeleted => SelectedTreeItem is { IsDeleted: true };
+
+    public bool IsSelectedLive => !IsSelectedDeleted;
+
+    /// <summary>The middle panel's heading while no category is chosen.</summary>
+    public string HintTitle => SelectedTreeItem is { IsCategory: false } item ? item.Label : "Pick a category";
+
+    public string HintText => SelectedTreeItem switch
+    {
+        { IsDeleted: true } => "Deleted. Restore it to work in it again; nothing was removed from disk.",
+        { IsDimmed: true } => "Inside a deleted item. Restore that one to bring this back.",
+        { IsSubproject: true } item => $"A subproject ({item.Type}). Pick a category below it, or add subprojects and tasks with the buttons above the tree or a right-click.",
+        { IsTask: true } => "A task. Pick one of its categories to see its works. Edit adds, renames and deletes categories.",
+        _ => "The category's works and their publishes show here.",
+    };
+
+    /// <summary>The project has no subprojects or tasks yet: the tree shows how to add them.</summary>
+    public bool IsTreeEmpty => IsProjectOpen && TreeRoots.Count == 0;
 
     [ObservableProperty]
     private string _categoryTitle = "";
@@ -204,11 +239,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     public bool ShowCategoryHint => !HasCategory && !IsSearchActive;
 
-    public async Task ReloadTreeAsync()
+    /// <summary>
+    /// Reload the tree, keeping expansion and the selection: <paramref name="selectId"/> when
+    /// given, else the current item, else (it was deleted) the nearest item above it.
+    /// </summary>
+    public async Task ReloadTreeAsync(string? selectId = null)
     {
-        var selectedId = SelectedTreeItem?.Id;
+        var previous = SelectedTreeItem;
         var expanded = _tree.Items.Values.Where(i => i.IsExpanded).Select(i => i.Id).ToHashSet();
-        _tree = TreeBuilder.Build(await _api.TreeAsync());
+        _nodes = await _api.TreeAsync(includeDeleted: true);
+        _tree = TreeBuilder.Build(_nodes, ShowDeleted);
+        var candidates = new List<string>();
+        if (selectId is not null)
+            candidates.Add(selectId);
+        if (previous is not null)
+            candidates.AddRange(previous.Lineage().Reverse().Select(i => i.Id));
+        var selectedId = candidates.FirstOrDefault(id => _tree.Items.TryGetValue(id, out var item) && IsShown(item));
         _selecting = true;
         try
         {
@@ -232,12 +278,27 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             _selecting = false;
         }
         OnPropertyChanged(nameof(Tree));
+        OnPropertyChanged(nameof(IsTreeEmpty));
+        OnPropertyChanged(nameof(IsSelectedDeleted));
+        OnPropertyChanged(nameof(IsSelectedLive));
+        EditCommand.NotifyCanExecuteChanged();
+        DeleteCommand.NotifyCanExecuteChanged();
+        RestoreCommand.NotifyCanExecuteChanged();
     }
+
+    /// <summary>A flattened single project is not a row of the tree.</summary>
+    private bool IsShown(TreeItemViewModel item) => !item.IsProject || _tree.Roots.Contains(item);
 
     partial void OnSelectedTreeItemChanged(TreeItemViewModel? value)
     {
         if (_selecting)
             return;
+        ShowSelection(value);
+    }
+
+    /// <summary>Expand to the item and fill the middle panel for it.</summary>
+    private void ShowSelection(TreeItemViewModel? value)
+    {
         foreach (var parent in value?.Lineage().SkipLast(1) ?? [])
             parent.IsExpanded = true; // a selection made in code must be visible
         LastLoad = value is { IsCategory: true } ? LoadCategoryAsync(value) : Task.CompletedTask;
@@ -298,6 +359,227 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
         if (load == _worksLoad)
             await RefreshPresenceAsync();
+    }
+
+    // Editing the structure ------------------------------------------------------------------
+    // TM4's shape: right-click the tree (or its empty space for the top level) for New
+    // Subproject, New Task, Edit and Delete; the same actions sit above the tree. Every edit
+    // is an annotation the engine writes; nothing on disk moves or is deleted.
+
+    /// <summary>Show deleted subprojects, tasks and categories, dimmed, so they can be restored.</summary>
+    [ObservableProperty]
+    private bool _showDeleted;
+
+    partial void OnShowDeletedChanged(bool value)
+    {
+        if (IsProjectOpen)
+            LastLoad = ReloadAndShowAsync(null);
+    }
+
+    [RelayCommand]
+    private void ToggleShowDeleted() => ShowDeleted = !ShowDeleted;
+
+    /// <summary>The open dialog (drawn over the window), or null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDialog))]
+    private DialogViewModel? _dialog;
+
+    public bool HasDialog => Dialog is not null;
+
+    /// <summary>The project record's tree item (a flattened single project is not a row).</summary>
+    public TreeItemViewModel? ProjectItem => _projectId is not null && _tree.Items.TryGetValue(_projectId, out var p) ? p : null;
+
+    /// <summary>Where a new subproject or task goes when <paramref name="item"/> is chosen.</summary>
+    private TreeItemViewModel? ContainerFor(TreeItemViewModel? item) => item switch
+    {
+        null => ProjectItem,
+        { IsProject: true } or { IsSubproject: true } => item,
+        { IsTask: true } => item.Parent ?? ProjectItem,
+        { IsCategory: true } => item.Parent?.Parent ?? ProjectItem,
+        _ => ProjectItem,
+    };
+
+    private string WhereOf(TreeItemViewModel? container) => container?.Breadcrumb ?? ProjectName;
+
+    /// <summary>Labels of the live siblings of one kind (the engine's uniqueness rule).</summary>
+    private List<string> Siblings(string? parentId, string kind, string? exceptId = null) =>
+        _nodes.Where(n => n.ParentId == parentId && n.Kind == kind && !n.Deleted && n.Id != exceptId)
+            .Select(n => n.Label).ToList();
+
+    private bool CanCreate(TreeItemViewModel? item) => IsProjectOpen;
+
+    private bool CanChange(TreeItemViewModel? item) => (item ?? SelectedTreeItem) is { IsProject: false, IsDimmed: false };
+
+    private bool CanRestore(TreeItemViewModel? item) => (item ?? SelectedTreeItem) is { IsDeleted: true };
+
+    private TreeItemViewModel? LiveContainer(TreeItemViewModel? item)
+    {
+        var container = ContainerFor(item ?? SelectedTreeItem);
+        if (container is { IsDimmed: true })
+        {
+            Error = $"{container.Label} is deleted. Restore it before adding to it.";
+            return null;
+        }
+        return container;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCreate))]
+    private void NewSubproject(TreeItemViewModel? item)
+    {
+        var container = LiveContainer(item);
+        var parentId = container?.Id ?? _projectId;
+        if (parentId is null)
+            return;
+        // A subproject under a sequence is usually a shot, under anything else an asset.
+        var type = container is { IsSubproject: true, Type: "sequence" or "episode" } ? "shot" : "asset";
+        OpenDialog(new SubprojectDialogViewModel(_api, parentId, WhereOf(container), Siblings(parentId, "subproject"), type));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCreate))]
+    private void NewTask(TreeItemViewModel? item)
+    {
+        var container = LiveContainer(item);
+        var parentId = container?.Id ?? _projectId;
+        if (parentId is null)
+            return;
+        OpenDialog(new TaskDialogViewModel(_api, parentId, container?.IsSubproject == true ? container.Type : "", WhereOf(container), Siblings(parentId, "task")));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanChange))]
+    private void Edit(TreeItemViewModel? item)
+    {
+        item ??= SelectedTreeItem;
+        if (item is null || item.IsProject)
+            return;
+        var parentId = item.Node.ParentId;
+        var siblings = Siblings(parentId, item.Kind, item.Id);
+        var where = WhereOf(item.Parent ?? ProjectItem);
+        switch (item.Kind)
+        {
+            case "subproject":
+                OpenDialog(new SubprojectDialogViewModel(_api, item, where, siblings));
+                break;
+            case "task":
+                var categories = _nodes.Where(n => n.ParentId == item.Id && n.Kind == "category").OrderBy(n => n.Id, StringComparer.Ordinal);
+                var parentType = item.Parent is { IsSubproject: true } parent ? parent.Type : "";
+                OpenDialog(new TaskDialogViewModel(_api, item, parentType, where, siblings, categories));
+                break;
+            default:
+                OpenDialog(new RenameDialogViewModel(_api, item, where, siblings));
+                break;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanChange))]
+    private void Delete(TreeItemViewModel? item)
+    {
+        item ??= SelectedTreeItem;
+        if (item is null || item.IsProject)
+            return;
+        OpenDialog(new DeleteDialogViewModel(_api, item, WhereOf(item.Parent ?? ProjectItem)));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRestore))]
+    private async Task Restore(TreeItemViewModel? item)
+    {
+        item ??= SelectedTreeItem;
+        if (item is not { IsDeleted: true })
+            return;
+        Error = "";
+        try
+        {
+            await _api.RestoreAsync(item.Id);
+            Status = $"Restored {item.Kind} {item.Label}";
+            await ReloadAndShowAsync(item.Id);
+        }
+        catch (SidecarException ex)
+        {
+            Error = Friendly(ex);
+        }
+    }
+
+    private void OpenDialog(DialogViewModel dialog)
+    {
+        Error = "";
+        dialog.Closed = OnDialogClosedAsync;
+        Dialog = dialog;
+    }
+
+    private async Task OnDialogClosedAsync(DialogViewModel dialog, bool applied)
+    {
+        if (Dialog == dialog)
+            Dialog = null;
+        if (!applied)
+            return;
+        Status = dialog.Done;
+        var select = dialog is DeleteDialogViewModel deleted && ShowDeleted ? deleted.Item.Id : dialog.SelectId;
+        try
+        {
+            await ReloadAndShowAsync(select, expand: dialog is TaskDialogViewModel);
+        }
+        catch (SidecarException ex)
+        {
+            Error = Friendly(ex);
+        }
+    }
+
+    /// <summary>Reload the tree, select <paramref name="selectId"/> (or keep the selection) and show it.</summary>
+    private async Task ReloadAndShowAsync(string? selectId, bool expand = false)
+    {
+        await ReloadTreeAsync(selectId);
+        if (expand && SelectedTreeItem is { } shown)
+            shown.IsExpanded = true; // a task just made or edited shows its categories
+        ShowSelection(SelectedTreeItem);
+        await LastLoad;
+    }
+
+    /// <summary>The right-click menu for a tree row, or for the empty space below the rows (null).</summary>
+    public IReadOnlyList<TreeMenuEntry> MenuFor(TreeItemViewModel? item)
+    {
+        if (!IsProjectOpen)
+            return [];
+        var project = ProjectItem;
+        if (item is null || item.IsProject)
+        {
+            var target = item ?? project;
+            return
+            [
+                new("New Subproject", NewSubprojectCommand, target),
+                new("New Task", NewTaskCommand, target),
+                TreeMenuEntry.Separator,
+                new(ShowDeleted ? "Hide Deleted" : "Show Deleted", ToggleShowDeletedCommand),
+            ];
+        }
+        var kind = RenameDialogViewModel.Capital(item.Kind);
+        if (item.IsDeleted)
+            return [new($"Restore {kind}", RestoreCommand, item)];
+        if (item.IsDimmed)
+        {
+            var deleted = item.Lineage().Reverse().First(i => i.IsDeleted);
+            return [new($"Restore {deleted.Label} first", null, null, IsEnabled: false)];
+        }
+        return item.Kind switch
+        {
+            "subproject" =>
+            [
+                new("New Subproject", NewSubprojectCommand, item),
+                new("New Task", NewTaskCommand, item),
+                TreeMenuEntry.Separator,
+                new("Edit Subproject…", EditCommand, item),
+                new("Delete Subproject…", DeleteCommand, item),
+            ],
+            "task" =>
+            [
+                new("Edit Task…", EditCommand, item),
+                TreeMenuEntry.Separator,
+                new("Delete Task…", DeleteCommand, item),
+            ],
+            _ =>
+            [
+                new($"Rename {kind}…", EditCommand, item),
+                new($"Delete {kind}…", DeleteCommand, item),
+            ],
+        };
     }
 
     // Works and versions ---------------------------------------------------------------------
@@ -651,9 +933,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             return;
         try
         {
+            var before = SelectedTreeItem?.Id;
             await ReloadTreeAsync();
-            if (SelectedTreeItem is { IsCategory: true } category)
+            if (SelectedTreeItem?.Id != before)
+            {
+                // Someone deleted what was selected: the selection moved up the tree.
+                ShowSelection(SelectedTreeItem);
+                await LastLoad;
+            }
+            else if (SelectedTreeItem is { IsCategory: true } category)
+            {
                 await LoadCategoryAsync(category);
+            }
             Status = "Up to date";
         }
         catch (SidecarException ex)

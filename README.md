@@ -18,7 +18,7 @@ versions and one publish, and a publish has publish versions. See
 |---|---|---|
 | `src/tik/` | The engine: records, the file store, save and publish rules. Python 3.11+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
-| `hub/` | The desktop hub (C#, Avalonia): browse subprojects, tasks and categories, their works, work versions and publish versions, open them in the right DCC, see who has what open. Talks to the engine through the sidecar. | Proprietary, see `hub/LICENSE` |
+| `hub/` | The desktop hub (C#, Avalonia): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Talks to the engine through the sidecar. | Proprietary, see `hub/LICENSE` |
 | `tests/` | Unit, contract and concurrency tests. | |
 | `docs/decisions/` | Architecture decisions. | |
 
@@ -41,7 +41,13 @@ tik init C:\Projects\MyShow --name "My Show"
 tik create subproject C:\Projects\MyShow Assets/Hero --type asset
 tik create task C:\Projects\MyShow Assets/Hero/model --categories Model,Rig
 tik create category C:\Projects\MyShow Assets/Hero/model LookDev
+tik rename C:\Projects\MyShow Assets/Hero Heroine     # the label only; folders keep their names
+tik delete C:\Projects\MyShow Assets/Heroine          # hides it; nothing on disk is deleted
+tik restore C:\Projects\MyShow Assets/Heroine
 ```
+
+Or do all of it in the hub: right-click the tree (or use the buttons above it) for New
+Subproject, New Task, Edit and Delete; tick Show deleted to restore.
 
 ## Run the hub
 

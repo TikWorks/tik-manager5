@@ -12,13 +12,17 @@ from tik.core.records import Record
 from tik.engine import naming
 from tik.engine.auth import CAPABILITIES, PRINCIPAL_TYPES, Principal
 from tik.engine.context import EngineContext
-from tik.engine.errors import InvalidName, NameCollision, WrongKind
+from tik.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
 from tik.engine.index import ANNOTATION_FIELDS
 
-__all__ = ["Projects"]
+__all__ = ["Projects", "STRUCTURE_KINDS"]
 
 # Children whose names share one directory on disk.
 _DIR_SIBLINGS = ("subproject", "task")
+
+#: The project structure a person edits by hand: renamed, deleted and restored by label.
+#: Labels are unique among the live siblings of one kind (case-insensitive).
+STRUCTURE_KINDS = ("subproject", "task", "category")
 
 
 class Projects:
@@ -40,7 +44,35 @@ class Projects:
         hit = naming.find_collision(name, [s.body.get("name", "") for s in siblings])
         if hit is not None:
             owner = next(s for s in siblings if s.body.get("name", "") == hit)
-            raise NameCollision(name, hit, owner.id)
+            if self.ctx.index.is_deleted(owner.id):
+                message = (
+                    f"{name!r} is taken by the deleted {owner.kind} {hit!r}, whose folder is "
+                    "still on disk: restore it, or pick another name"
+                )
+            else:
+                message = f"{name!r} is taken: the {owner.kind} {hit!r} uses that folder on disk"
+            raise NameCollision(name, hit, owner.id, message)
+
+    def _check_label(
+        self, parent_id: str | None, kind: str, label: str, exclude_id: str | None = None
+    ) -> None:
+        """Refuse ``label`` when a live sibling of the same kind shows the same label."""
+        key = naming.collision_key(label)
+        for sibling in self.ctx.index.children(parent_id, kind):
+            if sibling.id == exclude_id:
+                continue
+            shown = self.ctx.index.label(sibling.id)
+            try:
+                clash = naming.collision_key(shown) == key
+            except InvalidName:
+                continue
+            if clash:
+                raise NameCollision(
+                    label,
+                    shown,
+                    sibling.id,
+                    f"there is already a {kind} named {shown!r} here",
+                )
 
     def _siblings(self, parent_id: str, kinds: Iterable[str]) -> list[Record]:
         kinds = tuple(kinds)
@@ -68,8 +100,10 @@ class Projects:
     ) -> Record:
         self.ctx.authorize(principal, "create_subproject", parent_id)
         self._parent(parent_id, ("project", "subproject"))
-        self._require_text(subproject_type, "subproject_type")
+        naming.check_name(name, "subproject name")
+        _check_type(subproject_type)
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
+        self._check_label(parent_id, "subproject", name)
         body = {"name": name, "subproject_type": subproject_type}
         return self.ctx.write(Record.new("subproject", parent_id, principal.id, body))
 
@@ -83,15 +117,18 @@ class Projects:
         """Create a task and, as TM4 does, its first categories (``Model``, ``Rig``...)."""
         self.ctx.authorize(principal, "create_task", parent_id)
         self._parent(parent_id, ("project", "subproject"))
+        naming.check_name(name, "task name")
         categories = list(categories)
         for category in categories:
-            self._require_text(category, "category name")
-            naming.sanitize_component(category)
+            naming.check_name(category, "category name")
         for i, category in enumerate(categories):
             hit = naming.find_collision(category, categories[:i])
             if hit is not None:
-                raise NameCollision(category, hit)
+                raise NameCollision(
+                    category, hit, None, f"category {category!r} is listed twice ({hit!r})"
+                )
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
+        self._check_label(parent_id, "task", name)
         body = {"name": name}
         task = self.ctx.write(Record.new("task", parent_id, principal.id, body))
         for category in categories:
@@ -101,8 +138,9 @@ class Projects:
     def create_category(self, principal: Principal, task_id: str, name: str) -> Record:
         self.ctx.authorize(principal, "create_category", task_id)
         self._parent(task_id, ("task",))
-        self._require_text(name, "category name")
+        naming.check_name(name, "category name")
         self._check_collision(name, self._siblings(task_id, ("category",)))
+        self._check_label(task_id, "category", name)
         body = {"name": name}
         return self.ctx.write(Record.new("category", task_id, principal.id, body))
 
@@ -179,18 +217,85 @@ class Projects:
         if target.kind == "annotation":
             raise WrongKind("annotations cannot be annotated")
         value = _validate_value(field, value)
+        if field == "subproject_type" and target.kind != "subproject":
+            raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
+        if target.kind in STRUCTURE_KINDS:
+            # The structure rules hold for every client, annotations.set included.
+            if field == "label":
+                naming.check_name(value, f"{target.kind} name")
+                self._check_label(target.parent_id, target.kind, value, exclude_id=target.id)
+            elif field == "deleted" and value is False:
+                self._check_restore(target)
         body = {"field": field, "value": value}
         return self.ctx.write(Record.new("annotation", target_id, principal.id, body))
+
+    def _check_restore(self, target: Record) -> None:
+        index = self.ctx.index
+        for ancestor_id in index.lineage(target.id)[1:]:
+            if index.is_deleted(ancestor_id):
+                ancestor = index.get(ancestor_id)
+                raise ParentDeleted(
+                    f"the {ancestor.kind} {index.label(ancestor_id)!r} above it is deleted: "
+                    "restore that first"
+                )
+        label = index.label(target.id)
+        try:
+            self._check_label(target.parent_id, target.kind, label, exclude_id=target.id)
+        except NameCollision as exc:
+            raise NameCollision(
+                exc.name,
+                exc.existing,
+                exc.existing_id,
+                f"a live {target.kind} is already named {exc.existing!r}: rename one of them "
+                "before restoring",
+            ) from None
+
+    def _structure(self, target_id: str) -> Record:
+        target = self.ctx.get(target_id)
+        if target.kind not in STRUCTURE_KINDS:
+            raise WrongKind(
+                f"{target_id} is a {target.kind}; expected a subproject, task or category"
+            )
+        return target
 
     def rename(self, principal: Principal, target_id: str, label: str) -> Record:
         """Change the display label. Files on disk keep the name the record was created with."""
         return self.annotate(principal, target_id, "label", label)
 
     def delete(self, principal: Principal, target_id: str) -> Record:
+        """Tombstone a record. It and everything under it are hidden; no file is touched."""
         return self.annotate(principal, target_id, "deleted", True)
 
     def revive(self, principal: Principal, target_id: str) -> Record:
         return self.annotate(principal, target_id, "deleted", False)
+
+    def rename_structure(self, principal: Principal, target_id: str, label: str) -> Record:
+        """Rename a subproject, task or category (label only; folders keep their names)."""
+        self._structure(target_id)
+        return self.rename(principal, target_id, label)
+
+    def delete_structure(self, principal: Principal, target_id: str) -> Record:
+        """Delete a subproject, task or category: an annotation, never a file operation."""
+        self._structure(target_id)
+        return self.delete(principal, target_id)
+
+    def restore_structure(self, principal: Principal, target_id: str) -> Record:
+        """Undo a delete. Refused under a deleted parent or when a live sibling took the label."""
+        self._structure(target_id)
+        return self.revive(principal, target_id)
+
+    def set_subproject_type(
+        self, principal: Principal, subproject_id: str, subproject_type: str
+    ) -> Record:
+        """Change a subproject's type (``asset``, ``shot``, ...) with a ``subproject_type``
+        annotation; the record keeps the type it was created with."""
+        return self.annotate(principal, subproject_id, "subproject_type", subproject_type)
+
+
+def _check_type(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise ValueError("subproject_type must be a non-empty string without outer spaces")
+    return value
 
 
 def _validate_value(field: str, value: Any) -> Any:
@@ -208,6 +313,8 @@ def _validate_value(field: str, value: Any) -> Any:
         if not isinstance(value, str) or not value.strip():
             raise ValueError("label must be a non-empty string")
         return value
+    if field == "subproject_type":
+        return _check_type(value)
     if value is not None and not isinstance(value, str):
         raise ValueError(f"{field} must be a string")
     return value

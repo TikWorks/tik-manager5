@@ -5,8 +5,8 @@ This guide starts from a Windows 10 or 11 computer with nothing installed. It ta
 
 1. install three free tools,
 2. download Tik Manager 5,
-3. make a small test project,
-4. open it in the hub (the desktop app),
+3. make a small test project in the hub (the desktop app),
+4. look around it,
 5. save and publish from Maya (optional, needs Maya 2025 or newer),
 6. try one of your Tik Manager 4 projects (optional).
 
@@ -92,12 +92,53 @@ Optional: run the automatic tests (about two minutes). The last line should say
 pytest -q
 ```
 
-## Step 5: Make a test project
+## Step 5: Make a test project in the hub
 
-This creates a project at `C:\TikTest\MyShow` with an asset and a shot:
+First make an empty project at `C:\TikTest\MyShow`, then open it in the hub (the desktop
+app):
 
 ```
 tik init C:\TikTest\MyShow --name "My Show"
+dotnet run --project hub\src\Tik.Hub -- C:\TikTest\MyShow --python C:\tik-manager5\.venv\Scripts\python.exe
+```
+
+The first time, `dotnet run` downloads parts and builds the app, which can take a minute or
+two. A window opens showing "My Show", with an empty tree on the left that says "No
+subprojects yet". If Windows Firewall asks about network access, you can click
+**Cancel**: the hub only talks to its helper on your own computer.
+
+Now build an asset and a shot, the way you would in Tik Manager 4. Every action is in the
+right-click menu of the tree and in the buttons above it (**+ Subproject**, **+ Task**,
+**Edit**, **Delete**). In each dialog, type the name and click **Create**; a mistake (an
+empty name, a `/`, a name that is already taken) is shown in red inside the dialog.
+
+1. Click **+ Subproject**. Name: `Assets`. Click the **global** chip. Click **Create**.
+2. Right-click **Assets** and choose **New Subproject**. Name: `Hero`, type **asset**.
+   **Create**.
+3. Right-click **Hero** and choose **New Task**. Name: `model`. Click the **+ Model**,
+   **+ Rig** and **+ LookDev** chips (or type a category name and click **Add**).
+   **Create**. The task appears under Hero with its three categories.
+4. Right-click the empty space below the tree rows and choose **New Subproject**. Name:
+   `Sequences`, type **global**. Then right-click **Sequences** > **New Subproject**:
+   `SEQ010`, type **sequence**. Then right-click **SEQ010** > **New Subproject**: `SH010`
+   (the type is already **shot**).
+5. Right-click **SH010** > **New Task**. Name: `anim`, chips **+ Layout** and
+   **+ Animation**. **Create**.
+
+Try the editing too:
+
+- Right-click **Hero** > **Edit Subproject…** to rename it or change its type. Renaming
+  changes the name you see; folders on disk keep their original names.
+- Right-click **model** > **Edit Task…** to add, rename, delete or restore categories.
+  A category can also be renamed from its own right-click menu.
+- Right-click a subproject > **Delete Subproject…**. The dialog says what disappears with
+  it. Nothing is deleted from disk. Tick **Show deleted** under the tree: deleted items
+  come back dimmed and crossed out; right-click one > **Restore** (or the **Restore**
+  button) brings it back.
+
+Another way, from a second Command Prompt (the open hub picks the changes up by itself):
+
+```
 tik create subproject C:\TikTest\MyShow Assets/Hero --type asset
 tik create task C:\TikTest\MyShow Assets/Hero/model --categories Model,Rig,LookDev
 tik create subproject C:\TikTest\MyShow Sequences/SEQ010/SH010 --type shot
@@ -105,21 +146,16 @@ tik create task C:\TikTest\MyShow Sequences/SEQ010/SH010/anim --categories Layou
 tik info C:\TikTest\MyShow
 ```
 
-The last command prints a summary: one project, a few subprojects, two tasks and five
-categories.
+`tik info` prints a summary: one project, a few subprojects, two tasks and five
+categories. `tik rename`, `tik delete` and `tik restore` edit by path the same way, for
+example `tik rename C:\TikTest\MyShow Assets/Hero Heroine`.
 
-## Step 6: Open the hub
+## Step 6: Look around the hub
 
-```
-dotnet run --project hub\src\Tik.Hub -- C:\TikTest\MyShow --python C:\tik-manager5\.venv\Scripts\python.exe
-```
+Click through **Assets > Hero > model > Model**. It is empty for now, because nothing has
+been saved yet. Leave the hub open.
 
-The first time, this downloads parts and builds the app, which can take a minute or two. A
-window opens showing "My Show". Click through **Assets > Hero > model > Model**. It is
-empty for now, because nothing has been saved yet. Leave the hub open.
-
-If Windows Firewall asks about network access, you can click **Cancel**. The hub only
-talks to its helper on your own computer.
+To open the hub again later, run the same `dotnet run` line from Step 5.
 
 ## Step 7: Save and publish from Maya (optional)
 
@@ -177,7 +213,7 @@ If your TM4 project keeps its database in a separate folder, add
 
 - **"python" or "tik" is not recognized:** you are in a new Command Prompt. Run the two
   "every time" lines from Step 4.
-- **The hub says it can't start the engine:** check the `--python` path in Step 6 points at
+- **The hub says it can't start the engine:** check the `--python` path in Step 5 points at
   `C:\tik-manager5\.venv\Scripts\python.exe`.
 - **Maya says to open a scene inside a Tik Manager project:** Maya was started without the
   `set TIK_PROJECT_ROOT=...` line. Close Maya and start it again as in Step 7.

@@ -27,12 +27,14 @@ public static class TreeBuilder
     /// Subprojects then tasks under each parent, each group sorted by label; categories under
     /// their task in the order they were made (TM4 keeps a task's categories in order). Nodes
     /// whose parent is missing (deleted or unreadable) are dropped with their subtree. One
-    /// project record is flattened: its children become the roots.
+    /// project record is flattened: its children become the roots. With
+    /// <paramref name="includeDeleted"/>, deleted nodes stay (the view dims them and what is
+    /// under them) so they can be restored.
     /// </summary>
-    public static ProjectTree Build(IEnumerable<TreeNode> nodes)
+    public static ProjectTree Build(IEnumerable<TreeNode> nodes, bool includeDeleted = false)
     {
         var tree = new ProjectTree();
-        var all = nodes.Where(n => !n.Deleted).ToList();
+        var all = nodes.Where(n => includeDeleted || !n.Deleted).ToList();
         var byParent = all.GroupBy(n => n.ParentId ?? "").ToDictionary(g => g.Key, g => g.ToList());
         var projects = byParent.TryGetValue("", out var top) ? top.Where(n => n.Kind == "project").ToList() : [];
 
@@ -58,7 +60,7 @@ public static class TreeBuilder
                 return;
             foreach (var category in kids.Where(k => k.Kind == "category" && parent is { IsTask: true }))
             {
-                var works = byParent.TryGetValue(category.Id, out var inside) ? Sorted(inside.Where(k => k.Kind == "work")) : [];
+                var works = byParent.TryGetValue(category.Id, out var inside) ? Sorted(inside.Where(k => k.Kind == "work" && !k.Deleted)) : [];
                 tree.WorksByCategory[category.Id] = works;
                 foreach (var work in works)
                     tree.CategoryOfWork[work.Id] = category.Id;

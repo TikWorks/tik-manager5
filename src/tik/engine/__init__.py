@@ -200,6 +200,32 @@ class Engine:
     def annotate(self, target_id: str, field: str, value: Any) -> Record:
         return self.projects.annotate(self.principal, target_id, field, value)
 
+    # Editing the structure (subprojects, tasks, categories) -----------------
+    def rename(self, record_id: str, label: str) -> Record:
+        """Rename a subproject, task or category. Only the label changes; folders on disk
+        keep the name the record was created with."""
+        return self.projects.rename_structure(self.principal, record_id, label)
+
+    def delete(self, record_id: str) -> Record:
+        """Delete a subproject, task or category (a ``deleted`` annotation). It and
+        everything under it disappear from listings; no file is touched."""
+        return self.projects.delete_structure(self.principal, record_id)
+
+    def restore(self, record_id: str) -> Record:
+        """Undo a delete (``deleted`` = false)."""
+        return self.projects.restore_structure(self.principal, record_id)
+
+    def set_subproject_type(self, subproject_id: str, subproject_type: str) -> Record:
+        return self.projects.set_subproject_type(self.principal, subproject_id, subproject_type)
+
+    def subproject_type(self, subproject_id: str) -> str:
+        """The current type: a ``subproject_type`` annotation, else the one it was made with."""
+        self.authorize("read", subproject_id)
+        record = self.ctx.get(subproject_id)
+        return self.index.value(
+            subproject_id, "subproject_type", record.body.get("subproject_type", "")
+        )
+
     # Queries ---------------------------------------------------------------
     def children(
         self, parent_id: str, kind: str | None = None, *, include_deleted: bool = False
