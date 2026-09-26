@@ -30,6 +30,15 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
 
+## Set up a project
+
+```
+tik init C:\Projects\MyShow --name "My Show"
+tik create subproject C:\Projects\MyShow Assets/Hero --type asset
+tik create task C:\Projects\MyShow Assets/Hero/model --categories Model,Rig
+tik create category C:\Projects\MyShow Assets/Hero/model LookDev
+```
+
 ## Run the hub
 
 Needs the .NET 10 SDK and a Python 3.11+ with the engine installed (`pip install -e .`).

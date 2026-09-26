@@ -144,7 +144,7 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         categories = self.session.categories()
         if not categories:
             self.show_message(
-                "The project has no task categories yet. Create a task in the hub.", _ERROR_STYLE
+                "No categories yet. Add a task with: tik create task", _ERROR_STYLE
             )
             return None
         labels = [c.label for c in categories]
