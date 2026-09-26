@@ -1,0 +1,462 @@
+# Sidecar protocol, version 1
+
+The sidecar is the TM5 engine running as a helper process beside the hub. The
+hub (C#/Avalonia) talks to it with JSON-RPC 2.0 over HTTP on `127.0.0.1`. This
+document is the whole contract: a client can be written from it alone.
+
+- Engine side: `src/tik/sidecar/` (`api.py` holds the methods, `server.py` the
+  HTTP transport). The machine-readable form of the method list is the
+  `engine.describe` method.
+- Decision: `docs/decisions/0001-stage-0-defaults.md`, decision 3.
+- `protocol_version` (from `engine.hello` and the discovery file) is `1`. It is
+  bumped only when a method's params or result change incompatibly. New methods
+  and new result fields may appear without a bump: ignore fields you do not know.
+
+## 1. Starting and finding the sidecar
+
+Launch:
+
+```
+tik sidecar [--port 0] [--runtime-dir DIR] [--idle-timeout SECONDS] [--parent-stdin]
+            [--principal ID] [--principal-name NAME] [--max-body BYTES] [--log-level LEVEL]
+python -m tik.sidecar ...   # same arguments
+```
+
+(`tik sidecar` is wired by the CLI calling `tik.sidecar.serve.run(argv)`; until
+then use `python -m tik.sidecar`.)
+
+| option | default | meaning |
+|---|---|---|
+| `--port` | `0` | TCP port on 127.0.0.1; `0` picks a free ephemeral port. Always use 0 from the hub. |
+| `--runtime-dir` | per-user (below) | Where the discovery file goes. |
+| `--idle-timeout` | `0` (never) | Exit after this many seconds with no request in flight and none received. |
+| `--parent-stdin` | off | Exit when stdin reaches end of file. The hub launches with a stdin pipe and never writes to it; when the hub dies the OS closes the pipe and the sidecar exits. |
+| `--principal` | login name, lower-cased | Default principal id for `project.open`. |
+| `--max-body` | `1048576` | Largest accepted request body in bytes. |
+| `--log-level` | `WARNING` | Logs go to stderr. Tracebacks are logged there, never sent to clients. |
+
+**Recommended hub launch:** `--parent-stdin --idle-timeout 300`, stdin a pipe the
+hub keeps open, stdout read for the ready line, stderr to the hub's log.
+
+When it is listening the sidecar prints one line to stdout and flushes:
+
+```json
+{"event": "ready", "pid": 4242, "port": 51234, "discovery": "/run/user/1000/tik/sidecar.json"}
+```
+
+The line deliberately has no token. Read the token from the discovery file.
+
+### Discovery file
+
+`sidecar.json`, written atomically (temp file + rename) before the ready line and
+removed on a clean shutdown (only if it still holds this sidecar's token):
+
+```json
+{
+  "pid": 4242,
+  "port": 51234,
+  "protocol_version": 1,
+  "started_at": "2026-09-26T10:15:02Z",
+  "token": "q3V...43 url-safe base64 characters...",
+  "version": "5.0.0.dev0"
+}
+```
+
+Location (unless `--runtime-dir` is given):
+
+| platform | directory | permissions |
+|---|---|---|
+| Linux/macOS | `$XDG_RUNTIME_DIR/tik` if `XDG_RUNTIME_DIR` is set, else `~/.tik/run` | directory `0700`, file `0600`; the sidecar refuses a directory owned by another user |
+| Windows | `%LOCALAPPDATA%\Tik\run` | inherits the user profile ACL |
+
+A stale file may survive a crash (`kill -9`, power loss). Before trusting a file,
+check that `pid` is alive and `engine.ping` answers; if not, launch a new sidecar.
+A new sidecar overwrites the file.
+
+## 2. Transport
+
+- `POST http://127.0.0.1:<port>/rpc`, HTTP/1.1, keep-alive supported.
+- Request headers:
+  - `Host: 127.0.0.1:<port>` (or `localhost:<port>`). .NET `HttpClient` sets this
+    from the URL; use the literal `127.0.0.1` URL.
+  - `Authorization: Bearer <token>`
+  - `Content-Type: application/json` (a `; charset=utf-8` suffix is fine)
+  - `Content-Length: <n>`. Chunked bodies are refused, so send a buffered
+    `ByteArrayContent`/`StringContent`, not a stream of unknown length.
+- Bodies are UTF-8 JSON.
+- Do **not** send `Origin` or any `Sec-Fetch-*` header.
+- Bypass any system proxy (`HttpClientHandler.UseProxy = false`).
+
+### Transport-level rejections
+
+These are plain HTTP errors with body `{"error": "<text>"}` (not JSON-RPC) and
+`Connection: close`. They mean the client is misconfigured or the request is
+hostile, not that a method failed.
+
+| status | cause |
+|---|---|
+| 401 | missing or wrong `Authorization: Bearer <token>` (header `WWW-Authenticate: Bearer`) |
+| 403 | peer not loopback; `Host` not exactly `127.0.0.1:<port>`/`localhost:<port>`; `Origin` or `Sec-Fetch-*` present |
+| 404 | path is not `/rpc` |
+| 405 | method is not `POST` (header `Allow: POST`) |
+| 411 | no `Content-Length`, or `Transfer-Encoding` present |
+| 413 | body larger than `--max-body` |
+| 415 | `Content-Type` is not `application/json` |
+
+Checks run in the order of the table rows 403 (peer, Host, browser headers),
+404/405, 401, 411, 413, 415.
+
+Successful exchanges return `200` with a JSON-RPC response, or `204` with no body
+when every request in the body was a notification (no `id`).
+
+## 3. JSON-RPC
+
+Standard JSON-RPC 2.0:
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "records.get", "params": {"handle": "p-1a2b3c4d5e6f7a8b", "record_id": "0192..."}}
+```
+
+```json
+{"jsonrpc": "2.0", "id": 7, "result": { ... }}
+{"jsonrpc": "2.0", "id": 7, "error": {"code": -32003, "message": "record not found: 0192...", "data": {"type": "RecordNotFound"}}}
+```
+
+- `params` must be an **object** (by-name). Positional arrays are refused with
+  `-32602`. Unknown param names are refused with `-32602` (catches typos).
+- `id` may be a string, a number or null. Omit `id` for a notification (no reply).
+- Batches (a JSON array of requests) are supported; the reply is an array of the
+  non-notification responses, in request order.
+- Calls on one connection are answered in order; calls on different connections
+  run concurrently. Calls on one project handle are serialized inside the sidecar.
+
+### Errors
+
+Every error has `data.type`: a stable identifier (the engine exception class
+name). Switch on `code` for broad handling and on `data.type` for the exact case.
+`message` is a human sentence to show or log; do not parse it.
+
+| code | `data.type` values | meaning |
+|---|---|---|
+| -32700 | `ParseError` | body is not valid JSON |
+| -32600 | `InvalidRequest` | not a JSON-RPC 2.0 request object (or an empty batch) |
+| -32601 | `MethodNotFound` | unknown method |
+| -32602 | `InvalidParams`, `ProjectRootNotFound`, `ValueError` | missing/unknown/mistyped param, bad id, value refused by the engine (e.g. an empty label) |
+| -32603 | `InternalError` | a bug. `data.incident` (8 hex chars) matches a traceback in the sidecar's stderr log |
+| -32000 | any other engine error name | other engine error |
+| -32001 | `PermissionDenied` | the principal lacks the capability; do not retry |
+| -32002 | `VersionUpRequired` | plain save refused; the user must version up. `data.reason` |
+| -32003 | `RecordNotFound` | no such record |
+| -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
+| -32005 | `RecordExists` | write-once record id already taken |
+| -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
+| -32007 | `InvalidName`, `WrongKind` | a name cannot become a path, or an id of the wrong kind was given (task id where a work id belongs) |
+| -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
+| -32009 | `ClaimNotOwned` | |
+| -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
+| -32011 | `StoreBusy` | filesystem kept failing (antivirus, open handle); `data.retryable = true` |
+| -32012 | `SchemaTooNew` | the project was written by a newer TM5 |
+| -32013 | `PublishError` | malformed publish package |
+| -32014 | `DccMismatch` | |
+| -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
+
+`PermissionDenied` (-32001) and `VersionUpRequired` (-32002) always have distinct
+codes; the hub must never treat one as the other.
+
+## 4. Shared shapes
+
+Types below use TypeScript-like notation. `Id` is a UUIDv7 string in canonical
+lowercase form (`"0192f0c4-7b1e-7c3a-8d2e-3f4a5b6c7d8e"`). Timestamps are
+ISO-8601 UTC strings, for display only: never order anything by them.
+
+```ts
+Record = {
+  kind: "project" | "folder" | "task" | "work" | "version" | "product" | "publish"
+      | "annotation" | "principal" | "grant",
+  id: Id,
+  parent_id: Id | null,
+  schema_version: number,
+  created_by: string,        // principal id
+  created_at: string,        // display only
+  host: string,
+  body: object,              // per kind, see docs/schema.md
+  meta: object               // namespaced studio fields, e.g. meta.tm4
+}
+
+RecordState = { label: string, status: string | null, tags: string[], deleted: boolean }
+
+OpenProject = {
+  handle: string,            // "p-" + 16 hex; pass to every project-scoped method
+  project_root: string,      // absolute path as given
+  metadata_root: string | null,  // "<project_root>/.tik"
+  actor: string,             // "<principal id>@<host>": names this writer's event log
+  principal: Principal
+}
+
+Principal = { id: string, name: string, type: "user" | "service" | "external" }
+
+Event = {
+  actor: string, seq: number, type: string,   // "record.created"
+  at: string, record_id: Id | null,
+  payload: object                              // {kind, parent_id} for record.created
+}
+
+Cursor = { [actor: string]: number }          // last seen seq per actor
+
+Claim = {
+  stream_id: Id, number: number, state: "claiming" | "recorded" | "abandoned",
+  user: string, host: string, pid: number, claimed_at: string,
+  record_id: Id | null, conflicted: boolean, extra: object
+}
+```
+
+Record bodies (see `docs/schema.md`): folder `{name, folder_type}`, task
+`{name, step}`, work `{name, dcc}`, version `{number, author, derived_from,
+scene_path, file_format, dcc_version, thumbnail, notes, inputs, workstation}`,
+product `{name, product_type}`, publish `{number, author, work_version_id,
+entry, elements, inputs, notes, dcc, dcc_version}`, annotation `{field, value}`.
+Paths in bodies are POSIX-style and relative to the project root.
+
+The display name of a record is **not** `body.name` once renamed: use
+`records.label` / `records.state`.
+
+## 5. Methods
+
+Params marked `?` are optional; the default is shown. Every project-scoped
+method takes `handle: string` (from `project.open`); it is listed as `handle`
+below.
+
+### engine
+
+#### `engine.hello`
+Call first. Params: none. Result:
+```ts
+{
+  name: "tik-sidecar", protocol_version: 1, engine_version: string,
+  python_version: string, platform: string, pid: number, host: string,
+  principal: Principal,             // default principal for project.open
+  capabilities: {
+    methods: string[],              // every method name served
+    batch: true,
+    events_wait: true,              // events.poll supports wait_ms
+    policies: ["allow_all", "grants"],
+    in_process_only: ["versions.version_up", "versions.save", "publishes.publish"]
+  }
+}
+```
+
+#### `engine.ping`
+Params: none. Result `{pong: true}`. Resets the idle timer (so does any request).
+
+#### `engine.describe`
+Params: none. Result `{methods: [{name, summary, params: [{name, type, required,
+nullable, description, default?, enum?}], result}]}`. Param `type` is one of
+`string`, `id`, `integer`, `number`, `boolean`, `object`, `array`, `principal`, `any`.
+
+#### `engine.shutdown`
+Params: none. Result `{shutting_down: true}`; the process exits about 0.2 s later,
+removing the discovery file. All handles are closed.
+
+### project
+
+#### `project.open`
+| param | type | |
+|---|---|---|
+| `project_root` | string | absolute path of an existing project folder |
+| `principal?` | string \| Principal \| null = sidecar default | who acts. A string is a user id. `type` defaults to `"user"` |
+| `policy?` | `"allow_all"` \| `"grants"` = `"allow_all"` | `allow_all` for solo/plain share mode; `grants` evaluates grant records |
+
+Metadata lives at `<project_root>/.tik` and is created on the first write. The
+store's actor is `<principal id>@<host>`. Every `open` returns a new handle, even
+for the same root.
+
+Result: `OpenProject & { projects: Record[] }`: the project records found at the
+root (empty for a new folder; then call `create.project`).
+
+Errors: `-32602 ProjectRootNotFound` if the folder does not exist; `-32602` for a
+malformed principal.
+
+#### `project.close`
+`{handle}` → `{closed: boolean}` (false if it was not open). Idempotent.
+
+#### `project.list`
+No params → `{projects: OpenProject[]}`.
+
+#### `project.refresh`
+`{handle}` → `{refreshed: true}`. Catches the index up with records other writers
+(other machines, the DCC panel) created. `events.poll` does this automatically.
+
+### records
+
+#### `records.get`
+`{handle, record_id: Id}` → `Record`. Errors: `RecordNotFound`, `PermissionDenied`.
+
+#### `records.children`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `parent_id` | Id \| null | required; `null` lists project (root) records |
+| `kind?` | string \| null = null | only children of this kind |
+| `include_deleted?` | boolean = false | include records with a `deleted` tombstone |
+
+→ `{records: Record[]}`, oldest first (by id). Annotations are never returned.
+
+#### `records.label`
+`{handle, record_id}` → `{label: string}`: the current `label` annotation, else `body.name`.
+
+#### `records.state`
+`{handle, record_ids: Id[]}` (at most 5000) → `{states: {[id]: RecordState}}`.
+Use after `records.children` to fill a tree in one call.
+
+#### `records.search`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `query?` | string = `""` | case-insensitive substring of the label or `body.name`; empty matches all |
+| `kind?` | string \| null = null | |
+| `under_id?` | Id \| null = null | only this record and its descendants |
+| `include_deleted?` | boolean = false | |
+| `limit?` | integer = 200 | 1..5000 |
+
+→ `{records: Record[], truncated: boolean}`. Records the principal may not read
+are silently left out. Linear scan: fine for Phase 1 project sizes.
+
+### versions
+
+#### `versions.list`
+`{handle, work_id: Id, include_deleted?: boolean = false}` → `{records: Record[]}`
+ordered by `body.number`. Errors: `WrongKind` if `work_id` is not a work.
+
+#### `versions.latest`
+`{handle, work_id}` → `Record | null`.
+
+#### `versions.open`
+`{handle, version_id}` → `{version_id, work_id, number, scene_path, abs_path}`.
+`scene_path` is project-relative POSIX; `abs_path` is the absolute path on this
+machine. Nothing is claimed; the DCC opens the file.
+
+#### `versions.abandoned_claims`
+`{handle, work_id?: Id | null = null, stale_after_seconds?: number = 3600}` →
+`{claims: Claim[]}`: version numbers claimed but never recorded (a DCC crashed
+mid-save). `work_id: null` checks every work.
+
+#### Not served: `versions.version_up`, `versions.save`, `publishes.publish`
+These write scene files and need a live DCC scene handler, so they are not
+exposed to the hub in this phase. The DCC panel runs its own in-process
+`tik.engine.Engine` and calls `Engine.version_up`, `Engine.save` and
+`Engine.publish` directly. The hub sees the results through `events.poll`.
+
+### publishes
+
+#### `publishes.list`
+`{handle, product_id, include_deleted?: boolean = false}` → `{records: Record[]}` ordered by number.
+
+#### `publishes.resolve`
+`{handle, product_id, pinned_number?: integer | null = null}` → `Record | null`.
+With `pinned_number`, that exact publish (`RecordNotFound` if absent); otherwise
+the live publish (null if the product has none).
+
+#### `publishes.consumers_of`
+`{handle, publish_id}` → `{records: Record[]}`: versions and publishes whose
+`inputs` include it.
+
+#### `publishes.inputs_of`
+`{handle, record_id}` → `{records: Record[]}`: publishes a version or publish
+consumed. `WrongKind` for other kinds.
+
+#### `publishes.out_of_date`
+`{handle, record_id}` → `{items: [{input: Record, current: Record | null}]}`:
+consumed publishes that are no longer their product's live publish.
+
+#### `publishes.verify`
+`{handle, publish_id}` → `{ok: boolean, problems: string[]}`. Re-hashes every
+file. Can be slow for large packages; use a longer HTTP timeout.
+
+### annotations
+
+#### `annotations.set`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `target_id` | Id | the record to annotate (not an annotation) |
+| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` | |
+| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives) |
+
+→ the new annotation `Record`. Capabilities: `label`/`deleted` need `configure`;
+`status`/`note`/`tag` need `review`.
+
+#### `annotations.list`
+`{handle, target_id, field}` → `{records: Record[]}`: every annotation of that
+field on the target, by id. Notes are a log, so read them here.
+
+### create
+
+Each returns the new `Record`. Name clashes with a sibling on disk (compared
+case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`.
+
+| method | params |
+|---|---|
+| `create.project` | `handle`, `name: string`, `settings?: object \| null` |
+| `create.folder` | `handle`, `parent_id: Id` (project or folder), `name`, `folder_type` (`asset`, `sequence`, `shot`, ... or a studio type) |
+| `create.task` | `handle`, `parent_id: Id` (folder or project), `name`, `step` (`model`, `rig`, `animation`, ...) |
+| `create.work` | `handle`, `task_id: Id`, `name`, `dcc` (`maya`, `houdini`, `nuke`, `blender`, ...) |
+| `create.product` | `handle`, `task_id: Id`, `name`, `product_type` |
+
+### events (live refresh)
+
+Every record written by anyone produces a `record.created` event in its writer's
+log. There is no global order: events are ordered per actor by `seq`, and the
+cursor is a per-actor map.
+
+#### `events.cursor`
+`{handle}` → `{cursor: Cursor}`: the current end of every log. Start polling from
+here to skip history.
+
+#### `events.poll`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `after?` | Cursor \| null = null | last seen seq per actor; null or `{}` means from the start |
+| `limit?` | integer = 1000 | 1..10000 |
+| `wait_ms?` | integer = 0 | 0..30000: wait up to this long for the first event (long poll) |
+
+→ `{events: Event[], cursor: Cursor, more: boolean}`. Events are sorted by actor
+then seq. Store the returned `cursor` and pass it next time. `more: true` means
+the limit cut the page: poll again at once. The index is refreshed before
+returning, so `records.get`/`records.children` see the new records.
+
+Hub loop:
+
+```
+cursor = events.cursor(handle).cursor
+loop:
+  r = events.poll(handle, after=cursor, wait_ms=25000)   # HTTP timeout > 30 s
+  for e in r.events: if e.type == "record.created": refresh tree node e.payload.parent_id
+  cursor = r.cursor
+```
+
+The long poll also keeps the idle timer from firing.
+
+## 6. Security model
+
+- Bound to `127.0.0.1` only; peers that are not loopback are refused.
+- A new 256-bit token (`secrets.token_urlsafe(32)`) per launch, stored only in the
+  owner-only discovery file, compared in constant time.
+- `Host` must be `127.0.0.1:<port>` or `localhost:<port>`: a DNS-rebinding page
+  cannot reach the port under its own host name.
+- `Origin` / `Sec-Fetch-*` present → refused: browsers always add them, the hub
+  never does, so no web page can drive the sidecar even with the token.
+- JSON-only `Content-Type`, bounded bodies, no chunked encoding.
+- Errors never carry tracebacks; internal errors carry an incident id for the log.
+- MCP clients never use this port (they use stdio).
+
+## 7. Example session (curl)
+
+```sh
+INFO=~/.tik/run/sidecar.json
+PORT=$(python -c "import json;print(json.load(open('$INFO'))['port'])")
+TOKEN=$(python -c "import json;print(json.load(open('$INFO'))['token'])")
+curl -s --noproxy '*' http://127.0.0.1:$PORT/rpc \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"project.open","params":{"project_root":"/jobs/demo"}}'
+```

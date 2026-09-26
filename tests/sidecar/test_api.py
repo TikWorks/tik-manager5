@@ -1,0 +1,391 @@
+"""The transport-free dispatch layer, against an Engine over MemoryStore or FileStore."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tik.core.errors import PermissionDenied, VersionUpRequired
+from tik.core.ids import new_id
+from tik.engine import Principal
+from tik.sidecar import errors as codes
+from tik.sidecar.api import REGISTRY, Dispatcher, Method, SidecarApi
+from tik.sidecar.errors import InvalidParams, MethodNotFound, UnknownHandle, error_for
+
+from ..engine.conftest import FakeSceneHandler
+
+
+def _req(method, params=None, id=1):
+    msg = {"jsonrpc": "2.0", "method": method, "id": id}
+    if params is not None:
+        msg["params"] = params
+    return msg
+
+
+# engine.* ----------------------------------------------------------------------
+def test_hello(rpc):
+    hello = rpc.call("engine.hello")
+    assert hello["protocol_version"] == 1
+    assert hello["principal"] == {"id": "arda", "name": "Arda", "type": "user"}
+    methods = hello["capabilities"]["methods"]
+    for name in (
+        "project.open",
+        "records.children",
+        "versions.list",
+        "publishes.resolve",
+        "annotations.set",
+        "events.poll",
+    ):
+        assert name in methods
+    assert "versions.version_up" not in methods
+    assert "versions.version_up" in hello["capabilities"]["in_process_only"]
+
+
+def test_describe_covers_every_method(rpc):
+    described = {m["name"]: m for m in rpc.call("engine.describe")["methods"]}
+    assert set(described) == set(REGISTRY)
+    params = {p["name"]: p for p in described["annotations.set"]["params"]}
+    assert params["field"]["enum"] == ["deleted", "label", "note", "status", "tag"]
+    json.dumps(described)  # JSON-serializable
+
+
+def test_every_method_is_documented():
+    from pathlib import Path
+
+    doc = (Path(__file__).parents[2] / "docs" / "sidecar-protocol.md").read_text()
+    missing = [name for name in REGISTRY if f"`{name}`" not in doc]
+    assert not missing
+
+
+def test_shutdown_calls_hook(api, rpc):
+    called = []
+    api.on_shutdown = lambda: called.append(True)
+    assert rpc.call("engine.shutdown") == {"shutting_down": True}
+    assert called == [True]
+
+
+# Flow ----------------------------------------------------------------------------
+def test_open_project_lists_roots_and_handles(rpc, tmp_path, opened):
+    again = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    assert again["handle"] != opened["handle"]
+    assert again["actor"] == "anil@ws1"
+    assert again["principal"]["id"] == "anil"
+    assert [p["id"] for p in again["projects"]] == [opened["project"]["id"]]
+    handles = {p["handle"] for p in rpc.call("project.list")["projects"]}
+    assert handles == {opened["handle"], again["handle"]}
+    assert rpc.call("project.close", {"handle": again["handle"]}) == {"closed": True}
+    assert rpc.call("project.close", {"handle": again["handle"]}) == {"closed": False}
+    with pytest.raises(UnknownHandle):
+        rpc.call("records.get", {"handle": again["handle"], "record_id": opened["work"]["id"]})
+
+
+def test_open_missing_root(rpc, tmp_path):
+    response = rpc.handle(_req("project.open", {"project_root": str(tmp_path / "nope")}))
+    assert response["error"]["code"] == codes.INVALID_PARAMS
+    assert response["error"]["data"]["type"] == "ProjectRootNotFound"
+
+
+def test_records_queries(opened):
+    c = opened["call"]
+    assert c("records.get", record_id=opened["task"]["id"]) == opened["task"]
+    roots = c("records.children", parent_id=None)["records"]
+    assert [r["id"] for r in roots] == [opened["project"]["id"]]
+    kids = c("records.children", parent_id=opened["project"]["id"])["records"]
+    assert [r["body"]["name"] for r in kids] == ["SEQ01"]
+    assert c("records.children", parent_id=opened["seq"]["id"], kind="task")["records"] == []
+    assert c("records.label", record_id=opened["shot"]["id"]) == {"label": "SH010"}
+
+    note = c("annotations.set", target_id=opened["shot"]["id"], field="label", value="Shot 10")
+    assert note["kind"] == "annotation" and note["parent_id"] == opened["shot"]["id"]
+    c("annotations.set", target_id=opened["shot"]["id"], field="status", value="wip")
+    c("annotations.set", target_id=opened["shot"]["id"], field="tag", value=["hero", "fx"])
+    assert c("records.label", record_id=opened["shot"]["id"]) == {"label": "Shot 10"}
+    states = c("records.state", record_ids=[opened["shot"]["id"], opened["seq"]["id"]])["states"]
+    assert states[opened["shot"]["id"]] == {
+        "label": "Shot 10",
+        "status": "wip",
+        "tags": ["fx", "hero"],
+        "deleted": False,
+    }
+    assert states[opened["seq"]["id"]]["label"] == "SEQ01"
+    notes = c("annotations.list", target_id=opened["shot"]["id"], field="label")["records"]
+    assert [n["body"]["value"] for n in notes] == ["Shot 10"]
+
+    found = c("records.search", query="shot 1")
+    assert [r["id"] for r in found["records"]] == [opened["shot"]["id"]]
+    assert not found["truncated"]
+    assert c("records.search", kind="work")["records"][0]["id"] == opened["work"]["id"]
+    under = c("records.search", under_id=opened["shot"]["id"])["records"]
+    assert {r["kind"] for r in under} == {"folder", "task", "work"}
+    assert c("records.search", limit=1)["truncated"] is True
+
+    c("annotations.set", target_id=opened["seq"]["id"], field="deleted", value=True)
+    assert c("records.children", parent_id=opened["project"]["id"])["records"] == []
+    assert (
+        len(
+            c("records.children", parent_id=opened["project"]["id"], include_deleted=True)[
+                "records"
+            ]
+        )
+        == 1
+    )
+    assert c("records.search", query="SEQ01")["records"] == []
+
+
+def test_versions_and_publishes(api, opened, tmp_path):
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    assert c("versions.list", work_id=work_id) == {"records": []}
+    assert c("versions.latest", work_id=work_id) is None
+
+    # Scene-writing calls happen in-process (the DCC panel); the hub only reads.
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.version_up(work_id, FakeSceneHandler())
+    v2 = engine.version_up(work_id, FakeSceneHandler())
+    listed = c("versions.list", work_id=work_id)["records"]
+    assert [v["body"]["number"] for v in listed] == [1, 2]
+    assert c("versions.latest", work_id=work_id)["id"] == v2.id
+    opened_v1 = c("versions.open", version_id=v1.id)
+    assert opened_v1["number"] == 1
+    assert opened_v1["abs_path"] == str(tmp_path / v1.body["scene_path"])
+    assert c("versions.abandoned_claims", work_id=work_id) == {"claims": []}
+    assert c("versions.abandoned_claims", stale_after_seconds=0) == {"claims": []}
+
+    def extract(directory):
+        (directory / "cache.abc").write_bytes(b"abc")
+        return [("cache", directory / "cache.abc")]
+
+    pub = engine.publish(v1.id, "animCache", "alembic", extract, "cache")
+    product_id = pub.parent_id
+    assert c("publishes.list", product_id=product_id)["records"][0]["id"] == pub.id
+    assert c("publishes.resolve", product_id=product_id)["id"] == pub.id
+    assert c("publishes.resolve", product_id=product_id, pinned_number=1)["id"] == pub.id
+    assert c("publishes.verify", publish_id=pub.id) == {"ok": True, "problems": []}
+
+    consumer = engine.version_up(work_id, FakeSceneHandler(stamps=[pub.id]))
+    assert [r["id"] for r in c("publishes.consumers_of", publish_id=pub.id)["records"]] == [
+        consumer.id
+    ]
+    assert [r["id"] for r in c("publishes.inputs_of", record_id=consumer.id)["records"]] == [pub.id]
+    assert c("publishes.out_of_date", record_id=consumer.id) == {"items": []}
+    pub2 = engine.publish(v2.id, "animCache", "alembic", extract, "cache")
+    stale = c("publishes.out_of_date", record_id=consumer.id)["items"]
+    assert stale == [{"input": pub.to_dict(), "current": pub2.to_dict()}]
+
+    (tmp_path / pub.body["elements"][0]["path"]).write_bytes(b"tampered")
+    verified = c("publishes.verify", publish_id=pub.id)
+    assert verified["ok"] is False and verified["problems"]
+
+
+def test_create_product(opened):
+    c = opened["call"]
+    product = c("create.product", task_id=opened["task"]["id"], name="cam", product_type="camera")
+    assert product["kind"] == "product"
+    assert c("publishes.resolve", product_id=product["id"]) is None
+
+
+# Events --------------------------------------------------------------------------
+def test_events_poll(opened):
+    c = opened["call"]
+    first = c("events.poll", after=None)
+    assert len(first["events"]) == 5 and first["more"] is False
+    assert {e["type"] for e in first["events"]} == {"record.created"}
+    assert first["cursor"] == {"arda@ws1": 5}
+    assert c("events.poll", after=first["cursor"]) == {
+        "events": [],
+        "cursor": first["cursor"],
+        "more": False,
+    }
+    assert c("events.cursor") == {"cursor": first["cursor"]}
+
+    rec = c("annotations.set", target_id=opened["work"]["id"], field="note", value="hi")
+    new = c("events.poll", after=first["cursor"])
+    assert [e["record_id"] for e in new["events"]] == [rec["id"]]
+    assert new["events"][0]["payload"] == {"kind": "annotation", "parent_id": opened["work"]["id"]}
+
+    page = c("events.poll", after={}, limit=2)
+    assert page["more"] is True and page["cursor"] == {"arda@ws1": 2}
+
+
+def test_events_poll_sees_other_writers(rpc, api, tmp_path, opened):
+    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    tip = opened["call"]("events.cursor")["cursor"]
+    rec = rpc.call(
+        "create.task",
+        {"handle": other["handle"], "parent_id": opened["shot"]["id"], "name": "lay", "step": "lo"},
+    )
+    polled = opened["call"]("events.poll", after=tip, wait_ms=2000)
+    assert [(e["actor"], e["record_id"]) for e in polled["events"]] == [("anil@ws1", rec["id"])]
+    kids = opened["call"]("records.children", parent_id=opened["shot"]["id"])["records"]
+    assert rec["id"] in {k["id"] for k in kids}
+
+
+def test_events_poll_wait_times_out(opened):
+    tip = opened["call"]("events.cursor")["cursor"]
+    assert opened["call"]("events.poll", after=tip, wait_ms=50)["events"] == []
+
+
+# Errors --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "params, fragment",
+    [
+        ({}, "needs param 'handle'"),
+        ({"handle": "x", "record_id": "not-an-id"}, "UUIDv7"),
+        ({"handle": "x", "record_id": new_id(), "extra": 1}, "unknown params"),
+        ({"handle": 5, "record_id": new_id()}, "type string"),
+    ],
+)
+def test_invalid_params(rpc, params, fragment):
+    response = rpc.handle(_req("records.get", params))
+    assert response["error"]["code"] == codes.INVALID_PARAMS
+    assert fragment in response["error"]["message"]
+    assert response["error"]["data"]["type"] == "InvalidParams"
+
+
+def test_positional_params_rejected(rpc):
+    response = rpc.handle(_req("engine.ping", ["a"]))
+    assert response["error"]["code"] == codes.INVALID_PARAMS
+
+
+def test_bad_enum_and_values(opened, rpc):
+    base = {"handle": opened["handle"], "target_id": opened["work"]["id"]}
+    bad_field = rpc.handle(_req("annotations.set", {**base, "field": "color", "value": "x"}))
+    assert bad_field["error"]["code"] == codes.INVALID_PARAMS
+    bad_value = rpc.handle(_req("annotations.set", {**base, "field": "deleted", "value": "yes"}))
+    assert bad_value["error"]["code"] == codes.INVALID_PARAMS
+    assert bad_value["error"]["data"]["type"] == "ValueError"
+    bad_limit = rpc.handle(_req("events.poll", {"handle": opened["handle"], "limit": 0}))
+    assert bad_limit["error"]["code"] == codes.INVALID_PARAMS
+    bad_cursor = rpc.handle(_req("events.poll", {"handle": opened["handle"], "after": {"a": -1}}))
+    assert bad_cursor["error"]["code"] == codes.INVALID_PARAMS
+
+
+def test_protocol_errors(rpc):
+    assert rpc.handle(_req("nope.nothing"))["error"]["code"] == codes.METHOD_NOT_FOUND
+    assert json.loads(rpc.handle_bytes(b"{nope"))["error"]["code"] == codes.PARSE_ERROR
+    assert rpc.handle({"method": "engine.ping", "id": 1})["error"]["code"] == codes.INVALID_REQUEST
+    assert rpc.handle([])["error"]["code"] == codes.INVALID_REQUEST
+    assert rpc.handle(3)["error"]["code"] == codes.INVALID_REQUEST
+    bad_id = {"jsonrpc": "2.0", "method": "engine.ping", "id": {"x": 1}}
+    assert rpc.handle(bad_id)["error"]["code"] == codes.INVALID_REQUEST
+
+
+def test_batch_and_notifications(rpc):
+    out = rpc.handle(
+        [
+            _req("engine.ping", id="a"),
+            {"jsonrpc": "2.0", "method": "engine.ping"},
+            _req("missing.method", id=7),
+        ]
+    )
+    assert [r["id"] for r in out] == ["a", 7]
+    assert out[0]["result"] == {"pong": True}
+    assert rpc.handle({"jsonrpc": "2.0", "method": "engine.ping"}) is None
+    assert rpc.handle_bytes(b'{"jsonrpc": "2.0", "method": "nothing"}') is None
+
+
+def test_engine_errors_are_mapped(opened, rpc):
+    missing = rpc.handle(_req("records.get", {"handle": opened["handle"], "record_id": new_id()}))
+    assert missing["error"]["code"] == codes.RECORD_NOT_FOUND
+    assert missing["error"]["data"]["type"] == "RecordNotFound"
+    wrong = rpc.handle(
+        _req("versions.list", {"handle": opened["handle"], "work_id": opened["task"]["id"]})
+    )
+    assert wrong["error"]["code"] == codes.INVALID_VALUE
+    assert wrong["error"]["data"]["type"] == "WrongKind"
+    clash = rpc.handle(
+        _req(
+            "create.folder",
+            {
+                "handle": opened["handle"],
+                "parent_id": opened["project"]["id"],
+                "name": "seq01",
+                "folder_type": "sequence",
+            },
+        )
+    )
+    assert clash["error"]["code"] == codes.NAME_COLLISION
+    assert clash["error"]["data"]["type"] == "NameCollision"
+    assert clash["error"]["data"]["existing"] == "SEQ01"
+    unknown = rpc.handle(_req("records.get", {"handle": "p-missing", "record_id": new_id()}))
+    assert unknown["error"]["code"] == codes.UNKNOWN_HANDLE
+
+
+def test_permission_denied_through_grants(rpc, tmp_path, opened):
+    guest = rpc.call(
+        "project.open",
+        {
+            "project_root": str(tmp_path),
+            "principal": {"id": "vendor", "name": "Vendor", "type": "external"},
+            "policy": "grants",
+        },
+    )
+    response = rpc.handle(
+        _req("records.get", {"handle": guest["handle"], "record_id": opened["shot"]["id"]})
+    )
+    assert response["error"]["code"] == codes.PERMISSION_DENIED
+    assert response["error"]["data"]["type"] == "PermissionDenied"
+    assert "vendor" in response["error"]["message"].lower()
+    found = rpc.call("records.search", {"handle": guest["handle"]})
+    assert found["records"] == []
+
+
+def test_invalid_principal(rpc, tmp_path):
+    for principal in ({"id": "x", "type": "robot"}, {"id": "x", "role": "admin"}, 5):
+        response = rpc.handle(
+            _req("project.open", {"project_root": str(tmp_path), "principal": principal})
+        )
+        assert response["error"]["code"] == codes.INVALID_PARAMS
+
+
+def test_permission_and_version_up_are_distinguishable():
+    denied = error_for(PermissionDenied("no"))
+    frozen = error_for(VersionUpRequired("frozen by a publish"))
+    assert denied["code"] == codes.PERMISSION_DENIED
+    assert frozen["code"] == codes.VERSION_UP_REQUIRED
+    assert denied["code"] != frozen["code"]
+    assert frozen["data"] == {"type": "VersionUpRequired", "reason": "frozen by a publish"}
+
+
+def test_internal_errors_do_not_leak(api, caplog):
+    def boom(api, params):
+        raise RuntimeError("secret path /home/x/.tik")
+
+    rpc = Dispatcher(api, {"t.boom": Method("t.boom", boom, (), "null", "")})
+    response = rpc.handle(_req("t.boom"))
+    error = response["error"]
+    assert error["code"] == codes.INTERNAL_ERROR
+    assert "secret" not in json.dumps(error)
+    assert "Traceback" not in json.dumps(error)
+    assert error["data"]["type"] == "InternalError"
+    assert error["data"]["incident"] in caplog.text
+    assert "secret path" in caplog.text
+
+
+def test_dispatcher_call_raises(rpc):
+    with pytest.raises(MethodNotFound):
+        rpc.call("nope")
+    with pytest.raises(InvalidParams):
+        rpc.call("records.get", {})
+
+
+# FileStore -----------------------------------------------------------------------
+def test_file_store_default(tmp_path):
+    api = SidecarApi(Principal("arda"), host="ws1")
+    rpc = Dispatcher(api)
+    opened = rpc.call("project.open", {"project_root": str(tmp_path)})
+    assert opened["metadata_root"] == str(tmp_path / ".tik")
+    h = opened["handle"]
+    project = rpc.call("create.project", {"handle": h, "name": "Demo"})
+    folder = rpc.call(
+        "create.folder",
+        {"handle": h, "parent_id": project["id"], "name": "Assets", "folder_type": "asset"},
+    )
+    assert (tmp_path / ".tik" / "records").is_dir()
+    # A second handle (another process would do the same) reads what the first wrote.
+    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    kids = rpc.call("records.children", {"handle": other["handle"], "parent_id": project["id"]})
+    assert [k["id"] for k in kids["records"]] == [folder["id"]]
+    polled = rpc.call("events.poll", {"handle": other["handle"]})
+    assert [e["actor"] for e in polled["events"]] == ["arda@ws1", "arda@ws1"]
