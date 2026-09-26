@@ -12,12 +12,14 @@ import threading
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
 
+from tik.core.annotations import AnnotationRef, annotation_actor, pick_annotation
 from tik.core.errors import RecordNotFound, RecordNotReady
 from tik.core.records import Record
 from tik.store.port import Event, StorePort
 
-__all__ = ["ANNOTATION_FIELDS", "ProjectIndex", "EventPos"]
+__all__ = ["ANNOTATION_FIELDS", "IndexPort", "ProjectIndex", "EventPos"]
 
 ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted"})
 
@@ -26,6 +28,80 @@ ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted"})
 class EventPos:
     actor: str
     seq: int
+
+
+@runtime_checkable
+class IndexPort(Protocol):
+    """The read surface the engine and ``GrantPolicy`` need from an index.
+
+    Implemented by ``ProjectIndex`` (in memory) and ``tik.engine.cache_index.CacheIndex``
+    (over the SQLite ``LocalCache``). Both answer every query identically:
+
+    - ``get`` raises ``RecordNotFound`` for an unknown id and falls back to the store;
+      ``find`` returns None instead.
+    - ``children`` never returns annotations, is ordered by id and hides deleted
+      records unless ``include_deleted``.
+    - ``versions`` and ``publishes`` are ordered by claimed ``body.number``.
+    - ``label`` is the resolved ``label`` annotation, else ``body.name``, else "".
+    - annotation values follow ``tik.core.annotations.pick_annotation``.
+    """
+
+    @property
+    def store(self) -> StorePort: ...
+
+    def refresh(self) -> Any:
+        """Catch up with other writers from their event logs."""
+        ...
+
+    def rebuild(self) -> Any:
+        """Forget everything and rescan the store."""
+        ...
+
+    def add(self, record: Record, event: Event | None = None) -> None:
+        """Index a record this process just wrote."""
+        ...
+
+    def get(self, record_id: str) -> Record: ...
+
+    def find(self, record_id: str) -> Record | None: ...
+
+    def records(self, kind: str | None = None) -> list[Record]: ...
+
+    def children(
+        self, parent_id: str | None, kind: str | None = None, *, include_deleted: bool = False
+    ) -> list[Record]: ...
+
+    def lineage(self, record_id: str) -> list[str]: ...
+
+    def ancestors(self, record_id: str) -> list[Record]: ...
+
+    def value(self, target_id: str, field: str, default: Any = None) -> Any: ...
+
+    def current(self, target_id: str, field: str) -> Record | None: ...
+
+    def latest_per_actor(self, target_id: str, field: str) -> list[Record]: ...
+
+    def notes(self, record_id: str) -> list[Record]: ...
+
+    def label(self, record_id: str) -> str: ...
+
+    def status(self, record_id: str) -> str | None: ...
+
+    def tags(self, record_id: str) -> list[str]: ...
+
+    def is_deleted(self, record_id: str) -> bool: ...
+
+    def versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]: ...
+
+    def latest_version(self, work_id: str) -> Record | None: ...
+
+    def publishes(self, product_id: str, *, include_deleted: bool = False) -> list[Record]: ...
+
+    def publishes_of_version(self, version_id: str) -> list[Record]: ...
+
+    def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]: ...
+
+    def grants_for(self, principal_id: str) -> list[Record]: ...
 
 
 class ProjectIndex:
@@ -165,40 +241,43 @@ class ProjectIndex:
         with self._lock:
             return list(self._annotations.get(target_id, {}).get(field, ()))
 
-    def latest_per_actor(self, target_id: str, field: str) -> list[Record]:
-        """Each actor's latest annotation of ``field`` on the target.
-
-        An actor is one user on one machine (``created_by`` + ``host``). Within an
-        actor the order is the event ``seq``; only when an annotation has no known
-        event does it fall back to ``created_at``, which is safe within one clock.
-        Wall clocks of different actors are never compared.
-        """
-        groups: dict[tuple[str, str], list[Record]] = defaultdict(list)
-        for record in self.annotations(target_id, field):
-            groups[(record.created_by, record.host)].append(record)
-        latest = []
+    def _ranked(self, target_id: str, field: str) -> list[Record]:
+        """Every actor's latest annotation, preferred first (``tik.core.annotations``)."""
+        records = {r.id: r for r in self.annotations(target_id, field)}
         with self._lock:
-            positions = dict(self._event_pos)
-        for group in groups.values():
-            pos = [positions.get(r.id) for r in group]
-            if all(pos) and len({p.actor for p in pos if p}) == 1:
-                best = max(group, key=lambda r: positions[r.id].seq)
-            else:
-                best = max(group, key=lambda r: (r.created_at, r.id))
-            latest.append(best)
-        return sorted(latest, key=lambda r: r.id)
+            positions = {rid: self._event_pos.get(rid) for rid in records}
+        refs = []
+        for record in records.values():
+            pos = positions[record.id]
+            actor, seq = annotation_actor(
+                record.created_by, record.host, (pos.actor, pos.seq) if pos else None
+            )
+            refs.append(
+                AnnotationRef(
+                    record.id,
+                    record.created_by,
+                    record.created_at,
+                    actor,
+                    seq,
+                    record.body.get("value"),
+                )
+            )
+        target = self.find(target_id)
+        ranked = pick_annotation(refs, target.created_by if target is not None else None)
+        return [records[a.id] for a in ranked]
+
+    def latest_per_actor(self, target_id: str, field: str) -> list[Record]:
+        """Each actor's latest annotation of ``field`` on the target, ordered by id.
+
+        The actor is the one of the annotation's ``record.created`` event, else
+        ``created_by@host``; see ``tik.core.annotations``.
+        """
+        return sorted(self._ranked(target_id, field), key=lambda r: r.id)
 
     def current(self, target_id: str, field: str) -> Record | None:
         """The single annotation to show: the target creator's, else the greatest id."""
-        candidates = self.latest_per_actor(target_id, field)
-        if not candidates:
-            return None
-        target = self.find(target_id)
-        if target is not None:
-            own = [r for r in candidates if r.created_by == target.created_by]
-            if own:
-                return max(own, key=lambda r: r.id)
-        return max(candidates, key=lambda r: r.id)
+        ranked = self._ranked(target_id, field)
+        return ranked[0] if ranked else None
 
     def value(self, target_id: str, field: str, default=None):
         record = self.current(target_id, field)

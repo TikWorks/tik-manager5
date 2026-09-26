@@ -123,7 +123,12 @@ class Publishing:
 
         token = new_id()
         claim = streams.claim_next(
-            self.ctx.store, product.id, token, principal.id, extra={"kind": "publish"}
+            self.ctx.store,
+            product.id,
+            token,
+            principal.id,
+            extra={"kind": "publish"},
+            host=self.ctx.host,
         )
         rel_dir = naming.publish_dir(
             folders, task_name, step, product.body.get("name", ""), claim.number

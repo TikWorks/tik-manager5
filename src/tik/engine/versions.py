@@ -133,7 +133,7 @@ class Versions:
         naming.work_file_path(folders, task_name, step, work_dcc, work_name, 1, ext)
 
         token = new_id()
-        claim = streams.claim_next(self.ctx.store, work_id, token, principal.id)
+        claim = streams.claim_next(self.ctx.store, work_id, token, principal.id, host=self.ctx.host)
         number = claim.number
 
         rel = naming.work_file_path(folders, task_name, step, work_dcc, work_name, number, ext)

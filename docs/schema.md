@@ -26,12 +26,26 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 ## Annotations
 
 Names, statuses, notes, tags and deletion change over time, so they are
-annotation records, one per change. To read the current value of a field:
-take each actor's latest annotation for that field (by the actor's event
-`seq`, falling back to `created_at` only within one actor), then show every
-actor's latest. When one value must be picked, prefer the annotation from the
-target's `created_by`, then the lexically greatest record id. Never pick by
-comparing wall clocks between machines.
+annotation records, one per change. The rule lives in `tik.core.annotations`
+(`pick_annotation`); `ProjectIndex` and `LocalCache` both call it.
+
+1. **Actor.** An annotation's actor is the `actor` of the `record.created`
+   event that names it. An annotation no event names yet (found only by a
+   scan) has actor `<created_by>@<host>`. The engine writes through a store
+   whose actor is `actor_for(principal, host)` = `<principal id>@<host>` and
+   stamps every record with that same `host`, so for engine writes the two
+   are the same string.
+2. **Latest per actor.** Within one actor the annotation with the greatest
+   event `seq` wins. An annotation with a known `seq` beats one without;
+   between annotations with no known `seq`, the greater `(created_at, id)`
+   wins (one actor is one machine, so this compares one clock only).
+3. **The one value.** Every actor's latest annotation is kept (the hub can
+   show them all). When one value must be picked: the annotation whose
+   `created_by` equals the target's `created_by`; among several such, or
+   when there is none, the lexically greatest record id.
+
+Wall clocks are never compared between actors. `note` is a log: every note
+annotation is kept and shown, not just the picked one.
 
 The name a record was created with (`body.name`) is its label until a `label`
 annotation replaces it. `deleted` with value `true` is a tombstone; `false`

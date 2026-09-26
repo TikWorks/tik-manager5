@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import socket
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tik.core.records import Record
 from tik.engine.auth import Policy, Principal, authorize
 from tik.engine.errors import WrongKind
-from tik.engine.index import ProjectIndex
+from tik.engine.index import IndexPort
 from tik.store.port import StorePort
 
 __all__ = ["EngineContext"]
@@ -20,13 +21,20 @@ class EngineContext:
     store: StorePort
     project_root: Path
     policy: Policy
-    index: ProjectIndex
+    index: IndexPort
+    #: Stamped on every record written, so ``created_by@host`` is the store actor.
+    host: str = field(default_factory=socket.gethostname)
 
     def authorize(self, principal: Principal, action: str, target_id: str | None) -> None:
         authorize(principal, action, target_id, self.policy)
 
     def write(self, record: Record) -> Record:
-        """Write a record once, append its ``record.created`` event and index it."""
+        """Write a record once, append its ``record.created`` event and index it.
+
+        The record is stamped with this engine's ``host``; use the returned record.
+        """
+        if record.host != self.host:
+            record = replace(record, host=self.host)
         self.store.put_record(record)
         event = self.store.append_event(
             "record.created",

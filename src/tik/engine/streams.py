@@ -32,10 +32,21 @@ MAX_POINTER_ATTEMPTS = 16
 
 
 def claim_next(
-    store: StorePort, stream_id: str, owner_token: str, user: str, *, extra: dict | None = None
+    store: StorePort,
+    stream_id: str,
+    owner_token: str,
+    user: str,
+    *,
+    extra: dict | None = None,
+    host: str | None = None,
 ) -> Claim:
     """Claim the next free number in ``stream_id``. Loops on ``ClaimCollision``, bounded."""
-    info = {"user": user, "host": socket.gethostname(), "pid": os.getpid(), **(extra or {})}
+    info = {
+        "user": user,
+        "host": host or socket.gethostname(),
+        "pid": os.getpid(),
+        **(extra or {}),
+    }
     number = store.highest_claimed(stream_id) + 1
     for _ in range(MAX_CLAIM_ATTEMPTS):
         try:

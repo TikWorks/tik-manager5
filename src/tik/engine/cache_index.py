@@ -1,0 +1,163 @@
+"""``CacheIndex``: the engine's ``IndexPort`` over the SQLite ``LocalCache``.
+
+``Engine(store, root, principal, index=LocalCache(path, store))`` wraps the cache in
+this adapter, so the engine asks the same questions of a disk-backed index as of the
+in-memory ``ProjectIndex`` and gets the same answers. The cache stays disposable:
+deleting its file changes speed, never results.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from tik.cache.local import LocalCache
+from tik.core.errors import RecordNotFound, RecordNotReady
+from tik.core.records import Record
+from tik.engine.index import IndexPort, ProjectIndex
+from tik.store.port import Event, StorePort
+
+__all__ = ["CacheIndex", "as_index"]
+
+
+class CacheIndex:
+    """Adapts ``LocalCache`` to ``IndexPort``. Builds the cache on construction."""
+
+    def __init__(self, cache: LocalCache, *, load: bool = True):
+        self.cache = cache
+        if load:
+            cache.refresh()  # a new or reset cache rebuilds here
+
+    @property
+    def store(self) -> StorePort:
+        return self.cache.store
+
+    # Loading -------------------------------------------------------------
+    def refresh(self):
+        return self.cache.refresh()
+
+    def rebuild(self):
+        return self.cache.rebuild()
+
+    def add(self, record: Record, event: Event | None = None) -> None:
+        self.cache.add(record, (event.actor, event.seq) if event is not None else None)
+
+    # Records -------------------------------------------------------------
+    def get(self, record_id: str) -> Record:
+        record = self.cache.get(record_id)
+        if record is None:
+            record = self.store.get_record(record_id)  # raises RecordNotFound
+            self.cache.add(record)
+        return record
+
+    def find(self, record_id: str) -> Record | None:
+        try:
+            return self.get(record_id)
+        except (RecordNotFound, RecordNotReady):
+            return None
+
+    def records(self, kind: str | None = None) -> list[Record]:
+        return self.cache.records(kind)
+
+    def children(
+        self, parent_id: str | None, kind: str | None = None, *, include_deleted: bool = False
+    ) -> list[Record]:
+        if kind == "annotation":
+            return []  # annotations are never children; ask for them by field
+        if parent_id is None:
+            return [
+                r
+                for r in self.cache.records(kind)
+                if r.parent_id is None
+                and r.kind != "annotation"
+                and (include_deleted or not self.cache.is_deleted(r.id))
+            ]
+        return self.cache.children(parent_id, kind, include_deleted=include_deleted)
+
+    def lineage(self, record_id: str) -> list[str]:
+        chain: list[str] = []
+        current: str | None = record_id
+        while current is not None and current not in chain:
+            record = self.find(current)
+            if record is None:
+                break
+            chain.append(current)
+            current = record.parent_id
+        return chain
+
+    def ancestors(self, record_id: str) -> list[Record]:
+        return [self.get(i) for i in self.lineage(record_id)[1:]]
+
+    # Annotations ---------------------------------------------------------
+    def value(self, target_id: str, field: str, default: Any = None) -> Any:
+        return self.cache.resolve(target_id, field, default)
+
+    def current(self, target_id: str, field: str) -> Record | None:
+        ranked = self.cache.annotations(target_id, field)
+        return ranked[0] if ranked else None
+
+    def latest_per_actor(self, target_id: str, field: str) -> list[Record]:
+        return sorted(self.cache.annotations(target_id, field), key=lambda r: r.id)
+
+    def notes(self, record_id: str) -> list[Record]:
+        return [
+            r
+            for r in self.cache.children(record_id, "annotation", include_deleted=True)
+            if r.body.get("field") == "note"
+        ]
+
+    def label(self, record_id: str) -> str:
+        record = self.get(record_id)
+        label = self.cache.label(record_id)
+        if label is None:
+            name = record.body.get("name", "")
+            return name if isinstance(name, str) else ""
+        return label
+
+    def status(self, record_id: str) -> str | None:
+        return self.value(record_id, "status")
+
+    def tags(self, record_id: str) -> list[str]:
+        return list(self.value(record_id, "tag", []) or [])
+
+    def is_deleted(self, record_id: str) -> bool:
+        return self.cache.is_deleted(record_id)
+
+    # Versions and publishes ----------------------------------------------
+    def versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
+        return self.cache.versions(work_id, include_deleted=include_deleted)
+
+    def latest_version(self, work_id: str) -> Record | None:
+        return self.cache.latest_version(work_id)
+
+    def publishes(self, product_id: str, *, include_deleted: bool = False) -> list[Record]:
+        return self.cache.publishes(product_id, include_deleted=include_deleted)
+
+    def publishes_of_version(self, version_id: str) -> list[Record]:
+        """Deleted publishes included: they still froze the version."""
+        return [
+            r for r in self.cache.records("publish") if r.body.get("work_version_id") == version_id
+        ]
+
+    def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]:
+        out = self.cache.consumers_of(publish_id)
+        if not include_deleted:
+            out = [r for r in out if not self.cache.is_deleted(r.id)]
+        return out
+
+    # Access control --------------------------------------------------------
+    def grants_for(self, principal_id: str) -> list[Record]:
+        return [
+            g
+            for g in self.cache.records("grant", include_deleted=False)
+            if g.body.get("principal_id") == principal_id
+        ]
+
+
+def as_index(source: IndexPort | LocalCache | StorePort) -> IndexPort:
+    """An ``IndexPort`` for ``source``: itself, a ``CacheIndex`` over a cache, or a new
+    ``ProjectIndex`` over a store."""
+    if isinstance(source, LocalCache):
+        return CacheIndex(source)
+    if isinstance(source, IndexPort):
+        return source
+    return ProjectIndex(source)

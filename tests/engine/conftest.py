@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from tik.engine import Engine, Principal
+from tik.cache import LocalCache
+from tik.engine import Engine, Principal, actor_for
 from tik.store.memory import MemoryBackend, MemoryStore
 
 ARDA = Principal("arda", "Arda", "user")
@@ -55,11 +56,23 @@ def backend():
     return MemoryBackend()
 
 
+@pytest.fixture(params=["memory", "cache"])
+def index_kind(request):
+    """Every engine test runs against both ``IndexPort`` implementations."""
+    return request.param
+
+
 @pytest.fixture
-def make_engine(backend, tmp_path):
+def make_engine(backend, tmp_path, tmp_path_factory, index_kind):
+    caches = tmp_path_factory.mktemp("caches")
+    count = iter(range(1000))
+
     def make(principal=ARDA, actor=None, policy=None):
-        store = MemoryStore(actor or f"{principal.id}@ws", backend)
-        return Engine(store, tmp_path, principal, policy)
+        store = MemoryStore(actor or actor_for(principal, "ws"), backend)
+        index = None
+        if index_kind == "cache":
+            index = LocalCache(caches / f"{next(count)}.sqlite", store)
+        return Engine(store, tmp_path, principal, policy, index=index)
 
     return make
 
