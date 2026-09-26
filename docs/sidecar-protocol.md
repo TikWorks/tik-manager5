@@ -402,6 +402,107 @@ case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`
 | `create.work` | `handle`, `task_id: Id`, `name`, `dcc` (`maya`, `houdini`, `nuke`, `blender`, ...) |
 | `create.product` | `handle`, `task_id: Id`, `name`, `product_type` |
 
+### hub views
+
+Read-only calls shaped for the hub's browser, so it draws a page in one or two
+round trips. Paths in results are absolute on this machine; a relative path that
+would leave the project root is reported as `null`.
+
+#### `project.tree`
+`{handle, include_deleted?: boolean = false}` → `{nodes: TreeNode[]}`: every
+project, folder, task, work and product, oldest first (by id). Records the
+principal may not read are left out. A node whose parent is missing (deleted, or
+not readable) should be dropped by the client together with its subtree.
+
+```ts
+TreeNode = {
+  id: Id, kind: "project" | "folder" | "task" | "work" | "product", parent_id: Id | null,
+  name: string,          // body.name
+  label: string,         // current label (annotation or name)
+  type: string,          // folder_type, step, dcc or product_type
+  status: string | null, deleted: boolean
+}
+```
+
+#### `versions.details`
+`{handle, work_id, include_deleted?: boolean = false}` → `{versions: VersionDetail[]}`
+ordered by `body.number` (the claimed number, never a timestamp).
+
+```ts
+VersionDetail = {
+  record: Record,                 // the version record
+  abs_path: string | null,        // absolute scene path
+  scene_exists: boolean,
+  thumbnail_path: string | null,  // absolute path, only when the image file exists
+  status: string | null, deleted: boolean,
+  published: boolean              // a publish was made from it (it is frozen)
+}
+```
+
+Errors: `WrongKind` if `work_id` is not a work.
+
+#### `publishes.details`
+`{handle, product_id, include_deleted?: boolean = false}` →
+`{live_id: Id | null, publishes: PublishDetail[]}` ordered by number.
+
+```ts
+PublishDetail = {
+  record: Record, is_live: boolean, deleted: boolean,
+  elements: {role, path, abs_path: string | null, exists: boolean,
+             size: number | null, sha256: string | null, entry: boolean}[],
+  inputs: {id: Id, number: number | null, product_id: Id | null,
+           product_label: string | null}[],     // null fields: input record unknown here
+  thumbnail_path: string | null
+}
+```
+
+#### `presence.who_has_open`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `work_ids` | Id[] | at most 5000 |
+| `include_self?` | boolean = true | include this sidecar's own actor. The artist's own DCC on this machine writes as the same `<user>@<host>` actor, so the hub keeps it on |
+| `include_stale?` | boolean = false | |
+
+→ `{works: {[work_id]: OpenBy[]}}`, each list ordered by the writer's `since`, then actor.
+
+```ts
+OpenBy = {
+  actor: string, user: string, name: string, host: string, pid: number,
+  since: string, heartbeat_at: string,   // writer's clock: display only
+  beat: number,
+  state: "live" | "assumed" | "stale",
+  version_id: Id | null,          // the version the writer has open, when it said
+  version_number: number | null,  // that version's number, when this sidecar knows it
+  dcc: string | null
+}
+```
+
+Liveness follows `docs/schema.md` (Presence): the sidecar's tracker watches each
+note's `beat` change on its own monotonic clock. Every call is one observation,
+so the hub polls this at least once per liveness window (180 s; the hub polls
+every 30 s). A note first seen is `assumed` until it is seen to change.
+
+#### `search.works`
+`{handle, query: string, limit?: integer = 100}` → `{hits: WorkHit[], truncated: boolean}`.
+Works whose label, task label or any folder label above them contains `query`
+(case-insensitive; blank is refused with `-32602`). Works under a deleted record
+are left out.
+
+```ts
+WorkHit = {
+  work: Record, label: string, task_id: Id,
+  path: {id, kind, label}[],            // project down to the task
+  matched: "work" | "task" | "folder" | "project",
+  latest: Record | null                 // highest-numbered live version
+}
+```
+
+#### `versions.context_for_path`
+`{handle, path: string}` → `{version_id, work_id, number, scene_path, abs_path} | null`:
+the version whose scene file is `path` (absolute). Null when the file is outside
+the project, unknown or its version is deleted.
+
 ### events (live refresh)
 
 Every record written by anyone produces a `record.created` event in its writer's

@@ -1,0 +1,280 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Tik.Hub.Rpc;
+using Tik.Hub.Services;
+
+namespace Tik.Hub.Tests;
+
+/// <summary>Finds the engine checkout and a Python that can run it, for the real-sidecar tests.</summary>
+public static class Engine
+{
+    private static readonly Lazy<(string? Python, string? RepoRoot, string Why)> Found = new(Find);
+
+    public static string? Python => Found.Value.Python;
+    public static string? RepoRoot => Found.Value.RepoRoot;
+    public static string? EngineSrc => RepoRoot is null ? null : Path.Combine(RepoRoot, "src");
+    public static string WhyMissing => Found.Value.Why;
+
+    /// <summary>
+    /// TIK_HUB_TEST_PYTHON wins; otherwise the nearest <c>.venv</c> above the checkout
+    /// (<c>bin/python</c> or <c>Scripts/python.exe</c>).
+    /// </summary>
+    private static (string?, string?, string) Find()
+    {
+        string? repo = null;
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "pyproject.toml")) && Directory.Exists(Path.Combine(dir.FullName, "src", "tik")))
+            {
+                repo = dir.FullName;
+                break;
+            }
+        }
+        if (repo is null)
+            return (null, null, "the tik-manager5 checkout was not found above the test binaries");
+        var fromEnv = Environment.GetEnvironmentVariable("TIK_HUB_TEST_PYTHON");
+        if (!string.IsNullOrEmpty(fromEnv))
+            return (fromEnv, repo, "");
+        for (var dir = new DirectoryInfo(repo); dir is not null; dir = dir.Parent)
+        {
+            foreach (var candidate in new[] { Path.Combine(".venv", "bin", "python"), Path.Combine(".venv", "Scripts", "python.exe") })
+            {
+                var path = Path.Combine(dir.FullName, candidate);
+                if (File.Exists(path))
+                    return (path, repo, "");
+            }
+        }
+        return (null, repo, "no Python found: set TIK_HUB_TEST_PYTHON or create .venv with the engine installed");
+    }
+
+    public static void SkipIfMissing() => Skip.If(Python is null, WhyMissing);
+
+    public static SidecarOptions Options(string runtimeDir) => new()
+    {
+        Python = Python!,
+        EnginePath = EngineSrc,
+        RuntimeDir = runtimeDir,
+        AllowAttach = false,
+        IdleTimeoutSeconds = 120,
+    };
+
+    /// <summary>Run Python with the checkout's src on PYTHONPATH; returns stdout, throws on failure.</summary>
+    public static string Run(params string[] args)
+    {
+        var start = new ProcessStartInfo(Python!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var a in args)
+            start.ArgumentList.Add(a);
+        start.Environment["PYTHONPATH"] = EngineSrc;
+        start.Environment["PYTHONIOENCODING"] = "utf-8";
+        using var p = Process.Start(start)!;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(120_000))
+        {
+            p.Kill(true);
+            throw new TimeoutException($"python {string.Join(' ', args)} timed out");
+        }
+        if (p.ExitCode != 0)
+            throw new InvalidOperationException($"python {string.Join(' ', args)} failed ({p.ExitCode}):\n{stderr.Result}\n{stdout.Result}");
+        return stdout.Result;
+    }
+
+    public static string SampleScript => Path.Combine(AppContext.BaseDirectory, "sample_project.py");
+
+    /// <summary>Build the sample project (sample_project.py) at <paramref name="root"/>.</summary>
+    public static JsonElement BuildSample(string root) =>
+        JsonDocument.Parse(Run(SampleScript, "build", root).Trim()).RootElement.Clone();
+
+    public static void Heartbeat(string root) => Run(SampleScript, "heartbeat", root);
+
+    /// <summary><c>tik ...</c> through <c>tik.cli.main</c>.</summary>
+    public static string Tik(params string[] args) =>
+        Run(["-c", "import sys; from tik.cli import main; sys.exit(main(sys.argv[1:]))", .. args]);
+}
+
+/// <summary>A temporary folder removed on dispose.</summary>
+public sealed class TempDir : IDisposable
+{
+    public TempDir()
+    {
+        Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tik-hub-tests", Guid.NewGuid().ToString("N")[..12]);
+        Directory.CreateDirectory(Path);
+    }
+
+    public string Path { get; }
+
+    public string Sub(string name) => System.IO.Path.Combine(Path, name);
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(Path, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}
+
+/// <summary>Builders for protocol shapes.</summary>
+public static class Make
+{
+    private static int _seq;
+
+    public static string Id()
+    {
+        var n = Interlocked.Increment(ref _seq);
+        return $"01a0db4d-0000-7000-8000-{n:000000000000}";
+    }
+
+    public static TreeNode Node(string kind, string? parent, string label, string type = "", string? id = null, bool deleted = false) =>
+        new(id ?? Id(), kind, parent, label, label, type, null, deleted);
+
+    public static RecordDto Record(string kind, string? parent, object body, string? id = null, string createdAt = "2026-09-26T10:00:00Z") =>
+        new(kind, id ?? Id(), parent, 1, "arda", createdAt, "ws1",
+            JsonSerializer.SerializeToElement(body, SidecarClient.Json),
+            JsonSerializer.SerializeToElement(new { }));
+
+    public static VersionDetail Version(string workId, int number, string createdAt = "2026-09-26T10:00:00Z", string? thumb = null, string? absPath = null) =>
+        new(Record("version", workId, new { number, author = "arda", notes = $"note {number}", scenePath = $"a/main_v{number:000}.ma", fileFormat = ".ma", dccVersion = "2025" }, createdAt: createdAt),
+            absPath ?? $"/jobs/demo/a/main_v{number:000}.ma", true, thumb, null, false, false);
+
+    public static OpenBy Presence(string name, string state, string dcc = "maya", string since = "2026-09-26T10:02:00Z", int? number = null) =>
+        new($"{name.ToLowerInvariant()}@ws", name.ToLowerInvariant(), name, "ws-" + name.ToLowerInvariant(), 42, since, since, 1, state,
+            number is null ? null : Id(), number, dcc);
+}
+
+/// <summary>An in-memory <see cref="IHubApi"/>.</summary>
+public sealed class FakeHubApi : IHubApi
+{
+    public string Root { get; set; } = "/jobs/demo";
+    public List<TreeNode> Nodes { get; } = [];
+    public Dictionary<string, List<VersionDetail>> Versions { get; } = [];
+    public Dictionary<string, PublishDetailsResult> Publishes { get; } = [];
+    public Dictionary<string, List<OpenBy>> Presence { get; } = [];
+    public Dictionary<string, VersionLocation> Locations { get; } = [];
+    public List<string> Calls { get; } = [];
+    public bool IsProject { get; set; } = true;
+
+    public Task<OpenProjectResult> OpenProjectAsync(string projectRoot, CancellationToken ct = default)
+    {
+        Calls.Add($"open {projectRoot}");
+        var projects = IsProject ? new List<RecordDto> { Make.Record("project", null, new { name = "Demo" }) } : [];
+        return Task.FromResult(new OpenProjectResult("p-1", projectRoot, projectRoot + "/.tik", "arda@ws1", new Principal("arda", "Arda", "user"), projects));
+    }
+
+    public Task<IReadOnlyList<TreeNode>> TreeAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<TreeNode>>(Nodes.ToList());
+
+    public Task<IReadOnlyList<VersionDetail>> VersionsAsync(string workId, CancellationToken ct = default)
+    {
+        Calls.Add($"versions {workId}");
+        return Task.FromResult<IReadOnlyList<VersionDetail>>(Versions.TryGetValue(workId, out var v) ? v : []);
+    }
+
+    public Task<PublishDetailsResult> PublishesAsync(string productId, CancellationToken ct = default) =>
+        Task.FromResult(Publishes.TryGetValue(productId, out var p) ? p : new PublishDetailsResult(null, []));
+
+    public Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(IReadOnlyCollection<string> workIds, CancellationToken ct = default)
+    {
+        Calls.Add($"presence {workIds.Count}");
+        return Task.FromResult<IReadOnlyDictionary<string, List<OpenBy>>>(
+            workIds.ToDictionary(id => id, id => Presence.TryGetValue(id, out var p) ? p : []));
+    }
+
+    public Task<SearchWorksResult> SearchWorksAsync(string query, int limit = 100, CancellationToken ct = default)
+    {
+        var byId = Nodes.ToDictionary(n => n.Id);
+        var hits = new List<WorkHit>();
+        foreach (var work in Nodes.Where(n => n.Kind == "work"))
+        {
+            var chain = new List<TreeNode>();
+            for (var n = work; n is not null; n = n.ParentId is null ? null : byId.GetValueOrDefault(n.ParentId))
+                chain.Add(n);
+            var match = chain.FirstOrDefault(n => n.Label.Contains(query, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+                continue;
+            var latest = Versions.TryGetValue(work.Id, out var vs) && vs.Count > 0 ? vs.MaxBy(v => v.Record.BodyInt("number"))!.Record : null;
+            hits.Add(new WorkHit(Make.Record("work", work.ParentId, new { name = work.Name, dcc = work.Type }, id: work.Id),
+                work.Label, work.ParentId!, chain.Skip(1).Reverse().Select(n => new PathStep(n.Id, n.Kind, n.Label)).ToList(), match.Kind, latest));
+        }
+        return Task.FromResult(new SearchWorksResult(hits, false));
+    }
+
+    public Task<VersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default) =>
+        Task.FromResult(Locations.Values.FirstOrDefault(l => l.AbsPath == absPath));
+
+    public Task<VersionLocation> OpenVersionAsync(string versionId, CancellationToken ct = default)
+    {
+        if (Locations.TryGetValue(versionId, out var loc))
+            return Task.FromResult(loc);
+        throw new SidecarRpcException(-32003, $"record not found: {versionId}", "RecordNotFound", null);
+    }
+
+    public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) => Task.FromResult(false);
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>A pretend machine for DCC resolution: a set of files, directories inferred.</summary>
+public sealed class FakeFileSystem(params string[] files) : IFileSystem
+{
+    private readonly HashSet<string> _files = new(files, StringComparer.OrdinalIgnoreCase);
+
+    private static string Trim(string p) => p.TrimEnd('/', '\\');
+
+    private static string Parent(string p)
+    {
+        var i = Trim(p).LastIndexOfAny(['/', '\\']);
+        return i <= 0 ? "" : p[..i];
+    }
+
+    public bool FileExists(string path) => _files.Contains(path);
+
+    public bool DirectoryExists(string path)
+    {
+        var dir = Trim(path);
+        if (dir.Length == 0 || (dir.Length == 2 && dir[1] == ':'))
+            return true;
+        return _files.Any(f => f.StartsWith(dir + "/", StringComparison.OrdinalIgnoreCase) || f.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool Matches(string name, string pattern)
+    {
+        var regex = "^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace("\\*", ".*") + "$";
+        return System.Text.RegularExpressions.Regex.IsMatch(name, regex, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
+    private IEnumerable<string> Children(string path)
+    {
+        var dir = Trim(path);
+        foreach (var f in _files)
+        {
+            if (!f.StartsWith(dir, StringComparison.OrdinalIgnoreCase) || f.Length <= dir.Length + 1)
+                continue;
+            var sep = f[dir.Length];
+            if (sep != '/' && sep != '\\' && !(dir.Length == 0))
+                continue;
+            var rest = f[(dir.Length + 1)..];
+            var cut = rest.IndexOfAny(['/', '\\']);
+            yield return cut < 0 ? f : f[..(dir.Length + 1 + cut)];
+        }
+    }
+
+    public IEnumerable<string> Directories(string path, string pattern) =>
+        Children(path).Where(c => !_files.Contains(c)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(c => Matches(c[(Parent(c).Length + 1)..], pattern)).ToList();
+
+    public IEnumerable<string> Files(string path, string pattern) =>
+        Children(path).Where(c => _files.Contains(c)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(c => Matches(c[(Parent(c).Length + 1)..], pattern)).ToList();
+}

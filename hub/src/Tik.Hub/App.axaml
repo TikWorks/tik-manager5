@@ -1,0 +1,54 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:Tik.Hub.Views"
+             x:Class="Tik.Hub.App"
+             RequestedThemeVariant="Default">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="HubBackground" Color="#14161B" />
+          <SolidColorBrush x:Key="HubSurface" Color="#1B1E25" />
+          <SolidColorBrush x:Key="HubSurfaceAlt" Color="#232732" />
+          <SolidColorBrush x:Key="HubHover" Color="#2A2F3B" />
+          <SolidColorBrush x:Key="HubBorder" Color="#2C313D" />
+          <SolidColorBrush x:Key="HubText" Color="#E7E9EF" />
+          <SolidColorBrush x:Key="HubMuted" Color="#8A92A4" />
+          <SolidColorBrush x:Key="HubAccent" Color="#6E9BFF" />
+          <SolidColorBrush x:Key="HubAccentSoft" Color="#26335A" />
+          <SolidColorBrush x:Key="HubOnAccent" Color="#0E1320" />
+          <SolidColorBrush x:Key="HubLive" Color="#3FB950" />
+          <SolidColorBrush x:Key="HubAssumed" Color="#D9A441" />
+          <SolidColorBrush x:Key="HubStale" Color="#5F6676" />
+          <SolidColorBrush x:Key="HubDanger" Color="#F2555A" />
+          <SolidColorBrush x:Key="HubDangerSoft" Color="#3A1F24" />
+          <SolidColorBrush x:Key="HubThumb" Color="#262B36" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="HubBackground" Color="#F3F4F7" />
+          <SolidColorBrush x:Key="HubSurface" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="HubSurfaceAlt" Color="#F1F3F7" />
+          <SolidColorBrush x:Key="HubHover" Color="#EAEDF3" />
+          <SolidColorBrush x:Key="HubBorder" Color="#E0E3EA" />
+          <SolidColorBrush x:Key="HubText" Color="#1B2130" />
+          <SolidColorBrush x:Key="HubMuted" Color="#687084" />
+          <SolidColorBrush x:Key="HubAccent" Color="#3867F0" />
+          <SolidColorBrush x:Key="HubAccentSoft" Color="#E4EBFF" />
+          <SolidColorBrush x:Key="HubOnAccent" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="HubLive" Color="#1F9D3A" />
+          <SolidColorBrush x:Key="HubAssumed" Color="#C08410" />
+          <SolidColorBrush x:Key="HubStale" Color="#A2A8B5" />
+          <SolidColorBrush x:Key="HubDanger" Color="#D93A40" />
+          <SolidColorBrush x:Key="HubDangerSoft" Color="#FDECEC" />
+          <SolidColorBrush x:Key="HubThumb" Color="#E6E9F0" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <views:PathToBitmapConverter x:Key="Thumbnail" />
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://Tik.Hub/Views/HubStyles.axaml" />
+  </Application.Styles>
+</Application>

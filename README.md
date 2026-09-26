@@ -12,6 +12,7 @@ This repository is in early development (Phase 1, Foundation).
 |---|---|---|
 | `src/tik/` | The engine: records, the file store, save and publish rules. Python 3.11+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
+| `hub/` | The desktop hub (C#, Avalonia): browse projects, versions and publishes, open them in the right DCC, see who has what open. Talks to the engine through the sidecar. | Proprietary, see `hub/LICENSE` |
 | `tests/` | Unit, contract and concurrency tests. | |
 | `docs/decisions/` | Architecture decisions. | |
 
@@ -22,5 +23,23 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
+
+## Run the hub
+
+Needs the .NET 10 SDK and a Python 3.11+ with the engine installed (`pip install -e .`).
+
+```
+dotnet run --project hub/src/Tik.Hub -- [PROJECT_ROOT] [--python PATH]
+dotnet test hub/Tik.Hub.sln
+```
+
+The hub starts the sidecar (`python -m tik.sidecar`, see `docs/sidecar-protocol.md`) or
+attaches to one that is already running. Python is taken from `--python`, then the hub
+settings, then `TIK_PYTHON`, then `python3` / `python`. Settings (Python, DCC executables,
+recent projects) live in `hub.json`: `%APPDATA%\Tik` on Windows,
+`~/Library/Application Support/Tik` on macOS, `~/.config/tik` elsewhere. DCCs not set there
+are found through `TIK_MAYA_EXE` (and so on), the usual install folders, then `PATH`. A TM4
+project opens once it has been imported with `tik import-tm4`. Set `TIK_HUB_COMMAND` to the
+hub command so the DCC panel's "Open hub" starts it on the open version.
 
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.

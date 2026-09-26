@@ -37,6 +37,7 @@ from tik.core.records import Record
 from tik.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
 from tik.engine.errors import WrongKind
 from tik.engine.index import ANNOTATION_FIELDS
+from tik.engine.presence import OpenBy
 from tik.sidecar.errors import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
@@ -962,6 +963,313 @@ def _create_product(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None
     project, engine = _engine(api, p)
     with project.lock:
         return record_dict(engine.create_product(p["task_id"], p["name"], p["product_type"]))
+
+
+# Hub views --------------------------------------------------------------------
+#: Record kinds ``project.tree`` returns: everything above versions and publishes.
+TREE_KINDS = ("project", "folder", "task", "work", "product")
+
+
+def _type_of(record: Record) -> str:
+    body = record.body
+    for key in ("folder_type", "step", "dcc", "product_type"):
+        value = body.get(key)
+        if isinstance(value, str):
+            return value
+    return ""
+
+
+def _project_file(engine: Engine, rel_path: Any) -> dict[str, Any] | None:
+    """``{abs_path, exists}`` for a project-relative POSIX path, or None when the path
+    is empty or would leave the project root."""
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        return None
+    root = Path(os.path.abspath(engine.project_root))
+    target = Path(os.path.abspath(engine.ctx.abs_path(rel_path)))
+    if target != root and root not in target.parents:
+        return None
+    return {"abs_path": str(target), "exists": target.is_file()}
+
+
+def _existing(engine: Engine, rel_path: Any) -> str | None:
+    found = _project_file(engine, rel_path)
+    return found["abs_path"] if found and found["exists"] else None
+
+
+def _readable(engine: Engine, record_id: str) -> bool:
+    try:
+        engine.authorize("read", record_id)
+    except PermissionDenied:
+        return False
+    return True
+
+
+@method(
+    "project.tree",
+    "Every project, folder, task, work and product in one call, with current labels: "
+    "enough to draw the whole browser tree without one round trip per node.",
+    (HANDLE, Param("include_deleted", "boolean", required=False, default=False)),
+    result="{nodes: TreeNode[]}",
+)
+def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    nodes: list[dict[str, Any]] = []
+    with project.lock:
+        engine.refresh()
+        index = engine.index
+        records = [r for kind in TREE_KINDS for r in index.records(kind)]
+        for record in sorted(records, key=lambda r: r.id):
+            deleted = index.is_deleted(record.id)
+            if deleted and not p["include_deleted"]:
+                continue
+            if not _readable(engine, record.id):
+                continue
+            nodes.append(
+                {
+                    "id": record.id,
+                    "kind": record.kind,
+                    "parent_id": record.parent_id,
+                    "name": str(record.body.get("name", "")),
+                    "label": index.label(record.id),
+                    "type": _type_of(record),
+                    "status": index.status(record.id),
+                    "deleted": deleted,
+                }
+            )
+    return {"nodes": nodes}
+
+
+@method(
+    "versions.details",
+    "Versions of a work (ordered by number) with the absolute scene path, whether the "
+    "scene file exists, and the absolute thumbnail path when the image exists.",
+    (
+        HANDLE,
+        Param("work_id", "id"),
+        Param("include_deleted", "boolean", required=False, default=False),
+    ),
+    result="{versions: VersionDetail[]}",
+)
+def _versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    out = []
+    with project.lock:
+        _require_kind(engine, p["work_id"], "work")
+        engine.refresh()
+        index = engine.index
+        for version in index.versions(p["work_id"], include_deleted=bool(p["include_deleted"])):
+            scene = _project_file(engine, version.body.get("scene_path"))
+            out.append(
+                {
+                    "record": version.to_dict(),
+                    "abs_path": scene["abs_path"] if scene else None,
+                    "scene_exists": bool(scene and scene["exists"]),
+                    "thumbnail_path": _existing(engine, version.body.get("thumbnail")),
+                    "status": index.status(version.id),
+                    "deleted": index.is_deleted(version.id),
+                    "published": bool(index.publishes_of_version(version.id)),
+                }
+            )
+    return {"versions": out}
+
+
+def _input_dict(index, input_id: Any) -> dict[str, Any]:
+    source = index.find(input_id) if isinstance(input_id, str) else None
+    product = index.find(source.parent_id) if source and source.parent_id else None
+    return {
+        "id": input_id,
+        "number": None if source is None else source.body.get("number"),
+        "product_id": None if product is None else product.id,
+        "product_label": None if product is None else index.label(product.id),
+    }
+
+
+def _element_dict(engine: Engine, element: Mapping[str, Any], entry: Any) -> dict[str, Any]:
+    found = _project_file(engine, element.get("path"))
+    return {
+        "role": str(element.get("role", "")),
+        "path": str(element.get("path", "")),
+        "abs_path": found["abs_path"] if found else None,
+        "exists": bool(found and found["exists"]),
+        "size": element.get("size"),
+        "sha256": element.get("sha256"),
+        "entry": element.get("role") == entry,
+    }
+
+
+@method(
+    "publishes.details",
+    "Publishes of a product (ordered by number) with element files resolved to absolute "
+    "paths, their inputs named, and which publish is live.",
+    (
+        HANDLE,
+        Param("product_id", "id"),
+        Param("include_deleted", "boolean", required=False, default=False),
+    ),
+    result="{live_id: Id | null, publishes: PublishDetail[]}",
+)
+def _publishes_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    out = []
+    with project.lock:
+        _require_kind(engine, p["product_id"], "product")
+        engine.refresh()
+        index = engine.index
+        live = engine.resolve(p["product_id"])
+        for pub in index.publishes(p["product_id"], include_deleted=bool(p["include_deleted"])):
+            body = pub.body
+            elements = [
+                _element_dict(engine, e, body.get("entry"))
+                for e in body.get("elements") or []
+                if isinstance(e, Mapping)
+            ]
+            out.append(
+                {
+                    "record": pub.to_dict(),
+                    "is_live": live is not None and live.id == pub.id,
+                    "deleted": index.is_deleted(pub.id),
+                    "elements": elements,
+                    "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
+                    "thumbnail_path": _existing(engine, body.get("thumbnail")),
+                }
+            )
+    return {"live_id": None if live is None else live.id, "publishes": out}
+
+
+def _open_by_dict(seen: OpenBy, index) -> dict[str, Any]:
+    note = seen.presence
+    version_id = note.info.get("version_id")
+    version = index.find(version_id) if isinstance(version_id, str) and is_id(version_id) else None
+    number = (
+        version.body.get("number") if version is not None and version.kind == "version" else None
+    )
+    return {
+        "actor": note.actor,
+        "user": note.user,
+        "name": seen.name,
+        "host": note.host,
+        "pid": note.pid,
+        "since": note.since,
+        "heartbeat_at": note.heartbeat_at,
+        "beat": note.beat,
+        "state": seen.state,
+        "version_id": version_id,
+        "version_number": number,
+        "dcc": note.info.get("dcc"),
+    }
+
+
+@method(
+    "presence.who_has_open",
+    "Who has these works open, judged by this sidecar's presence tracker (live, assumed "
+    "or stale; see docs/schema.md, Presence). Each call is one observation, so poll at "
+    "least once per liveness window (180 s) to tell live notes from stale ones.",
+    (
+        HANDLE,
+        Param("work_ids", "array", description="Work ids (at most 5000)."),
+        Param(
+            "include_self",
+            "boolean",
+            required=False,
+            default=True,
+            description="Include this sidecar's own actor: the artist's own DCC on this "
+            "machine writes as the same actor.",
+        ),
+        Param("include_stale", "boolean", required=False, default=False),
+    ),
+    result="{works: {<work_id>: OpenBy[]}}",
+)
+def _presence_who(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    ids = p["work_ids"]
+    if len(ids) > MAX_SEARCH_LIMIT or not all(is_id(i) for i in ids):
+        raise InvalidParams("work_ids must be at most 5000 UUIDv7 ids")
+    project, engine = _engine(api, p)
+    works: dict[str, list[dict[str, Any]]] = {}
+    with project.lock:
+        for work_id in ids:
+            seen = engine.who_has_open(
+                work_id, include_self=p["include_self"], include_stale=p["include_stale"]
+            )
+            works[work_id] = [_open_by_dict(s, engine.index) for s in seen]
+    return {"works": works}
+
+
+@method(
+    "search.works",
+    "Works whose own label, task label or any folder label above them contains the "
+    "query (case-insensitive), with their place in the tree and latest version.",
+    (
+        HANDLE,
+        Param("query", "string", description="Substring to find; must not be blank."),
+        Param("limit", "integer", required=False, default=100, description="1..5000"),
+    ),
+    result="{hits: WorkHit[], truncated: boolean}",
+)
+def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    limit = p["limit"]
+    if not 1 <= limit <= MAX_SEARCH_LIMIT:
+        raise InvalidParams(f"limit must be between 1 and {MAX_SEARCH_LIMIT}")
+    needle = p["query"].strip().casefold()
+    if not needle:
+        raise InvalidParams("query must not be blank")
+    project, engine = _engine(api, p)
+    hits: list[dict[str, Any]] = []
+    truncated = False
+    with project.lock:
+        engine.refresh()
+        index = engine.index
+        for work in sorted(index.records("work"), key=lambda r: r.id):
+            chain = [index.find(i) for i in index.lineage(work.id)]
+            if any(r is None or index.is_deleted(r.id) for r in chain):
+                continue
+            matched = None
+            for record in chain:  # the work first, then up the tree
+                names = (index.label(record.id), str(record.body.get("name", "")))
+                if any(needle in n.casefold() for n in names):
+                    matched = record.kind
+                    break
+            if matched is None or not _readable(engine, work.id):
+                continue
+            if len(hits) >= limit:
+                truncated = True
+                break
+            path = [
+                {"id": r.id, "kind": r.kind, "label": index.label(r.id)}
+                for r in reversed(chain[1:])
+            ]
+            hits.append(
+                {
+                    "work": work.to_dict(),
+                    "label": index.label(work.id),
+                    "task_id": work.parent_id,
+                    "path": path,
+                    "matched": matched,
+                    "latest": record_dict(index.latest_version(work.id)),
+                }
+            )
+    return {"hits": hits, "truncated": truncated}
+
+
+@method(
+    "versions.context_for_path",
+    "The version whose scene file is this absolute path, or null (outside the project, "
+    "unknown or deleted).",
+    (HANDLE, Param("path", "string", description="Absolute path of a scene file.")),
+    result="{version_id, work_id, number, scene_path, abs_path} | null",
+)
+def _versions_context_for_path(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        ctx = engine.context_for_path(p["path"])
+    if ctx is None:
+        return None
+    return {
+        "version_id": ctx.version_id,
+        "work_id": ctx.work_id,
+        "number": ctx.number,
+        "scene_path": ctx.scene_path,
+        "abs_path": str(ctx.abs_path),
+    }
 
 
 # events.* ---------------------------------------------------------------------

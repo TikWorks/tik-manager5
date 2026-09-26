@@ -1,0 +1,427 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Tik.Hub.ViewModels"
+        xmlns:views="using:Tik.Hub.Views"
+        x:Class="Tik.Hub.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Tik Manager 5"
+        Width="1440" Height="880" MinWidth="980" MinHeight="600"
+        WindowStartupLocation="CenterScreen">
+
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- Header -->
+    <Border Grid.Row="0" Background="{DynamicResource HubSurface}" BorderBrush="{DynamicResource HubBorder}"
+            BorderThickness="0,0,0,1" Padding="16,10">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Border Width="30" Height="30" CornerRadius="8" Background="{DynamicResource HubAccent}">
+            <TextBlock Text="T5" FontWeight="Bold" FontSize="12" Foreground="{DynamicResource HubOnAccent}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Tik Manager" FontWeight="SemiBold" FontSize="14" />
+            <TextBlock Classes="muted small" Text="{Binding ProjectName}" IsVisible="{Binding IsProjectOpen}" />
+            <TextBlock Classes="muted small" Text="Hub" IsVisible="{Binding ShowPicker}" />
+          </StackPanel>
+        </StackPanel>
+
+        <TextBox Grid.Column="2" Classes="search" Width="520" HorizontalAlignment="Center"
+                 IsVisible="{Binding IsProjectOpen}"
+                 Watermark="Find a work by work, task or folder name, or paste a scene path"
+                 Text="{Binding SearchText}">
+          <TextBox.InnerLeftContent>
+            <TextBlock Text="⌕" Margin="10,0,0,0" FontSize="15" VerticalAlignment="Center"
+                       Foreground="{DynamicResource HubMuted}" />
+          </TextBox.InnerLeftContent>
+          <TextBox.InnerRightContent>
+            <Button Classes="ghost" Content="✕" Padding="8,2" Command="{Binding ClearSearchCommand}"
+                    IsVisible="{Binding IsSearchActive}" />
+          </TextBox.InnerRightContent>
+        </TextBox>
+
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <Button Classes="ghost" Content="Refresh" Command="{Binding RefreshCommand}" IsVisible="{Binding IsProjectOpen}" />
+          <Button Classes="ghost" Content="Projects" Command="{Binding CloseProjectCommand}" IsVisible="{Binding IsProjectOpen}" />
+          <Button Classes="ghost" Content="Theme" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="System, dark or light" />
+          <Button Classes="ghost" Content="Settings" Command="{Binding Settings.ToggleCommand}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Project picker -->
+    <Grid Grid.Row="1" IsVisible="{Binding ShowPicker}">
+      <Border Classes="card" Width="620" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="32">
+        <StackPanel Spacing="18">
+          <StackPanel Spacing="4">
+            <TextBlock Classes="h1" Text="Open a project" />
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="Pick a project folder: one made with tik init, or a TM4 project imported with tik import-tm4." />
+          </StackPanel>
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBox Text="{Binding ProjectPathInput}" Watermark="Project folder, e.g. D:\jobs\demo" />
+            <Button Grid.Column="1" Content="Browse…" Command="{Binding BrowseCommand}" />
+            <Button Grid.Column="2" Classes="primary" Content="Open" Command="{Binding OpenProjectCommand}"
+                    CommandParameter="{Binding ProjectPathInput}" IsDefault="True" />
+          </Grid>
+          <StackPanel Spacing="6" IsVisible="{Binding HasRecent}">
+            <TextBlock Classes="section" Text="RECENT PROJECTS" />
+            <ItemsControl ItemsSource="{Binding RecentProjects}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <Button Classes="link" Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenProjectCommand}"
+                          CommandParameter="{Binding}">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Text="▣" Foreground="{DynamicResource HubAccent}" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- Browser -->
+    <Grid Grid.Row="1" IsVisible="{Binding IsProjectOpen}" Margin="12" ColumnDefinitions="270,8,*,8,400">
+
+      <!-- Tree -->
+      <Border Classes="panel" Grid.Column="0" Padding="6,10">
+        <Grid RowDefinitions="Auto,*">
+          <TextBlock Classes="section" Text="FOLDERS AND TASKS" Margin="10,0,0,8" />
+          <TreeView Grid.Row="1" ItemsSource="{Binding TreeRoots}" SelectedItem="{Binding SelectedTreeItem}">
+            <TreeView.Styles>
+              <Style Selector="TreeViewItem" x:DataType="vm:TreeItemViewModel">
+                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+              </Style>
+            </TreeView.Styles>
+            <TreeView.ItemTemplate>
+              <TreeDataTemplate DataType="vm:TreeItemViewModel" ItemsSource="{Binding Children}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="{Binding Glyph}" Foreground="{DynamicResource HubAccent}" FontSize="11"
+                             VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Subtitle}" Classes="muted small" VerticalAlignment="Center" />
+                </StackPanel>
+              </TreeDataTemplate>
+            </TreeView.ItemTemplate>
+          </TreeView>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="1" ResizeDirection="Columns" />
+
+      <!-- Task: works and publishes -->
+      <Border Classes="panel" Grid.Column="2" Padding="16,12">
+        <Grid>
+          <StackPanel IsVisible="{Binding ShowTaskHint}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
+            <TextBlock Classes="h2" Text="Pick a task" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" Text="Works and publishes of the task show here." HorizontalAlignment="Center" />
+          </StackPanel>
+
+          <!-- Search results -->
+          <Grid RowDefinitions="Auto,*" IsVisible="{Binding IsSearchActive}">
+            <StackPanel Spacing="2" Margin="0,0,0,10">
+              <TextBlock Classes="section" Text="SEARCH" />
+              <TextBlock Classes="h2" Text="{Binding SearchSummary}" />
+            </StackPanel>
+            <ScrollViewer Grid.Row="1">
+            <ItemsControl ItemsSource="{Binding SearchResults}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:SearchHitViewModel">
+                  <Button Classes="link" Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenSearchHitCommand}"
+                          CommandParameter="{Binding}" Padding="8" Margin="0,1" HorizontalContentAlignment="Stretch">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                      <Border Classes="dcc"><TextBlock Text="{Binding Dcc, Converter={x:Static views:Converters.Initials}}" /></Border>
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Where}" Classes="muted small" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <Border Grid.Column="2" Classes="badge"><TextBlock Text="{Binding Latest}" /></Border>
+                    </Grid>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            </ScrollViewer>
+          </Grid>
+
+          <Grid RowDefinitions="Auto,*" IsVisible="{Binding ShowTaskPanel}">
+            <StackPanel Spacing="2" Margin="0,0,0,6">
+              <TextBlock Classes="muted small" Text="{Binding TaskBreadcrumb}" />
+              <TextBlock Classes="h1" Text="{Binding TaskTitle}" />
+            </StackPanel>
+            <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedTab}" Padding="0,8,0,0">
+              <TabItem Header="Works">
+                <Grid ColumnDefinitions="230,12,*">
+                  <Grid RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="WORKS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet" Margin="4" IsVisible="{Binding !HasWorks}" />
+                    <ListBox Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkViewModel">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding DccName}" Classes="muted small" />
+                                <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasPresence}">
+                                  <Ellipse Classes="dot live" Width="7" Height="7" />
+                                  <TextBlock Text="{Binding PresenceSummary}" Classes="small"
+                                             Foreground="{DynamicResource HubLive}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                              </StackPanel>
+                            </StackPanel>
+                          </Grid>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                  <Grid Grid.Column="2" RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="VERSIONS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No versions yet. Save one from the DCC panel." Margin="4"
+                               IsVisible="{Binding !HasVersions}" />
+                    <ListBox Grid.Row="1" ItemsSource="{Binding Versions}" SelectedItem="{Binding SelectedVersion}">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:VersionViewModel">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <Border Width="112" Height="63" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource HubThumb}">
+                              <Panel>
+                                <TextBlock Text="{Binding NumberText}" Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsVisible="{Binding !HasThumbnail}" />
+                                <Image Source="{Binding ThumbnailPath, Converter={StaticResource Thumbnail}}" Stretch="UniformToFill" />
+                              </Panel>
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                              <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
+                                <Border Classes="badge accent" IsVisible="{Binding Published}"><TextBlock Text="published" /></Border>
+                                <Border Classes="badge" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                  <TextBlock Text="{Binding Status}" />
+                                </Border>
+                                <Border Classes="badge" IsVisible="{Binding SceneMissing}"><TextBlock Text="file missing" Foreground="{DynamicResource HubDanger}" /></Border>
+                                <StackPanel Orientation="Horizontal" Spacing="5" IsVisible="{Binding IsOpenByOthers}">
+                                  <Ellipse Classes="dot live" Width="7" Height="7" />
+                                  <TextBlock Text="{Binding OpenBy, StringFormat='open by {0}'}" Classes="small"
+                                             Foreground="{DynamicResource HubLive}" VerticalAlignment="Center" />
+                                </StackPanel>
+                              </StackPanel>
+                              <TextBlock Text="{Binding Meta}" Classes="muted small" />
+                              <TextBlock Text="{Binding Notes}" Classes="small" TextTrimming="CharacterEllipsis" MaxLines="1"
+                                         IsVisible="{Binding HasNotes}" />
+                            </StackPanel>
+                          </Grid>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                </Grid>
+              </TabItem>
+
+              <TabItem Header="Publishes">
+                <Grid ColumnDefinitions="230,12,*">
+                  <Grid RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="PRODUCTS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="Nothing published yet" Margin="4" IsVisible="{Binding !HasProducts}" />
+                    <ListBox Grid.Row="1" ItemsSource="{Binding Products}" SelectedItem="{Binding SelectedProduct}">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ProductViewModel">
+                          <StackPanel Spacing="1">
+                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Type}" Classes="muted small" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                  <Grid Grid.Column="2" RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="PUBLISHES" Margin="4,0,0,6" />
+                    <ListBox Grid.Row="1" ItemsSource="{Binding Publishes}" SelectedItem="{Binding SelectedPublish}">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:PublishViewModel">
+                          <StackPanel Spacing="3">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
+                              <Border Classes="badge accent" IsVisible="{Binding IsLive}"><TextBlock Text="live" /></Border>
+                            </StackPanel>
+                            <TextBlock Text="{Binding Meta}" Classes="muted small" />
+                            <TextBlock Text="{Binding Notes}" Classes="small" IsVisible="{Binding HasNotes}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                </Grid>
+              </TabItem>
+            </TabControl>
+          </Grid>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="3" ResizeDirection="Columns" />
+
+      <!-- Details -->
+      <Border Classes="panel" Grid.Column="4" Padding="16">
+        <Panel>
+          <!-- Version details -->
+          <ScrollViewer IsVisible="{Binding SelectedTab, Converter={x:Static views:Converters.IsZero}}">
+            <StackPanel Spacing="14" IsVisible="{Binding HasSelectedVersion}">
+              <Border CornerRadius="10" ClipToBounds="True" Background="{DynamicResource HubThumb}" Height="206">
+                <Panel>
+                  <TextBlock Text="No thumbnail" Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  <Image Source="{Binding SelectedVersion.ThumbnailPath, Converter={StaticResource Thumbnail}, FallbackValue={x:Null}}"
+                         Stretch="UniformToFill" />
+                </Panel>
+              </Border>
+              <StackPanel Spacing="2">
+                <TextBlock Classes="muted small" Text="{Binding SelectedWork.Label, FallbackValue=''}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Classes="h1" Text="{Binding SelectedVersion.NumberText, FallbackValue=''}" />
+                  <Border Classes="badge accent" IsVisible="{Binding SelectedVersion.Published, FallbackValue=False}">
+                    <TextBlock Text="published" />
+                  </Border>
+                </StackPanel>
+                <TextBlock Classes="muted" Text="{Binding SelectedVersion.Meta, FallbackValue=''}" TextWrapping="Wrap" />
+              </StackPanel>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Button Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding OpenInDccCommand}">
+                  <TextBlock Text="{Binding SelectedWork.DccName, StringFormat='Open in {0}', FallbackValue='Open'}" />
+                </Button>
+                <Button Grid.Column="1" Content="Reveal" Command="{Binding RevealVersionCommand}" />
+              </Grid>
+              <StackPanel Spacing="6" IsVisible="{Binding SelectedVersion.HasNotes, FallbackValue=False}">
+                <TextBlock Classes="section" Text="NOTES" />
+                <TextBlock Text="{Binding SelectedVersion.Notes, FallbackValue=''}" TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section" Text="WHO HAS THIS OPEN" />
+                <TextBlock Classes="muted" Text="Nobody right now" IsVisible="{Binding !SelectedWork.HasPresence, FallbackValue=True}" />
+                <ItemsControl ItemsSource="{Binding SelectedWork.Presence, FallbackValue={x:Null}}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:PresenceViewModel">
+                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Margin="0,3">
+                        <Panel Width="30" Height="30">
+                          <Ellipse Fill="{DynamicResource HubSurfaceAlt}" />
+                          <TextBlock Text="{Binding Initials}" FontSize="11" FontWeight="SemiBold"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          <Ellipse Classes="dot" Classes.live="{Binding IsLive}" Classes.assumed="{Binding IsAssumed}"
+                                   HorizontalAlignment="Right" VerticalAlignment="Bottom" Stroke="{DynamicResource HubSurface}" StrokeThickness="2"
+                                   Width="11" Height="11" />
+                        </Panel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Classes="small" />
+                          <TextBlock Text="{Binding State}" Classes="muted small" />
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section" Text="SCENE FILE" />
+                <SelectableTextBlock Classes="mono" Text="{Binding SelectedVersion.AbsPath, FallbackValue=''}" TextWrapping="Wrap"
+                                     Foreground="{DynamicResource HubMuted}" />
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Publish details -->
+          <ScrollViewer IsVisible="{Binding SelectedTab, Converter={x:Static views:Converters.IsOne}}">
+            <StackPanel Spacing="14" IsVisible="{Binding SelectedPublish, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <StackPanel Spacing="2">
+                <TextBlock Classes="muted small" Text="{Binding SelectedProduct.Label, FallbackValue=''}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Classes="h1" Text="{Binding SelectedPublish.NumberText, FallbackValue=''}" />
+                  <Border Classes="badge accent" IsVisible="{Binding SelectedPublish.IsLive, FallbackValue=False}">
+                    <TextBlock Text="live" />
+                  </Border>
+                </StackPanel>
+                <TextBlock Classes="muted" Text="{Binding SelectedPublish.Meta, FallbackValue=''}" />
+              </StackPanel>
+              <Button Content="Reveal package" HorizontalAlignment="Left" Command="{Binding RevealPublishCommand}" />
+              <StackPanel Spacing="6" IsVisible="{Binding SelectedPublish.HasNotes, FallbackValue=False}">
+                <TextBlock Classes="section" Text="NOTES" />
+                <TextBlock Text="{Binding SelectedPublish.Notes, FallbackValue=''}" TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section" Text="ELEMENTS" />
+                <ItemsControl ItemsSource="{Binding SelectedPublish.Elements, FallbackValue={x:Null}}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ElementViewModel">
+                      <Button Classes="link" Padding="6"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RevealElementCommand}"
+                              CommandParameter="{Binding}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                          <Border Classes="badge" Classes.accent="{Binding Entry}"><TextBlock Text="{Binding Role}" /></Border>
+                          <TextBlock Grid.Column="1" Text="{Binding FileName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="2" Text="{Binding Size}" Classes="muted small" VerticalAlignment="Center" />
+                        </Grid>
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section" Text="INPUTS" />
+                <TextBlock Classes="muted" Text="None" IsVisible="{Binding !SelectedPublish.HasInputs, FallbackValue=True}" />
+                <ItemsControl ItemsSource="{Binding SelectedPublish.Inputs, FallbackValue={x:Null}}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Border Classes="chip" Margin="0,2" HorizontalAlignment="Left"><TextBlock Text="{Binding}" Classes="small" /></Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </Panel>
+      </Border>
+    </Grid>
+
+    <!-- Settings -->
+    <Border Grid.Row="1" Classes="card" IsVisible="{Binding Settings.IsOpen}" Width="480"
+            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,16,0" Padding="22">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="h2" Text="Settings" />
+        <TextBlock Classes="muted small" TextWrapping="Wrap" Text="{Binding Settings.FilePath, StringFormat='Saved to {0}'}" />
+        <TextBlock Classes="section" Text="ENGINE" Margin="0,6,0,0" />
+        <TextBox Text="{Binding Settings.Python}" Watermark="Python with tik installed (default: python3, or TIK_PYTHON)" />
+        <TextBox Text="{Binding Settings.EnginePath}" Watermark="Engine source folder for PYTHONPATH (optional)" />
+        <TextBlock Classes="section" Text="APPLICATIONS" Margin="0,6,0,0" />
+        <TextBox Text="{Binding Settings.Maya}" Watermark="Maya executable (found automatically when empty)" />
+        <TextBox Text="{Binding Settings.Houdini}" Watermark="Houdini executable" />
+        <TextBox Text="{Binding Settings.Nuke}" Watermark="Nuke executable" />
+        <TextBox Text="{Binding Settings.Blender}" Watermark="Blender executable" />
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,6,0,0">
+          <Button Content="Cancel" Command="{Binding Settings.ToggleCommand}" />
+          <Button Classes="primary" Content="Save" Command="{Binding Settings.SaveCommand}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- Status bar -->
+    <Border Grid.Row="2" Background="{DynamicResource HubSurface}" BorderBrush="{DynamicResource HubBorder}"
+            BorderThickness="0,1,0,0" Padding="16,6">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Ellipse Classes="dot live" IsVisible="{Binding Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          <TextBlock Classes="muted small" Text="{Binding Status}" VerticalAlignment="Center" />
+          <TextBlock Classes="muted small" Text="{Binding Settings.Message}" VerticalAlignment="Center" />
+        </StackPanel>
+        <Border Grid.Column="1" IsVisible="{Binding HasError}" Background="{DynamicResource HubDangerSoft}"
+                CornerRadius="6" Padding="10,3">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <TextBlock Text="{Binding Error}" Foreground="{DynamicResource HubDanger}" MaxWidth="900"
+                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <Button Classes="ghost" Content="✕" Padding="4,0" Command="{Binding DismissErrorCommand}" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

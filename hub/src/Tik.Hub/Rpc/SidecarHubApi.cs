@@ -1,0 +1,157 @@
+namespace Tik.Hub.Rpc;
+
+/// <summary>
+/// <see cref="IHubApi"/> over a sidecar. Reconnects once when the sidecar went away (launching a
+/// new one) and reopens the project when the handle is unknown (the sidecar restarted).
+/// </summary>
+public sealed class SidecarHubApi : IHubApi
+{
+    private readonly SidecarOptions _options;
+    private readonly SemaphoreSlim _connectLock = new(1, 1);
+    private SidecarConnection? _connection;
+    private string? _projectRoot;
+    private string? _handle;
+    private Dictionary<string, int>? _cursor;
+
+    public SidecarHubApi(SidecarOptions options) => _options = options;
+
+    public SidecarConnection? Connection => _connection;
+
+    public async Task<Hello> ConnectAsync(CancellationToken ct = default)
+    {
+        await _connectLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _connection ??= await SidecarConnection.ConnectAsync(_options, ct).ConfigureAwait(false);
+            return _connection.Hello;
+        }
+        finally
+        {
+            _connectLock.Release();
+        }
+    }
+
+    public async Task<OpenProjectResult> OpenProjectAsync(string projectRoot, CancellationToken ct = default)
+    {
+        await ConnectAsync(ct).ConfigureAwait(false);
+        var opened = await OpenOnAsync(_connection!, projectRoot, ct).ConfigureAwait(false);
+        await CloseHandleAsync().ConfigureAwait(false);
+        _projectRoot = projectRoot;
+        _handle = opened.Handle;
+        _cursor = null;
+        return opened;
+    }
+
+    private static async Task<OpenProjectResult> OpenOnAsync(SidecarConnection connection, string root, CancellationToken ct) =>
+        await connection.Client.CallAsync<OpenProjectResult>("project.open", new { projectRoot = root }, ct).ConfigureAwait(false)
+        ?? throw new SidecarException("project.open returned nothing");
+
+    private async Task CloseHandleAsync()
+    {
+        if (_handle is null || _connection is null)
+            return;
+        try
+        {
+            await _connection.Client.CallRawAsync("project.close", new { handle = _handle }).ConfigureAwait(false);
+        }
+        catch (SidecarException)
+        {
+        }
+    }
+
+    /// <summary>Run a project call; recover once from a lost sidecar or an unknown handle.</summary>
+    private async Task<T> RunAsync<T>(Func<SidecarClient, string, Task<T>> call, CancellationToken ct)
+    {
+        if (_handle is null || _connection is null)
+            throw new InvalidOperationException("no project is open");
+        try
+        {
+            return await call(_connection.Client, _handle).ConfigureAwait(false);
+        }
+        catch (SidecarTransportException ex) when (ex.Unreachable)
+        {
+            await RecoverAsync(relaunch: true, ct).ConfigureAwait(false);
+        }
+        catch (SidecarRpcException ex) when (ex.Type == "UnknownHandle")
+        {
+            await RecoverAsync(relaunch: false, ct).ConfigureAwait(false);
+        }
+        return await call(_connection!.Client, _handle!).ConfigureAwait(false);
+    }
+
+    private async Task RecoverAsync(bool relaunch, CancellationToken ct)
+    {
+        await _connectLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (relaunch)
+            {
+                var old = _connection;
+                _connection = null;
+                if (old is not null)
+                    await old.DisposeAsync().ConfigureAwait(false);
+                _connection = await SidecarConnection.ConnectAsync(_options, ct).ConfigureAwait(false);
+            }
+            var opened = await OpenOnAsync(_connection!, _projectRoot!, ct).ConfigureAwait(false);
+            _handle = opened.Handle;
+            _cursor = null;
+        }
+        finally
+        {
+            _connectLock.Release();
+        }
+    }
+
+    public Task<IReadOnlyList<TreeNode>> TreeAsync(CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<TreeNode>>(async (c, h) =>
+            (await c.CallAsync<TreeResult>("project.tree", new { handle = h }, ct).ConfigureAwait(false))?.Nodes ?? [], ct);
+
+    public Task<IReadOnlyList<VersionDetail>> VersionsAsync(string workId, CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<VersionDetail>>(async (c, h) =>
+            (await c.CallAsync<VersionDetailsResult>("versions.details", new { handle = h, workId }, ct).ConfigureAwait(false))?.Versions ?? [], ct);
+
+    public Task<PublishDetailsResult> PublishesAsync(string productId, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<PublishDetailsResult>("publishes.details", new { handle = h, productId }, ct).ConfigureAwait(false)
+            ?? new PublishDetailsResult(null, []), ct);
+
+    public Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(
+        IReadOnlyCollection<string> workIds, CancellationToken ct = default) =>
+        RunAsync<IReadOnlyDictionary<string, List<OpenBy>>>(async (c, h) =>
+            (await c.CallAsync<WhoHasOpenResult>("presence.who_has_open", new { handle = h, workIds }, ct).ConfigureAwait(false))?.Works
+            ?? new Dictionary<string, List<OpenBy>>(), ct);
+
+    public Task<SearchWorksResult> SearchWorksAsync(string query, int limit = 100, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<SearchWorksResult>("search.works", new { handle = h, query, limit }, ct).ConfigureAwait(false)
+            ?? new SearchWorksResult([], false), ct);
+
+    public Task<VersionLocation?> ContextForPathAsync(string absPath, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<VersionLocation>("versions.context_for_path", new { handle = h, path = absPath }, ct).ConfigureAwait(false), ct);
+
+    public Task<VersionLocation> OpenVersionAsync(string versionId, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<VersionLocation>("versions.open", new { handle = h, versionId }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("versions.open returned nothing"), ct);
+
+    public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+        {
+            _cursor ??= (await c.CallAsync<CursorResult>("events.cursor", new { handle = h }, ct).ConfigureAwait(false))?.Cursor ?? [];
+            var poll = await c.CallAsync<PollResult>("events.poll", new { handle = h, after = _cursor, waitMs }, ct).ConfigureAwait(false);
+            if (poll is null)
+                return false;
+            _cursor = poll.Cursor;
+            return poll.Events.Count > 0;
+        }, ct);
+
+    public async ValueTask DisposeAsync()
+    {
+        await CloseHandleAsync().ConfigureAwait(false);
+        if (_connection is not null)
+            await _connection.DisposeAsync().ConfigureAwait(false);
+        _connection = null;
+        _connectLock.Dispose();
+    }
+}

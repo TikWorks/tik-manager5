@@ -1,0 +1,181 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Tik.Hub.Rpc;
+
+namespace Tik.Hub.ViewModels;
+
+/// <summary>A project, folder or task in the browser tree.</summary>
+public sealed partial class TreeItemViewModel(TreeNode node, TreeItemViewModel? parent) : ObservableObject
+{
+    public TreeNode Node { get; } = node;
+    public TreeItemViewModel? Parent { get; } = parent;
+    public string Id => Node.Id;
+    public string Kind => Node.Kind;
+    public string Label => Node.Label;
+    public string Type => Node.Type;
+    public bool IsTask => Node.Kind == "task";
+    public ObservableCollection<TreeItemViewModel> Children { get; } = [];
+
+    /// <summary>A one-letter badge: P project, F folder (A asset, S shot/sequence), T task.</summary>
+    public string Glyph => Node.Kind switch
+    {
+        "project" => "◆",
+        "task" => "●",
+        _ => Node.Type switch
+        {
+            "asset" or "character" or "prop" => "▣",
+            "sequence" or "shot" or "episode" or "season" => "▶",
+            _ => "▸",
+        },
+    };
+
+    public string Subtitle => Node.Type;
+
+    [ObservableProperty]
+    private bool _isExpanded;
+
+    /// <summary>This item and every item above it, root first.</summary>
+    public IEnumerable<TreeItemViewModel> Lineage()
+    {
+        var chain = new List<TreeItemViewModel>();
+        for (var item = this; item is not null; item = item.Parent)
+            chain.Add(item);
+        chain.Reverse();
+        return chain;
+    }
+
+    public string Breadcrumb => string.Join("  ›  ", Lineage().Select(i => i.Label));
+}
+
+public sealed partial class PresenceViewModel(OpenBy note, DateTimeOffset now, TimeZoneInfo zone) : ObservableObject
+{
+    public OpenBy Note { get; } = note;
+    public string State => Note.State;
+    public string Label { get; } = PresenceText.Label(note, now, zone);
+    public string Short { get; } = PresenceText.Short(note);
+    public bool IsLive => Note.State == PresenceText.Live;
+    public bool IsAssumed => Note.State == PresenceText.Assumed;
+    public bool IsStale => Note.State == PresenceText.Stale;
+    public string Initials => string.Concat(Note.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(p => char.ToUpperInvariant(p[0])));
+}
+
+public sealed partial class WorkViewModel(TreeNode node) : ObservableObject
+{
+    public TreeNode Node { get; } = node;
+    public string Id => Node.Id;
+    public string Label => Node.Label;
+    public string Dcc => Node.Type;
+    public string DccName => Display.DccName(Node.Type);
+    public string DccBadge => DccName.Length > 0 ? DccName[..Math.Min(2, DccName.Length)] : "?";
+
+    public ObservableCollection<PresenceViewModel> Presence { get; } = [];
+
+    [ObservableProperty]
+    private string _presenceSummary = "";
+
+    [ObservableProperty]
+    private bool _hasPresence;
+
+    public void SetPresence(IEnumerable<OpenBy> notes, DateTimeOffset now, TimeZoneInfo zone)
+    {
+        Presence.Clear();
+        foreach (var note in PresenceText.Order(notes))
+            Presence.Add(new PresenceViewModel(note, now, zone));
+        var shown = Presence.Where(p => !p.IsStale).ToList();
+        HasPresence = shown.Count > 0;
+        PresenceSummary = shown.Count switch
+        {
+            0 => "",
+            1 => $"Open by {shown[0].Note.Name}",
+            _ => $"Open by {shown[0].Note.Name} +{shown.Count - 1}",
+        };
+    }
+}
+
+public sealed partial class VersionViewModel(VersionDetail detail) : ObservableObject
+{
+    /// <summary>"Anil, Mia" when their DCCs have this very version open.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsOpenByOthers))]
+    private string _openBy = "";
+
+    public bool IsOpenByOthers => OpenBy.Length > 0;
+
+    public VersionDetail Detail { get; } = detail;
+    public string Id => Detail.Record.Id;
+    public int Number => Detail.Record.BodyInt("number");
+    public string NumberText => Display.VersionNumber(Number);
+    public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
+    public string Date => Display.When(Detail.Record.CreatedAt);
+    public string Notes => Detail.Record.BodyString("notes");
+    public bool HasNotes => Notes.Length > 0;
+    public string DccVersion => Detail.Record.BodyString("dcc_version");
+    public string FileFormat => Detail.Record.BodyString("file_format");
+    public string Workstation => Detail.Record.BodyString("workstation");
+    public string ScenePath => Detail.Record.BodyString("scene_path");
+    public string? AbsPath => Detail.AbsPath;
+    public bool SceneExists => Detail.SceneExists;
+    public bool SceneMissing => !Detail.SceneExists;
+    public string? ThumbnailPath => Detail.ThumbnailPath;
+    public bool HasThumbnail => ThumbnailPath is not null;
+    public bool Published => Detail.Published;
+    public string? Status => Detail.Status;
+    public string Meta => string.Join("  ·  ", new[] { Author, Date, DccVersion.Length > 0 ? $"{FileFormat} {DccVersion}".Trim() : FileFormat }.Where(s => s.Length > 0));
+}
+
+public sealed class ProductViewModel(TreeNode node)
+{
+    public TreeNode Node { get; } = node;
+    public string Id => Node.Id;
+    public string Label => Node.Label;
+    public string Type => Node.Type;
+}
+
+public sealed class ElementViewModel(PublishElement element)
+{
+    public PublishElement Element { get; } = element;
+    public string Role => Element.Role;
+    public string FileName => Path.GetFileName(Element.Path);
+    public string RelPath => Element.Path;
+    public string? AbsPath => Element.AbsPath;
+    public string Size => Display.Size(Element.Size);
+    public bool Entry => Element.Entry;
+    public bool Missing => !Element.Exists;
+}
+
+public sealed class PublishViewModel(PublishDetail detail)
+{
+    public PublishDetail Detail { get; } = detail;
+    public string Id => Detail.Record.Id;
+    public int Number => Detail.Record.BodyInt("number");
+    public string NumberText => Display.VersionNumber(Number);
+    public bool IsLive => Detail.IsLive;
+    public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
+    public string Date => Display.When(Detail.Record.CreatedAt);
+    public string Notes => Detail.Record.BodyString("notes");
+    public bool HasNotes => Notes.Length > 0;
+    public string Dcc => Display.DccName(Detail.Record.BodyString("dcc"));
+    public string? ThumbnailPath => Detail.ThumbnailPath;
+    public string Meta => string.Join("  ·  ", new[] { Author, Date, Dcc }.Where(s => s.Length > 0));
+    public IReadOnlyList<ElementViewModel> Elements { get; } = detail.Elements.Select(e => new ElementViewModel(e)).ToList();
+
+    public IReadOnlyList<string> Inputs { get; } = detail.Inputs
+        .Select(i => i.ProductLabel is null ? $"unknown publish {i.Id[..8]}" : $"{i.ProductLabel} {Display.VersionNumber(i.Number ?? 0)}")
+        .ToList();
+
+    public bool HasInputs => Inputs.Count > 0;
+    public string InputsText => string.Join(", ", Inputs);
+
+    /// <summary>The entry element's folder (the publish's own directory), for Reveal.</summary>
+    public string? Folder => Elements.FirstOrDefault(e => e.Entry)?.AbsPath ?? Elements.FirstOrDefault()?.AbsPath;
+}
+
+/// <summary>A search result: a work and where it lives.</summary>
+public sealed class SearchHitViewModel(WorkHit hit)
+{
+    public WorkHit Hit { get; } = hit;
+    public string Label => Hit.Label;
+    public string Where => string.Join("  ›  ", Hit.Path.Where(p => p.Kind != "project").Select(p => p.Label));
+    public string Dcc => Display.DccName(Hit.Work.BodyString("dcc"));
+    public string Latest => Hit.Latest is null ? "no versions" : Display.VersionNumber(Hit.Latest.BodyInt("number"));
+}

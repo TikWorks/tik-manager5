@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <AvaloniaVersion>11.3.22</AvaloniaVersion>
+    <Company>Arda Kutlu</Company>
+    <Copyright>Copyright (c) 2026 Arda Kutlu. All rights reserved.</Copyright>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,204 @@
+"""A small sample TM5 project for the hub's tests and screenshots.
+
+    python sample_project.py build ROOT      # project, versions, thumbnails, publishes, presence
+    python sample_project.py heartbeat ROOT  # other users' DCCs beat once (presence turns live)
+
+Versions and publishes are written in-process, as the DCC panel does: the sidecar
+does not serve scene-writing calls. Thumbnails are small generated PNGs.
+"""
+
+from __future__ import annotations
+
+import colorsys
+import json
+import math
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+from tik.engine import Engine, Principal
+
+ARDA = Principal("arda", "Arda Kutlu", "user")
+ANIL = Principal("anil", "Anil Demir", "user")
+MIA = Principal("mia", "Mia Chen", "user")
+
+
+def write_png(path: Path, width: int, height: int, hue: float) -> None:
+    """A soft two-tone gradient with a lit sphere, so thumbnails look like renders."""
+    rows = []
+    cx, cy, radius = width * 0.62, height * 0.55, height * 0.34
+    for y in range(height):
+        row = bytearray([0])
+        for x in range(width):
+            t = (x / width + y / height) / 2
+            r, g, b = colorsys.hsv_to_rgb((hue + 0.08 * t) % 1.0, 0.45, 0.28 + 0.35 * (1 - t))
+            d = math.hypot(x - cx, y - cy)
+            if d < radius:
+                shade = max(
+                    0.0,
+                    1 - math.hypot(x - cx + radius * 0.35, y - cy + radius * 0.35) / (radius * 1.6),
+                )
+                r, g, b = colorsys.hsv_to_rgb((hue + 0.5) % 1.0, 0.25, 0.35 + 0.6 * shade)
+            row += bytes(int(max(0, min(1, c)) * 255) for c in (r, g, b))
+        rows.append(bytes(row))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return (
+            struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+    png += chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png)
+
+
+class Handler:
+    """Stands in for a DCC: writes a text scene and a PNG thumbnail."""
+
+    def __init__(self, name: str, formats: list[str], dcc_version: str, hue: float):
+        self.name = name
+        self.formats = formats
+        self.dcc_version = dcc_version
+        self.hue = hue
+
+    def save_as(self, abs_path: str) -> str:
+        Path(abs_path).write_text(f"{self.name} scene\n")
+        return abs_path
+
+    def save(self, abs_path: str | None = None) -> None:
+        if abs_path:
+            Path(abs_path).write_text(f"{self.name} scene (saved)\n")
+
+    def version(self) -> str:
+        return self.dcc_version
+
+    def thumbnail(self, abs_path: str, width: int, height: int) -> str | None:
+        write_png(Path(abs_path), width, height, self.hue)
+        self.hue = (self.hue + 0.04) % 1.0
+        return abs_path
+
+    def read_input_stamps(self) -> list[str]:
+        return []
+
+
+DCCS = {
+    "maya": ([".ma"], "2025"),
+    "houdini": ([".hip"], "20.5"),
+    "nuke": ([".nk"], "15.1"),
+    "blender": ([".blend"], "4.2"),
+}
+
+
+def handler(dcc: str, hue: float) -> Handler:
+    formats, version = DCCS[dcc]
+    return Handler(dcc, formats, version, hue)
+
+
+def build(root: Path) -> dict:
+    root.mkdir(parents=True, exist_ok=True)
+    engine = Engine.open(root, ARDA, host="ws-arda")
+    project = engine.create_project("Demo Show")
+    assets = engine.create_folder(project.id, "Assets", "asset")
+    hero = engine.create_folder(assets.id, "Hero", "character")
+    prop = engine.create_folder(assets.id, "Lantern", "prop")
+    seqs = engine.create_folder(project.id, "Sequences", "sequence")
+    seq = engine.create_folder(seqs.id, "SEQ010", "sequence")
+    sh10 = engine.create_folder(seq.id, "SH0010", "shot")
+    sh20 = engine.create_folder(seq.id, "SH0020", "shot")
+
+    notes = [
+        "Blocked in the primary forms",
+        "Refined silhouette, fixed the collar",
+        "UVs laid out, ready for rig review",
+        "Topology pass after rig feedback",
+        "Final cleanup",
+        "Client notes: larger lantern",
+    ]
+    ids: dict[str, str] = {}
+
+    def work(parent, task_name, step, work_name, dcc, count, hue):
+        task_id = ids.get(f"{parent.id}/{task_name}")
+        if task_id is None:
+            task_id = engine.create_task(parent.id, task_name, step).id
+            ids[f"{parent.id}/{task_name}"] = task_id
+        w = engine.create_work(task_id, work_name, dcc)
+        h = handler(dcc, hue)
+        versions = [engine.version_up(w.id, h, notes[i % len(notes)]) for i in range(count)]
+        return w, versions
+
+    hero_model, hero_versions = work(hero, "model", "model", "main", "maya", 4, 0.58)
+    work(hero, "model", "model", "sculpt", "blender", 2, 0.72)
+    work(hero, "rig", "rig", "main", "maya", 3, 0.62)
+    work(prop, "model", "model", "main", "maya", 2, 0.1)
+    anim, anim_versions = work(sh10, "animation", "animation", "main", "maya", 6, 0.03)
+    work(sh10, "animation", "animation", "blocking", "maya", 2, 0.95)
+    light, _ = work(sh10, "lighting", "lighting", "main", "houdini", 2, 0.66)
+    work(sh10, "comp", "comp", "main", "nuke", 3, 0.5)
+    work(sh20, "layout", "layout", "main", "maya", 1, 0.3)
+
+    def extract(directory: Path):
+        (directory / "hero.abc").write_bytes(b"alembic" * 2000)
+        (directory / "hero_preview.mov").write_bytes(b"mov" * 5000)
+        return [("cache", directory / "hero.abc"), ("preview", directory / "hero_preview.mov")]
+
+    geo1 = engine.publish(
+        hero_versions[2].id, "heroGeo", "alembic", extract, "cache", notes="First"
+    )
+    geo2 = engine.publish(hero_versions[3].id, "heroGeo", "alembic", extract, "cache", notes="Topo")
+
+    def anim_extract(directory: Path):
+        (directory / "anim.abc").write_bytes(b"anim" * 4000)
+        return [("cache", directory / "anim.abc")]
+
+    engine.publish(
+        anim_versions[-1].id, "animCache", "alembic", anim_extract, "cache", inputs=[geo2.id]
+    )
+
+    # Other artists have works open (presence notes, as their DCC panels write them).
+    anil = Engine.open(root, ANIL, host="ws-anil")
+    anil.open_presence(anim.id, anim_versions[-1].id, dcc="maya")
+    mia = Engine.open(root, MIA, host="ws-mia")
+    mia.open_presence(light.id, dcc="houdini")
+    mia.open_presence(anim.id, anim_versions[-2].id, dcc="maya")
+
+    return {
+        "project_id": project.id,
+        "anim_work_id": anim.id,
+        "anim_task_id": anim.parent_id,
+        "hero_model_work_id": hero_model.id,
+        "hero_model_latest": hero_versions[-1].id,
+        "hero_geo_product_id": geo1.parent_id,
+        "anim_scene": str(root / anim_versions[-1].body["scene_path"]),
+        "versions_in_anim": len(anim_versions),
+    }
+
+
+def heartbeat(root: Path) -> None:
+    """Every note of Anil and Mia is rewritten once: same ``since``, ``beat`` + 1."""
+    for principal, host in ((ANIL, "ws-anil"), (MIA, "ws-mia")):
+        engine = Engine.open(root, principal, host=host)
+        for work in engine.index.records("work"):
+            for note in engine.store.read_presence(work.id):
+                if note.actor == engine.store.actor:
+                    info = {**note.info, "user": note.user, "host": note.host, "pid": note.pid}
+                    engine.store.write_presence(work.id, info)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[0] not in ("build", "heartbeat"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    root = Path(argv[1]).resolve()
+    if argv[0] == "build":
+        print(json.dumps(build(root)))
+    else:
+        heartbeat(root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
