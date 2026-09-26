@@ -156,3 +156,36 @@ def test_open_shared_read(tmp_path):
 def test_windows_code_is_import_safe():
     # Importing on this platform must not touch ctypes.windll.
     assert atomic.WINDOWS == (os.name == "nt")
+
+
+def test_lock_waits_through_windows_delete_pending(tmp_path, monkeypatch):
+    """Windows says access denied while a released lock file is pending deletion."""
+    from tik.store.fs import lock as lock_mod
+
+    real_open = os.open
+    calls = {"n": 0}
+
+    def flaky_open(path, flags, mode=0o777):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(lock_mod.os, "name", "nt")
+    monkeypatch.setattr(lock_mod.os, "open", flaky_open)
+    lock = lock_mod.FileLock(tmp_path / "p.lock", timeout=5.0)
+    with lock:
+        assert (tmp_path / "p.lock").exists()
+    assert calls["n"] == 3
+
+
+def test_lock_permission_error_is_real_off_windows(tmp_path, monkeypatch):
+    from tik.store.fs import lock as lock_mod
+
+    def denied(path, flags, mode=0o777):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(lock_mod.os, "name", "posix")
+    monkeypatch.setattr(lock_mod.os, "open", denied)
+    with pytest.raises(PermissionError):
+        lock_mod.FileLock(tmp_path / "p.lock").acquire()

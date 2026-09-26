@@ -63,6 +63,11 @@ class FileLock:
                 fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644)
             except FileExistsError:
                 pass
+            except PermissionError:
+                # Windows answers access denied, not "exists", while a released lock
+                # file is still pending deletion (another process has it open). Wait.
+                if os.name != "nt":
+                    raise
             else:
                 try:
                     os.write(fd, content)
