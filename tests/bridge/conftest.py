@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from tik_bridge.handlers.base import DccHandler
+from tik_bridge.session import Session, open_engine
+
+
+class FakeHandler(DccHandler):
+    """A DCC whose scene is a text file and whose stamps live in a dict."""
+
+    dcc_name = "maya"
+    file_formats = [".ma", ".mb"]
+    thumbnails_enabled = True
+
+    def __init__(self, content: str = "scene"):
+        self.content = content
+        self.scene: str | None = None
+        self.modified = False
+        self.stamps: dict[str, tuple[str, int]] = {}
+        self.saves: list[tuple[str, str]] = []
+
+    def get_dcc_version(self) -> str:
+        return "2025"
+
+    def _save_as(self, abs_path: str) -> str:
+        Path(abs_path).write_text(self.content)
+        self.scene = os.path.abspath(abs_path)
+        self.modified = False
+        self.saves.append(("save_as", abs_path))
+        return abs_path
+
+    def _save(self, abs_path: str) -> None:
+        Path(abs_path).write_text(self.content + " (saved)")
+        self.modified = False
+        self.saves.append(("save", abs_path))
+
+    def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
+        Path(abs_path).write_bytes(b"\xff\xd8jpg")
+        return True
+
+    def open(self, abs_path: str, force: bool = True) -> None:
+        self.scene = os.path.abspath(abs_path)
+        self.modified = False
+
+    def is_modified(self) -> bool:
+        return self.modified
+
+    def current_scene(self) -> str | None:
+        return self.scene
+
+    def iter_input_stamps(self):
+        for node, (publish_id, number) in self.stamps.items():
+            yield publish_id, number, node
+
+    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
+        self.stamps[str(node)] = (publish_id, int(number))
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A FileStore project: Demo / SEQ01 / SH010 / anim (animation)."""
+    engine = open_engine(str(tmp_path), user="arda")
+    proj = engine.create_project("Demo")
+    seq = engine.create_folder(proj.id, "SEQ01", "sequence")
+    shot = engine.create_folder(seq.id, "SH010", "shot")
+    task = engine.create_task(shot.id, "anim", "animation")
+    return {"root": tmp_path, "engine": engine, "task": task, "shot": shot}
+
+
+@pytest.fixture
+def handler():
+    return FakeHandler()
+
+
+@pytest.fixture
+def session(project, handler):
+    return Session(project["engine"], handler, launcher=lambda args, env: None)

@@ -1,0 +1,247 @@
+"""Maya handler, ported from TM4's ``dcc/maya/main.py`` and ``dcc/maya/utils.py``.
+
+``maya.cmds`` and ``maya.mel`` are imported inside each method, so this module
+imports outside Maya (tests inject a fake ``maya.cmds``).
+
+Input stamps are two locked string attributes, ``tikPublishId`` and
+``tikPublishNumber``, on the reference node of a referenced publish or on the
+top (assembly) nodes of an imported one. ``read_input_stamps`` finds them with
+an attribute-pattern ``ls`` and skips stamps that live inside referenced files:
+those are the inputs of the upstream publish, not of this scene.
+
+Python 3.9 syntax: this file runs inside Maya.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import List, Optional
+
+from tik_bridge.handlers.base import (
+    STAMP_ID_ATTR,
+    STAMP_NUMBER_ATTR,
+    DccHandler,
+    FrameRanges,
+)
+
+__all__ = ["MayaHandler", "MAYA_FILE_TYPES"]
+
+#: Extension -> ``cmds.file(type=...)``.
+MAYA_FILE_TYPES = {".ma": "mayaAscii", ".mb": "mayaBinary"}
+
+#: A fresh scene's DAG. TM4 treats a scene holding only these as unmodified.
+DEFAULT_DAG_NODES = [
+    "persp",
+    "perspShape",
+    "top",
+    "topShape",
+    "front",
+    "frontShape",
+    "side",
+    "sideShape",
+]
+
+#: ``defaultRenderGlobals.imageFormat`` value for JPEG.
+_JPEG_IMAGE_FORMAT = 8
+
+
+def _cmds():
+    from maya import cmds
+
+    return cmds
+
+
+def _mel():
+    from maya import mel
+
+    return mel
+
+
+def file_type_for(path: str) -> str:
+    ext = os.path.splitext(str(path))[1].lower()
+    try:
+        return MAYA_FILE_TYPES[ext]
+    except KeyError:
+        raise ValueError("Maya saves .ma or .mb, not %r" % ext) from None
+
+
+class MayaHandler(DccHandler):
+    dcc_name = "maya"
+    file_formats = [".ma", ".mb"]
+    thumbnails_enabled = True
+
+    def get_dcc_version(self) -> str:
+        return str(_cmds().about(query=True, majorVersion=True))
+
+    # -- save / open ----------------------------------------------------------------
+
+    def _save_as(self, abs_path: str) -> str:
+        cmds = _cmds()
+        file_type = file_type_for(abs_path)
+        cmds.file(rename=abs_path)
+        cmds.file(save=True, type=file_type)
+        return abs_path
+
+    def _save(self, abs_path: str) -> None:
+        _cmds().file(save=True, type=file_type_for(abs_path))
+
+    def open(self, abs_path: str, force: bool = True) -> None:
+        _cmds().file(str(abs_path), open=True, force=force)
+
+    def is_modified(self) -> bool:
+        cmds = _cmds()
+        # TM4: a never-saved scene holding only the default cameras is not modified.
+        if not self.current_scene() and list(cmds.ls(dag=True) or []) == DEFAULT_DAG_NODES:
+            return False
+        return bool(cmds.file(query=True, modified=True))
+
+    def current_scene(self) -> Optional[str]:
+        # ``sceneName`` is empty for an untitled scene. TM4 also cross-checks
+        # OpenMaya.MFileIO.currentFile(); the panel only needs saved scenes.
+        name = _cmds().file(query=True, sceneName=True)
+        return os.path.abspath(name) if name else None
+
+    # -- thumbnail -------------------------------------------------------------------
+
+    def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
+        """Playblast the current frame to a JPEG, as TM4's ``generate_thumbnail``."""
+        cmds = _cmds()
+        if cmds.about(batch=True):
+            return False  # no viewport to playblast in batch mode
+        frame = cmds.currentTime(query=True)
+        stored = cmds.getAttr("defaultRenderGlobals.imageFormat")
+        cmds.setAttr("defaultRenderGlobals.imageFormat", _JPEG_IMAGE_FORMAT)
+        try:
+            cmds.playblast(
+                completeFilename=abs_path,
+                forceOverwrite=True,
+                format="image",
+                width=width,
+                height=height,
+                showOrnaments=False,
+                frame=[frame],
+                viewer=False,
+                percent=100,
+            )
+        finally:
+            cmds.setAttr("defaultRenderGlobals.imageFormat", stored)
+        return True
+
+    # -- timeline ---------------------------------------------------------------------
+
+    def get_ranges(self) -> Optional[FrameRanges]:
+        cmds = _cmds()
+        return FrameRanges(
+            float(cmds.playbackOptions(query=True, animationStartTime=True)),
+            float(cmds.playbackOptions(query=True, minTime=True)),
+            float(cmds.playbackOptions(query=True, maxTime=True)),
+            float(cmds.playbackOptions(query=True, animationEndTime=True)),
+        )
+
+    def set_ranges(self, ranges) -> None:
+        if not isinstance(ranges, FrameRanges):
+            ranges = FrameRanges.from_list(ranges)
+        _cmds().playbackOptions(
+            animationStartTime=ranges.start,
+            minTime=ranges.min,
+            maxTime=ranges.max,
+            animationEndTime=ranges.end,
+        )
+
+    def get_fps(self) -> Optional[float]:
+        return float(_mel().eval("currentTimeUnitToFPS"))
+
+    def set_fps(self, fps: float) -> None:
+        # Maya's time units are a fixed list; whole-number ones reject "24.0fps".
+        value = int(fps) if int(fps) == fps else fps
+        try:
+            _mel().eval("currentUnit -time %sfps;" % value)
+        except RuntimeError as exc:
+            raise ValueError("Maya has no %s fps time unit" % value) from exc
+
+    def get_current_frame(self) -> Optional[float]:
+        return float(_cmds().currentTime(query=True))
+
+    def main_window(self):
+        from maya import OpenMayaUI as omui
+
+        from tik_bridge import qt
+
+        try:
+            pointer = omui.MQtUtil_mainWindow()
+        except AttributeError:  # Maya 2025+
+            pointer = omui.MQtUtil.mainWindow()
+        return qt.wrap_instance(pointer, qt.QtWidgets.QMainWindow) if pointer else None
+
+    # -- input stamps -------------------------------------------------------------------
+
+    def _set_locked_string(self, node: str, attr: str, value: str) -> None:
+        cmds = _cmds()
+        plug = "%s.%s" % (node, attr)
+        if not cmds.attributeQuery(attr, node=node, exists=True):
+            cmds.addAttr(node, longName=attr, dataType="string")
+        cmds.setAttr(plug, lock=False)
+        cmds.setAttr(plug, value, type="string")
+        cmds.setAttr(plug, lock=True)
+
+    def write_input_stamp(self, node, publish_id: str, number: int) -> None:
+        self._set_locked_string(node, STAMP_ID_ATTR, str(publish_id))
+        self._set_locked_string(node, STAMP_NUMBER_ATTR, str(int(number)))
+
+    def iter_input_stamps(self):
+        cmds = _cmds()
+        nodes = cmds.ls("*." + STAMP_ID_ATTR, recursive=True, objectsOnly=True) or []
+        for node in nodes:
+            # A stamp inside a referenced file is an input of that file, not of ours.
+            if cmds.nodeType(node) != "reference" and cmds.referenceQuery(
+                node, isNodeReferenced=True
+            ):
+                continue
+            publish_id = cmds.getAttr("%s.%s" % (node, STAMP_ID_ATTR)) or ""
+            number = 0
+            if cmds.attributeQuery(STAMP_NUMBER_ATTR, node=node, exists=True):
+                try:
+                    number = int(cmds.getAttr("%s.%s" % (node, STAMP_NUMBER_ATTR)) or 0)
+                except (TypeError, ValueError):
+                    number = 0
+            yield publish_id, number, node
+
+    # -- ingest (TM4's ingest/source.py) ---------------------------------------------------
+
+    def reference_scene(self, abs_path: str, namespace: str = "") -> str:
+        """Reference a Maya scene and return its reference node."""
+        cmds = _cmds()
+        namespace = namespace or os.path.splitext(os.path.basename(abs_path))[0]
+        new_nodes = cmds.file(
+            abs_path,
+            reference=True,
+            groupLocator=True,
+            mergeNamespacesOnClash=False,
+            namespace=namespace,
+            returnNewNodes=True,
+        )
+        # Ask through a new node: the path alone is ambiguous when referenced twice.
+        anchor = new_nodes[0] if new_nodes else abs_path
+        return cmds.referenceQuery(anchor, referenceNode=True)
+
+    def import_scene(self, abs_path: str) -> List[str]:
+        """Import a Maya scene and return its new top (assembly) nodes."""
+        cmds = _cmds()
+        new_nodes = cmds.file(abs_path, i=True, returnNewNodes=True) or []
+        assemblies = set(cmds.ls(assemblies=True, long=True) or [])
+        tops = [n for n in cmds.ls(new_nodes, long=True) or [] if n in assemblies]
+        return tops
+
+    def ingest(
+        self, abs_path: str, publish_id: str, number: int, mode: str = "reference", namespace=""
+    ) -> List[str]:
+        """Bring a published Maya scene in and stamp it. Returns the stamped nodes."""
+        if mode == "reference":
+            nodes = [self.reference_scene(abs_path, namespace)]
+        elif mode == "import":
+            nodes = self.import_scene(abs_path)
+        else:
+            raise ValueError("mode must be 'reference' or 'import', not %r" % mode)
+        for node in nodes:
+            self.write_input_stamp(node, publish_id, number)
+        return nodes
