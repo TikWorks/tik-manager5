@@ -1,6 +1,7 @@
 import hashlib
 import json
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -265,3 +266,22 @@ def test_consumers_seen_across_machines(make_engine, shot):
 def _w(path):
     path.write_bytes(b"x")
     return path
+
+
+def test_publish_with_relative_project_root(backend, tmp_path, monkeypatch):
+    from tik.engine import Engine, actor_for
+    from tik.store.memory import MemoryStore
+
+    from .conftest import ARDA
+
+    monkeypatch.chdir(tmp_path)
+    engine = Engine(MemoryStore(actor_for(ARDA, "ws"), backend), Path("proj"), ARDA)
+    assert engine.project_root == tmp_path / "proj"
+    project = engine.create_project("Demo")
+    task = engine.create_task(project.id, "anim", "animation")
+    work = engine.create_work(task.id, "main", "maya")
+    version = engine.version_up(work.id, FakeSceneHandler())
+    publish = engine.publish(
+        version.id, "animCache", "alembic", _extract({"cache": ("cache.abc", b"abc")}), "cache"
+    )
+    assert publish.body["number"] == 1

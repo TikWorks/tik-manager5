@@ -102,7 +102,7 @@ class Engine:
         self.principal = principal
         self.ctx = EngineContext(
             store=store,
-            project_root=Path(project_root),
+            project_root=Path(os.path.abspath(project_root)),
             policy=policy if policy is not None else AllowAllPolicy(),
             index=index,
             host=host,
