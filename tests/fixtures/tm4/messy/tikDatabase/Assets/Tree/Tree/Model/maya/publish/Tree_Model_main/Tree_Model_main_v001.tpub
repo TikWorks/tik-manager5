@@ -1,0 +1,28 @@
+{
+    "name": "Tree_Model_main",
+    "creator": "Admin",
+    "category": "Model",
+    "dcc": "maya",
+    "publish_id": 40,
+    "version_number": 1,
+    "work_version": 1,
+    "task_name": "Tree",
+    "task_id": 20,
+    "path": "Assets/Tree/Tree/Model/maya/publish",
+    "dcc_version": "2024",
+    "elements": [
+        {
+            "name": "Source",
+            "type": "source",
+            "suffix": ".ma",
+            "path": "Tree_Model_main/SOURCE_Tree_Model_main_v001.ma",
+            "bundled": false,
+            "bundle_info": {},
+            "bundle_match_id": 0
+        }
+    ],
+    "validations": {},
+    "notes": "[Auto Generated]",
+    "thumbnail": "thumbnails/Tree_Model_main_v001.jpg",
+    "deleted": false
+}

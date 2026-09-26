@@ -1,0 +1,28 @@
+{
+    "name": "Rock_Model_main",
+    "creator": "Admin",
+    "category": "Model",
+    "dcc": "maya",
+    "dcc_version": "",
+    "versions": [
+        {
+            "version_number": 1,
+            "user": "Ghost User",
+            "scene_path": "Rock_Model_main/Rock_Model_main_v001.ma",
+            "file_format": ".ma",
+            "notes": "",
+            "dcc_version": "",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Rock_Model_main_v001_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        }
+    ],
+    "work_id": 30,
+    "task_name": "Rock",
+    "task_id": 21,
+    "path": "Assets/Rock/Rock/Model/maya",
+    "state": "working"
+}

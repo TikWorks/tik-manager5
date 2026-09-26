@@ -1,0 +1,14 @@
+{
+    "name": "SH0010",
+    "nice_name": "Shot 10",
+    "creator": "Admin",
+    "task_id": 2003,
+    "subproject_id": 1008,
+    "categories": [
+        "Animation"
+    ],
+    "path": "Shots/SQ010/SH0010",
+    "file_name": "SH0010.ttask",
+    "metadata_overrides": {},
+    "state": "active"
+}

@@ -1,0 +1,28 @@
+{
+    "name": "Bob_Rig_main",
+    "creator": "Anil",
+    "category": "Rig",
+    "dcc": "maya",
+    "dcc_version": "2024",
+    "versions": [
+        {
+            "version_number": 1,
+            "user": "Anil",
+            "scene_path": "Bob_Rig_main/Bob_Rig_main_v001.ma",
+            "file_format": ".ma",
+            "notes": "",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Bob_Rig_main_v001_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        }
+    ],
+    "work_id": 3002,
+    "task_name": "Bob",
+    "task_id": 2002,
+    "path": "Assets/Characters/Bob/Bob/Rig/maya",
+    "state": "working"
+}

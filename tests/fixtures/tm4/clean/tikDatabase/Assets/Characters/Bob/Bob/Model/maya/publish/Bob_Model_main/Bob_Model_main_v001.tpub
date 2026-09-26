@@ -1,0 +1,37 @@
+{
+    "name": "Bob_Model_main",
+    "creator": "Arda Kutlu",
+    "category": "Model",
+    "dcc": "maya",
+    "publish_id": 4001,
+    "version_number": 1,
+    "work_version": 1,
+    "task_name": "Bob",
+    "task_id": 2002,
+    "path": "Assets/Characters/Bob/Bob/Model/maya/publish",
+    "dcc_version": "2024",
+    "elements": [
+        {
+            "name": "Source",
+            "type": "source",
+            "suffix": ".ma",
+            "path": "Bob_Model_main/SOURCE_Bob_Model_main_v001.ma",
+            "bundled": false,
+            "bundle_info": {},
+            "bundle_match_id": 0
+        },
+        {
+            "name": "Alembic",
+            "type": "alembic",
+            "suffix": ".abc",
+            "path": "Bob_Model_main/ALEMBIC_Bob_Model_main_v001.abc",
+            "bundled": false,
+            "bundle_info": {},
+            "bundle_match_id": 0
+        }
+    ],
+    "validations": {},
+    "notes": "[Auto Generated]",
+    "thumbnail": "thumbnails/Bob_Model_main_v001.jpg",
+    "deleted": false
+}

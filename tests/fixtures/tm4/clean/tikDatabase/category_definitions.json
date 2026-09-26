@@ -1,0 +1,9 @@
+{
+    "Model": {
+        "type": "asset",
+        "extracts": [
+            "source",
+            "alembic"
+        ]
+    }
+}
