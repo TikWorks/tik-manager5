@@ -74,6 +74,12 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         self.last_result: Optional[ActionResult] = None
         self.refresh()
 
+        # Presence: keep "I have this open" fresh and the "also open by" label current.
+        self.heartbeat_timer = qt.QtCore.QTimer(self)
+        self.heartbeat_timer.setInterval(int(session.heartbeat_interval * 1000))
+        self.heartbeat_timer.timeout.connect(self.heartbeat)
+        self.heartbeat_timer.start()
+
     # -- behaviour -------------------------------------------------------------------
 
     def refresh(self) -> None:
@@ -93,6 +99,16 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         self.buttons["save"].setEnabled(has_context)
         self.buttons["version_up"].setEnabled(has_context)
         self.buttons["publish"].setEnabled(has_context)
+
+    def heartbeat(self) -> None:
+        """Timer tick: refresh this user's presence note, then the context label."""
+        self.session.heartbeat()
+        self.refresh()
+
+    def closeEvent(self, event):  # noqa: N802 - Qt override
+        self.heartbeat_timer.stop()
+        self.session.close()
+        super().closeEvent(event)
 
     def notes_text(self) -> str:
         return self.notes.toPlainText().strip()

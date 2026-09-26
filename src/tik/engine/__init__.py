@@ -27,10 +27,15 @@ from tik.engine.auth import (
 from tik.engine.cache_index import CacheIndex, as_index
 from tik.engine.context import EngineContext
 from tik.engine.index import IndexPort, ProjectIndex
+from tik.engine.presence import (
+    DEFAULT_HEARTBEAT_INTERVAL,
+    OpenBy,
+    PresenceTracker,
+)
 from tik.engine.project import Projects
 from tik.engine.publishing import OutOfDate, Publishing, PublishTicket
 from tik.engine.versions import OpenContext, SceneHandler, Versions
-from tik.store.port import Claim, StorePort
+from tik.store.port import Claim, Presence, StorePort
 
 #: The metadata folder inside a project root (docs/decisions/0001, decision 2).
 METADATA_DIR = ".tik"
@@ -51,6 +56,9 @@ __all__ = [
     "OpenContext",
     "PublishTicket",
     "OutOfDate",
+    "OpenBy",
+    "Presence",
+    "PresenceTracker",
 ]
 
 
@@ -65,6 +73,8 @@ class Engine:
         index: IndexPort | LocalCache | None = None,
         host: str | None = None,
         thumbnail_size: tuple[int, int] = (220, 124),
+        heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
+        presence_tracker: PresenceTracker | None = None,
     ):
         """``index`` is any ``IndexPort``, or a ``LocalCache`` (wrapped in ``CacheIndex``).
         By default the policy's index is reused when it reads this store, else a
@@ -73,6 +83,11 @@ class Engine:
         ``host`` is stamped on every record. By default it is taken from the store
         actor when that is ``actor_for(principal, host)``, so the event actor of every
         record equals its ``created_by@host``; otherwise it is this machine's name.
+
+        ``heartbeat_interval`` is how often (seconds) the caller promises to call
+        ``heartbeat`` while a work is open; it is written into the presence note so
+        readers can size their liveness window. ``presence_tracker`` judges other
+        people's notes (see ``tik.engine.presence``); one is made by default.
         """
         if index is None:
             index = getattr(policy, "index", None)
@@ -95,6 +110,10 @@ class Engine:
         self.projects = Projects(self.ctx)
         self.versions = Versions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
+        self.heartbeat_interval = float(heartbeat_interval)
+        self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
+        # work id -> the note this engine keeps writing while the work is open
+        self._presence_notes: dict[str, dict[str, Any]] = {}
 
     @classmethod
     def open(
@@ -215,6 +234,14 @@ class Engine:
     def open_version(self, version_id: str) -> OpenContext:
         return self.versions.open_version(version_id, self.principal)
 
+    def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
+        """The version whose scene file is ``abs_path``, or None. An indexed lookup."""
+        return self.versions.context_for_path(abs_path, self.principal)
+
+    def is_frozen(self, version_id: str) -> bool:
+        """True once the version was published: ``save`` over it is refused."""
+        return self.versions.is_frozen(version_id, self.principal)
+
     def latest_version(self, work_id: str) -> Record | None:
         return self.versions.latest(work_id, self.principal)
 
@@ -264,6 +291,10 @@ class Engine:
             notes,
         )
 
+    def abandon_publish(self, ticket: PublishTicket, reason: str = "") -> Claim:
+        """Release a prepared publish whose extraction failed. Its number is never reused."""
+        return self.publishing.abandon_publish(ticket, self.principal, reason)
+
     def resolve(self, product_id: str, pinned_number: int | None = None) -> Record | None:
         return self.publishing.resolve(product_id, self.principal, pinned_number)
 
@@ -278,3 +309,78 @@ class Engine:
 
     def out_of_date(self, record_id: str) -> list[OutOfDate]:
         return self.publishing.out_of_date(record_id, self.principal)
+
+    # Presence --------------------------------------------------------------
+    def open_presence(self, work_id: str, version_id: str | None = None, **info: Any) -> None:
+        """Say "I have this work open": write this actor's presence note, fresh.
+
+        Advisory only; nothing is ever blocked by presence. ``info`` is kept on
+        the note for display (the DCC, say). Call ``heartbeat`` every
+        ``heartbeat_interval`` seconds while it stays open, ``close_presence``
+        when it closes.
+        """
+        self.authorize("read", work_id)
+        self.ctx.get(work_id, "work")
+        note: dict[str, Any] = {
+            "user": self.principal.id,
+            "name": self.principal.display_name,
+            "host": self.ctx.host,
+            "pid": os.getpid(),
+            "interval": self.heartbeat_interval,
+            **info,
+        }
+        if version_id is not None:
+            note["version_id"] = version_id
+        self._presence_notes[work_id] = note
+        self.store.clear_presence(work_id)  # a new open restarts "since"
+        self.store.write_presence(work_id, note)
+
+    def heartbeat(self, work_id: str | None = None, **info: Any) -> None:
+        """Refresh this actor's note for ``work_id`` (every work this engine has open
+        when None), keeping its ``since``. ``info`` updates the note's display fields
+        (``version_id`` after a version up, say). A work never opened here is opened."""
+        if work_id is None:
+            for wid, note in list(self._presence_notes.items()):
+                note.update(info)
+                self.store.write_presence(wid, note)
+            return
+        note = self._presence_notes.get(work_id)
+        if note is None:
+            self.open_presence(work_id, **info)
+        else:
+            note.update(info)
+            self.store.write_presence(work_id, note)
+
+    def close_presence(self, work_id: str | None = None) -> None:
+        """Remove this actor's note for ``work_id`` (every work this engine has open
+        when None)."""
+        works = list(self._presence_notes) if work_id is None else [work_id]
+        for wid in works:
+            self._presence_notes.pop(wid, None)
+            self.store.clear_presence(wid)
+
+    def open_works(self) -> list[str]:
+        """Works this engine currently holds a presence note for."""
+        return list(self._presence_notes)
+
+    def who_has_open(
+        self, work_id: str, *, include_self: bool = False, include_stale: bool = False
+    ) -> list[OpenBy]:
+        """Who else has ``work_id`` open, judged by this engine's ``PresenceTracker``.
+
+        Every call is one observation: liveness comes from watching each note's
+        heartbeat counter change on this process's monotonic clock, with the
+        writer's wall clock used only as a generous display fallback (see
+        ``tik.engine.presence``). Stale notes are left out unless
+        ``include_stale``, this actor's own note unless ``include_self``.
+        Ordered by the writer's ``since``, then actor.
+        """
+        self.authorize("read", work_id)
+        seen = self.presence.observe(work_id, self.store.read_presence(work_id))
+        mine = self.store.actor
+        out = [
+            o
+            for o in seen
+            if (include_stale or o.live) and (include_self or o.presence.actor != mine)
+        ]
+        return sorted(out, key=lambda o: (o.presence.since, o.presence.actor))

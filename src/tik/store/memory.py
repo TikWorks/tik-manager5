@@ -15,6 +15,7 @@ from typing import Any
 
 from tik.core import canonical
 from tik.core.errors import (
+    ClaimAlreadyRecorded,
     ClaimCollision,
     ClaimNotOwned,
     PointerConflict,
@@ -28,9 +29,11 @@ from tik.store.port import (
     ClaimState,
     Event,
     Pointer,
+    Presence,
     Receipt,
     Visibility,
 )
+from tik.store.presence import next_note, presence_from_doc
 
 __all__ = ["MemoryBackend", "MemoryStore"]
 
@@ -41,6 +44,8 @@ class MemoryBackend:
     claims: dict[tuple[str, int], Claim] = field(default_factory=dict)
     pointers: dict[str, Pointer] = field(default_factory=dict)
     events: dict[str, list[Event]] = field(default_factory=dict)
+    #: (scope_id, actor) -> presence note document
+    presence: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -114,9 +119,30 @@ class MemoryStore:
             existing = self._backend.claims.get(key)
             if existing is None or existing.owner_token != owner_token:
                 raise ClaimNotOwned(f"v{number:03d} of {stream_id}")
+            if existing.state == ClaimState.ABANDONED:
+                raise ClaimNotOwned(f"v{number:03d} of {stream_id} was abandoned by its owner")
             promoted = replace(existing, state=ClaimState.RECORDED, record_id=record_id)
             self._backend.claims[key] = promoted
             return promoted
+
+    def abandon_claim(
+        self, stream_id: str, number: int, owner_token: str, reason: str = ""
+    ) -> Claim:
+        key = (stream_id, number)
+        with self._backend.lock:
+            existing = self._backend.claims.get(key)
+            if existing is None or existing.owner_token != owner_token:
+                raise ClaimNotOwned(f"v{number:03d} of {stream_id}")
+            if existing.state == ClaimState.RECORDED:
+                raise ClaimAlreadyRecorded(f"v{number:03d} of {stream_id} is recorded")
+            if existing.state == ClaimState.ABANDONED:
+                return existing
+            extra = dict(existing.extra)
+            if reason:
+                extra["abandon_reason"] = reason
+            abandoned = replace(existing, state=ClaimState.ABANDONED, extra=extra)
+            self._backend.claims[key] = abandoned
+            return abandoned
 
     def list_claims(self, stream_id: str) -> list[Claim]:
         return sorted(
@@ -165,3 +191,19 @@ class MemoryStore:
             floor = after.get(actor, 0)
             out.extend(e for e in self._backend.events[actor] if e.seq > floor)
         return out
+
+    # Presence ------------------------------------------------------------
+    def write_presence(self, scope_id: str, info: Mapping[str, Any]) -> None:
+        key = (scope_id, self._actor)
+        with self._backend.lock:
+            doc = next_note(self._backend.presence.get(key), info)
+            self._backend.presence[key] = canonical.loads(canonical.dumps(doc))
+
+    def clear_presence(self, scope_id: str) -> None:
+        with self._backend.lock:
+            self._backend.presence.pop((scope_id, self._actor), None)
+
+    def read_presence(self, scope_id: str) -> list[Presence]:
+        with self._backend.lock:
+            notes = [(a, d) for (s, a), d in self._backend.presence.items() if s == scope_id]
+        return [presence_from_doc(scope_id, actor, doc) for actor, doc in sorted(notes)]

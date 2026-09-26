@@ -65,6 +65,66 @@ Pointers:
 
 Pointers are hints. They can always be recomputed from records.
 
+Claim states: `claiming` (number reserved, the DCC is saving or the extractors
+are writing), `recorded` (the record exists), `abandoned`. A claim becomes
+`abandoned` either because its owner released it (`abandon_claim`, used by
+`Engine.abandon_publish` when an extraction fails; the reason goes in
+`extra.abandon_reason`, and the claim can no longer be promoted) or because
+readers derive it (still `claiming` long after, or a higher number is
+recorded). An abandoned number is never reused.
+
+## Presence
+
+"Who has this open." Opening a work (the panel's open, New Work, Version Up)
+writes a note; the panel heartbeats it every 60 s and clears it on close. The
+hub and panel show "Anil has had this open since 10:02". Presence is advisory:
+it never blocks a save, an open or a publish, and a presence failure never
+fails an action.
+
+Notes are not records: they are small documents each actor replaces in place.
+
+```
+<metadata root>/presence/<work_id>/<actor>.json
+```
+
+Each actor writes only its own note, by atomic replace (temp file, then
+rename), so no lock is needed. Two DCCs of one actor on one workstation share
+the note; the last write wins.
+
+| field | meaning |
+|---|---|
+| `user` | principal id |
+| `host` | workstation name |
+| `pid` | writer's process id |
+| `since` | when this open began, writer's wall clock (ISO-8601 UTC), display only |
+| `heartbeat_at` | when the note was last written, writer's wall clock, display only |
+| `beat` | write counter: 1 on open, +1 on every heartbeat |
+| `info` | display fields: `name` (display name), `version_id`, `dcc`, `interval` (seconds between heartbeats) |
+
+A new open replaces the note (`beat` 1, fresh `since`); a heartbeat keeps
+`since` and bumps `beat`.
+
+**Liveness rule.** Readers never compare their clock with the writer's to
+decide whether a note is live. Each reader (`PresenceTracker`, one per engine)
+remembers per note the `(beat, heartbeat_at, since)` it last saw and when it
+first saw it, on its own monotonic clock:
+
+- **live**: the reader saw the note change, and the last change is younger
+  than the liveness window (3 x the writer's `interval`, 180 s by default) on
+  the reader's monotonic clock;
+- **assumed**: the reader has not watched a full window yet, and the writer's
+  `heartbeat_at` is within 10 minutes of the reader's wall clock. This is the
+  one cross-machine clock comparison, a display fallback for the first sight
+  only; the window is generous so ordinary skew cannot flip it, and it hides
+  notes left behind by a crash;
+- **stale**: anything else: the note stopped changing for a full window while
+  the reader watched, or it was first seen with a `heartbeat_at` more than
+  10 minutes old.
+
+Live and assumed notes are shown; stale ones are hidden (the hub may list them
+as "probably closed"). A reader that polls less often than the window still
+sees a live writer as live, because every poll sees a new `beat`.
+
 ## Events
 
 The engine appends one event per record it writes: `type = "record.created"`,

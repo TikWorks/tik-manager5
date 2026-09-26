@@ -66,8 +66,8 @@ def file_type_for(path: str) -> str:
 
 
 class MayaHandler(DccHandler):
-    dcc_name = "maya"
-    file_formats = [".ma", ".mb"]
+    name = "maya"
+    formats = [".ma", ".mb"]
     thumbnails_enabled = True
 
     def get_dcc_version(self) -> str:
@@ -85,8 +85,8 @@ class MayaHandler(DccHandler):
     def _save(self, abs_path: str) -> None:
         _cmds().file(save=True, type=file_type_for(abs_path))
 
-    def open(self, abs_path: str, force: bool = True) -> None:
-        _cmds().file(str(abs_path), open=True, force=force)
+    def open(self, path, force: bool = True) -> None:
+        _cmds().file(os.fspath(path), open=True, force=force)
 
     def is_modified(self) -> bool:
         cmds = _cmds()

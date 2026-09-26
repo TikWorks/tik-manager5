@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -106,7 +107,9 @@ def test_save_on_someone_elses_version_becomes_version_up(session, project, hand
     anil = Session(anil_engine, FakeHandler(content="anil"))
     anil.handler.open(handler.scene)
     ctx = anil.context()
-    assert ctx.label == "SH010 / animation / v001, by arda"
+    # Arda's new_work left a presence note: Anil sees who else has it open.
+    assert ctx.label.startswith("SH010 / animation / v001, by arda, also open by arda since ")
+    assert [o.user for o in ctx.open_by] == ["arda"]
     assert not ctx.mine
 
     result = anil.save()
@@ -311,3 +314,182 @@ def test_standalone_handler_session(project, tmp_path):
     assert handler.read_input_stamps() == ["pub-plate"]
     handler.open(str(saved))
     assert session.context().work_name == "comp"
+
+
+# Presence ------------------------------------------------------------------------------
+
+
+def _anil(project, handler):
+    anil = Session(open_engine(str(project["root"]), user="anil"), FakeHandler(content="anil"))
+    anil.handler.open(handler.scene)
+    return anil
+
+
+def test_presence_written_on_new_work_and_shown_to_others(session, project, handler):
+    start(session, project)
+    ctx = session.context()
+    assert session.presence_work == ctx.work_id
+    assert ctx.open_by == ()  # one's own note is not "also open"
+
+    anil = _anil(project, handler)
+    anil_ctx = anil.context()
+    (arda,) = anil_ctx.open_by
+    assert (arda.user, arda.name, arda.state) == ("arda", "arda", "assumed")
+    assert re.fullmatch(r"\d\d:\d\d", arda.since)
+    assert anil_ctx.label.endswith(f", by arda, also open by arda since {arda.since}")
+    assert "version_id" in anil.engine.who_has_open(ctx.work_id)[0].presence.info
+
+    # Anil opens it through the DCC menu: his heartbeat notices and says so.
+    assert anil.presence_work is None
+    anil.heartbeat()
+    assert anil.presence_work == ctx.work_id
+    assert [o.user for o in session.context().open_by] == ["anil"]
+
+    # Arda's heartbeat moves the beat: Anil now sees her as live, not merely assumed.
+    session.heartbeat()
+    assert [o.state for o in anil.context().open_by] == ["live"]
+
+    # Closing clears the note; the label drops the "also open".
+    session.close()
+    session.close()  # harmless twice
+    assert anil.context().open_by == ()
+    assert anil.context().label == "SH010 / animation / v001, by arda"
+
+
+def test_presence_follows_the_open_scene(session, project, handler):
+    first = start(session, project).version
+    engine = project["engine"]
+    other = session.new_work(project["task"].id, "other").version
+    assert session.presence_work == other.parent_id
+    assert engine.store.read_presence(first.parent_id) == []
+    assert [p.user for p in engine.store.read_presence(other.parent_id)] == ["arda"]
+
+    session.open_version(first.id)
+    assert session.presence_work == first.parent_id
+    assert engine.store.read_presence(other.parent_id) == []
+
+    session.version_up("next")
+    (note,) = engine.store.read_presence(first.parent_id)
+    assert note.beat == 2  # same work: a heartbeat, "since" kept
+    assert note.info["version_id"] == session.context().version_id
+
+    handler.scene = None  # File > New in the DCC
+    assert session.heartbeat() is None
+    assert session.presence_work is None
+    assert engine.store.read_presence(first.parent_id) == []
+
+
+def test_presence_failure_never_fails_an_action(session, project, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("share went away")
+
+    monkeypatch.setattr(project["engine"], "open_presence", broken)
+    monkeypatch.setattr(project["engine"], "who_has_open", broken)
+    result = start(session, project)
+    assert result.ok
+    assert session.presence_work is None
+    assert session.context().open_by == ()
+
+
+def test_session_uses_indexed_scene_lookup(session, project, handler, monkeypatch):
+    start(session, project)
+    calls = []
+    real = project["engine"].context_for_path
+    monkeypatch.setattr(project["engine"], "context_for_path", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(
+        project["engine"].index,
+        "records",
+        lambda *a, **k: pytest.fail("the session must not scan records to find the scene"),
+    )
+    assert session.context().number == 1
+    assert calls == [handler.scene]
+
+
+class FailingRunner(FakeRunner):
+    def __init__(self, mode):
+        super().__init__(package_ok=mode != "package")
+        self.mode = mode
+
+    def extract(self, output_dir, context):
+        if self.mode == "raise":
+            raise RuntimeError("extractor crashed")
+        if self.mode == "failed":
+            return [_Outcome("alembic", "failed", [], "no geometry")]
+        return super().extract(output_dir, context)
+
+
+@pytest.mark.parametrize("mode", ["failed", "package", "raise"])
+def test_failed_extraction_releases_the_publish(project, handler, mode):
+    session = Session(project["engine"], handler, runner=FailingRunner(mode))
+    start(session, project)
+    result = session.publish()
+    assert not result.ok
+    engine = project["engine"]
+    (product,) = engine.index.records("product")
+    (claim,) = engine.store.list_claims(product.id)
+    assert claim.state == "abandoned"
+    assert claim.extra["abandon_reason"]
+    if mode != "raise":
+        assert result.message.endswith("v001 of main was released unpublished.")
+    else:
+        assert "extractor crashed" in result.message
+    # The next publish takes the next number; v001 is never reused.
+    session._runner = FakeRunner()
+    again = session.publish()
+    assert again.ok and again.publish.body["number"] == 2
+
+
+# The one handler protocol ------------------------------------------------------------------
+
+
+def test_bridge_handlers_satisfy_the_shared_protocol(handler):
+    from tik.core.dcc import SceneHandler
+    from tik.plugins import DccHandler as PluginDccHandler
+    from tik_bridge.handlers.maya import MayaHandler
+    from tik_bridge.handlers.standalone import StandaloneHandler
+
+    for h in (handler, MayaHandler(), StandaloneHandler(launch=False)):
+        assert isinstance(h, SceneHandler)
+        assert isinstance(h, PluginDccHandler)
+    assert (handler.name, handler.formats, handler.version()) == ("maya", [".ma", ".mb"], "2025")
+
+
+def test_old_handler_spellings_still_work(tmp_path):
+    from tik_bridge.handlers.base import DccHandler
+
+    class Legacy(DccHandler):
+        dcc_name = "houdini"
+        file_formats = [".hip", ".hiplc"]
+        dcc_version = "20.5"
+        thumbnails_enabled = True
+
+        def _save_as(self, abs_path):
+            Path(abs_path).write_text("hip")
+            return abs_path
+
+        def _capture_thumbnail(self, abs_path, width, height):
+            Path(abs_path).write_bytes(b"jpg")
+            return True
+
+    legacy = Legacy()
+    assert (legacy.name, legacy.formats, legacy.version()) == (
+        "houdini",
+        [".hip", ".hiplc"],
+        "20.5",
+    )
+    assert (legacy.dcc_name, legacy.file_formats, legacy.dcc_version) == (
+        "houdini",
+        [".hip", ".hiplc"],
+        "20.5",
+    )
+    assert legacy.save_as(tmp_path / "a.hip") == str(tmp_path / "a.hip")
+    assert legacy.thumbnail(tmp_path / "t.jpg", 4, 4) == str(tmp_path / "t.jpg")
+    assert legacy.capture_thumbnail(str(tmp_path / "u.jpg"), 4, 4) is True
+    assert DccHandler().name == "standalone"  # the base is untouched
+
+    from tik_bridge.handlers.standalone import StandaloneHandler
+
+    old = StandaloneHandler(file_formats=[".nk"], dcc_name="nuke", launch=False)
+    assert (old.name, old.formats) == ("nuke", [".nk"])
+    old.dcc_name = "nukex"
+    assert old.name == "nukex"

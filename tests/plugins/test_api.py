@@ -93,6 +93,12 @@ def test_protocols_and_defaults(tmp_path):
     handler = BaseDccHandler()
     assert isinstance(handler, DccHandler)
     assert handler.get_scene_file() is None and not handler.is_modified()
+    # The plugin protocol extends the engine's: one handler serves both.
+    from tik.core.dcc import SceneHandler
+
+    assert SceneHandler in DccHandler.__mro__ and isinstance(handler, SceneHandler)
+    assert handler.version() == "" and handler.read_input_stamps() == []
+    assert handler.thumbnail(tmp_path / "t.jpg", 4, 4) is None
     transport = FilesystemTransport()
     assert isinstance(transport, Transport)
     assert transport.ensure_local(tmp_path) == tmp_path

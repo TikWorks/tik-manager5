@@ -26,6 +26,7 @@ from tik.plugins.dcc import (
     DccHandler,
     FilesystemTransport,
     FrameRanges,
+    SceneHandler,
     Transport,
 )
 from tik.plugins.registry import ENTRY_POINT_GROUP, PluginInfo, PluginLoadError, PluginRegistry
@@ -53,6 +54,7 @@ __all__ = [
     "InputStamp",
     "PluginFailure",
     "PluginSkipped",
+    "SceneHandler",
     "DccHandler",
     "BaseDccHandler",
     "FrameRanges",

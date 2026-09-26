@@ -15,12 +15,13 @@ number is never reused.
 from __future__ import annotations
 
 import logging
+import os
 import socket
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 
+from tik.core.dcc import SceneHandler
 from tik.core.errors import TikError, VersionUpRequired
 from tik.core.ids import new_id
 from tik.core.records import Record
@@ -45,30 +46,6 @@ DEFAULT_THUMBNAIL_SIZE = (220, 124)
 
 def latest_pointer(work_id: str) -> str:
     return f"latest/{work_id}"
-
-
-@runtime_checkable
-class SceneHandler(Protocol):
-    """The DCC side of a save. Implemented in the bridge for each DCC."""
-
-    dcc_name: str
-    dcc_version: str
-    #: Extensions this DCC saves, preferred first (``[".ma", ".mb"]``).
-    file_formats: list[str]
-
-    def save_as(self, abs_path: str) -> str:
-        """Save the open scene to ``abs_path``; return the path actually written."""
-        ...
-
-    def save(self, abs_path: str) -> None:
-        """Save the open scene over ``abs_path``."""
-        ...
-
-    def capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool: ...
-
-    def read_input_stamps(self) -> list[str]:
-        """Publish ids the open scene loaded or referenced."""
-        ...
 
 
 @dataclass(frozen=True)
@@ -116,14 +93,12 @@ class Versions:
         if derived_from is not None:
             self.ctx.get(derived_from, "version")
         work_dcc = work.body.get("dcc", "")
-        if naming.collision_key(handler.dcc_name) != naming.collision_key(work_dcc):
-            raise DccMismatch(
-                f"work {work.body.get('name')!r} is {work_dcc}, not {handler.dcc_name}"
-            )
-        formats = list(handler.file_formats)
+        if naming.collision_key(handler.name) != naming.collision_key(work_dcc):
+            raise DccMismatch(f"work {work.body.get('name')!r} is {work_dcc}, not {handler.name}")
+        formats = list(handler.formats)
         ext = naming.normalize_extension(file_format or (formats[0] if formats else ""))
         if formats and ext not in {naming.normalize_extension(f) for f in formats}:
-            raise ValueError(f"{handler.dcc_name} cannot save {ext}; it saves {formats}")
+            raise ValueError(f"{handler.name} cannot save {ext}; it saves {formats}")
 
         task = self.ctx.get(work.parent_id or "", "task")
         folders, task_name, step = self.ctx.task_path_names(task)
@@ -145,7 +120,7 @@ class Versions:
             scene_path = self.ctx.rel_path(written or target)
         except ValueError:
             raise TikError(
-                f"{handler.dcc_name} wrote {written}, outside the project root "
+                f"{handler.name} wrote {written}, outside the project root "
                 f"{self.ctx.project_root}; v{number:03d} is left abandoned"
             ) from None
         actual_format = Path(scene_path).suffix or ext
@@ -159,7 +134,7 @@ class Versions:
             "derived_from": derived_from,
             "scene_path": scene_path,
             "file_format": actual_format,
-            "dcc_version": str(handler.dcc_version),
+            "dcc_version": str(handler.version() or ""),
             "thumbnail": thumbnail,
             "notes": notes,
             "inputs": inputs,
@@ -177,11 +152,11 @@ class Versions:
         path = self.ctx.abs_path(rel)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            ok = handler.capture_thumbnail(str(path), *self.thumbnail_size)
+            ok = handler.thumbnail(str(path), *self.thumbnail_size)
         except Exception as exc:  # a thumbnail never fails a save
             LOG.warning("thumbnail capture failed: %s", exc)
             return None
-        return rel if ok else None
+        return rel if ok and path.is_file() else None
 
     def save(self, version_id: str, principal: Principal, handler: SceneHandler) -> Record:
         """Overwrite the scene of an existing version. Never creates a version.
@@ -207,13 +182,18 @@ class Versions:
         handler.save(str(self.ctx.abs_path(version.body["scene_path"])))
         return version
 
-    def is_frozen(self, version_id: str) -> bool:
+    def is_frozen(self, version_id: str, principal: Principal | None = None) -> bool:
+        """True once any publish (deleted ones too) was made from the version."""
+        if principal is not None:
+            self.ctx.authorize(principal, "read", version_id)
         return bool(self.ctx.index.publishes_of_version(version_id))
 
     def open_version(self, version_id: str, principal: Principal) -> OpenContext:
         """Where the scene is. Claims nothing; the DCC opens the file itself."""
         self.ctx.authorize(principal, "open_version", version_id)
-        version = self.ctx.get(version_id, "version")
+        return self.open_context(self.ctx.get(version_id, "version"))
+
+    def open_context(self, version: Record) -> OpenContext:
         scene_path = version.body["scene_path"]
         return OpenContext(
             version_id=version.id,
@@ -222,6 +202,24 @@ class Versions:
             scene_path=scene_path,
             abs_path=self.ctx.abs_path(scene_path),
         )
+
+    def context_for_path(
+        self, abs_path: str | os.PathLike[str], principal: Principal
+    ) -> OpenContext | None:
+        """The version whose scene is ``abs_path``, or None (outside the project, unknown,
+        or deleted). An indexed lookup; the index catches up once on a miss."""
+        try:
+            rel = self.ctx.rel_path(abs_path)
+        except ValueError:
+            return None
+        version = self.ctx.index.version_by_scene_path(rel)
+        if version is None:
+            self.ctx.index.refresh()  # another machine may have just saved it
+            version = self.ctx.index.version_by_scene_path(rel)
+        if version is None:
+            return None
+        self.ctx.authorize(principal, "read", version.id)
+        return self.open_context(version)
 
     def latest(self, work_id: str, principal: Principal) -> Record | None:
         """The latest version: the pointer if it is sound, otherwise recomputed from records."""

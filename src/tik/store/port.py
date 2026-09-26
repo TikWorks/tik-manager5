@@ -23,6 +23,8 @@ __all__ = [
     "ClaimState",
     "Pointer",
     "Event",
+    "Presence",
+    "PRESENCE_RESERVED_KEYS",
     "StorePort",
 ]
 
@@ -53,7 +55,9 @@ class Receipt:
 class ClaimState(StrEnum):
     CLAIMING = "claiming"  # number reserved, DCC is saving
     RECORDED = "recorded"  # version record written; claim promoted
-    ABANDONED = "abandoned"  # derived by readers: claiming for too long with no record
+    #: Written by the owner (``abandon_claim``) when its save or extraction failed, or
+    #: derived by readers: claiming for too long with no record. Never reused either way.
+    ABANDONED = "abandoned"
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,34 @@ class Event:
     payload: Mapping[str, Any] = field(default_factory=dict)
 
 
+#: Keys of a presence note the store fills itself; ``write_presence`` takes
+#: ``user``, ``host`` and ``pid`` from ``info`` and keeps the rest as ``info``.
+PRESENCE_RESERVED_KEYS = frozenset({"user", "host", "pid"})
+
+
+@dataclass(frozen=True)
+class Presence:
+    """One actor's "I have this open" note for one scope (a work, usually).
+
+    Advisory: presence never blocks anything. ``since`` and ``heartbeat_at`` are
+    the *writer's* wall clock, for display only ("open since 10:02"). Readers
+    must not compare them with their own clock to decide liveness; they watch
+    ``beat`` (bumped by every write) change on their own monotonic clock
+    instead (``tik.engine.presence.PresenceTracker``).
+    """
+
+    scope_id: str
+    actor: str
+    user: str
+    host: str
+    pid: int
+    since: str
+    heartbeat_at: str
+    #: Write counter of this note: 1 when opened, +1 per heartbeat.
+    beat: int = 1
+    info: Mapping[str, Any] = field(default_factory=dict)
+
+
 @runtime_checkable
 class StorePort(Protocol):
     """Implemented by ``MemoryStore``, ``FileStore`` and later the relay and server."""
@@ -134,7 +166,21 @@ class StorePort(Protocol):
         ...
 
     def promote_claim(self, stream_id: str, number: int, owner_token: str, record_id: str) -> Claim:
-        """Mark a claim recorded once its version record exists. Raises ``ClaimNotOwned``."""
+        """Mark a claim recorded once its version record exists.
+
+        Raises ``ClaimNotOwned`` for another owner's claim, or one its owner abandoned.
+        """
+        ...
+
+    def abandon_claim(
+        self, stream_id: str, number: int, owner_token: str, reason: str = ""
+    ) -> Claim:
+        """The owner gives up a claim (its save or extraction failed): state ``abandoned``.
+
+        The number stays taken forever. Raises ``ClaimNotOwned`` for another
+        owner's claim and ``ClaimAlreadyRecorded`` once a record exists for it.
+        Abandoning an already abandoned claim of ours returns it unchanged.
+        """
         ...
 
     def list_claims(self, stream_id: str) -> list[Claim]:
@@ -167,5 +213,27 @@ class StorePort(Protocol):
         """Events from every actor with ``seq`` greater than ``after[actor]`` (0 if absent).
 
         Sorted by actor then seq. That is a per-actor order, not a global one.
+        """
+        ...
+
+    # Presence ------------------------------------------------------------
+    def write_presence(self, scope_id: str, info: Mapping[str, Any]) -> None:
+        """Write or refresh this actor's own presence note for ``scope_id``.
+
+        Only ever touches this actor's note (``presence/<scope_id>/<actor>``), by
+        atomic replace. A first write sets ``since``; each later write keeps it,
+        bumps ``beat`` and sets ``heartbeat_at``. ``info`` carries ``user``,
+        ``host`` and ``pid`` for display plus anything else (kept as ``info``).
+        """
+        ...
+
+    def clear_presence(self, scope_id: str) -> None:
+        """Remove this actor's note for ``scope_id``. No error when there is none."""
+        ...
+
+    def read_presence(self, scope_id: str) -> list[Presence]:
+        """Every actor's note for ``scope_id`` (this actor's included), sorted by actor.
+
+        Returns notes however old they are; liveness is the reader's call.
         """
         ...

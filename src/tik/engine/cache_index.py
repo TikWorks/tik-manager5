@@ -134,9 +134,10 @@ class CacheIndex:
 
     def publishes_of_version(self, version_id: str) -> list[Record]:
         """Deleted publishes included: they still froze the version."""
-        return [
-            r for r in self.cache.records("publish") if r.body.get("work_version_id") == version_id
-        ]
+        return self.cache.publishes_of_version(version_id)
+
+    def version_by_scene_path(self, rel_path: str) -> Record | None:
+        return self.cache.version_by_scene_path(rel_path)
 
     def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]:
         out = self.cache.consumers_of(publish_id)

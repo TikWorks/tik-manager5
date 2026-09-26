@@ -17,9 +17,17 @@ from typing import Any, Protocol, runtime_checkable
 from tik.core.annotations import AnnotationRef, annotation_actor, pick_annotation
 from tik.core.errors import RecordNotFound, RecordNotReady
 from tik.core.records import Record
+from tik.core.scenes import pick_scene_version, scene_key
 from tik.store.port import Event, StorePort
 
-__all__ = ["ANNOTATION_FIELDS", "IndexPort", "ProjectIndex", "EventPos"]
+__all__ = [
+    "ANNOTATION_FIELDS",
+    "IndexPort",
+    "ProjectIndex",
+    "EventPos",
+    "scene_key",
+    "pick_scene_version",
+]
 
 ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted"})
 
@@ -99,6 +107,13 @@ class IndexPort(Protocol):
 
     def publishes_of_version(self, version_id: str) -> list[Record]: ...
 
+    def version_by_scene_path(self, rel_path: str) -> Record | None:
+        """The live (not deleted) version whose ``scene_path`` is ``rel_path``.
+
+        An indexed lookup, matched through ``scene_key``; None when there is none.
+        """
+        ...
+
     def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]: ...
 
     def grants_for(self, principal_id: str) -> list[Record]: ...
@@ -123,6 +138,8 @@ class ProjectIndex:
         self._consumers: dict[str, set[str]] = defaultdict(set)
         # work version id -> publish ids made from it
         self._publishes_of_version: dict[str, set[str]] = defaultdict(set)
+        # scene_key(scene_path) -> version ids
+        self._by_scene: dict[str, set[str]] = defaultdict(set)
         self._event_pos: dict[str, EventPos] = {}
         self._cursor: dict[str, int] = {}
         self._pending: set[str] = set()
@@ -184,6 +201,8 @@ class ProjectIndex:
         if record.kind in ("version", "publish"):
             for pub_id in record.body.get("inputs") or ():
                 self._consumers[pub_id].add(record.id)
+        if record.kind == "version" and isinstance(record.body.get("scene_path"), str):
+            self._by_scene[scene_key(record.body["scene_path"])].add(record.id)
         if record.kind == "publish" and record.body.get("work_version_id"):
             self._publishes_of_version[record.body["work_version_id"]].add(record.id)
 
@@ -319,6 +338,12 @@ class ProjectIndex:
         with self._lock:
             ids = sorted(self._publishes_of_version.get(version_id, ()))
             return [self._records[i] for i in ids]
+
+    def version_by_scene_path(self, rel_path: str) -> Record | None:
+        with self._lock:
+            ids = sorted(self._by_scene.get(scene_key(rel_path), ()))
+            found = [self._records[i] for i in ids]
+        return pick_scene_version(rel_path, [r for r in found if not self.is_deleted(r.id)])
 
     def consumers_of(self, publish_id: str, *, include_deleted: bool = False) -> list[Record]:
         with self._lock:
