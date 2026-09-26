@@ -52,6 +52,7 @@ def test_versions_claims_and_pointers(project):
     assert numbers == [1, 2, 3, 4, 5]
     claims = eng.store.list_claims(work)
     assert [(c.number, c.state) for c in claims] == [(n, ClaimState.RECORDED) for n in numbers]
+    assert {(c.user, c.host) for c in claims} == {("arda", "ws1")}
     assert eng.store.read_pointer(latest_pointer(work)).value == ids["model_latest"]
     anim_claims = eng.store.list_claims(ids["anim_work"])
     assert [c.state for c in anim_claims] == [
