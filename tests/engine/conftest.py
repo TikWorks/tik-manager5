@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from tik.engine import Engine, Principal
+from tik.store.memory import MemoryBackend, MemoryStore
+
+ARDA = Principal("arda", "Arda", "user")
+ANIL = Principal("anil", "Anil", "user")
+
+
+@dataclass
+class FakeSceneHandler:
+    """Writes a small text file where a DCC would write a scene."""
+
+    dcc_name: str = "maya"
+    dcc_version: str = "2025"
+    file_formats: list[str] = field(default_factory=lambda: [".ma", ".mb"])
+    content: str = "scene"
+    stamps: list[str] = field(default_factory=list)
+    fail: bool = False
+    thumbnail_ok: bool = True
+    redirect_ext: str | None = None
+    saved: list[str] = field(default_factory=list)
+
+    def save_as(self, abs_path: str) -> str:
+        if self.fail:
+            raise RuntimeError("Maya crashed")
+        path = Path(abs_path)
+        if self.redirect_ext:
+            path = path.with_suffix(self.redirect_ext)
+        path.write_text(self.content)
+        self.saved.append(str(path))
+        return str(path)
+
+    def save(self, abs_path: str) -> None:
+        Path(abs_path).write_text(self.content + " (saved)")
+        self.saved.append(abs_path)
+
+    def capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
+        if not self.thumbnail_ok:
+            return False
+        Path(abs_path).write_bytes(b"jpg")
+        return True
+
+    def read_input_stamps(self) -> list[str]:
+        return list(self.stamps)
+
+
+@pytest.fixture
+def backend():
+    return MemoryBackend()
+
+
+@pytest.fixture
+def make_engine(backend, tmp_path):
+    def make(principal=ARDA, actor=None, policy=None):
+        store = MemoryStore(actor or f"{principal.id}@ws", backend)
+        return Engine(store, tmp_path, principal, policy)
+
+    return make
+
+
+@pytest.fixture
+def engine(make_engine):
+    return make_engine()
+
+
+@pytest.fixture
+def shot(engine):
+    """project / SEQ01 / SH010 / anim task / maya work "main"."""
+    project = engine.create_project("Demo")
+    seq = engine.create_folder(project.id, "SEQ01", "sequence")
+    sh = engine.create_folder(seq.id, "SH010", "shot")
+    task = engine.create_task(sh.id, "anim", "animation")
+    work = engine.create_work(task.id, "main", "maya")
+    return {"project": project, "seq": seq, "shot": sh, "task": task, "work": work}
+
+
+@pytest.fixture
+def handler():
+    return FakeSceneHandler()

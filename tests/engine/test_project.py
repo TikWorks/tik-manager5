@@ -1,0 +1,130 @@
+import pytest
+
+from tik.core.records import Record
+from tik.engine import Principal, ProjectIndex
+from tik.engine.errors import InvalidName, NameCollision, WrongKind
+
+from .conftest import ANIL
+
+
+def test_hierarchy_and_children(engine, shot):
+    assert [r.id for r in engine.children(shot["project"].id)] == [shot["seq"].id]
+    assert [r.id for r in engine.children(shot["task"].id, "work")] == [shot["work"].id]
+    assert engine.label(shot["shot"].id) == "SH010"
+
+
+def test_every_record_emits_created_event(engine, shot):
+    events = engine.store.read_events()
+    created = {e.record_id: e for e in events if e.type == "record.created"}
+    for record in shot.values():
+        event = created[record.id]
+        assert event.payload == {"kind": record.kind, "parent_id": record.parent_id}
+
+
+def test_parent_kind_enforced(engine, shot):
+    with pytest.raises(WrongKind):
+        engine.create_work(shot["shot"].id, "w", "maya")
+    with pytest.raises(WrongKind):
+        engine.create_folder(shot["task"].id, "f", "asset")
+
+
+def test_sibling_name_collision_is_case_insensitive(engine, shot):
+    with pytest.raises(NameCollision):
+        engine.create_folder(shot["seq"].id, "sh010", "shot")
+    with pytest.raises(NameCollision):  # tasks and folders share a directory
+        engine.create_task(shot["seq"].id, "Sh010", "layout")
+    with pytest.raises(NameCollision):
+        engine.create_work(shot["task"].id, "MAIN", "maya")
+    # Same work name in another DCC lives in another folder.
+    engine.create_work(shot["task"].id, "main", "houdini")
+
+
+def test_deleted_sibling_still_collides(engine, shot):
+    engine.annotate(shot["shot"].id, "deleted", True)
+    with pytest.raises(NameCollision):
+        engine.create_folder(shot["seq"].id, "SH010", "shot")
+
+
+def test_invalid_names_refused(engine, shot):
+    with pytest.raises(InvalidName):
+        engine.create_folder(shot["project"].id, "..", "asset")
+    with pytest.raises(InvalidName):
+        engine.create_work(shot["task"].id, "w", "publish")
+
+
+def test_label_status_deleted(engine, shot):
+    sh = shot["shot"].id
+    engine.annotate(sh, "label", "Shot 10")
+    engine.annotate(sh, "status", "wip")
+    engine.annotate(sh, "status", "approved")
+    assert engine.label(sh) == "Shot 10"
+    assert engine.status(sh) == "approved"
+    engine.annotate(sh, "deleted", True)
+    assert engine.is_deleted(sh)
+    assert engine.children(shot["seq"].id) == []
+    assert len(engine.children(shot["seq"].id, include_deleted=True)) == 1
+    engine.annotate(sh, "deleted", False)
+    assert not engine.is_deleted(sh)
+
+
+def test_annotation_values_validated(engine, shot):
+    with pytest.raises(ValueError):
+        engine.annotate(shot["shot"].id, "deleted", "yes")
+    with pytest.raises(ValueError):
+        engine.annotate(shot["shot"].id, "colour", "red")
+    tag = engine.annotate(shot["shot"].id, "tag", ["b", "a", "a"])
+    assert tag.body["value"] == ["a", "b"]
+    assert engine.index.tags(shot["shot"].id) == ["a", "b"]
+
+
+def test_creator_annotation_wins_over_others(make_engine, shot):
+    arda = make_engine()
+    anil = make_engine(ANIL)
+    sh = shot["shot"].id  # created by arda
+    arda.annotate(sh, "status", "wip")
+    anil.annotate(sh, "status", "approved")  # later id, but not the creator
+    for eng in (arda, anil):
+        eng.refresh()
+        assert eng.status(sh) == "wip"
+        latest = eng.index.latest_per_actor(sh, "status")
+        assert sorted(r.body["value"] for r in latest) == ["approved", "wip"]
+
+
+def test_greatest_id_wins_among_non_creators(make_engine, shot):
+    anil = make_engine(ANIL)
+    other = make_engine(Principal("bora"))
+    sh = shot["shot"].id
+    anil.annotate(sh, "status", "a")
+    last = other.annotate(sh, "status", "b")
+    anil.refresh()
+    assert anil.index.current(sh, "status").id == last.id
+
+
+def test_actor_order_uses_event_seq_not_clock(engine, shot):
+    sh = shot["shot"].id
+    # Two annotations from one actor whose created_at runs backwards (clock jump).
+    first = Record.new("annotation", sh, "arda", {"field": "status", "value": "old"})
+    second = Record.new("annotation", sh, "arda", {"field": "status", "value": "new"})
+    second = Record.from_dict({**second.to_dict(), "created_at": "2000-01-01T00:00:00.000Z"})
+    engine.ctx.write(first)
+    engine.ctx.write(second)
+    assert engine.status(sh) == "new"
+    # A fresh index built only from the store agrees.
+    assert ProjectIndex(engine.store).status(sh) == "new"
+
+
+def test_index_catches_up_from_other_writers(make_engine, shot):
+    arda = make_engine()
+    anil = make_engine(ANIL)
+    task = anil.create_task(shot["shot"].id, "fx", "fx")
+    assert task.id not in {r.id for r in arda.index.children(shot["shot"].id)}
+    arda.refresh()
+    assert task.id in {r.id for r in arda.index.children(shot["shot"].id)}
+
+
+def test_grant_requires_scope_in_project(engine, shot):
+    other = engine.create_project("Other")
+    with pytest.raises(ValueError):
+        engine.create_grant(other.id, "x", shot["shot"].id, ["read_meta"])
+    with pytest.raises(ValueError):
+        engine.create_grant(shot["project"].id, "x", shot["shot"].id, ["fly"])
