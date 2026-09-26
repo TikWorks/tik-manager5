@@ -100,7 +100,7 @@ def job_relative(path: str) -> str:
     job = _hou().getenv("JOB")
     if job:
         job = job.replace("\\", "/").rstrip("/")
-        if os.path.normcase(path).startswith(os.path.normcase(job) + "/"):
+        if os.path.normcase(path).startswith(os.path.normcase(job + "/")):
             return "$JOB" + path[len(job) :]
     return path
 

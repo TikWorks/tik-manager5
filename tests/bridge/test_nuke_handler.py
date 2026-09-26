@@ -224,7 +224,7 @@ def test_scene_state_open_and_plain_save(nuke, tmp_path):
     assert nuke.calls == [("scriptSave",)]
     other = str(tmp_path / "b.nk")
     handler.open(other, force=True)
-    assert nuke.calls[-2:] == [("scriptClose", True), ("scriptOpen", other)]
+    assert nuke.calls[-2:] == [("scriptClose", True), ("scriptOpen", other.replace("\\", "/"))]
 
 
 def test_thumbnail_renders_viewer_input_through_write(nuke, tmp_path):
