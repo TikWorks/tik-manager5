@@ -143,9 +143,7 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         widgets = qt.QtWidgets
         categories = self.session.categories()
         if not categories:
-            self.show_message(
-                "No categories yet. Add a task with: tik create task", _ERROR_STYLE
-            )
+            self.show_message("No categories yet. Add a task with: tik create task", _ERROR_STYLE)
             return None
         labels = [c.label for c in categories]
         label, ok = widgets.QInputDialog.getItem(
