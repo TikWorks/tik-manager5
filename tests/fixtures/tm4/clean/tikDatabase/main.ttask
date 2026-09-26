@@ -1,0 +1,14 @@
+{
+    "name": "main",
+    "nice_name": "main",
+    "creator": "Admin",
+    "task_id": 2001,
+    "subproject_id": 1001,
+    "categories": [
+        "Model"
+    ],
+    "path": "",
+    "file_name": "main.ttask",
+    "metadata_overrides": {},
+    "state": "active"
+}

@@ -1,0 +1,6 @@
+{
+    "fps": {
+        "default": 24.0,
+        "type": "float"
+    }
+}

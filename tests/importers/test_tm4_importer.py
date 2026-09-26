@@ -1,0 +1,516 @@
+"""TM4 -> TM5 importer tests against hand-made TM4 fixture projects.
+
+The fixtures under tests/fixtures/tm4 match the JSON TM4 writes; see
+tests/fixtures/tm4/build_fixtures.py for the TM4 code each file shape follows.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import shutil
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from tik.core.ids import is_id
+from tik.importers.tm4 import Code, TM4Importer, run_import
+from tik.importers.tm4.checks import windows_path_issues
+from tik.store.memory import MemoryBackend, MemoryStore
+from tik.store.port import ClaimState
+
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "tm4"
+CLEAN = FIXTURES / "clean"
+MESSY = FIXTURES / "messy"
+COMMONS = FIXTURES / "commons"
+
+BOB_MODEL = "work:tikDatabase/Assets/Characters/Bob/Bob/Model/maya/Bob_Model_main.twork"
+BOB_MODEL_PUBS = "tikDatabase/Assets/Characters/Bob/Bob/Model/maya/publish/Bob_Model_main"
+SHOT_WORK = (
+    "work:tikDatabase/Shots/SQ010/SH0010/SH0010/Animation/houdini/SH0010_Animation_main.twork"
+)
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    return {
+        p.relative_to(root).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+
+def records(store: MemoryStore, kind: str | None = None):
+    return list(store.iter_records(kind))
+
+
+def by_key(store: MemoryStore):
+    return {r.meta["tm4"]["key"]: r for r in store.iter_records()}
+
+
+@pytest.fixture
+def clean_import():
+    store = MemoryStore("importer")
+    result = TM4Importer(CLEAN, commons=COMMONS).apply(store, "arda")
+    return store, result
+
+
+# --------------------------------------------------------------------------- dry run
+
+
+def test_plan_counts_clean_project_and_writes_nothing():
+    before = snapshot(FIXTURES)
+    store = MemoryStore("importer")
+    plan = TM4Importer(CLEAN, commons=COMMONS).plan(store)
+    assert snapshot(FIXTURES) == before
+    assert records(store) == [] and store.read_events() == []
+    assert plan.problems == []
+    assert plan.counts == {
+        "project": 1,
+        "principal": 3,
+        "folder": 7,
+        "task": 4,
+        "work": 3,
+        "version": 6,
+        "product": 2,
+        "publish": 3,
+        "annotation": 4,
+    }
+    assert plan.tm4_counts["work_version"] == 6
+    assert "TM5 records to create" in plan.format()
+
+
+def test_plan_reports_every_problem_type():
+    before = snapshot(MESSY)
+    plan = TM4Importer(MESSY).plan()
+    assert snapshot(MESSY) == before
+    codes = plan.codes()
+    for code in (
+        Code.CORRUPT_JSON,
+        Code.MISSING_WORK_FILE,
+        Code.MISSING_PUBLISH_FILE,
+        Code.DUPLICATE_TM4_ID,
+        Code.WINDOWS_RESERVED_NAME,
+        Code.PATH_TOO_LONG,
+        Code.VERSION_GAP,
+        Code.VERSION_DUPLICATE,
+        Code.UNMAPPED_WORK_VERSION,
+        Code.ORPHAN,
+    ):
+        assert codes[code] >= 1, code
+
+    corrupt = {p.path for p in plan.by_code(Code.CORRUPT_JSON)}
+    assert any(p.endswith("Rock_Model_broken.twork") for p in corrupt)  # truncated
+    assert any(p.endswith("Tree_Model_main_v003.tpub") for p in corrupt)  # empty
+    assert "v003, v004" in plan.by_code(Code.VERSION_GAP)[0].message
+    assert "imported as v006" in plan.by_code(Code.VERSION_DUPLICATE)[0].message
+    dup_ids = " ".join(p.message for p in plan.by_code(Code.DUPLICATE_TM4_ID))
+    assert "subproject id 11" in dup_ids and "work id 30" in dup_ids
+    assert "Tree_Model_main_v005.ma" in plan.by_code(Code.MISSING_WORK_FILE)[0].message
+    assert "SOURCE_Tree_Model_main_v002.ma" in plan.by_code(Code.MISSING_PUBLISH_FILE)[0].message
+    assert "AUX" in plan.by_code(Code.WINDOWS_RESERVED_NAME)[0].message
+    # Corrupt files are not counted as records to create.
+    assert plan.counts["work"] == 2 and plan.counts["publish"] == 2
+
+
+def test_windows_path_issues():
+    reserved, invalid = windows_path_issues("Assets/con.ma/LPT1/ok/trailing./a?b")
+    assert reserved == ["con.ma", "LPT1", "trailing."]
+    assert invalid == ["a?b"]
+    assert windows_path_issues("Assets/Console/COM10/x") == ([], [])
+
+
+def test_corrupt_project_structure_is_reported_not_fatal(tmp_path):
+    root = tmp_path / "proj"
+    shutil.copytree(CLEAN, root)
+    (root / "tikDatabase" / "project_structure.json").write_text('{"id": 1, "subs": [')
+    importer = TM4Importer(root)
+    plan = importer.plan()
+    assert plan.by_code(Code.CORRUPT_JSON)[0].path == "tikDatabase/project_structure.json"
+    store = MemoryStore("importer")
+    result = importer.apply(store, "arda")
+    # Tasks and works are still found; their folders are rebuilt from the database paths.
+    assert result.created["work"] == 3 and result.created["version"] == 6
+    folders = {r.body["name"] for r in records(store, "folder")}
+    assert {"Assets", "Characters", "Bob", "Shots", "SQ010", "SH0010"} <= folders
+
+
+# --------------------------------------------------------------------------- full import
+
+
+def test_full_import_records(clean_import):
+    store, result = clean_import
+    counts = Counter(r.kind for r in records(store))
+    assert counts == {
+        "project": 1,
+        "principal": 3,
+        "folder": 7,
+        "task": 4,
+        "work": 3,
+        "version": 6,
+        "product": 2,
+        "publish": 3,
+        "annotation": 4,
+    }
+    assert result.created == counts
+    assert all(is_id(v) for v in result.values())
+    keyed = by_key(store)
+
+    project = keyed["project"]
+    assert project.body["name"] == "clean"
+    assert project.meta["tm4"] == {
+        "id": 1001,
+        "path": "tikDatabase/project_structure.json",
+        "key": "project",
+    }
+    tm4 = project.body["settings"]["tm4"]
+    assert tm4["structure"]["fps"] == 25
+    assert tm4["task_metadata_overrides"] == {"Assets/Characters/Bob/Bob": {"fps": 30}}
+    assert tm4["subproject_metadata"]["Shots/SQ010/SH0010"] == {"fps": 24}
+    assert "empty" in tm4["commons"]["structures"]
+
+    types = {r.body["name"]: r.body["folder_type"] for r in records(store, "folder")}
+    assert types == {
+        "Assets": "folder",
+        "Characters": "folder",
+        "Bob": "asset",
+        "Props": "asset",
+        "Shots": "folder",
+        "SQ010": "sequence",
+        "SH0010": "shot",
+    }
+    bob_folder = keyed["folder:Assets/Characters/Bob"]
+    assert bob_folder.parent_id == keyed["folder:Assets/Characters"].id
+    assert bob_folder.meta["tm4"]["id"] == 1004
+
+    tasks = {(r.body["name"], r.body["step"]): r for r in records(store, "task")}
+    assert set(tasks) == {
+        ("main", "model"),
+        ("Bob", "model"),
+        ("Bob", "rig"),
+        ("SH0010", "animation"),
+    }
+    assert tasks[("main", "model")].parent_id == project.id
+    assert tasks[("Bob", "rig")].parent_id == bob_folder.id
+    assert tasks[("Bob", "rig")].meta["tm4"]["id"] == 2002
+
+    work = keyed[BOB_MODEL]
+    assert work.body == {"name": "Bob_Model_main", "dcc": "maya"}
+    assert work.parent_id == tasks[("Bob", "model")].id
+    assert work.meta["tm4"]["id"] == 3001
+
+    versions = sorted(
+        (r for r in records(store, "version") if r.parent_id == work.id),
+        key=lambda r: r.body["number"],
+    )
+    assert [v.body["number"] for v in versions] == [1, 2, 3]
+    v3 = versions[2].body
+    assert v3["scene_path"] == (
+        "Assets/Characters/Bob/Bob/Model/maya/Bob_Model_main/Bob_Model_main_v003.mb"
+    )
+    assert (CLEAN / v3["scene_path"]).is_file()
+    assert v3["thumbnail"] == (
+        "tikDatabase/Assets/Characters/Bob/Bob/Model/maya/thumbnails/"
+        "Bob_Model_main_v003_thumbnail.jpg"
+    )
+    assert (CLEAN / v3["thumbnail"]).is_file()
+    assert v3["author"] == "Arda Kutlu" and versions[2].created_by == "Arda Kutlu"
+    assert v3["notes"] == "final" and v3["dcc_version"] == "2024"
+    assert v3["file_format"] == ".mb" and v3["workstation"] == "WS02"
+    assert versions[2].host == "WS02"
+    assert v3["inputs"] == [] and v3["derived_from"] is None
+    assert versions[1].meta["tm4"]["purgatory_path"].startswith(".purgatory/Assets/")
+
+
+def test_publishes_products_and_elements(clean_import):
+    store, result = clean_import
+    keyed = by_key(store)
+    product = keyed[BOB_MODEL.replace("work:", "product:")]
+    assert product.body == {"name": "Bob_Model_main", "product_type": "model"}
+    assert product.parent_id == keyed[BOB_MODEL].parent_id
+
+    pubs = sorted(
+        (r for r in records(store, "publish") if r.parent_id == product.id),
+        key=lambda r: r.body["number"],
+    )
+    assert [p.body["number"] for p in pubs] == [1, 2]
+    versions = {
+        r.body["number"]: r.id
+        for r in records(store, "version")
+        if r.parent_id == keyed[BOB_MODEL].id
+    }
+    # TM4 work_version numbers map to the imported version ids.
+    assert pubs[0].body["work_version_id"] == versions[1]
+    assert pubs[1].body["work_version_id"] == versions[3]
+
+    body = pubs[1].body
+    assert body["author"] == "Arda Kutlu" and body["dcc"] == "maya"
+    assert body["entry"] == "source"
+    roles = [e["role"] for e in body["elements"]]
+    assert roles == ["source", "alembic"]
+    source = body["elements"][0]
+    assert source["path"] == (
+        "Assets/Characters/Bob/Bob/Model/maya/publish/Bob_Model_main/SOURCE_Bob_Model_main_v002.mb"
+    )
+    data = (CLEAN / source["path"]).read_bytes()
+    assert source["sha256"] == hashlib.sha256(data).hexdigest()
+    assert source["size"] == len(data)
+    assert pubs[1].meta["tm4"]["id"] == 4002
+    assert pubs[1].meta["tm4"]["path"] == f"{BOB_MODEL_PUBS}/Bob_Model_main_v002.tpub"
+    assert pubs[1].meta["tm4"]["live"] is True
+    assert pubs[0].meta["tm4"]["promoted"] is True
+
+
+def test_claims_and_pointers(clean_import):
+    store, result = clean_import
+    keyed = by_key(store)
+    work_id = keyed[BOB_MODEL].id
+    claims = store.list_claims(work_id)
+    assert [c.number for c in claims] == [1, 2, 3]
+    assert all(c.state == ClaimState.RECORDED for c in claims)
+    version_ids = {r.id for r in records(store, "version") if r.parent_id == work_id}
+    assert {c.record_id for c in claims} == version_ids
+    assert store.highest_claimed(work_id) == 3  # TM5 continues at v004
+
+    latest = store.read_pointer(f"latest/{work_id}")
+    assert store.get_record(latest.value).body["number"] == 3
+
+    product_id = keyed[BOB_MODEL.replace("work:", "product:")].id
+    assert [c.number for c in store.list_claims(product_id)] == [1, 2]
+    live = store.get_record(store.read_pointer(f"live/{product_id}").value)
+    assert live.body["number"] == 2  # live.json names publish 4002
+    shot_product = keyed[SHOT_WORK.replace("work:", "product:")].id
+    assert (
+        store.get_record(store.read_pointer(f"live/{shot_product}").value).meta["tm4"]["id"] == 4003
+    )
+    assert result.pointers[f"live/{product_id}"] == live.id
+
+
+def test_annotations_for_deleted_promoted_and_labels(clean_import):
+    store, _ = clean_import
+    keyed = by_key(store)
+    notes = {
+        (store.get_record(a.parent_id).kind, a.body["field"], str(a.body["value"]))
+        for a in records(store, "annotation")
+    }
+    assert notes == {
+        ("folder", "deleted", "True"),  # Props: "deleted": true in project_structure.json
+        ("version", "deleted", "True"),  # Bob_Model_main v002, file in .purgatory
+        ("publish", "tag", "promoted"),  # promoted.json
+        ("task", "label", "Shot 10"),  # nice_name differs from name
+    }
+    deleted = {a.parent_id for a in records(store, "annotation") if a.body["field"] == "deleted"}
+    v2 = next(
+        r
+        for r in records(store, "version")
+        if r.parent_id == keyed[BOB_MODEL].id and r.body["number"] == 2
+    )
+    assert deleted == {keyed["folder:Assets/Props"].id, v2.id}
+
+
+def test_events_one_per_record(clean_import):
+    store, _ = clean_import
+    events = store.read_events()
+    assert len(events) == len(records(store))
+    assert all(e.type == "record.created" and e.actor == "importer" for e in events)
+    for event in events:
+        record = store.get_record(event.record_id)
+        assert event.payload == {"kind": record.kind, "parent_id": record.parent_id}
+
+
+def test_principals_never_carry_passwords(clean_import):
+    store, _ = clean_import
+    principals = {r.body["name"]: r for r in records(store, "principal")}
+    assert set(principals) == {"Admin", "Arda Kutlu", "Anil"}
+    arda = principals["Arda Kutlu"]
+    assert arda.body == {
+        "name": "Arda Kutlu",
+        "principal_type": "user",
+        "email": "arda@example.com",
+    }
+    assert arda.meta["tm4"]["permission_level"] == 3
+    dumped = json.dumps([r.to_dict() for r in records(store)])
+    assert "7110eda4d09e062aa5e4a390b0a572ac0d2c0220" not in dumped
+    assert '"pass"' not in dumped
+
+
+def test_users_from_history_when_no_commons():
+    store = MemoryStore("importer")
+    TM4Importer(MESSY).apply(store, "arda")
+    names = {r.body["name"] for r in records(store, "principal")}
+    assert names == {"Admin", "Ghost User", "Other User"}
+
+
+def test_database_argument_accepts_commons_folder():
+    importer = TM4Importer(CLEAN, COMMONS)
+    assert importer.commons == COMMONS and importer.database is None
+    assert importer.plan().counts["principal"] == 3
+
+
+# --------------------------------------------------------------------------- idempotence
+
+
+def test_reimport_is_a_noop(clean_import):
+    store, first = clean_import
+    before = [r.to_dict() for r in records(store)]
+    events = len(store.read_events())
+    pointers = dict(store.backend.pointers)
+
+    second = TM4Importer(CLEAN, commons=COMMONS).apply(store, "arda")
+    assert sum(second.created.values()) == 0
+    assert dict(second) == dict(first)
+    assert [r.to_dict() for r in records(store)] == before
+    assert len(store.read_events()) == events
+    assert dict(store.backend.pointers) == pointers
+    plan = TM4Importer(CLEAN, commons=COMMONS).plan(store)
+    assert plan.counts == {} and plan.skipped_existing == sum(first.created.values())
+
+
+def test_reimport_after_more_tm4_work(tmp_path):
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    store = MemoryStore("importer")
+    TM4Importer(root, commons=COMMONS).apply(store, "arda")
+
+    # The studio keeps using TM4: v004 of Bob_Model_main, publish v003, which goes live.
+    work_json = root / BOB_MODEL.removeprefix("work:")
+    data = json.loads(work_json.read_text())
+    v4 = dict(data["versions"][-1], version_number=4, notes="after import")
+    v4["scene_path"] = "Bob_Model_main/Bob_Model_main_v004.ma"
+    data["versions"].append(v4)
+    work_json.write_text(json.dumps(data, indent=4))
+    scene = root / data["path"] / v4["scene_path"]
+    scene.write_text("v4")
+    pub_dir = root / BOB_MODEL_PUBS
+    pub = json.loads((pub_dir / "Bob_Model_main_v002.tpub").read_text())
+    pub.update(publish_id=4004, version_number=3, work_version=4, elements=[])
+    (pub_dir / "Bob_Model_main_v003.tpub").write_text(json.dumps(pub, indent=4))
+    live = json.loads((pub_dir / "live.json").read_text())
+    live.update(publish_id=4004, version_number=3)
+    (pub_dir / "live.json").write_text(json.dumps(live, indent=4))
+
+    again = TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    assert again.created == {"version": 1, "publish": 1}
+    keyed = by_key(store)
+    work_id = keyed[BOB_MODEL].id
+    assert [c.number for c in store.list_claims(work_id)] == [1, 2, 3, 4]
+    latest = store.get_record(store.read_pointer(f"latest/{work_id}").value)
+    assert latest.body["number"] == 4 and latest.body["notes"] == "after import"
+    product_id = keyed[BOB_MODEL.replace("work:", "product:")].id
+    live_pub = store.get_record(store.read_pointer(f"live/{product_id}").value)
+    assert live_pub.body["number"] == 3
+    assert live_pub.body["work_version_id"] == latest.id
+
+
+def test_tm5_numbers_win_over_late_tm4_versions(tmp_path):
+    """TM5 already saved v004 when TM4 also made a v004: TM5 keeps it, the TM4 one is reported."""
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    backend = MemoryBackend()
+    TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
+    tm5 = MemoryStore("artist", backend)
+    work_id = by_key(tm5)[BOB_MODEL].id
+    tm5.claim(work_id, 4, "artist-token", {"user": "anil"})
+
+    work_json = root / BOB_MODEL.removeprefix("work:")
+    data = json.loads(work_json.read_text())
+    data["versions"].append(dict(data["versions"][-1], version_number=4))
+    work_json.write_text(json.dumps(data, indent=4))
+
+    result = TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
+    assert result.created == {}
+    collision = result.by_code(Code.CLAIM_COLLISION)
+    assert len(collision) == 1 and "anil" in collision[0].message
+    assert tm5.list_claims(work_id)[-1].owner_token == "artist-token"
+
+
+def test_interrupted_import_resumes(clean_import):
+    """A record written before its claim was promoted gets the claim fixed on re-import."""
+    store, _ = clean_import
+    keyed = by_key(store)
+    work_id = keyed[BOB_MODEL].id
+    del store.backend.claims[(work_id, 3)]
+    TM4Importer(CLEAN, commons=COMMONS).apply(store, "arda")
+    claim = store.list_claims(work_id)[-1]
+    assert claim.number == 3 and claim.state == ClaimState.RECORDED
+    assert store.get_record(claim.record_id).body["number"] == 3
+
+
+def test_revived_in_tm4_after_import(tmp_path):
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    store = MemoryStore("importer")
+    TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    structure = root / "tikDatabase" / "project_structure.json"
+    data = json.loads(structure.read_text())
+    data["subs"][0]["subs"][1]["deleted"] = False
+    structure.write_text(json.dumps(data, indent=4))
+
+    result = TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    assert result.created == {"annotation": 1}
+    props = by_key(store)["folder:Assets/Props"].id
+    values = [a.body["value"] for a in records(store, "annotation") if a.parent_id == props]
+    assert sorted(values) == [False, True]
+
+
+# --------------------------------------------------------------------------- messy import
+
+
+def test_messy_import_skips_corrupt_and_renumbers():
+    store = MemoryStore("importer")
+    result = TM4Importer(MESSY).apply(store, "arda")
+    assert result.by_code(Code.CORRUPT_JSON)
+    assert not any("Rock_Model_broken" in k for k in result)
+    keyed = by_key(store)
+    tree = keyed["work:tikDatabase/Assets/Tree/Tree/Model/maya/Tree_Model_main.twork"]
+    versions = [r for r in records(store, "version") if r.parent_id == tree.id]
+    numbers = sorted(v.body["number"] for v in versions)
+    assert numbers == [1, 2, 5, 6]
+    renumbered = next(v for v in versions if v.body["number"] == 6)
+    assert renumbered.meta["tm4"]["original_number"] == 2
+    assert renumbered.body["notes"] == "save B"
+    assert [c.number for c in store.list_claims(tree.id)] == [1, 2, 5, 6]
+
+    pubs = {r.body["number"]: r.body for r in records(store, "publish")}
+    assert set(pubs) == {1, 2}
+    assert pubs[2]["work_version_id"] is None  # names v009, which never existed
+    assert pubs[2]["elements"][0]["sha256"] is None  # file missing
+    assert pubs[1]["elements"][0]["sha256"] is not None
+    ghost = keyed["folder:Assets/Ghost"]
+    assert ghost.body["folder_type"] == "asset"
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def test_run_import_dry_run():
+    out = io.StringIO()
+    code = run_import([str(MESSY), "--dry-run"], out=out)
+    assert code == 0
+    text = out.getvalue()
+    assert "corrupt_json" in text and "version_gap" in text
+
+
+def test_run_import_writes_through_store_factory(tmp_path):
+    made = {}
+
+    def factory(root, actor):
+        made["root"], made["actor"] = root, actor
+        made["store"] = MemoryStore(actor)
+        return made["store"]
+
+    out = io.StringIO()
+    args = [
+        str(CLEAN),
+        "--database",
+        str(COMMONS),
+        "--metadata-root",
+        str(tmp_path / "meta"),
+        "--principal",
+        "arda",
+    ]
+    assert run_import(args, store_factory=factory, out=out) == 0
+    assert made["root"] == tmp_path / "meta" and made["actor"] == "arda"
+    assert len(records(made["store"], "version")) == 6
+    assert "version: 6" in out.getvalue()

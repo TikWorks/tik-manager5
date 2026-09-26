@@ -1,0 +1,1 @@
+fixture file SOURCE_SH0010_Animation_main_v001.hip

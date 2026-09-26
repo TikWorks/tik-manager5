@@ -1,0 +1,14 @@
+{
+    "name": "Ghost",
+    "nice_name": "Ghost",
+    "creator": "Admin",
+    "task_id": 22,
+    "subproject_id": 99,
+    "categories": [
+        "Model"
+    ],
+    "path": "Assets/Ghost",
+    "file_name": "Ghost.ttask",
+    "metadata_overrides": {},
+    "state": "active"
+}

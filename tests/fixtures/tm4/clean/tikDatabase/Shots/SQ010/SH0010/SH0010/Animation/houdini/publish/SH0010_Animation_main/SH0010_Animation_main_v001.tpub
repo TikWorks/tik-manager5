@@ -1,0 +1,28 @@
+{
+    "name": "SH0010_Animation_main",
+    "creator": "Admin",
+    "category": "Animation",
+    "dcc": "houdini",
+    "publish_id": 4003,
+    "version_number": 1,
+    "work_version": 2,
+    "task_name": "SH0010",
+    "task_id": 2003,
+    "path": "Shots/SQ010/SH0010/SH0010/Animation/houdini/publish",
+    "dcc_version": "2024",
+    "elements": [
+        {
+            "name": "Source",
+            "type": "source",
+            "suffix": ".hip",
+            "path": "SH0010_Animation_main/SOURCE_SH0010_Animation_main_v001.hip",
+            "bundled": false,
+            "bundle_info": {},
+            "bundle_match_id": 0
+        }
+    ],
+    "validations": {},
+    "notes": "[Auto Generated]",
+    "thumbnail": "thumbnails/SH0010_Animation_main_v001.jpg",
+    "deleted": false
+}

@@ -1,0 +1,56 @@
+{
+    "name": "Bob_Model_main",
+    "creator": "Admin",
+    "category": "Model",
+    "dcc": "maya",
+    "dcc_version": "2024",
+    "versions": [
+        {
+            "version_number": 1,
+            "user": "Arda Kutlu",
+            "scene_path": "Bob_Model_main/Bob_Model_main_v001.ma",
+            "file_format": ".ma",
+            "notes": "first",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Bob_Model_main_v001_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        },
+        {
+            "version_number": 2,
+            "user": "Anil",
+            "scene_path": "Bob_Model_main/Bob_Model_main_v002.ma",
+            "file_format": ".ma",
+            "notes": "oops",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Bob_Model_main_v002_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": true
+        },
+        {
+            "version_number": 3,
+            "user": "Arda Kutlu",
+            "scene_path": "Bob_Model_main/Bob_Model_main_v003.mb",
+            "file_format": ".mb",
+            "notes": "final",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Bob_Model_main_v003_thumbnail.jpg",
+            "workstation": "WS02",
+            "deleted": false
+        }
+    ],
+    "work_id": 3001,
+    "task_name": "Bob",
+    "task_id": 2002,
+    "path": "Assets/Characters/Bob/Bob/Model/maya",
+    "state": "working"
+}

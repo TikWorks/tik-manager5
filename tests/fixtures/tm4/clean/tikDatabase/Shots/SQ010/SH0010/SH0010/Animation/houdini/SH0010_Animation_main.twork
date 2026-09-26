@@ -1,0 +1,42 @@
+{
+    "name": "SH0010_Animation_main",
+    "creator": "Admin",
+    "category": "Animation",
+    "dcc": "houdini",
+    "dcc_version": "20.0",
+    "versions": [
+        {
+            "version_number": 1,
+            "user": "Admin",
+            "scene_path": "SH0010_Animation_main/SH0010_Animation_main_v001.hip",
+            "file_format": ".hip",
+            "notes": "",
+            "dcc_version": "20.0",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/SH0010_Animation_main_v001_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        },
+        {
+            "version_number": 2,
+            "user": "Admin",
+            "scene_path": "SH0010_Animation_main/SH0010_Animation_main_v002.hip",
+            "file_format": ".hip",
+            "notes": "",
+            "dcc_version": "20.0",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/SH0010_Animation_main_v002_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        }
+    ],
+    "work_id": 3003,
+    "task_name": "SH0010",
+    "task_id": 2003,
+    "path": "Shots/SQ010/SH0010/SH0010/Animation/houdini",
+    "state": "working"
+}
