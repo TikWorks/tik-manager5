@@ -92,8 +92,8 @@ def _kept(owner, *names):
 
 
 class BlenderHandler(DccHandler):
-    dcc_name = "blender"
-    file_formats = [".blend"]
+    name = "blender"
+    formats = [".blend"]
     thumbnails_enabled = True
 
     def get_dcc_version(self) -> str:

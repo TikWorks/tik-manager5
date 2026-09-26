@@ -5,7 +5,7 @@
 
 File formats follow the license, as TM4's ``resolve_extension``: Apprentice and
 Education save ``.hipnc``, Indie saves ``.hiplc`` (or ``.hipnc``), Commercial
-saves any of the three. ``file_formats`` lists the license's preferred format
+saves any of the three. ``formats`` lists the license's preferred format
 first, and ``save_as`` rewrites a requested extension the license cannot write
 to the one it can, returning the path actually written (the engine records it).
 
@@ -106,11 +106,11 @@ def job_relative(path: str) -> str:
 
 
 class HoudiniHandler(DccHandler):
-    dcc_name = "houdini"
+    name = "houdini"
     thumbnails_enabled = True
 
     @property
-    def file_formats(self) -> List[str]:  # type: ignore[override]
+    def formats(self) -> List[str]:  # type: ignore[override]
         try:
             preferred = license_formats()
         except ImportError:  # outside Houdini: every format, commercial order

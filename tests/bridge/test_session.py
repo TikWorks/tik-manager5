@@ -493,3 +493,17 @@ def test_old_handler_spellings_still_work(tmp_path):
     assert (old.name, old.formats) == ("nuke", [".nk"])
     old.dcc_name = "nukex"
     assert old.name == "nukex"
+
+
+def test_computed_old_file_formats_property_becomes_formats(tmp_path):
+    from tik_bridge.handlers.base import DccHandler
+
+    class Computed(DccHandler):
+        @property
+        def file_formats(self):
+            return [".hipnc"]
+
+    handler = Computed()
+    assert handler.formats == handler.file_formats == [".hipnc"]
+    with pytest.raises(ValueError):
+        handler.save_as(tmp_path / "a.ma")

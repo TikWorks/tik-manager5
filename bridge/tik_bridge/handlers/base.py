@@ -76,8 +76,10 @@ class DccHandler:
         super().__init_subclass__(**kwargs)
         for old, new in (("dcc_name", "name"), ("file_formats", "formats")):
             value = cls.__dict__.get(old)
-            if value is None or isinstance(value, property):
+            if value is None or (isinstance(value, property) and value.fset is not None):
                 continue
+            # A read-only property under an old name (e.g. a computed ``file_formats``)
+            # moves to the new name too, or the base class's empty default would win.
             delattr(cls, old)
             if new not in cls.__dict__:
                 setattr(cls, new, value)

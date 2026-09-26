@@ -65,11 +65,11 @@ def license_formats() -> List[str]:
 
 
 class NukeHandler(DccHandler):
-    dcc_name = "nuke"
+    name = "nuke"
     thumbnails_enabled = True
 
     @property
-    def file_formats(self) -> List[str]:  # type: ignore[override]
+    def formats(self) -> List[str]:  # type: ignore[override]
         try:
             preferred = license_formats()
         except ImportError:  # outside Nuke
