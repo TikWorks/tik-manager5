@@ -182,8 +182,13 @@ class LocalCache:
         conn = sqlite3.connect(
             self._path, timeout=30.0, isolation_level=None, check_same_thread=False
         )
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.Error:
+            # A corrupt file fails here. Close the handle, or Windows refuses to delete the file.
+            conn.close()
+            raise
         return conn
 
     def _conn(self) -> sqlite3.Connection:
