@@ -35,6 +35,8 @@ markers = [
 line-length = 100
 target-version = "py311"
 src = ["src", "bridge", "tests"]
+# Verbatim copies of TM4 plugins, kept byte-identical to the originals on purpose.
+extend-exclude = ["tests/fixtures/tm4_plugins"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
