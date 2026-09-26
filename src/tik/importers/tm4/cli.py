@@ -37,14 +37,9 @@ def build_parser(prog: str = "tik import-tm4") -> argparse.ArgumentParser:
 
 
 def _open_file_store(root: Path, actor: str) -> StorePort:
-    try:
-        from tik.store.file import FileStore  # type: ignore[import-not-found]
-    except ImportError as exc:  # pragma: no cover - until the file store lands
-        raise SystemExit(f"the file store is not available: {exc}") from exc
-    try:
-        return FileStore(root=root, actor=actor)
-    except TypeError:
-        return FileStore(root=root)
+    from tik.store.fs import FileStore
+
+    return FileStore(root, actor)
 
 
 def run_import(
@@ -56,7 +51,7 @@ def run_import(
     """Run the importer from command-line arguments. Returns a process exit code.
 
     ``store_factory(metadata_root, actor)`` opens the target store; it defaults to
-    ``tik.store.file.FileStore``. Exit codes: 0 done, 1 import finished with errors,
+    ``tik.store.fs.FileStore``. Exit codes: 0 done, 1 import finished with errors,
     2 nothing to import.
     """
     out = out or sys.stdout

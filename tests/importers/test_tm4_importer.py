@@ -514,3 +514,20 @@ def test_run_import_writes_through_store_factory(tmp_path):
     assert made["root"] == tmp_path / "meta" and made["actor"] == "arda"
     assert len(records(made["store"], "version")) == 6
     assert "version: 6" in out.getvalue()
+
+
+def test_run_import_default_file_store(tmp_path):
+    """The CLI's default store opener writes into a real FileStore."""
+    import shutil
+
+    from tik.importers.tm4.cli import run_import
+    from tik.store.fs import FileStore
+
+    src = Path(__file__).parent.parent / "fixtures" / "tm4" / "clean"
+    project = tmp_path / "proj"
+    shutil.copytree(src, project)
+    meta = tmp_path / "meta"
+    code = run_import([str(project), "--metadata-root", str(meta), "--principal", "arda"])
+    assert code in (0, 1)
+    store = FileStore(meta, "check")
+    assert any(True for _ in store.iter_records("version"))
