@@ -1,0 +1,705 @@
+"""``LocalCache``: a SQLite index over one project's records.
+
+The cache is derived data. The store (records plus per-actor event logs) is the truth; the
+cache only makes it fast to browse. Rules:
+
+- It lives on local disk, never on the share, and is never shared between machines.
+- It is never migrated. A schema mismatch or a corrupt file is deleted and rebuilt.
+- ``refresh()`` catches up from the event logs using a per-actor high-water mark.
+- ``rebuild()`` is the full recovery path: take event marks, then scan every record.
+- Every write is an idempotent upsert, so seeing a record twice is harmless.
+- Nothing is ever ordered by wall clock across machines. Versions and publishes order by
+  their claimed number; annotations order by (actor, seq) within one actor only.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from tik.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
+from tik.core.records import Record
+from tik.store.port import StorePort
+
+__all__ = [
+    "CACHE_SCHEMA_VERSION",
+    "AnnotationRef",
+    "LocalCache",
+    "RefreshSummary",
+    "pick_annotation",
+]
+
+log = logging.getLogger(__name__)
+
+#: Bump whenever the table layout or the meaning of a column changes. A cache file with any
+#: other version is deleted and rebuilt, never migrated.
+CACHE_SCHEMA_VERSION = 1
+
+#: Annotation fields whose resolved value is materialized on the records table.
+_MATERIALIZED_FIELDS = ("label", "deleted")
+
+_SCHEMA = """
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE marks (actor TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE records (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    parent_id TEXT,
+    schema_version INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    host TEXT NOT NULL,
+    body_json TEXT NOT NULL,
+    meta_json TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    seq INTEGER,
+    number INTEGER,
+    label TEXT,
+    label_fold TEXT,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX records_parent_kind ON records (parent_id, kind);
+CREATE INDEX records_kind ON records (kind);
+CREATE TABLE inputs (
+    from_id TEXT NOT NULL,
+    publish_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (from_id, publish_id)
+);
+CREATE INDEX inputs_publish ON inputs (publish_id);
+CREATE TABLE annotations (
+    id TEXT PRIMARY KEY,
+    target_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    seq INTEGER,
+    value_json TEXT NOT NULL
+);
+CREATE INDEX annotations_target_field ON annotations (target_id, field);
+CREATE TABLE pending (
+    record_id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    attempts INTEGER NOT NULL
+);
+"""
+
+_RECORD_COLUMNS = (
+    "id, kind, parent_id, schema_version, created_by, created_at, host, body_json, meta_json"
+)
+
+
+@dataclass(frozen=True)
+class RefreshSummary:
+    """What one ``refresh()`` or ``rebuild()`` did."""
+
+    new_records: int = 0
+    events: int = 0
+    pending: int = 0
+    dropped: int = 0
+    rebuilt: bool = False
+
+
+@dataclass(frozen=True)
+class AnnotationRef:
+    """The parts of an annotation record the resolution rule needs."""
+
+    id: str
+    created_by: str
+    created_at: str
+    actor: str
+    seq: int | None
+    value: Any
+
+
+def _fallback_actor(created_by: str, host: str) -> str:
+    """Actor for a record that no event names (found only by a rebuild scan)."""
+    return f"{created_by}@{host}"
+
+
+def _within_actor_key(ann: AnnotationRef) -> tuple:
+    # Event seq orders one actor's writes. created_at is only compared within one actor,
+    # i.e. one machine's clock, and only when the event seq is unknown.
+    return (ann.seq is not None, ann.seq or 0, ann.created_at, ann.id)
+
+
+def pick_annotation(
+    annotations: Iterable[AnnotationRef], target_created_by: str | None
+) -> list[AnnotationRef]:
+    """Apply the docs/schema.md "Annotations" rule.
+
+    Returns every actor's latest annotation, the preferred one first: the one written by the
+    target's ``created_by``, then the lexically greatest record id. Wall clocks are never
+    compared between actors.
+    """
+    latest: dict[str, AnnotationRef] = {}
+    for ann in annotations:
+        current = latest.get(ann.actor)
+        if current is None or _within_actor_key(ann) > _within_actor_key(current):
+            latest[ann.actor] = ann
+    return sorted(
+        latest.values(),
+        key=lambda a: (a.created_by == target_created_by, a.id),
+        reverse=True,
+    )
+
+
+def _number(record: Record) -> int | None:
+    if record.kind not in ("version", "publish"):
+        return None
+    value = record.body.get("number")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _base_label(record: Record) -> str | None:
+    name = record.body.get("name")
+    return name if isinstance(name, str) else None
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _row_to_record(row: Sequence[Any]) -> Record:
+    return Record.from_dict(
+        {
+            "id": row[0],
+            "kind": row[1],
+            "parent_id": row[2],
+            "schema_version": row[3],
+            "created_by": row[4],
+            "created_at": row[5],
+            "host": row[6],
+            "body": json.loads(row[7]),
+            "meta": json.loads(row[8]),
+        }
+    )
+
+
+class LocalCache:
+    """A SQLite index over one store. Thread-safe: one connection per thread, one write lock.
+
+    A new, reset or half-built cache rebuilds itself on the first ``refresh()``.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        store: StorePort,
+        *,
+        max_missing_attempts: int = 5,
+    ):
+        self._path = Path(path)
+        self._store = store
+        self._max_missing = max_missing_attempts
+        self._write_lock = threading.RLock()
+        self._local = threading.local()
+        self._conns: list[sqlite3.Connection] = []
+        self._conns_lock = threading.Lock()
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._open_or_reset()
+
+    # Connection handling --------------------------------------------------
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            self._path, timeout=30.0, isolation_level=None, check_same_thread=False
+        )
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._connect()
+            self._local.conn = conn
+            with self._conns_lock:
+                self._conns.append(conn)
+        return conn
+
+    def close(self) -> None:
+        with self._conns_lock:
+            for conn in self._conns:
+                try:
+                    conn.close()
+                except sqlite3.Error:  # pragma: no cover - best effort
+                    pass
+            self._conns.clear()
+        self._local = threading.local()
+
+    def __enter__(self) -> LocalCache:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _open_or_reset(self) -> None:
+        reason = self._check_file()
+        if reason is None:
+            return
+        if self._path.exists():
+            log.info("local cache %s: %s; deleting and rebuilding", self._path, reason)
+        self.close()
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(str(self._path) + suffix).unlink(missing_ok=True)
+        conn = self._conn()
+        conn.executescript(_SCHEMA)
+        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (CACHE_SCHEMA_VERSION,))
+        conn.execute("INSERT INTO meta (key, value) VALUES ('complete', '0')")
+
+    def _check_file(self) -> str | None:
+        """None if the file is a usable cache of this schema version, else why not."""
+        if not self._path.exists():
+            return "missing"
+        try:
+            conn = self._conn()
+            row = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
+            ).fetchone()
+            if row is None:
+                return "no schema_version table"
+            versions = [r[0] for r in conn.execute("SELECT version FROM schema_version")]
+            if versions != [CACHE_SCHEMA_VERSION]:
+                return f"schema version {versions} != {CACHE_SCHEMA_VERSION}"
+        except sqlite3.DatabaseError as exc:
+            return f"unreadable ({exc})"
+        return None
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with self._write_lock:
+            conn = self._conn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+
+    # State ---------------------------------------------------------------
+    @property
+    def is_built(self) -> bool:
+        row = self._conn().execute("SELECT value FROM meta WHERE key='complete'").fetchone()
+        return row is not None and row[0] == "1"
+
+    def marks(self) -> dict[str, int]:
+        """The per-actor high-water marks: the last event seq read from each actor."""
+        return dict(self._conn().execute("SELECT actor, seq FROM marks").fetchall())
+
+    def pending(self) -> dict[str, str]:
+        """Records named by events but not yet readable, with the reason."""
+        return dict(self._conn().execute("SELECT record_id, reason FROM pending").fetchall())
+
+    # Catch-up ------------------------------------------------------------
+    def refresh(self) -> RefreshSummary:
+        """Read events past the high-water marks and index the records they name.
+
+        Records that are half-written (``RecordNotReady``) stay pending and are retried on
+        the next refresh. Records not visible yet (``RecordNotFound``, a sync lag) are
+        retried too, and given up on after ``max_missing_attempts`` refreshes.
+        """
+        with self._write_lock:
+            if not self.is_built:
+                return self.rebuild()
+            marks = self.marks()
+            events = self._store.read_events(after=marks)
+            wanted: dict[str, tuple[str, int]] = {}
+            for event in events:
+                if event.seq > marks.get(event.actor, 0):
+                    marks[event.actor] = event.seq
+                if event.type == "record.created" and event.record_id:
+                    wanted[event.record_id] = (event.actor, event.seq)
+            with self._write() as conn:
+                todo = {
+                    rid: (actor, seq, n)
+                    for rid, actor, seq, n in conn.execute(
+                        "SELECT record_id, actor, seq, attempts FROM pending"
+                    )
+                }
+                for rid, (actor, seq) in wanted.items():
+                    todo[rid] = (actor, seq, todo[rid][2] if rid in todo else 0)
+                new, dropped, dirty = self._fetch_and_index(conn, todo)
+                self._recompute(conn, dirty)
+                self._save_marks(conn, marks)
+                pending = conn.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+            return RefreshSummary(
+                new_records=new, events=len(events), pending=pending, dropped=dropped
+            )
+
+    def rebuild(self) -> RefreshSummary:
+        """Clear everything and index every record in the store.
+
+        Event marks are taken before the scan, so anything written during the scan is
+        either found by the scan or read again by the next refresh (and upserted twice,
+        harmlessly). Records that events name but the scan missed go pending.
+        """
+        with self._write_lock:
+            events = self._store.read_events()
+            marks: dict[str, int] = {}
+            named: dict[str, tuple[str, int]] = {}
+            for event in events:
+                marks[event.actor] = max(marks.get(event.actor, 0), event.seq)
+                if event.type == "record.created" and event.record_id:
+                    named[event.record_id] = (event.actor, event.seq)
+            with self._write() as conn:
+                conn.execute("UPDATE meta SET value='0' WHERE key='complete'")
+                for table in ("records", "inputs", "annotations", "pending", "marks"):
+                    conn.execute(f"DELETE FROM {table}")
+                seen: set[str] = set()
+                for record in self._store.iter_records():
+                    self._upsert(conn, record, named.get(record.id))
+                    seen.add(record.id)
+                missing = {
+                    rid: (actor, seq, 0) for rid, (actor, seq) in named.items() if rid not in seen
+                }
+                new, dropped, _ = self._fetch_and_index(conn, missing)
+                targets = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT DISTINCT target_id FROM annotations WHERE field IN (?, ?)",
+                        _MATERIALIZED_FIELDS,
+                    )
+                ]
+                self._recompute(conn, targets)
+                self._save_marks(conn, marks)
+                conn.execute("UPDATE meta SET value='1' WHERE key='complete'")
+                pending = conn.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+            return RefreshSummary(
+                new_records=len(seen) + new,
+                events=len(events),
+                pending=pending,
+                dropped=dropped,
+                rebuilt=True,
+            )
+
+    def _fetch_and_index(
+        self, conn: sqlite3.Connection, todo: Mapping[str, tuple[str, int, int]]
+    ) -> tuple[int, int, set[str]]:
+        new = dropped = 0
+        dirty: set[str] = set()
+        for rid, (actor, seq, attempts) in todo.items():
+            if self._learn_event(conn, rid, actor, seq, dirty):
+                conn.execute("DELETE FROM pending WHERE record_id=?", (rid,))
+                continue
+            try:
+                record = self._store.get_record(rid)
+            except RecordNotReady:
+                self._set_pending(conn, rid, actor, seq, "not_ready", attempts + 1)
+                continue
+            except RecordNotFound:
+                if attempts + 1 >= self._max_missing:
+                    log.warning(
+                        "local cache: record %s (event %s#%d) still missing after %d "
+                        "refreshes; giving up until the next rebuild",
+                        rid,
+                        actor,
+                        seq,
+                        attempts + 1,
+                    )
+                    conn.execute("DELETE FROM pending WHERE record_id=?", (rid,))
+                    dropped += 1
+                else:
+                    self._set_pending(conn, rid, actor, seq, "not_found", attempts + 1)
+                continue
+            except SchemaTooNew as exc:
+                log.warning("local cache: skipping %s: %s", rid, exc)
+                conn.execute("DELETE FROM pending WHERE record_id=?", (rid,))
+                dropped += 1
+                continue
+            self._upsert(conn, record, (actor, seq))
+            conn.execute("DELETE FROM pending WHERE record_id=?", (rid,))
+            dirty.add(record.id)
+            if record.kind == "annotation" and record.parent_id:
+                dirty.add(record.parent_id)
+            new += 1
+        return new, dropped, dirty
+
+    def _learn_event(
+        self, conn: sqlite3.Connection, rid: str, actor: str, seq: int, dirty: set[str]
+    ) -> bool:
+        """Attach an event's (actor, seq) to a record already indexed. False if not indexed.
+
+        Records are write-once, so a record already in the cache is never fetched again.
+        """
+        row = conn.execute("SELECT kind, parent_id FROM records WHERE id=?", (rid,)).fetchone()
+        if row is None:
+            return False
+        conn.execute("UPDATE records SET actor=?, seq=? WHERE id=?", (actor, seq, rid))
+        if row[0] == "annotation":
+            conn.execute("UPDATE annotations SET actor=?, seq=? WHERE id=?", (actor, seq, rid))
+            if row[1]:
+                dirty.add(row[1])
+        return True
+
+    @staticmethod
+    def _set_pending(
+        conn: sqlite3.Connection, rid: str, actor: str, seq: int, reason: str, attempts: int
+    ) -> None:
+        conn.execute(
+            "INSERT INTO pending (record_id, actor, seq, reason, attempts) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(record_id) DO UPDATE SET actor=excluded.actor, seq=excluded.seq, "
+            "reason=excluded.reason, attempts=excluded.attempts",
+            (rid, actor, seq, reason, attempts),
+        )
+
+    @staticmethod
+    def _save_marks(conn: sqlite3.Connection, marks: Mapping[str, int]) -> None:
+        conn.executemany(
+            "INSERT INTO marks (actor, seq) VALUES (?, ?) "
+            "ON CONFLICT(actor) DO UPDATE SET seq=MAX(seq, excluded.seq)",
+            list(marks.items()),
+        )
+
+    def _upsert(
+        self, conn: sqlite3.Connection, record: Record, event: tuple[str, int] | None
+    ) -> None:
+        """Insert or re-insert a record. Idempotent; an event's (actor, seq) is never lost."""
+        if event is not None:
+            actor, seq = event
+        else:
+            actor, seq = _fallback_actor(record.created_by, record.host), None
+        label = _base_label(record)
+        conn.execute(
+            "INSERT INTO records (id, kind, parent_id, schema_version, created_by, created_at, "
+            "host, body_json, meta_json, revision, actor, seq, number, label, label_fold) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "actor=CASE WHEN excluded.seq IS NULL THEN records.actor ELSE excluded.actor END, "
+            "seq=COALESCE(excluded.seq, records.seq)",
+            (
+                record.id,
+                record.kind,
+                record.parent_id,
+                record.schema_version,
+                record.created_by,
+                record.created_at,
+                record.host,
+                _dumps(record.body),
+                _dumps(record.meta),
+                record.revision,
+                actor,
+                seq,
+                _number(record),
+                label,
+                label.casefold() if label is not None else None,
+            ),
+        )
+        if record.kind in ("version", "publish"):
+            conn.execute("DELETE FROM inputs WHERE from_id=?", (record.id,))
+            inputs = record.body.get("inputs") or []
+            conn.executemany(
+                "INSERT OR IGNORE INTO inputs (from_id, publish_id, position) VALUES (?,?,?)",
+                [(record.id, pid, i) for i, pid in enumerate(inputs) if isinstance(pid, str)],
+            )
+        if record.kind == "annotation" and record.parent_id:
+            conn.execute(
+                "INSERT INTO annotations (id, target_id, field, created_by, created_at, actor, "
+                "seq, value_json) VALUES (?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "actor=CASE WHEN excluded.seq IS NULL THEN annotations.actor "
+                "ELSE excluded.actor END, seq=COALESCE(excluded.seq, annotations.seq)",
+                (
+                    record.id,
+                    record.parent_id,
+                    str(record.body.get("field", "")),
+                    record.created_by,
+                    record.created_at,
+                    actor,
+                    seq,
+                    _dumps(record.body.get("value")),
+                ),
+            )
+
+    def _recompute(self, conn: sqlite3.Connection, ids: Iterable[str]) -> None:
+        """Refresh the materialized label and deleted flag of ``ids``."""
+        for rid in ids:
+            row = conn.execute(
+                "SELECT created_by, body_json FROM records WHERE id=?", (rid,)
+            ).fetchone()
+            if row is None:
+                continue  # an annotation whose target is not indexed yet
+            created_by, body_json = row
+            label_ann = self._resolved(conn, rid, "label", created_by)
+            if label_ann is not None and isinstance(label_ann.value, str):
+                label = label_ann.value
+            else:
+                name = json.loads(body_json).get("name")
+                label = name if isinstance(name, str) else None
+            deleted_ann = self._resolved(conn, rid, "deleted", created_by)
+            deleted = 1 if deleted_ann is not None and deleted_ann.value is True else 0
+            conn.execute(
+                "UPDATE records SET label=?, label_fold=?, deleted=? WHERE id=?",
+                (label, label.casefold() if label is not None else None, deleted, rid),
+            )
+
+    # Annotation reads ----------------------------------------------------
+    @staticmethod
+    def _annotation_rows(
+        conn: sqlite3.Connection, target_id: str, field: str
+    ) -> list[AnnotationRef]:
+        return [
+            AnnotationRef(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]))
+            for r in conn.execute(
+                "SELECT id, created_by, created_at, actor, seq, value_json FROM annotations "
+                "WHERE target_id=? AND field=?",
+                (target_id, field),
+            )
+        ]
+
+    def _resolved(
+        self, conn: sqlite3.Connection, target_id: str, field: str, target_created_by: str | None
+    ) -> AnnotationRef | None:
+        ranked = pick_annotation(self._annotation_rows(conn, target_id, field), target_created_by)
+        return ranked[0] if ranked else None
+
+    def _created_by(self, conn: sqlite3.Connection, record_id: str) -> str | None:
+        row = conn.execute("SELECT created_by FROM records WHERE id=?", (record_id,)).fetchone()
+        return row[0] if row else None
+
+    # Queries -------------------------------------------------------------
+    def _records(self, sql: str, params: Sequence[Any] = ()) -> list[Record]:
+        return [_row_to_record(r) for r in self._conn().execute(sql, params)]
+
+    def get(self, record_id: str) -> Record | None:
+        found = self._records(f"SELECT {_RECORD_COLUMNS} FROM records WHERE id=?", (record_id,))
+        return found[0] if found else None
+
+    def children(
+        self, parent_id: str, kind: str | None = None, include_deleted: bool = False
+    ) -> list[Record]:
+        """Direct children, ordered by id. Annotations are left out unless asked for by kind."""
+        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE parent_id=?"
+        params: list[Any] = [parent_id]
+        if kind is None:
+            sql += " AND kind != 'annotation'"
+        else:
+            sql += " AND kind=?"
+            params.append(kind)
+        if not include_deleted:
+            sql += " AND deleted=0"
+        return self._records(sql + " ORDER BY id", params)
+
+    def label(self, record_id: str) -> str | None:
+        """The resolved ``label`` annotation, else ``body.name``; None if unknown."""
+        row = self._conn().execute("SELECT label FROM records WHERE id=?", (record_id,)).fetchone()
+        return row[0] if row else None
+
+    def is_deleted(self, record_id: str) -> bool:
+        row = (
+            self._conn().execute("SELECT deleted FROM records WHERE id=?", (record_id,)).fetchone()
+        )
+        return bool(row and row[0])
+
+    def annotations(self, target_id: str, field: str) -> list[Record]:
+        """Every actor's latest annotation of ``field`` on the target, preferred one first."""
+        conn = self._conn()
+        ranked = pick_annotation(
+            self._annotation_rows(conn, target_id, field), self._created_by(conn, target_id)
+        )
+        out = []
+        for ann in ranked:
+            record = self.get(ann.id)
+            if record is not None:
+                out.append(record)
+        return out
+
+    def resolve(self, target_id: str, field: str, default: Any = None) -> Any:
+        """The one value of ``field`` picked by the schema's tie-break, or ``default``."""
+        conn = self._conn()
+        ann = self._resolved(conn, target_id, field, self._created_by(conn, target_id))
+        return default if ann is None else ann.value
+
+    def _numbered(self, parent_id: str, kind: str, include_deleted: bool) -> list[Record]:
+        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE parent_id=? AND kind=?"
+        if not include_deleted:
+            sql += " AND deleted=0"
+        return self._records(sql + " ORDER BY number IS NULL, number, id", (parent_id, kind))
+
+    def versions(self, work_id: str, include_deleted: bool = False) -> list[Record]:
+        """A work's versions ordered by claimed ``body.number`` (then id, for duplicates)."""
+        return self._numbered(work_id, "version", include_deleted)
+
+    def latest_version(self, work_id: str, include_deleted: bool = False) -> Record | None:
+        """The version with the highest claimed number. Never read from the pointer."""
+        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE parent_id=? AND kind='version'"
+        if not include_deleted:
+            sql += " AND deleted=0"
+        found = self._records(
+            sql + " AND number IS NOT NULL ORDER BY number DESC, id DESC LIMIT 1", (work_id,)
+        )
+        return found[0] if found else None
+
+    def publishes(self, product_id: str, include_deleted: bool = False) -> list[Record]:
+        """A product's publishes ordered by claimed ``body.number``."""
+        return self._numbered(product_id, "publish", include_deleted)
+
+    def consumers_of(self, publish_id: str) -> list[Record]:
+        """Versions and publishes whose ``inputs`` list ``publish_id``, ordered by id."""
+        return self._records(
+            f"SELECT {', '.join('r.' + c.strip() for c in _RECORD_COLUMNS.split(','))} "
+            "FROM inputs i JOIN records r ON r.id = i.from_id WHERE i.publish_id=? "
+            "ORDER BY r.id",
+            (publish_id,),
+        )
+
+    def inputs_of(self, record_id: str) -> list[str]:
+        """The publish ids a version or publish lists as ``inputs``, in body order."""
+        return [
+            r[0]
+            for r in self._conn().execute(
+                "SELECT publish_id FROM inputs WHERE from_id=? ORDER BY position", (record_id,)
+            )
+        ]
+
+    def ancestors(self, record_id: str) -> list[Record]:
+        """Parent, grandparent, ... up to the root. Stops at a parent not indexed yet."""
+        out: list[Record] = []
+        seen = {record_id}
+        current = self.get(record_id)
+        while current is not None and current.parent_id and current.parent_id not in seen:
+            seen.add(current.parent_id)
+            current = self.get(current.parent_id)
+            if current is not None:
+                out.append(current)
+        return out
+
+    def search(
+        self,
+        text: str,
+        kinds: Iterable[str] | None = None,
+        include_deleted: bool = False,
+        limit: int | None = None,
+    ) -> list[Record]:
+        """Records whose current label contains ``text`` (case-insensitive), by label then id."""
+        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE instr(label_fold, ?) > 0"
+        params: list[Any] = [text.casefold()]
+        if kinds is not None:
+            kinds = list(kinds)
+            if not kinds:
+                return []
+            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+            params.extend(kinds)
+        if not include_deleted:
+            sql += " AND deleted=0"
+        sql += " ORDER BY label_fold, id"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return self._records(sql, params)
