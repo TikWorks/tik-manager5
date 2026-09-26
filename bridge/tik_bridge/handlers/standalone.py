@@ -33,21 +33,26 @@ def open_with_default_app(path: str) -> None:
 
 
 class StandaloneHandler(DccHandler):
-    dcc_name = "standalone"
+    name = "standalone"
 
     def __init__(
         self,
-        file_formats: Optional[List[str]] = None,
+        formats: Optional[List[str]] = None,
         source_path: Optional[str] = None,
         launch: bool = True,
+        name: Optional[str] = None,
+        file_formats: Optional[List[str]] = None,
         dcc_name: Optional[str] = None,
     ):
-        if dcc_name:
-            self.dcc_name = dcc_name
-        if file_formats is None:
+        """``file_formats`` and ``dcc_name`` are older spellings of ``formats`` and ``name``."""
+        name = name or dcc_name
+        if name:
+            self.name = name
+        formats = formats if formats is not None else file_formats
+        if formats is None:
             ext = os.path.splitext(source_path)[1] if source_path else ""
-            file_formats = [ext or ".txt"]
-        self.file_formats = list(file_formats)
+            formats = [ext or ".txt"]
+        self.formats = list(formats)
         #: The file or folder a save copies. None writes a placeholder, as TM4.
         self.source_path = source_path
         #: False keeps ``open`` from launching anything (tests, headless).
@@ -76,8 +81,8 @@ class StandaloneHandler(DccHandler):
             shutil.copyfile(self.source_path, abs_path)
         self.modified = False
 
-    def open(self, abs_path: str, force: bool = True) -> None:
-        self._scene = os.path.abspath(str(abs_path))
+    def open(self, path, force: bool = True) -> None:
+        self._scene = os.path.abspath(os.fspath(path))
         self.modified = False
         if self.launch:
             open_with_default_app(self._scene)

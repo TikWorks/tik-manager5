@@ -19,9 +19,9 @@ ANIL = Principal("anil", "Anil")
 class FakeSceneHandler:
     """Writes a real file where a DCC would write a scene."""
 
-    dcc_name: str = "maya"
+    name: str = "maya"
     dcc_version: str = "2025"
-    file_formats: list[str] = field(default_factory=lambda: [".ma", ".mb"])
+    formats: list[str] = field(default_factory=lambda: [".ma", ".mb"])
     content: str = "scene"
     stamps: list[str] = field(default_factory=list)
     fail: bool = False
@@ -32,12 +32,15 @@ class FakeSceneHandler:
         Path(abs_path).write_text(f"{self.content}\n{abs_path}\n")
         return abs_path
 
-    def save(self, abs_path: str) -> None:
+    def version(self) -> str:
+        return self.dcc_version
+
+    def save(self, abs_path: str | None = None) -> None:
         Path(abs_path).write_text(f"{self.content} (saved)\n")
 
-    def capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
+    def thumbnail(self, abs_path: str, width: int, height: int) -> str | None:
         Path(abs_path).write_bytes(b"\xff\xd8jpg")
-        return True
+        return abs_path
 
     def read_input_stamps(self) -> list[str]:
         return list(self.stamps)

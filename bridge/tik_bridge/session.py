@@ -1,8 +1,8 @@
 """The panel's brain: five actions over the engine, and no Qt.
 
 ``Session`` binds an engine to a DCC handler and works out where the open scene
-sits (which work, which version, whose) by reading the scene path back through
-the engine index. The five panel actions are:
+sits (which work, which version, whose) with ``Engine.context_for_path``, an
+indexed lookup of the scene path. The five panel actions are:
 
 - ``save``: overwrite the open version. When the engine refuses
   (``VersionUpRequired``: someone else's version, or a published one) it
@@ -20,8 +20,13 @@ The engine needs Python 3.11. DCCs that ship 3.9 or 3.10 will talk to the
 engine through the sidecar (``RemoteEngine``); that transport is not built yet,
 so ``open_engine`` raises ``EngineUnavailable`` there with a clear message.
 
-TODO(presence): show who else has this work open. Presence records are not in
-the engine yet; add them to ``SessionContext`` and the panel label when they are.
+Presence: opening a version, starting a new work and versioning up write this
+user's presence note for the work (``Engine.open_presence``). The panel calls
+``heartbeat`` on a timer (every ``heartbeat_interval`` seconds), which also
+notices a scene opened through the DCC's own File menu, and ``close`` clears
+the note. ``SessionContext.open_by`` lists the others who have the work open,
+and the label says "also open by Anil since 10:02". Presence is advisory: it
+never blocks an action, and a presence failure never fails one.
 
 Python 3.9 syntax. ``tik`` is imported lazily so this module imports in any DCC.
 """
@@ -37,7 +42,7 @@ import shutil
 import socket
 import subprocess
 import sys
-from typing import Any, Callable, List, Optional, Sequence
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 __all__ = [
     "ENGINE_MIN_PYTHON",
@@ -46,6 +51,7 @@ __all__ = [
     "RemoteEngine",
     "Session",
     "SessionContext",
+    "OpenByOther",
     "TaskChoice",
     "find_project_root",
     "open_engine",
@@ -128,6 +134,23 @@ def open_engine(
 
 
 @dataclasses.dataclass(frozen=True)
+class OpenByOther:
+    """Someone else who has the same work open (advisory)."""
+
+    user: str
+    name: str
+    host: str
+    #: Local ``HH:MM`` of when they opened it (by their clock), or "".
+    since: str
+    #: ``live`` (heartbeat seen moving) or ``assumed`` (not watched long enough yet).
+    state: str = "live"
+
+    @property
+    def text(self) -> str:
+        return "%s since %s" % (self.name, self.since) if self.since else self.name
+
+
+@dataclasses.dataclass(frozen=True)
 class SessionContext:
     """Where the open scene sits in the project."""
 
@@ -144,16 +167,20 @@ class SessionContext:
     work_name: str
     scene_path: str
     file_format: str
+    #: Others who have this work open right now, earliest first.
+    open_by: Tuple[OpenByOther, ...] = ()
 
     @property
     def label(self) -> str:
-        """``"shot010 / animation / v006, yours"``."""
+        """``"shot010 / animation / v006, yours, also open by Anil since 10:02"``."""
         place = self.path[-2] if len(self.path) > 1 else (self.path[0] if self.path else "")
         step = self.step or (self.path[-1] if self.path else "")
         who = "yours" if self.mine else "by %s" % self.author
         text = "%s / %s / v%03d, %s" % (place, step, self.number, who)
         if self.frozen:
             text += ", published"
+        if self.open_by:
+            text += ", also open by " + ", ".join(o.text for o in self.open_by)
         return text
 
     @property
@@ -219,49 +246,21 @@ class Session:
         self.hub_command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
         self._launcher = launcher or _spawn
         self.product_type = product_type
-        self._cache: dict = {}
+        #: The work this session holds a presence note for.
+        self.presence_work: Optional[str] = None
 
     # -- context ------------------------------------------------------------------------
 
     def context(self) -> Optional[SessionContext]:
         """Where the open scene is, or None if it is not a version of this project."""
-        scene = self.handler.current_scene()
+        scene = self.handler.get_scene_file()
         if not scene:
             return None
-        rel = self._rel(scene)
-        if rel is None:
+        self.engine.refresh()  # another machine may have published this version
+        opened = self.engine.context_for_path(scene)
+        if opened is None:
             return None
-        self.engine.index.refresh()  # another machine may have published this version
-        version = self._version_for(rel)
-        if version is None:
-            return None
-        return self._context_for(version)
-
-    def _rel(self, abs_path: str) -> Optional[str]:
-        root = os.path.normcase(os.path.abspath(str(self.engine.project_root)))
-        path = os.path.normcase(os.path.abspath(str(abs_path)))
-        try:
-            rel = os.path.relpath(path, root)
-        except ValueError:  # another drive on Windows
-            return None
-        if rel == os.pardir or rel.startswith(os.pardir + os.sep):
-            return None
-        return rel.replace(os.sep, "/")
-
-    def _version_for(self, rel: str):
-        # TODO(engine): an index lookup by scene path would avoid this scan.
-        cached = self._cache.get(rel)
-        if cached is not None:
-            return cached
-        index = self.engine.index
-        for record in index.records("version"):
-            scene_path = record.body.get("scene_path", "")
-            if os.path.normcase(scene_path) == os.path.normcase(rel) and not index.is_deleted(
-                record.id
-            ):
-                self._cache[rel] = record
-                return record
-        return None
+        return self._context_for(self.engine.get(opened.version_id))
 
     def _context_for(self, version) -> SessionContext:
         index = self.engine.index
@@ -277,19 +276,38 @@ class Session:
             number=int(version.body.get("number", 0)),
             author=author,
             mine=author == self.engine.principal.id,
-            frozen=bool(index.publishes_of_version(version.id)),
+            frozen=self.engine.is_frozen(version.id),
             path=folders + [index.label(task.id)],
             step=task.body.get("step", ""),
             work_name=index.label(work.id),
             scene_path=version.body.get("scene_path", ""),
             file_format=version.body.get("file_format", ""),
+            open_by=tuple(self.others(work.id)),
         )
+
+    def others(self, work_id: str) -> List[OpenByOther]:
+        """Who else has ``work_id`` open. Empty when presence cannot be read."""
+        try:
+            seen = self.engine.who_has_open(work_id)
+        except Exception as exc:  # presence is advisory; never break the panel
+            LOG.debug("could not read presence of %s: %s", work_id, exc)
+            return []
+        return [
+            OpenByOther(
+                user=o.user,
+                name=o.name,
+                host=o.presence.host,
+                since=_clock(o.since),
+                state=o.state,
+            )
+            for o in seen
+        ]
 
     def context_label(self) -> str:
         ctx = self.context()
         if ctx is not None:
             return ctx.label
-        if self.handler.current_scene():
+        if self.handler.get_scene_file():
             return "Not a Tik Manager version"
         return "Untitled scene"
 
@@ -308,17 +326,61 @@ class Session:
 
     def _file_format(self, ctx: Optional[SessionContext]) -> Optional[str]:
         """Keep the open scene's format when the handler can save it."""
-        scene = self.handler.current_scene()
+        scene = self.handler.get_scene_file()
         ext = os.path.splitext(scene)[1].lower() if scene else ""
         if not ext and ctx is not None:
             ext = ctx.file_format.lower()
-        formats = [f.lower() for f in self.handler.file_formats]
+        formats = [f.lower() for f in self.handler.formats]
         return ext if ext and ext in formats else None
 
-    def _remember(self, version) -> None:
-        rel = version.body.get("scene_path")
-        if rel:
-            self._cache[rel] = version
+    # -- presence -------------------------------------------------------------------------
+
+    @property
+    def heartbeat_interval(self) -> float:
+        """Seconds between ``heartbeat`` calls the panel should make."""
+        return float(getattr(self.engine, "heartbeat_interval", 60.0))
+
+    def _track(self, work_id: str, version_id: Optional[str]) -> None:
+        """Hold a presence note for ``work_id`` (and only it). Never raises."""
+        try:
+            if self.presence_work == work_id:
+                self.engine.heartbeat(work_id, version_id=version_id)
+                return
+            if self.presence_work is not None:
+                self.engine.close_presence(self.presence_work)
+                self.presence_work = None
+            self.engine.open_presence(work_id, version_id=version_id, dcc=self.handler.name)
+            self.presence_work = work_id
+        except Exception as exc:  # presence is advisory
+            LOG.debug("presence for %s failed: %s", work_id, exc)
+
+    def heartbeat(self) -> Optional[SessionContext]:
+        """Keep this user's presence note fresh; call it on a timer.
+
+        Follows the open scene: a scene opened through the DCC's own menus moves
+        the note to its work, an untitled or foreign scene clears it. Returns the
+        context it found. Never raises.
+        """
+        try:
+            ctx = self.context()
+        except Exception as exc:
+            LOG.debug("heartbeat could not read the context: %s", exc)
+            return None
+        if ctx is None:
+            self.close()
+        else:
+            self._track(ctx.work_id, ctx.version_id)
+        return ctx
+
+    def close(self) -> None:
+        """Clear this user's presence note (the panel or the DCC is closing). Never raises."""
+        work_id, self.presence_work = self.presence_work, None
+        if work_id is None:
+            return
+        try:
+            self.engine.close_presence(work_id)
+        except Exception as exc:
+            LOG.debug("could not clear presence of %s: %s", work_id, exc)
 
     # -- actions ------------------------------------------------------------------------------
 
@@ -346,6 +408,7 @@ class Session:
             return result
         except Exception as exc:
             return _failed("save", exc)
+        self._track(ctx.work_id, ctx.version_id)
         return ActionResult("save", True, "Saved v%03d." % ctx.number, version=record)
 
     def version_up(self, notes: str = "") -> ActionResult:
@@ -369,7 +432,7 @@ class Session:
             )
         except Exception as exc:
             return _failed(action, exc)
-        self._remember(record)
+        self._track(record.parent_id, record.id)
         return ActionResult(action, True, "Saved v%03d." % record.body["number"], version=record)
 
     def new_work(
@@ -382,7 +445,7 @@ class Session:
         try:
             work = self._find_work(task_id, name)
             if work is None:
-                work = self.engine.create_work(task_id, name, self.handler.dcc_name)
+                work = self.engine.create_work(task_id, name, self.handler.name)
             ctx = self.context()
             record = self.engine.version_up(
                 work.id,
@@ -393,7 +456,7 @@ class Session:
             )
         except Exception as exc:
             return _failed("new_work", exc)
-        self._remember(record)
+        self._track(record.parent_id, record.id)
         return ActionResult(
             "new_work",
             True,
@@ -405,7 +468,7 @@ class Session:
         from tik.engine import naming
 
         key = naming.collision_key(name)
-        dcc = naming.collision_key(self.handler.dcc_name)
+        dcc = naming.collision_key(self.handler.name)
         for work in self.engine.children(task_id, "work"):
             if (
                 naming.collision_key(work.body.get("name", "")) == key
@@ -465,9 +528,9 @@ class Session:
             registry.load_entry_points()
         except Exception as exc:  # a broken plugin never blocks the scene-copy publish
             LOG.warning("could not load publish plugins: %s", exc)
-        if not registry.plugins("extractor", self.handler.dcc_name):
+        if not registry.plugins("extractor", self.handler.name):
             return None
-        self._runner = PublishRunner(registry, self.handler.dcc_name, dcc_handler=self.handler)
+        self._runner = PublishRunner(registry, self.handler.name, dcc_handler=self.handler)
         return self._runner
 
     def _publish_scene_copy(self, ctx, product_name, product_type, notes):
@@ -497,8 +560,34 @@ class Session:
         if not report.passed:
             return ActionResult("publish", False, "Validation failed; nothing was published.")
         ticket = self.engine.prepare_publish(ctx.version_id, product_name, product_type)
-        # TODO(engine): a failure from here on leaves the claimed number abandoned;
-        # the engine has no way to release a prepared publish yet.
+        try:
+            failure, elements = self._extract(runner, ticket, context, ignore, out)
+        except BaseException as exc:
+            self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
+            raise
+        if failure is not None:
+            self._abandon(ticket, failure)
+            return ActionResult(
+                "publish",
+                False,
+                "%s; v%03d of %s was released unpublished."
+                % (failure, ticket.number, product_name),
+            )
+        roles = [role for role, _path in elements]
+        entry = "scene" if "scene" in roles else roles[0]
+        record = self.engine.commit_publish(ticket, elements, entry, notes=notes)
+        return ActionResult(
+            "publish",
+            True,
+            "Published %s v%03d from v%03d." % (product_name, record.body["number"], ctx.number),
+            publish=record,
+        )
+
+    def _extract(self, runner, ticket, context, ignore, out):
+        """Run the extractors and the package validators into the prepared publish.
+
+        Returns ``(failure message or None, [(role, path), ...])``.
+        """
         outcomes = runner.extract(ticket.directory, context)
         failed = [x for x in outcomes if x.state == "failed"]
         for x in outcomes:
@@ -506,12 +595,7 @@ class Session:
                 out.append("%s %s: %s" % (x.plugin, x.state, x.message))
         elements = [(e.role, e.path) for x in outcomes if x.state == "ok" for e in x.elements]
         if failed or not elements:
-            return ActionResult(
-                "publish",
-                False,
-                "Extraction failed; v%03d of %s was left unpublished."
-                % (ticket.number, product_name),
-            )
+            return "Extraction failed", elements
         package = runner.validate(
             dataclasses.replace(
                 context,
@@ -522,16 +606,15 @@ class Session:
             ignore=ignore,
         )
         if not package.passed:
-            return ActionResult("publish", False, "The published files failed validation.")
-        roles = [role for role, _path in elements]
-        entry = "scene" if "scene" in roles else roles[0]
-        record = self.engine.commit_publish(ticket, elements, entry, notes=notes)
-        return ActionResult(
-            "publish",
-            True,
-            "Published %s v%03d from v%03d." % (product_name, record.body["number"], ctx.number),
-            publish=record,
-        )
+            return "The published files failed validation", elements
+        return None, elements
+
+    def _abandon(self, ticket, reason: str) -> None:
+        """Release a prepared publish so the hub shows it abandoned at once."""
+        try:
+            self.engine.abandon_publish(ticket, reason)
+        except Exception as exc:  # the number stays taken either way
+            LOG.warning("could not release publish v%03d: %s", ticket.number, exc)
 
     def open_hub(self) -> ActionResult:
         """Launch the hub (``TIK_HUB_COMMAND``), focused on the open version."""
@@ -560,7 +643,18 @@ class Session:
             self.handler.open(str(opened.abs_path), force=force)
         except Exception as exc:
             return _failed("open", exc)
+        self._track(opened.work_id, opened.version_id)
         return ActionResult("open", True, "Opened v%03d." % opened.number)
+
+
+def _clock(when) -> str:
+    """``HH:MM`` in this machine's time zone for an aware datetime, or ""."""
+    if when is None:
+        return ""
+    try:
+        return when.astimezone().strftime("%H:%M")
+    except (ValueError, OverflowError, OSError):
+        return ""
 
 
 def _spawn(args: List[str], env: dict) -> None:

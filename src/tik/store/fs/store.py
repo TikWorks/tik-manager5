@@ -7,6 +7,8 @@ Layout under the metadata root (by default ``<project>/.tik/``)::
     claims/<stream>/v00006.claim             one file per claimed number, exclusive create
     pointers/latest/<work_id>.json           {"value", "revision"}, replaced atomically
     events/<actor>/000000000001.jsonl        one append-only log per actor, in segments
+    presence/<scope>/<actor>.json            one "I have this open" note per actor per
+                                             scope, replaced atomically by its actor only
 
 Every path is derived from an id or name alone, so reads never search. Names
 that reach the disk go through ``names.encode_component``. Files starting with
@@ -30,6 +32,7 @@ from typing import Any
 
 from tik.core import canonical
 from tik.core.errors import (
+    ClaimAlreadyRecorded,
     ClaimCollision,
     ClaimNotOwned,
     PointerConflict,
@@ -49,9 +52,11 @@ from tik.store.port import (
     ClaimState,
     Event,
     Pointer,
+    Presence,
     Receipt,
     Visibility,
 )
+from tik.store.presence import next_note, presence_from_doc
 
 __all__ = ["FileStore"]
 
@@ -260,7 +265,28 @@ class FileStore:
         existing = self._read_claim(path, attempts=40)
         if not isinstance(existing, dict) or existing.get("owner_token") != owner_token:
             raise ClaimNotOwned(f"v{number:03d} of {stream_id}")
+        if existing.get("state") == ClaimState.ABANDONED.value:
+            raise ClaimNotOwned(f"v{number:03d} of {stream_id} was abandoned by its owner")
         doc = dict(existing, state=ClaimState.RECORDED.value, record_id=record_id)
+        self._replace(path, canonical.dumps(doc))
+        return self._claim_from_doc(stream_id, number, doc)
+
+    def abandon_claim(
+        self, stream_id: str, number: int, owner_token: str, reason: str = ""
+    ) -> Claim:
+        path = self._claims_dir(stream_id) / claim_filename(number)
+        existing = self._read_claim(path, attempts=40)
+        if not isinstance(existing, dict) or existing.get("owner_token") != owner_token:
+            raise ClaimNotOwned(f"v{number:03d} of {stream_id}")
+        state = existing.get("state")
+        if state == ClaimState.RECORDED.value:
+            raise ClaimAlreadyRecorded(f"v{number:03d} of {stream_id} is recorded")
+        if state == ClaimState.ABANDONED.value:
+            return self._claim_from_doc(stream_id, number, existing)
+        extra = dict(existing.get("extra") or {})
+        if reason:
+            extra["abandon_reason"] = reason
+        doc = dict(existing, state=ClaimState.ABANDONED.value, extra=extra)
         self._replace(path, canonical.dumps(doc))
         return self._claim_from_doc(stream_id, number, doc)
 
@@ -511,6 +537,48 @@ class FileStore:
                             )
                         )
         out.sort(key=lambda e: (e.actor, e.seq))
+        return out
+
+    # Presence --------------------------------------------------------------
+    def _presence_path(self, scope_id: str, actor: str | None = None) -> Path:
+        folder = self._root / "presence" / encode_component(scope_id)
+        name = self._actor_dir if actor is None else encode_component(actor)
+        return folder / f"{name}.json"
+
+    def write_presence(self, scope_id: str, info: Mapping[str, Any]) -> None:
+        """Replace this actor's note. Nobody else writes it, so no lock is needed:
+        two processes of one actor (two DCCs on one workstation) share the note
+        and the last write wins, which is the right answer for "is it open"."""
+        path = self._presence_path(scope_id)
+        previous: Any = None
+        try:
+            previous = _load_json(atomic.read_bytes_shared(path))
+        except (FileNotFoundError, PermissionError):
+            pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._replace(path, canonical.dumps(next_note(previous, info)))
+
+    def clear_presence(self, scope_id: str) -> None:
+        path = self._presence_path(scope_id)
+        try:
+            atomic.retry_busy(lambda: os.unlink(path), what=f"removing {path}")
+        except FileNotFoundError:
+            pass
+
+    def read_presence(self, scope_id: str) -> list[Presence]:
+        folder = self._presence_path(scope_id).parent
+        out: list[Presence] = []
+        for name in _listdir(folder):
+            if not name.endswith(".json"):
+                continue  # sync-tool conflict copies and strays are ignored
+            try:
+                actor = decode_component(name[: -len(".json")])
+                raw = atomic.read_bytes_shared(folder / name)
+            except (ValueError, UnicodeDecodeError, FileNotFoundError, PermissionError):
+                continue
+            doc = _load_json(raw)
+            if isinstance(doc, dict):
+                out.append(presence_from_doc(scope_id, actor, doc))
         return out
 
 

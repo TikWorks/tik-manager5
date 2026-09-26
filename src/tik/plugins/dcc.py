@@ -1,9 +1,11 @@
 """What the engine and plugins may ask of a DCC, and of the storage under the files.
 
-:class:`DccHandler` is the instance API a bridge implements per DCC. It keeps
-the essential surface of TM4's ``main_core.MainCore`` (save, open, ranges,
-fps, thumbnail, preview, version, formats) without the UI and plugin
-registries TM4 hung on the same class.
+:class:`DccHandler` is the instance API a bridge implements per DCC. It
+extends the engine's :class:`tik.core.dcc.SceneHandler` (``name``, ``formats``,
+``version()``, ``save_as``, ``save``, ``thumbnail``, ``read_input_stamps``),
+so one handler serves the engine's save flow and the plugins, and adds the
+rest of TM4's ``main_core.MainCore`` surface (open, ranges, fps, preview)
+without the UI and plugin registries TM4 hung on the same class.
 
 :class:`Transport` sits between the engine and the bytes: a plain filesystem
 does nothing, a cloud or sync backend fetches before reads and locks around
@@ -12,13 +14,17 @@ writes.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from tik.core.dcc import SceneHandler
+
 __all__ = [
     "FrameRanges",
+    "SceneHandler",
     "DccHandler",
     "BaseDccHandler",
     "Transport",
@@ -45,38 +51,32 @@ class FrameRanges:
 
 
 @runtime_checkable
-class DccHandler(Protocol):
-    """The scene operations the engine needs from a DCC.
+class DccHandler(SceneHandler, Protocol):
+    """Everything the engine and plugins may ask of a DCC.
 
-    ``name`` is the DCC id plugins declare in ``dcc`` (``"maya"``, ``"houdini"``...).
-    ``formats`` lists the scene extensions it saves, the first being the default.
-    Methods a DCC cannot support return ``None`` (queries) or raise
-    ``NotImplementedError`` (actions).
+    The engine's part (``name``, ``formats``, ``version()``, ``save_as``,
+    ``save``, ``thumbnail``, ``read_input_stamps``) comes from
+    :class:`~tik.core.dcc.SceneHandler`. Paths go in as ``str`` or
+    ``os.PathLike`` and come back as ``str``. Methods a DCC cannot support
+    return ``None`` (queries) or raise ``NotImplementedError`` (actions).
     """
 
-    name: str
-    formats: Sequence[str]
-
-    def save_as(self, path: Path) -> Path: ...
-
-    def save(self) -> None: ...
-
-    def open(self, path: Path, force: bool = True) -> None: ...
+    def open(self, path: str | os.PathLike[str], force: bool = True) -> None: ...
 
     def is_modified(self) -> bool: ...
 
-    def get_scene_file(self) -> Path | None: ...
-
-    def thumbnail(self, path: Path, width: int, height: int) -> Path | None: ...
+    def get_scene_file(self) -> str | None:
+        """Absolute path of the open scene, or None when it was never saved."""
+        ...
 
     def preview(
         self,
-        path: Path,
+        path: str | os.PathLike[str],
         camera: str | None,
         resolution: Sequence[int],
         frame_range: Sequence[float],
         settings: Mapping[str, Any] | None = None,
-    ) -> Path | None: ...
+    ) -> str | None: ...
 
     def get_ranges(self) -> FrameRanges | None: ...
 
@@ -86,8 +86,6 @@ class DccHandler(Protocol):
 
     def set_fps(self, fps: float) -> None: ...
 
-    def version(self) -> str: ...
-
 
 class BaseDccHandler:
     """A do-nothing :class:`DccHandler` to subclass. Standalone mode uses it as is."""
@@ -95,32 +93,38 @@ class BaseDccHandler:
     name = "standalone"
     formats: Sequence[str] = ()
 
-    def save_as(self, path: Path) -> Path:
+    def version(self) -> str:
+        return ""
+
+    def save_as(self, path: str | os.PathLike[str]) -> str:
         raise NotImplementedError(f"{self.name} cannot save scenes")
 
-    def save(self) -> None:
+    def save(self, path: str | os.PathLike[str] | None = None) -> None:
         raise NotImplementedError(f"{self.name} cannot save scenes")
 
-    def open(self, path: Path, force: bool = True) -> None:
+    def thumbnail(self, path: str | os.PathLike[str], width: int, height: int) -> str | None:
+        return None
+
+    def read_input_stamps(self) -> list[str]:
+        return []
+
+    def open(self, path: str | os.PathLike[str], force: bool = True) -> None:
         raise NotImplementedError(f"{self.name} cannot open scenes")
 
     def is_modified(self) -> bool:
         return False
 
-    def get_scene_file(self) -> Path | None:
-        return None
-
-    def thumbnail(self, path: Path, width: int, height: int) -> Path | None:
+    def get_scene_file(self) -> str | None:
         return None
 
     def preview(
         self,
-        path: Path,
+        path: str | os.PathLike[str],
         camera: str | None,
         resolution: Sequence[int],
         frame_range: Sequence[float],
         settings: Mapping[str, Any] | None = None,
-    ) -> Path | None:
+    ) -> str | None:
         return None
 
     def get_ranges(self) -> FrameRanges | None:
@@ -134,9 +138,6 @@ class BaseDccHandler:
 
     def set_fps(self, fps: float) -> None:
         return None
-
-    def version(self) -> str:
-        return ""
 
 
 @runtime_checkable

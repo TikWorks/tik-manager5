@@ -55,7 +55,7 @@ def test_thumbnail_failure_does_not_fail_save(engine, shot):
 
 def test_dcc_mismatch_and_bad_format(engine, shot):
     with pytest.raises(DccMismatch):
-        engine.version_up(shot["work"].id, FakeSceneHandler(dcc_name="houdini"))
+        engine.version_up(shot["work"].id, FakeSceneHandler(name="houdini"))
     with pytest.raises(ValueError):
         engine.version_up(shot["work"].id, FakeSceneHandler(), file_format=".hip")
     assert engine.store.list_claims(shot["work"].id) == []
@@ -266,3 +266,43 @@ def _fake_version(engine, work_id, number):
     engine.ctx.write(rec)
     engine.store.promote_claim(work_id, number, token, rec.id)
     return rec
+
+
+def test_context_for_path(engine, make_engine, shot, tmp_path):
+    v1 = engine.version_up(shot["work"].id, FakeSceneHandler())
+    v2 = engine.version_up(shot["work"].id, FakeSceneHandler())
+    ctx = engine.context_for_path(tmp_path / v2.body["scene_path"])
+    assert (ctx.version_id, ctx.work_id, ctx.number) == (v2.id, shot["work"].id, 2)
+    assert ctx.scene_path == v2.body["scene_path"]
+    assert ctx.abs_path == tmp_path / v2.body["scene_path"]
+    # Matched case-insensitively, with either separator.
+    upper = str(tmp_path / v1.body["scene_path"].upper())
+    assert engine.context_for_path(upper).version_id == v1.id
+    # Outside the project, unknown, and deleted scenes have no context.
+    assert engine.context_for_path(tmp_path.parent / "elsewhere.ma") is None
+    assert engine.context_for_path(tmp_path / "SEQ01" / "nothing.ma") is None
+    engine.annotate(v1.id, "deleted", True)
+    assert engine.context_for_path(tmp_path / v1.body["scene_path"]) is None
+
+
+def test_context_for_path_sees_other_machines(engine, make_engine, shot, tmp_path):
+    anil = make_engine(ANIL)
+    engine.context_for_path(tmp_path / "warm.ma")  # build the index before Anil saves
+    v1 = anil.version_up(shot["work"].id, FakeSceneHandler())
+    ctx = engine.context_for_path(tmp_path / v1.body["scene_path"])
+    assert ctx is not None and ctx.version_id == v1.id
+
+
+def test_version_by_scene_path_prefers_exact_case(engine, shot):
+    from tik.core.records import Record
+    from tik.core.scenes import pick_scene_version
+
+    def version(path, number):
+        return Record.new(
+            "version", shot["work"].id, "arda", {"scene_path": path, "number": number}
+        )
+
+    lower, upper = version("a/b_v001.ma", 1), version("A/B_v001.ma", 2)
+    assert pick_scene_version("a/b_v001.ma", [upper, lower]) is lower
+    assert pick_scene_version("A\\B_v001.ma", [lower, upper]) is upper
+    assert pick_scene_version("x", []) is None

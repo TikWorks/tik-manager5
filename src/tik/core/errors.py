@@ -9,6 +9,7 @@ __all__ = [
     "RecordNotReady",
     "ClaimCollision",
     "ClaimNotOwned",
+    "ClaimAlreadyRecorded",
     "PointerConflict",
     "SchemaTooNew",
     "PermissionDenied",
@@ -49,6 +50,10 @@ class ClaimCollision(TikError):
 
 class ClaimNotOwned(TikError):
     """An operation on a claim was attempted with the wrong owner token."""
+
+
+class ClaimAlreadyRecorded(TikError):
+    """A claim whose record exists cannot be abandoned."""
 
 
 class PointerConflict(TikError):

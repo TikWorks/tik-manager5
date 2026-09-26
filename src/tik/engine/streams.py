@@ -102,16 +102,20 @@ def abandoned_claims(
 ) -> list[Claim]:
     """Claims that will never become a record, marked ``ClaimState.ABANDONED``.
 
-    A claim is abandoned when it is still ``claiming`` with no record of its
-    number and either a higher number is already recorded (its writer moved on)
-    or it is older than ``stale_after``. The age test reads another machine's
-    clock, so it is only a hint for the hub, never used for ordering.
+    A claim is abandoned when its owner said so (``abandon_claim``), or when it
+    is still ``claiming`` with no record of its number and either a higher
+    number is already recorded (its writer moved on) or it is older than
+    ``stale_after``. The age test reads another machine's clock, so it is only a
+    hint for the hub, never used for ordering.
     """
     now = now or datetime.now(UTC)
     highest_recorded = max(recorded_numbers, default=0)
     out = []
     for claim in store.list_claims(stream_id):
-        if claim.state != ClaimState.CLAIMING or claim.number in recorded_numbers:
+        if claim.state == ClaimState.RECORDED or claim.number in recorded_numbers:
+            continue
+        if claim.state == ClaimState.ABANDONED:
+            out.append(claim)  # the owner released it, or the store aged it out
             continue
         claimed_at = _parse_time(claim.claimed_at)
         stale = claimed_at is not None and now - claimed_at >= stale_after

@@ -12,8 +12,8 @@ from tik_bridge.session import Session, open_engine
 class FakeHandler(DccHandler):
     """A DCC whose scene is a text file and whose stamps live in a dict."""
 
-    dcc_name = "maya"
-    file_formats = [".ma", ".mb"]
+    name = "maya"
+    formats = [".ma", ".mb"]
     thumbnails_enabled = True
 
     def __init__(self, content: str = "scene"):

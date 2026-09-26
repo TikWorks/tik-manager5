@@ -10,26 +10,30 @@ DCC's extractors write straight into the package directory:
 3. ``commit_publish`` hashes every file, writes ``manifest.json``, writes the
    publish record, promotes the claim and moves ``live/<product_id>`` forward.
 
-A prepared publish that is never committed leaves an abandoned claim; its
-number is never reused. A work version referenced by a publish is frozen.
+A prepared publish whose extraction fails is released with ``abandon_publish``:
+its claim is marked ``abandoned`` by its owner. One that is never committed nor
+released is derived abandoned by readers later. Either way its number is never
+reused. A work version referenced by a publish is frozen.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from tik.core import canonical
-from tik.core.errors import RecordNotFound
+from tik.core.errors import RecordNotFound, TikError
 from tik.core.ids import new_id
 from tik.core.records import Record
 from tik.engine import naming, streams
 from tik.engine.auth import Principal
 from tik.engine.context import EngineContext
 from tik.engine.errors import PublishError, WrongKind
+from tik.store.port import Claim
 
 __all__ = [
     "MANIFEST_NAME",
@@ -39,6 +43,8 @@ __all__ = [
     "hash_file",
     "live_pointer",
 ]
+
+LOG = logging.getLogger(__name__)
 
 MANIFEST_NAME = "manifest.json"
 _CHUNK = 1024 * 1024
@@ -218,8 +224,37 @@ class Publishing:
         directory, writes into it and returns ``(role, path)`` pairs.
         """
         ticket = self.prepare_publish(work_version_id, principal, product_name, product_type)
-        spec = elements(ticket.directory) if callable(elements) else elements
-        return self.commit_publish(ticket, principal, spec, entry_role, inputs, notes)
+        try:
+            spec = elements(ticket.directory) if callable(elements) else elements
+            return self.commit_publish(ticket, principal, spec, entry_role, inputs, notes)
+        except BaseException as exc:
+            if not self._has_record(ticket):
+                try:
+                    self.abandon_publish(ticket, principal, f"{type(exc).__name__}: {exc}")
+                except TikError as release_error:  # never hide the original failure
+                    LOG.warning("could not release publish v%03d: %s", ticket.number, release_error)
+            raise
+
+    def abandon_publish(
+        self, ticket: PublishTicket, principal: Principal, reason: str = ""
+    ) -> Claim:
+        """Release a prepared publish that will not be committed (a failed extraction).
+
+        The claim is marked ``abandoned`` by its owner, so the hub shows it at
+        once instead of after the stale timeout. Its number is never reused, and
+        files already written to ``ticket.directory`` are left for inspection.
+        Raises ``ClaimAlreadyRecorded`` if the publish was committed.
+        """
+        self.ctx.authorize(principal, "publish", ticket.product_id)
+        return self.ctx.store.abandon_claim(
+            ticket.product_id, ticket.number, ticket.owner_token, reason
+        )
+
+    def _has_record(self, ticket: PublishTicket) -> bool:
+        return any(
+            int(p.body.get("number", 0)) == ticket.number
+            for p in self.ctx.index.publishes(ticket.product_id, include_deleted=True)
+        )
 
     def _hash_elements(self, ticket: PublishTicket, elements: ElementSpec) -> list[dict]:
         if not elements:

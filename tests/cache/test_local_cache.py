@@ -427,3 +427,51 @@ def test_concurrent_readers_during_refresh(tmp_path, store):
     cache.close()
     assert not errors
     assert len(cache.versions(work.id)) == 50
+
+
+def test_scene_path_and_publishes_of_version_are_indexed(tmp_path, store, bob):
+    _project_, _shot, task, work = _project(store)
+    v1 = make(store, "version", work.id, {"number": 1, "scene_path": "sh010/anim/main_v001.ma"})
+    v2 = make(store, "version", work.id, {"number": 2, "scene_path": "sh010/anim/main_v002.ma"})
+    product = make(store, "product", task.id, {"name": "cache", "product_type": "alembic"})
+    p1 = make(store, "publish", product.id, {"number": 1, "work_version_id": v2.id})
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+
+    assert cache.version_by_scene_path("sh010/anim/main_v001.ma") == v1
+    assert cache.version_by_scene_path("SH010\\anim\\MAIN_v002.ma") == v2
+    assert cache.version_by_scene_path("sh010/anim/nothing.ma") is None
+    assert [r.id for r in cache.publishes_of_version(v2.id)] == [p1.id]
+    assert cache.publishes_of_version(v1.id) == []
+
+    # Another machine deletes v1 and publishes v2 again: seen after a refresh.
+    annotate(bob, v1, "deleted", True, by="bob", host="ws2")
+    p2 = make(bob, "publish", product.id, {"number": 2, "work_version_id": v2.id}, by="bob")
+    cache.refresh()
+    assert cache.version_by_scene_path("sh010/anim/main_v001.ma") is None
+    assert [r.id for r in cache.publishes_of_version(v2.id)] == sorted([p1.id, p2.id])
+    plan = (
+        cache._conn()
+        .execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM records WHERE scene_key=? AND kind='version'",
+            ("x",),
+        )
+        .fetchall()
+    )
+    assert any("records_scene_key" in str(row) for row in plan)
+
+
+def test_schema_version_one_cache_is_rebuilt(tmp_path, store):
+    """Version 1 had no scene_key column: such a file is deleted and rebuilt, not migrated."""
+    _project_, _shot, _task, work = _project(store)
+    v1 = make(store, "version", work.id, {"number": 1, "scene_path": "a/main_v001.ma"})
+    path = tmp_path / "c.sqlite"
+    LocalCache(path, store).close()
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE schema_version SET version=1")
+    conn.commit()
+    conn.close()
+    cache = LocalCache(path, store)
+    cache.refresh()
+    assert CACHE_SCHEMA_VERSION == 2
+    assert cache.version_by_scene_path("a/main_v001.ma") == v1

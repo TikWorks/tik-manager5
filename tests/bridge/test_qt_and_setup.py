@@ -115,6 +115,17 @@ def test_panel_smoke(session, project, handler):
     assert not panel.last_result.ok
     assert "not configured" in panel.status.text()
     assert "SH010" in panel.context_label.text()  # a failed action keeps the context
+
+    # Presence: the timer heartbeats, closing the panel clears the note.
+    engine = project["engine"]
+    work_id = session.context().work_id
+    assert panel.heartbeat_timer.isActive()
+    assert panel.heartbeat_timer.interval() == int(session.heartbeat_interval * 1000)
+    panel.heartbeat()
+    assert [p.user for p in engine.store.read_presence(work_id)] == ["arda"]
+    panel.close()
+    assert engine.store.read_presence(work_id) == []
+    assert not panel.heartbeat_timer.isActive()
     panel.deleteLater()
 
 

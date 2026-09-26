@@ -27,6 +27,7 @@ from typing import Any
 from tik.core.annotations import AnnotationRef, fallback_actor, pick_annotation
 from tik.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik.core.records import Record
+from tik.core.scenes import pick_scene_version, scene_key
 from tik.store.port import StorePort
 
 __all__ = [
@@ -41,7 +42,7 @@ log = logging.getLogger(__name__)
 
 #: Bump whenever the table layout or the meaning of a column changes. A cache file with any
 #: other version is deleted and rebuilt, never migrated.
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 
 #: Annotation fields whose resolved value is materialized on the records table.
 _MATERIALIZED_FIELDS = ("label", "deleted")
@@ -66,10 +67,14 @@ CREATE TABLE records (
     number INTEGER,
     label TEXT,
     label_fold TEXT,
-    deleted INTEGER NOT NULL DEFAULT 0
+    deleted INTEGER NOT NULL DEFAULT 0,
+    scene_key TEXT,
+    work_version_id TEXT
 );
 CREATE INDEX records_parent_kind ON records (parent_id, kind);
 CREATE INDEX records_kind ON records (kind);
+CREATE INDEX records_scene_key ON records (scene_key) WHERE scene_key IS NOT NULL;
+CREATE INDEX records_work_version ON records (work_version_id) WHERE work_version_id IS NOT NULL;
 CREATE TABLE inputs (
     from_id TEXT NOT NULL,
     publish_id TEXT NOT NULL,
@@ -123,6 +128,16 @@ def _number(record: Record) -> int | None:
 def _base_label(record: Record) -> str | None:
     name = record.body.get("name")
     return name if isinstance(name, str) else None
+
+
+def _scene_key(record: Record) -> str | None:
+    path = record.body.get("scene_path") if record.kind == "version" else None
+    return scene_key(path) if isinstance(path, str) else None
+
+
+def _work_version_id(record: Record) -> str | None:
+    value = record.body.get("work_version_id") if record.kind == "publish" else None
+    return value if isinstance(value, str) and value else None
 
 
 def _dumps(value: Any) -> str:
@@ -457,8 +472,9 @@ class LocalCache:
         label = _base_label(record)
         conn.execute(
             "INSERT INTO records (id, kind, parent_id, schema_version, created_by, created_at, "
-            "host, body_json, meta_json, revision, actor, seq, number, label, label_fold) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "host, body_json, meta_json, revision, actor, seq, number, label, label_fold, "
+            "scene_key, work_version_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET "
             "actor=CASE WHEN excluded.seq IS NULL THEN records.actor ELSE excluded.actor END, "
             "seq=COALESCE(excluded.seq, records.seq)",
@@ -478,6 +494,8 @@ class LocalCache:
                 _number(record),
                 label,
                 label.casefold() if label is not None else None,
+                _scene_key(record),
+                _work_version_id(record),
             ),
         )
         if record.kind in ("version", "publish"):
@@ -639,6 +657,23 @@ class LocalCache:
     def publishes(self, product_id: str, include_deleted: bool = False) -> list[Record]:
         """A product's publishes ordered by claimed ``body.number``."""
         return self._numbered(product_id, "publish", include_deleted)
+
+    def version_by_scene_path(self, rel_path: str) -> Record | None:
+        """The live version whose ``scene_path`` matches ``rel_path`` (see ``scene_key``)."""
+        found = self._records(
+            f"SELECT {_RECORD_COLUMNS} FROM records "
+            "WHERE scene_key=? AND kind='version' AND deleted=0",
+            (scene_key(rel_path),),
+        )
+        return pick_scene_version(rel_path, found)
+
+    def publishes_of_version(self, version_id: str) -> list[Record]:
+        """Publishes made from a work version, deleted ones included, ordered by id."""
+        return self._records(
+            f"SELECT {_RECORD_COLUMNS} FROM records "
+            "WHERE work_version_id=? AND kind='publish' ORDER BY id",
+            (version_id,),
+        )
 
     def consumers_of(self, publish_id: str) -> list[Record]:
         """Versions and publishes whose ``inputs`` list ``publish_id``, ordered by id."""

@@ -9,7 +9,7 @@ from tik.engine.errors import PublishError
 from tik.engine.publishing import MANIFEST_NAME, live_pointer
 from tik.store.port import ClaimState
 
-from .conftest import FakeSceneHandler
+from .conftest import ANIL, FakeSceneHandler
 
 
 def _extract(files):
@@ -125,7 +125,54 @@ def test_failed_commit_leaves_abandoned_publish_claim(engine, version):
     fresh = engine.publishing.abandoned_claims(
         engine.principal, good.parent_id, stale_after=timedelta(days=1)
     )
-    assert [c.number for c in fresh] == [1]  # superseded by v002, so abandoned regardless
+    assert [c.number for c in fresh] == [1]  # released by publish(), so abandoned at once
+    (claim,) = engine.store.list_claims(good.parent_id)[:1]
+    assert claim.state == ClaimState.ABANDONED
+    assert "PublishError" in claim.extra["abandon_reason"]
+
+
+def test_abandon_publish_releases_the_claim(engine, version):
+    ticket = engine.prepare_publish(version.id, "anim", "alembic")
+    claim = engine.abandon_publish(ticket, "alembic extractor crashed")
+    assert claim.state == ClaimState.ABANDONED
+    assert claim.extra["abandon_reason"] == "alembic extractor crashed"
+    # Shown abandoned at once: no stale timeout, no higher number needed.
+    listed = engine.publishing.abandoned_claims(
+        engine.principal, ticket.product_id, stale_after=timedelta(days=1)
+    )
+    assert [c.number for c in listed] == [1]
+    # The released ticket cannot be committed, and its number is never reused.
+    (ticket.directory / "a.abc").write_bytes(b"x")
+    from tik.core.errors import ClaimNotOwned
+
+    with pytest.raises(ClaimNotOwned):
+        engine.commit_publish(ticket, [("m", "a.abc")], "m")
+    again = engine.publish(version.id, "anim", "alembic", _extract({"m": ("a", b"1")}), "m")
+    assert again.body["number"] == 2
+
+
+def test_committed_publish_cannot_be_abandoned(engine, version):
+    from tik.core.errors import ClaimAlreadyRecorded
+
+    ticket = engine.prepare_publish(version.id, "anim", "alembic")
+    (ticket.directory / "a.abc").write_bytes(b"x")
+    engine.commit_publish(ticket, [("m", "a.abc")], "m")
+    with pytest.raises(ClaimAlreadyRecorded):
+        engine.abandon_publish(ticket)
+
+
+def test_extractor_exception_releases_the_claim(engine, version):
+    def boom(directory):
+        raise RuntimeError("no geometry")
+
+    with pytest.raises(RuntimeError):
+        engine.publish(version.id, "anim", "alembic", boom, "m")
+    product = engine.publishing.find_product(
+        engine.get(engine.get(version.parent_id).parent_id).id, "anim"
+    )
+    (claim,) = engine.store.list_claims(product.id)
+    assert claim.state == ClaimState.ABANDONED
+    assert claim.extra["abandon_reason"] == "RuntimeError: no geometry"
 
 
 def test_existing_product_reused_and_type_checked(engine, version):
@@ -163,6 +210,17 @@ def test_published_version_is_frozen(engine, shot, version):
 
     with pytest.raises(VersionUpRequired):
         engine.save(version.id, handler)
+
+
+def test_is_frozen(engine, make_engine, version):
+    assert not engine.is_frozen(version.id)
+    other = make_engine(ANIL)
+    pub = other.publish(version.id, "anim", "alembic", _extract({"m": ("a", b"1")}), "m")
+    engine.refresh()
+    assert engine.is_frozen(version.id)
+    engine.annotate(pub.id, "deleted", True)
+    assert engine.is_frozen(version.id)  # a deleted publish still froze it
+    assert [p.id for p in engine.index.publishes_of_version(version.id)] == [pub.id]
 
 
 def test_dependencies_and_out_of_date(make_engine, shot, tmp_path):
