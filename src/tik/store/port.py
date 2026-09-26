@@ -1,0 +1,171 @@
+"""The store port: the contract every metadata backend implements.
+
+The contract is the weakest backend's guarantees (a plain file share). Stronger
+backends (the relay, the server) advertise extras through ``capabilities``.
+There is deliberately no ``update``: records are written once, and the only
+replaced things are small pointers, swapped against an expected revision.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Protocol, runtime_checkable
+
+from tik.core.records import Record
+
+__all__ = [
+    "Visibility",
+    "Capabilities",
+    "Receipt",
+    "Claim",
+    "ClaimState",
+    "Pointer",
+    "Event",
+    "StorePort",
+]
+
+
+class Visibility(StrEnum):
+    """How far a write is known to have travelled."""
+
+    LOCAL = "local"  # on this machine only (sync folder not yet synced, relay offline)
+    SHARED = "shared"  # on the shared filesystem; other machines may still see a stale view
+    ACKNOWLEDGED = "acknowledged"  # a coordinating server confirmed it
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    exclusive_claim: bool = True
+    locks: bool = False
+    realtime: bool = False
+    enforced_permissions: bool = False
+    durable_ack: bool = False
+
+
+@dataclass(frozen=True)
+class Receipt:
+    visibility: Visibility
+    revision: str | None = None
+
+
+class ClaimState(StrEnum):
+    CLAIMING = "claiming"  # number reserved, DCC is saving
+    RECORDED = "recorded"  # version record written; claim promoted
+    ABANDONED = "abandoned"  # derived by readers: claiming for too long with no record
+
+
+@dataclass(frozen=True)
+class Claim:
+    stream_id: str
+    number: int
+    owner_token: str
+    state: ClaimState
+    user: str
+    host: str
+    pid: int
+    claimed_at: str
+    record_id: str | None = None
+    #: True when this claim was found as a sync tool's conflict copy
+    #: (e.g. Dropbox "conflicted copy"): two machines claimed the same number.
+    conflicted: bool = False
+    extra: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Pointer:
+    name: str
+    value: str
+    revision: str
+
+
+@dataclass(frozen=True)
+class Event:
+    """One line in an actor's log. ``(actor, seq)`` is unique and orders one actor's events.
+
+    There is no total order across actors: wall clocks are not trusted between machines.
+    """
+
+    actor: str
+    seq: int
+    type: str
+    at: str
+    record_id: str | None = None
+    payload: Mapping[str, Any] = field(default_factory=dict)
+
+
+@runtime_checkable
+class StorePort(Protocol):
+    """Implemented by ``MemoryStore``, ``FileStore`` and later the relay and server."""
+
+    @property
+    def capabilities(self) -> Capabilities: ...
+
+    @property
+    def actor(self) -> str:
+        """This writer's actor id: one per user per machine. Names its event log."""
+        ...
+
+    # Records -------------------------------------------------------------
+    def put_record(self, record: Record) -> Receipt:
+        """Write a record once. Raises ``RecordExists`` if the id is taken."""
+        ...
+
+    def get_record(self, record_id: str) -> Record:
+        """Raises ``RecordNotFound``, ``RecordNotReady`` (half-written) or ``SchemaTooNew``."""
+        ...
+
+    def iter_records(self, kind: str | None = None) -> Iterator[Record]:
+        """Every complete record, optionally of one kind. Slow on big shares; the cache wraps it."""
+        ...
+
+    # Claims --------------------------------------------------------------
+    def claim(
+        self, stream_id: str, number: int, owner_token: str, info: Mapping[str, Any]
+    ) -> Claim:
+        """Reserve ``number`` in ``stream_id`` with exclusive create.
+
+        On a collision the store reads the existing claim back: if its owner token
+        is ``owner_token`` a reconnect replayed our own create and the claim is
+        returned. Otherwise raises ``ClaimCollision``. ``info`` carries user, host
+        and pid for display.
+        """
+        ...
+
+    def promote_claim(self, stream_id: str, number: int, owner_token: str, record_id: str) -> Claim:
+        """Mark a claim recorded once its version record exists. Raises ``ClaimNotOwned``."""
+        ...
+
+    def list_claims(self, stream_id: str) -> list[Claim]:
+        """All claims in a stream, conflict copies included, sorted by number."""
+        ...
+
+    def highest_claimed(self, stream_id: str) -> int:
+        """The highest number claimed so far, 0 if none. A hint: always confirm by claiming."""
+        ...
+
+    # Pointers ------------------------------------------------------------
+    def read_pointer(self, name: str) -> Pointer | None: ...
+
+    def swap_pointer(self, name: str, value: str, expected_revision: str | None) -> Receipt:
+        """Replace a pointer atomically if it is still at ``expected_revision``.
+
+        ``expected_revision=None`` means "the pointer must not exist yet".
+        Raises ``PointerConflict``. Pointers are hints that can be recomputed from records.
+        """
+        ...
+
+    # Events --------------------------------------------------------------
+    def append_event(
+        self, type: str, record_id: str | None = None, payload: Mapping[str, Any] | None = None
+    ) -> Event:
+        """Append to this actor's own log. Nobody else ever writes that log."""
+        ...
+
+    def read_events(self, after: Mapping[str, int] | None = None) -> list[Event]:
+        """Events from every actor with ``seq`` greater than ``after[actor]`` (0 if absent).
+
+        Sorted by actor then seq. That is a per-actor order, not a global one.
+        """
+        ...

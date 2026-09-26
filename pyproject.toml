@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tik-engine"
+version = "5.0.0.dev0"
+description = "Tik Manager 5 engine: file-first pipeline store, versioning and publishing."
+readme = "README.md"
+license = "LGPL-3.0-or-later"
+license-files = ["COPYING", "COPYING.LESSER"]
+authors = [{ name = "Arda Kutlu", email = "ardakutlu@gmail.com" }]
+requires-python = ">=3.11"
+# The engine has zero runtime dependencies so it imports into any Python.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+tik = "tik.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tik"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "slow: long-running concurrency or scale tests",
+    "share: needs a real network share (set TIK_TEST_SHARE)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "bridge", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# The DCC bridge must stay Python 3.9 syntax; do not let pyupgrade modernize it.
+"bridge/**" = ["UP"]
