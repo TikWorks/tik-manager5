@@ -30,6 +30,10 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
 
+## Try it on Windows
+
+Step-by-step guide from a clean machine: `docs/testing-on-windows.md`.
+
 ## Set up a project
 
 ```
