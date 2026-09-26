@@ -24,6 +24,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["import-tm4"]:
+        # The importer owns its own parser; pass everything through untouched.
+        from tik.importers.tm4.cli import run_import
+
+        return run_import(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     func = getattr(args, "func", None)

@@ -243,3 +243,18 @@ def test_verify_against_rejects_non_snapshot(project, tmp_path, capsys):
     bogus.write_text("{}")
     code, _, err = _run(capsys, "verify", root, "--against", bogus)
     assert code == 1 and "not a tik snapshot" in err
+
+
+def test_import_tm4_dry_run_through_tik_cli(tmp_path, capsys):
+    import shutil
+    from pathlib import Path
+
+    from tik.cli import main
+
+    src = Path(__file__).parent / "fixtures" / "tm4" / "clean"
+    project = tmp_path / "proj"
+    shutil.copytree(src, project)
+    code = main(["import-tm4", str(project), "--dry-run"])
+    assert code in (0, 1)
+    assert not (project / ".tik").exists()
+    assert capsys.readouterr().out
