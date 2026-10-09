@@ -88,7 +88,7 @@ public sealed partial class MainWindowViewModel
                 break;
             case WorkVersionViewModel version:
             {
-                (id, what) = (version.Id, Named(version.NumberText));
+                (id, what) = (version.Id, $"work version {Named(version.NumberText)}");
                 var workId = SelectedWork?.Id;
                 after = _ => ReloadWorksAsync(workId, version.Id);
                 break;
