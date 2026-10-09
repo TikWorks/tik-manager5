@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 from typing import List, Optional, Tuple
 
-from tik_bridge.maya_setup import bridge_dir, engine_src_dir
+from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
 __all__ = [
     "START_MARKER",
@@ -32,7 +32,9 @@ __all__ = [
     "init_block",
     "menu_block",
     "inject_block",
+    "remove_block",
     "install",
+    "uninstall",
 ]
 
 START_MARKER = "# Tik Manager 5 [Start]"
@@ -85,13 +87,58 @@ def inject_block(path: str, block: List[str]) -> str:
     return path
 
 
-def install(nuke_dir: Optional[str] = None) -> Tuple[str, str]:
-    """Write the blocks into ``nuke_dir`` (default ``~/.nuke``); return (init.py, menu.py)."""
+def remove_block(path: str) -> bool:
+    """Take the Tik Manager 5 block out of the file at ``path``; True when there was one.
+
+    A file left empty (only the block was in it) is removed.
+    """
+    if not os.path.isfile(path):
+        return False
+    with open(path) as handle:
+        lines = handle.read().splitlines()
+    try:
+        start = lines.index(START_MARKER)
+        end = lines.index(END_MARKER, start)
+    except ValueError:
+        return False
+    del lines[start : end + 1]
+    if start and start <= len(lines) and not lines[start - 1].strip():
+        del lines[start - 1]  # the blank separator inject_block added
+    if any(line.strip() for line in lines):
+        with open(path, "w") as handle:
+            handle.write("\n".join(lines) + "\n")
+    else:
+        os.remove(path)
+    return True
+
+
+def install(
+    nuke_dir: Optional[str] = None,
+    bridge_path: Optional[str] = None,
+    engine_path: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Write the blocks into ``nuke_dir`` (default ``~/.nuke``); return (init.py, menu.py).
+
+    ``bridge_path`` defaults to this bridge, ``engine_path`` to the engine beside it
+    (``""`` for none).
+    """
     nuke_dir = nuke_dir or os.path.join(os.path.expanduser("~"), ".nuke")
     if not os.path.isdir(nuke_dir):
         os.makedirs(nuke_dir)
     init_path = inject_block(
-        os.path.join(nuke_dir, "init.py"), init_block(bridge_dir(), engine_src_dir())
+        os.path.join(nuke_dir, "init.py"),
+        init_block(bridge_path or bridge_dir(), _engine_arg(engine_path)),
     )
     menu_path = inject_block(os.path.join(nuke_dir, "menu.py"), menu_block())
     return init_path, menu_path
+
+
+def uninstall(nuke_dir: Optional[str] = None) -> List[str]:
+    """Remove the blocks from ``nuke_dir``'s ``init.py`` and ``menu.py``; return files changed."""
+    nuke_dir = nuke_dir or os.path.join(os.path.expanduser("~"), ".nuke")
+    changed = []
+    for name in ("init.py", "menu.py"):
+        path = os.path.join(nuke_dir, name)
+        if remove_block(path):
+            changed.append(path)
+    return changed

@@ -8,8 +8,10 @@ using Tik.Hub.Views;
 namespace Tik.Hub;
 
 /// <summary>
-/// <c>Tik.Hub [PROJECT_ROOT] [--python PATH] [--engine-path DIR] [--focus ID] [--runtime-dir DIR] [--no-attach]</c>.
+/// <c>Tik.Hub [PROJECT_ROOT] [--python PATH] [--engine-path DIR] [--focus ID] [--runtime-dir DIR] [--no-attach] [--smoke] [--version]</c>.
 /// Also reads <c>TIK_PROJECT_ROOT</c> and <c>TIK_FOCUS_ID</c>, which the DCC panel's "Open hub" sets.
+/// <c>--smoke</c> opens the project through the sidecar without a window and exits 0 when that
+/// worked (the installers' smoke tests run it).
 /// </summary>
 internal static class Program
 {
@@ -32,6 +34,11 @@ internal static class Program
             Console.WriteLine(HubArguments.Usage);
             return 0;
         }
+        if (parsed.Version)
+        {
+            Console.WriteLine($"Tik.Hub {Smoke.HubVersion}");
+            return 0;
+        }
 
         var settings = HubSettings.Load();
         var options = new SidecarOptions
@@ -41,6 +48,11 @@ internal static class Program
             RuntimeDir = parsed.RuntimeDir,
             AllowAttach = !parsed.NoAttach,
         };
+        if (parsed.Smoke)
+        {
+            var root = parsed.Project ?? Environment.GetEnvironmentVariable("TIK_PROJECT_ROOT");
+            return Smoke.RunAsync(options, root, Console.Out, Console.Error).GetAwaiter().GetResult();
+        }
         var api = new SidecarHubApi(options);
         var viewModel = new MainWindowViewModel(api, settings) { Theme = settings.Theme };
         var project = parsed.Project ?? Environment.GetEnvironmentVariable("TIK_PROJECT_ROOT");
@@ -80,15 +92,17 @@ public sealed record HubArguments(
     string? Focus,
     string? RuntimeDir,
     bool NoAttach,
-    bool Help)
+    bool Help,
+    bool Smoke = false,
+    bool Version = false)
 {
     public const string Usage =
-        "usage: Tik.Hub [PROJECT_ROOT] [--python PATH] [--engine-path DIR] [--focus ID] [--runtime-dir DIR] [--no-attach]";
+        "usage: Tik.Hub [PROJECT_ROOT] [--python PATH] [--engine-path DIR] [--focus ID] [--runtime-dir DIR] [--no-attach] [--smoke] [--version]";
 
     public static HubArguments Parse(IReadOnlyList<string> args)
     {
         string? project = null, python = null, engine = null, focus = null, runtime = null;
-        bool noAttach = false, help = false;
+        bool noAttach = false, help = false, smoke = false, version = false;
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
@@ -100,6 +114,8 @@ public sealed record HubArguments(
                 case "--focus": focus = Value(); break;
                 case "--runtime-dir": runtime = Value(); break;
                 case "--no-attach": noAttach = true; break;
+                case "--smoke": smoke = true; break;
+                case "--version": version = true; break;
                 case "-h" or "--help": help = true; break;
                 default:
                     if (arg.StartsWith("--", StringComparison.Ordinal))
@@ -110,6 +126,6 @@ public sealed record HubArguments(
                     break;
             }
         }
-        return new HubArguments(project, python, engine, focus, runtime, noAttach, help);
+        return new HubArguments(project, python, engine, focus, runtime, noAttach, help, smoke, version);
     }
 }

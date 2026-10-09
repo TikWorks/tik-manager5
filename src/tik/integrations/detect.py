@@ -1,0 +1,486 @@
+"""Find Maya, Houdini, Nuke and Blender on this computer.
+
+Where it looks, in order (duplicates of one executable are reported once):
+
+1. ``TIK_<DCC>_EXE`` (the same variables the hub reads);
+2. the usual install folders:
+
+   - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
+     ``Nuke*``, ``Blender Foundation\\Blender*``, plus the install folders the registry
+     lists (Autodesk and SideFX keys, and the uninstall entries);
+   - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
+     ``/Applications/Nuke*``, ``/Applications/Blender*.app`` (and ``~/Applications``);
+   - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
+     ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap;
+
+3. ``PATH``.
+
+The Python each DCC embeds is read from its files (``python311.dll``,
+``libpython3.11.so``, ``python3.11/``, ``Python.framework/Versions/3.11``) and, when the
+files do not say, taken from the vendor's published version for that release.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+__all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
+
+DCCS = ("maya", "houdini", "nuke", "blender")
+DISPLAY = {"maya": "Maya", "houdini": "Houdini", "nuke": "Nuke", "blender": "Blender"}
+#: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
+MIN_PYTHON = (3, 11)
+
+# Ancestor folder names that carry the DCC version.
+_VERSION_DIR = {
+    "maya": re.compile(r"^maya(\d{4})", re.IGNORECASE),
+    "houdini": re.compile(r"^(?:houdini\s?|hfs)(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
+    "nuke": re.compile(r"^nuke(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
+    "blender": re.compile(r"^blender[- ]?(\d+\.\d+)", re.IGNORECASE),
+}
+_BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
+_NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
+
+# What each release ships, for when the files do not say (vendor release notes).
+_MAYA_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
+_HOUDINI_PYTHON = {"19.0": "3.7", "19.5": "3.9", "20.0": "3.10", "20.5": "3.11", "21.0": "3.11"}
+_NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
+_BLENDER_PYTHON = {
+    "2.93": "3.9",
+    **{f"3.{n}": "3.10" for n in range(7)},
+    "4.0": "3.10",
+    **{f"4.{n}": "3.11" for n in range(1, 6)},
+    "5.0": "3.11",
+}
+
+_PYTHON_NAMES = (
+    re.compile(r"^python3(\d{1,2})\.dll$", re.IGNORECASE),  # python311.dll
+    re.compile(r"^libpython3\.(\d{1,2})"),  # libpython3.11.so.1.0, libpython3.11.dylib
+    re.compile(r"^python3\.(\d{1,2})$"),  # lib/python3.11
+    re.compile(r"^python3(\d{1,2})$", re.IGNORECASE),  # Houdini's python311 folder
+    re.compile(r"^3\.(\d{1,2})$"),  # Python.framework/Versions/3.11
+)
+
+
+@dataclass(frozen=True)
+class Host:
+    """The computer being looked at. ``Host.current()`` is this one; tests build fakes.
+
+    ``root`` stands for ``/`` in macOS and Linux paths; ``program_files`` and ``documents``
+    are the Windows folders; ``registry(dcc)`` lists install folders the Windows registry
+    names for a DCC.
+    """
+
+    system: str  # "windows" | "macos" | "linux"
+    home: Path
+    env: Mapping[str, str] = field(default_factory=dict)
+    root: Path = Path("/")
+    program_files: tuple[Path, ...] = ()
+    documents: Path | None = None
+    path_dirs: tuple[Path, ...] = ()
+    registry: Callable[[str], list[Path]] | None = None
+
+    def at(self, posix_path: str) -> Path:
+        """``/opt/hfs*`` under this host's root."""
+        return self.root.joinpath(*PurePosixPath(posix_path).parts[1:])
+
+    @property
+    def windows_documents(self) -> Path:
+        return self.documents or self.home / "Documents"
+
+    @classmethod
+    def current(cls) -> Host:
+        env = dict(os.environ)
+        home = Path.home()
+        path_dirs = tuple(Path(p) for p in env.get("PATH", "").split(os.pathsep) if p)
+        if sys.platform == "win32":
+            program_files: list[Path] = []
+            for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+                value = env.get(key)
+                if value and Path(value) not in program_files:
+                    program_files.append(Path(value))
+            if not program_files:
+                program_files.append(Path("C:/Program Files"))
+            return cls(
+                system="windows",
+                home=home,
+                env=env,
+                program_files=tuple(program_files),
+                documents=_windows_documents(),
+                path_dirs=path_dirs,
+                registry=_windows_registry,
+            )
+        system = "macos" if sys.platform == "darwin" else "linux"
+        return cls(system=system, home=home, env=env, path_dirs=path_dirs)
+
+
+@dataclass(frozen=True)
+class DccInstall:
+    """One installed DCC."""
+
+    dcc: str
+    version: str
+    executable: Path
+    install_dir: Path
+    python: str | None = None
+    #: "files" (read from the install) or "release" (what that release ships)
+    python_from: str = ""
+    #: "environment", "install folder", "registry" or "PATH"
+    source: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"{DISPLAY[self.dcc]} {self.version}".strip()
+
+    @property
+    def pref_version(self) -> str:
+        """The version the DCC names its user folders by (Houdini ``20.5``, Blender ``4.2``)."""
+        if self.dcc in ("houdini", "blender"):
+            return ".".join(self.version.split(".")[:2])
+        return self.version
+
+    @property
+    def supported(self) -> bool | None:
+        """Whether its Python runs the bridge; None when unknown."""
+        if not self.python:
+            return None
+        major, _, minor = self.python.partition(".")
+        try:
+            return (int(major), int(minor)) >= MIN_PYTHON
+        except ValueError:
+            return None
+
+    def to_json(self) -> dict:
+        return {
+            "dcc": self.dcc,
+            "version": self.version,
+            "executable": str(self.executable),
+            "install_dir": str(self.install_dir),
+            "python": self.python,
+            "python_from": self.python_from,
+            "supported": self.supported,
+            "source": self.source,
+        }
+
+
+# Detection ------------------------------------------------------------------
+
+
+def detect(host: Host | None = None, dccs: Iterable[str] = DCCS) -> list[DccInstall]:
+    """Every install of ``dccs`` found on ``host``, newest version first per DCC."""
+    host = host or Host.current()
+    found: list[DccInstall] = []
+    for dcc in dccs:
+        found.extend(detect_dcc(host, dcc))
+    return found
+
+
+def detect_dcc(host: Host, dcc: str) -> list[DccInstall]:
+    if dcc not in DCCS:
+        raise ValueError(f"unknown DCC {dcc!r}; expected one of {', '.join(DCCS)}")
+    seen: set[str] = set()
+    out: list[DccInstall] = []
+
+    def add(exe: Path, source: str) -> None:
+        if not exe.is_file():
+            return
+        key = _key(exe)
+        if key in seen:
+            return
+        install = _describe(host, dcc, exe, source)
+        if install is None:
+            return
+        seen.add(key)
+        # One entry per install folder (Houdini ships houdini and houdinifx side by side).
+        if any(_key(o.install_dir) == _key(install.install_dir) for o in out):
+            return
+        out.append(install)
+
+    env_exe = host.env.get(f"TIK_{dcc.upper()}_EXE")
+    if env_exe:
+        add(Path(env_exe), "environment")
+    for exe in _install_folder_candidates(host, dcc):
+        add(exe, "install folder")
+    if host.system == "windows" and host.registry is not None:
+        for folder in host.registry(dcc):
+            for exe in _executables_in(host, dcc, Path(folder)):
+                add(exe, "registry")
+    for exe in _on_path(host, dcc):
+        add(exe, "PATH")
+    out.sort(key=lambda i: _natural(i.version), reverse=True)
+    return out
+
+
+def _key(path: Path) -> str:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    return os.path.normcase(str(resolved))
+
+
+def _natural(version: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else -1 for p in re.split(r"[.v]", version) if p)
+
+
+def _glob(base: Path, pattern: str) -> list[Path]:
+    if not base.is_dir():
+        return []
+    try:
+        return sorted(base.glob(pattern))
+    except OSError:
+        return []
+
+
+def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
+    out: list[Path] = []
+    if host.system == "windows":
+        patterns = {
+            "maya": ["Autodesk/Maya*/bin/maya.exe"],
+            "houdini": [
+                "Side Effects Software/Houdini*/bin/houdinifx.exe",
+                "Side Effects Software/Houdini*/bin/houdini.exe",
+            ],
+            "nuke": ["Nuke*/Nuke*.exe"],
+            "blender": ["Blender Foundation/Blender*/blender.exe"],
+        }[dcc]
+        for base in host.program_files:
+            for pattern in patterns:
+                out.extend(_glob(base, pattern))
+    elif host.system == "macos":
+        apps = [host.at("/Applications"), host.home / "Applications"]
+        patterns = {
+            "maya": ["Autodesk/maya*/Maya.app/Contents/bin/maya"],
+            "houdini": [
+                "Houdini/Houdini*/Frameworks/Houdini.framework/Versions/Current/Resources/bin/houdinifx",
+                "Houdini/Houdini*/Frameworks/Houdini.framework/Versions/Current/Resources/bin/houdini",
+            ],
+            "nuke": ["Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
+            "blender": ["Blender*.app/Contents/MacOS/Blender"],
+        }[dcc]
+        for base in apps:
+            for pattern in patterns:
+                out.extend(_glob(base, pattern))
+    else:
+        patterns = {
+            "maya": ["/usr/autodesk/maya*/bin/maya", "/opt/autodesk/maya*/bin/maya"],
+            "houdini": ["/opt/hfs*/bin/houdinifx", "/opt/hfs*/bin/houdini"],
+            "nuke": ["/usr/local/Nuke*/Nuke*", "/opt/Nuke*/Nuke*"],
+            "blender": ["/opt/blender*/blender", "/snap/blender/current/blender"],
+        }[dcc]
+        for pattern in patterns:
+            out.extend(_glob(host.root, pattern.lstrip("/")))
+    if dcc == "nuke":
+        out = [p for p in out if _NUKE_EXE.match(p.name)]
+    return out
+
+
+def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
+    """Executables inside an install folder the registry named."""
+    names = {
+        "maya": ["bin/maya.exe"],
+        "houdini": ["bin/houdinifx.exe", "bin/houdini.exe"],
+        "nuke": [],
+        "blender": ["blender.exe"],
+    }[dcc]
+    out = [folder / n for n in names]
+    if dcc == "nuke":
+        out = [p for p in _glob(folder, "Nuke*.exe") if _NUKE_EXE.match(p.name)]
+    return out
+
+
+def _on_path(host: Host, dcc: str) -> list[Path]:
+    names = {
+        "maya": ["maya"],
+        "houdini": ["houdinifx", "houdini"],
+        "nuke": ["Nuke", "nuke"],
+        "blender": ["blender"],
+    }[dcc]
+    suffixes = [".exe"] if host.system == "windows" else [""]
+    out = []
+    for folder in host.path_dirs:
+        for name in names:
+            for suffix in suffixes:
+                candidate = folder / (name + suffix)
+                if candidate.is_file():
+                    out.append(candidate)
+    return out
+
+
+def _describe(host: Host, dcc: str, exe: Path, source: str) -> DccInstall | None:
+    real = Path(os.path.realpath(exe))
+    install_dir, version = _install_dir_and_version(host, dcc, real)
+    python, python_from = _python_for(dcc, real, install_dir, version)
+    return DccInstall(
+        dcc=dcc,
+        version=version,
+        executable=exe,
+        install_dir=install_dir,
+        python=python,
+        python_from=python_from,
+        source=source,
+    )
+
+
+def _install_dir_and_version(host: Host, dcc: str, exe: Path) -> tuple[Path, str]:
+    if dcc == "blender":
+        data = _blender_data_dir(host, exe)
+        if data is not None:
+            install = exe.parent
+            if host.system == "macos" and exe.parent.name == "MacOS":
+                install = exe.parents[2]
+            return install, data.name
+    pattern = _VERSION_DIR[dcc]
+    for ancestor in exe.parents:
+        match = pattern.match(ancestor.name)
+        if match:
+            return ancestor, match.group(1)
+    fallback = exe.parent.parent if exe.parent.name.lower() == "bin" else exe.parent
+    return fallback, ""
+
+
+def _blender_data_dir(host: Host, exe: Path) -> Path | None:
+    """Blender's ``<major>.<minor>`` folder next to the executable (or the distro's)."""
+    candidates = [exe.parent, exe.parent.parent / "Resources"]
+    if host.system == "linux":
+        candidates.append(host.at("/usr/share/blender"))
+    for folder in candidates:
+        dirs = [d for d in _listdir(folder) if _BLENDER_DATA_DIR.match(d.name) and d.is_dir()]
+        if dirs:
+            return max(dirs, key=lambda d: _natural(d.name))
+    return None
+
+
+def _listdir(folder: Path) -> list[Path]:
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
+def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> list[Path]:
+    framework = "Frameworks/Python.framework/Versions"
+    if dcc == "maya":
+        return [
+            install_dir / "bin",
+            install_dir / "lib",
+            install_dir / "Maya.app/Contents" / framework,
+        ]
+    if dcc == "houdini":
+        return [
+            install_dir / "bin",
+            install_dir,
+            install_dir / "python/lib",
+            install_dir / framework,
+        ]
+    if dcc == "nuke":
+        return [exe.parent, exe.parent / "lib", exe.parent.parent / framework]
+    data = [
+        exe.parent / version,
+        exe.parent.parent / "Resources" / version,
+    ]
+    return [d / sub for d in data for sub in ("python/bin", "python/lib")]
+
+
+def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[str | None, str]:
+    found: list[tuple[int, int]] = []
+    for folder in _python_probe_dirs(dcc, exe, install_dir, version):
+        for entry in _listdir(folder):
+            for pattern in _PYTHON_NAMES:
+                match = pattern.match(entry.name)
+                if match:
+                    found.append((3, int(match.group(1))))
+                    break
+    if found:
+        major, minor = max(found)
+        return f"{major}.{minor}", "files"
+    table = {
+        "maya": (_MAYA_PYTHON, version),
+        "houdini": (_HOUDINI_PYTHON, ".".join(version.split(".")[:2])),
+        "nuke": (_NUKE_PYTHON, version.split(".")[0]),
+        "blender": (_BLENDER_PYTHON, ".".join(version.split(".")[:2])),
+    }[dcc]
+    known = table[0].get(table[1])
+    return (known, "release") if known else (None, "")
+
+
+# Windows --------------------------------------------------------------------
+
+_UNINSTALL_NAMES = {
+    "maya": re.compile(r"^Autodesk Maya \d{4}", re.IGNORECASE),
+    "houdini": re.compile(r"^Houdini", re.IGNORECASE),
+    "nuke": re.compile(r"^Nuke\s?\d", re.IGNORECASE),
+    "blender": re.compile(r"^Blender", re.IGNORECASE),
+}
+
+
+def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows only
+    try:
+        import winreg
+    except ImportError:
+        return []
+    hklm = winreg.HKEY_LOCAL_MACHINE
+
+    def subkeys(root, path):
+        try:
+            with winreg.OpenKey(root, path) as key:
+                index = 0
+                while True:
+                    try:
+                        yield winreg.EnumKey(key, index)
+                    except OSError:
+                        return
+                    index += 1
+        except OSError:
+            return
+
+    def value(root, path, name):
+        try:
+            with winreg.OpenKey(root, path) as key:
+                return str(winreg.QueryValueEx(key, name)[0])
+        except OSError:
+            return None
+
+    folders: list[Path] = []
+    if dcc == "maya":
+        for sub in subkeys(hklm, r"SOFTWARE\Autodesk\Maya"):
+            found = value(
+                hklm, rf"SOFTWARE\Autodesk\Maya\{sub}\Setup\InstallPath", "MAYA_INSTALL_LOCATION"
+            )
+            if found:
+                folders.append(Path(found))
+    elif dcc == "houdini":
+        for sub in subkeys(hklm, r"SOFTWARE\Side Effects Software"):
+            if sub.lower().startswith("houdini"):
+                found = value(hklm, rf"SOFTWARE\Side Effects Software\{sub}", "InstallPath")
+                if found:
+                    folders.append(Path(found))
+    for root in (hklm, winreg.HKEY_CURRENT_USER):
+        base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+        for sub in subkeys(root, base):
+            name = value(root, rf"{base}\{sub}", "DisplayName") or ""
+            if _UNINSTALL_NAMES[dcc].match(name):
+                location = value(root, rf"{base}\{sub}", "InstallLocation")
+                if location:
+                    folders.append(Path(location))
+    return folders
+
+
+def _windows_documents() -> Path | None:  # pragma: no cover - Windows only
+    """The shell's Documents folder (it may be redirected, e.g. to OneDrive)."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as key:
+            raw = str(winreg.QueryValueEx(key, "Personal")[0])
+        return Path(os.path.expandvars(raw))
+    except (ImportError, OSError):
+        return None

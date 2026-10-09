@@ -24,10 +24,35 @@ public sealed record SidecarOptions
 
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary><c>TIK_PYTHON</c>, then the Python an installer put beside the hub, then PATH.</summary>
     public static string DefaultPython() =>
         Environment.GetEnvironmentVariable("TIK_PYTHON") is { Length: > 0 } fromEnv
             ? fromEnv
-            : OperatingSystem.IsWindows() ? "python" : "python3";
+            : BundledPython(AppContext.BaseDirectory)
+              ?? (OperatingSystem.IsWindows() ? "python" : "python3");
+
+    /// <summary>
+    /// The Python of an installed Tik Manager (packaging/build.py): the hub sits in
+    /// <c>&lt;home&gt;/hub</c> (on macOS in <c>TikManager.app/Contents/MacOS</c>, with the home in
+    /// <c>Contents/Resources/tik</c>), and the home holds <c>python/</c> and the engine in
+    /// <c>src/tik</c>. Null when the hub does not run from such a layout (a source checkout).
+    /// </summary>
+    public static string? BundledPython(string hubDir, bool? windows = null)
+    {
+        var isWindows = windows ?? OperatingSystem.IsWindows();
+        var dir = Path.TrimEndingDirectorySeparator(hubDir);
+        foreach (var home in new[] { Path.Combine(dir, ".."), Path.Combine(dir, "..", "Resources", "tik") })
+        {
+            if (!Directory.Exists(Path.Combine(home, "src", "tik")))
+                continue;
+            var python = isWindows
+                ? Path.Combine(home, "python", "python.exe")
+                : Path.Combine(home, "python", "bin", "python3");
+            if (File.Exists(python))
+                return Path.GetFullPath(python);
+        }
+        return null;
+    }
 }
 
 /// <summary>The discovery file (docs/sidecar-protocol.md, section 1).</summary>

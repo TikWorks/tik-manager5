@@ -1,0 +1,303 @@
+"""packaging/: the version stamp, staging, the Linux tarball, the smoke test and the Inno
+Setup script (its structure; it compiles only on Windows, in .github/workflows/package.yml)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import tik
+
+REPO = Path(__file__).resolve().parents[2]
+PACKAGING = REPO / "packaging"
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(f"packaging_{name}", PACKAGING / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+build = load("build")
+
+
+def test_one_version_stamp():
+    import tik_bridge
+
+    assert build.pep440_version() == tik.__version__
+    assert tik_bridge.__version__ == tik.__version__
+    pyproject = (REPO / "pyproject.toml").read_text()
+    assert 'dynamic = ["version"]' in pyproject and 'path = "src/tik/__init__.py"' in pyproject
+    props = (REPO / "hub" / "Directory.Build.props").read_text()
+    assert "src/tik/__init__.py" in props
+
+
+@pytest.mark.parametrize(
+    ("version", "semver", "numeric"),
+    [
+        ("5.0.0.dev0", "5.0.0-dev0", "5.0.0.0"),
+        ("5.1.2", "5.1.2", "5.1.2.0"),
+        ("5.1.0rc3", "5.1.0-rc3", "5.1.0.3"),
+    ],
+)
+def test_version_formats(version, semver, numeric):
+    assert build.version_as("pep440", version) == version
+    assert build.version_as("semver", version) == semver
+    assert build.version_as("numeric", version) == numeric
+
+
+def test_python_pins_are_complete():
+    pins = json.loads((PACKAGING / "python-pins.json").read_text())
+    assert set(pins["targets"]) == set(build.TARGETS)
+    for target, pin in pins["targets"].items():
+        assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]), target
+        assert pin["url"].startswith("https://github.com/astral-sh/python-build-standalone/")
+        assert pins["python"] in pin["url"] and pins["release"] in pin["url"]
+
+
+def test_verify_python_refuses_a_wrong_archive(tmp_path):
+    bogus = tmp_path / "python.tar.gz"
+    bogus.write_bytes(b"not python")
+    with pytest.raises(SystemExit, match="does not match the pin"):
+        build.verify_python("linux-x64", bogus)
+
+
+@pytest.fixture(scope="module")
+def wheel(tmp_path_factory):
+    """A wheel shaped like the real one (the real one is built with pip in CI)."""
+    out = tmp_path_factory.mktemp("dist") / f"tik_engine-{tik.__version__}-py3-none-any.whl"
+    src = REPO / "src"
+    with zipfile.ZipFile(out, "w") as archive:
+        for path in sorted((src / "tik").rglob("*.py")):
+            archive.write(path, path.relative_to(src).as_posix())
+        archive.writestr(
+            f"tik_engine-{tik.__version__}.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: tik-engine\nVersion: {tik.__version__}\n",
+        )
+    return out
+
+
+@pytest.fixture(scope="module")
+def staged(tmp_path_factory, wheel):
+    if sys.platform == "win32":
+        pytest.skip("the local stand-in Python is a POSIX venv")
+    hub = tmp_path_factory.mktemp("hub")
+    (hub / "Tik.Hub").write_text("#!/bin/sh\necho hub\n")
+    out = tmp_path_factory.mktemp("stage") / "home"
+    return build.stage("linux-x64", out, wheel, hub, python_venv=True)
+
+
+def test_stage_layout(staged):
+    for rel in (
+        "python/bin/python3",
+        "src/tik/__init__.py",
+        "bridge/tik_bridge/maya_setup/__init__.py",
+        "bridge/tik_bridge/maya_setup/module/scripts/userSetup.py",
+        "hub/Tik.Hub",
+        "bin/tik",
+        "bin/tik-hub",
+        "install.sh",
+        "README.txt",
+        "licenses/COPYING",
+        "licenses/hub-LICENSE",
+        "VERSION",
+    ):
+        assert (staged / rel).exists(), rel
+    assert (staged / "VERSION").read_text().strip() == tik.__version__
+    pth = next(staged.glob("python/lib/python3.*/site-packages/tik.pth"))
+    assert (pth.parent / pth.read_text().strip()).resolve() == (staged / "src").resolve()
+    assert next(staged.glob("wheels/tik_engine-*.whl"))
+
+
+def test_staged_tik_runs_from_its_own_python(staged, tmp_path):
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    version = subprocess.run(
+        [str(staged / "bin/tik"), "--version"], capture_output=True, text=True, env=env
+    )
+    assert version.stdout.strip() == f"tik {tik.__version__}"
+    listing = subprocess.run(
+        [str(staged / "bin/tik"), "dcc", "list", "--json"], capture_output=True, text=True, env=env
+    )
+    assert listing.returncode == 0, listing.stderr
+    assert json.loads(listing.stdout)["system"] == "linux"
+
+
+def test_smoke_script_against_the_staged_copy(staged, tmp_path):
+    smoke = load("smoke")
+    summary = tmp_path / "summary.md"
+    code = smoke.main(
+        [
+            "--home",
+            str(staged),
+            "--work",
+            str(tmp_path / "work"),
+            "--transcript",
+            str(tmp_path / "transcript.txt"),
+            "--summary",
+            str(summary),
+            "--skip-hub",
+        ]
+    )
+    text = summary.read_text()
+    assert code == 0, (tmp_path / "transcript.txt").read_text()
+    assert "**FAIL**" not in text
+    for step in ("tik --version", "first save and publish", "tik verify", "engine.ping"):
+        assert step in text
+
+
+def test_linux_tarball(staged, tmp_path):
+    path = build.linux_tarball(staged, tmp_path)
+    name = f"tik-manager5-{tik.__version__}-linux-x64"
+    assert path.name == f"{name}.tar.gz"
+    with tarfile.open(path) as tar:
+        names = tar.getnames()
+        member = tar.getmember(f"{name}/install.sh")
+    assert f"{name}/bin/tik" in names and f"{name}/src/tik/cli.py" in names
+    assert member.mode & 0o111 and member.uid == 0
+
+
+def test_macos_app(staged, tmp_path):
+    app = build.macos_app(staged, tmp_path)
+    contents = app / "Contents"
+    assert (contents / "MacOS" / "Tik.Hub").is_file()
+    assert (contents / "Resources/tik/src/tik/__init__.py").is_file()
+    assert not (contents / "Resources/tik/hub").exists()
+    plist = (contents / "Info.plist").read_text()
+    assert "<string>Tik.Hub</string>" in plist
+    assert f"<string>{build.version_as('semver')}</string>" in plist
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
+def test_install_sh_is_posix_sh():
+    script = PACKAGING / "linux" / "install.sh"
+    result = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    for path in (PACKAGING / "macos").glob("*.sh"):
+        assert subprocess.run(["sh", "-n", str(path)]).returncode == 0
+    command = PACKAGING / "macos" / "Install into DCCs.command"
+    assert subprocess.run(["sh", "-n", str(command)]).returncode == 0
+
+
+# Inno Setup ---------------------------------------------------------------------------
+
+ISS = PACKAGING / "windows" / "TikManager5.iss"
+SECTIONS = {
+    "Setup",
+    "Languages",
+    "Files",
+    "Icons",
+    "Run",
+    "UninstallRun",
+    "UninstallDelete",
+    "Code",
+}
+
+
+def iss_sections() -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
+    current = None
+    for raw in ISS.read_text().splitlines():
+        line = raw.strip()
+        if current != "Code" and (not line or line.startswith(";")):
+            continue
+        match = re.fullmatch(r"\[(\w+)\]", line)
+        if match:
+            current = match.group(1)
+            sections[current] = []
+        elif line.startswith("#"):
+            continue
+        elif current is not None:
+            sections[current].append(raw)
+    return sections
+
+
+def test_inno_script_structure():
+    text = ISS.read_text()
+    sections = iss_sections()
+    assert set(sections) == SECTIONS
+    # Preprocessor blocks balance.
+    opens = len(re.findall(r"^\s*#if(n?def)?\b", text, re.MULTILINE))
+    assert opens == len(re.findall(r"^\s*#endif\b", text, re.MULTILINE))
+    # Every {#Name} used is defined.
+    defined = set(re.findall(r"#define\s+(\w+)", text))
+    assert set(re.findall(r"\{#(\w+)\}", text)) <= defined
+    setup = dict(line.split("=", 1) for line in sections["Setup"])
+    assert setup["PrivilegesRequired"] == "lowest"
+    assert "commandline" in setup["PrivilegesRequiredOverridesAllowed"]
+    assert setup["DefaultDirName"] == "{autopf}\\TikManager5"
+    assert " " not in setup["DefaultDirName"].split("}")[1]
+    # Entry lines are "Key: value; Key: value" with known keys.
+    keys = {
+        "Name",
+        "Source",
+        "DestDir",
+        "Flags",
+        "Filename",
+        "Parameters",
+        "WorkingDir",
+        "StatusMsg",
+        "Description",
+        "Check",
+        "Comment",
+        "RunOnceId",
+        "Type",
+        "MessagesFile",
+    }
+    for section in ("Languages", "Files", "Icons", "Run", "UninstallRun", "UninstallDelete"):
+        for line in sections[section]:
+            for part in re.split(r";\s+(?=\w+:)", line):
+                key, sep, value = part.partition(":")
+                assert sep and key.strip() in keys, (section, part)
+                value = value.strip()
+                if value.startswith('"'):
+                    assert value.endswith('"') and value.count('"') % 2 == 0, part
+
+
+def test_inno_script_runs_what_the_package_has(staged):
+    text = ISS.read_text()
+    assert r"{app}\hub\Tik.Hub.exe" in text and r"{app}\python\python.exe" in text
+    assert '-m tik.cli dcc install --all"' in text
+    assert "-m tik.cli dcc install --all --uninstall" in text
+    assert "Install Tik Manager into detected DCCs" in text
+    assert 'Name: "{autoprograms}\\Tik Manager Hub"' in text
+    # The staged layout (here the Linux one) has what the installer refers to.
+    assert (staged / "src" / "tik" / "cli.py").is_file() and (staged / "bin").is_dir()
+
+
+def test_inno_code_blocks_balance():
+    code = "\n".join(iss_sections()["Code"])
+    code = re.sub(r"'[^']*'", "''", code)  # strings
+    words = re.findall(r"\b(begin|end|function|procedure)\b", code, re.IGNORECASE)
+    depth = 0
+    for word in words:
+        word = word.lower()
+        if word == "begin":
+            depth += 1
+        elif word == "end":
+            depth -= 1
+            assert depth >= 0
+    assert depth == 0
+    routines = re.findall(r"^(?:function|procedure)\s+(\w+)", code, re.MULTILINE | re.IGNORECASE)
+    assert {"NoDcc", "AddToPath", "RemoveFromPath", "CurStepChanged"} <= set(routines)
+    assert "Check: not NoDcc" in ISS.read_text()
+
+
+def test_workflow_is_valid_yaml():
+    yaml = pytest.importorskip("yaml")
+    for name in ("package.yml", "ci.yml"):
+        data = yaml.safe_load((REPO / ".github" / "workflows" / name).read_text())
+        assert data["jobs"], name
+    package = yaml.safe_load((REPO / ".github" / "workflows" / "package.yml").read_text())
+    triggers = package[True]  # YAML 1.1 reads the "on" key as True
+    assert {"workflow_dispatch", "pull_request", "push"} <= set(triggers)
+    assert set(package["jobs"]) == {"windows", "macos", "linux", "release"}

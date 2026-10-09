@@ -4,7 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tik-engine"
-version = "5.0.0.dev0"
+# The one version stamp: src/tik/__init__.py. The hub (hub/Directory.Build.props), the
+# bridge and the installers (packaging/build.py version) all read it from there.
+dynamic = ["version"]
 description = "Tik Manager 5 engine: file-first pipeline store, versioning and publishing."
 readme = "README.md"
 license = "LGPL-3.0-or-later"
@@ -15,10 +17,13 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "pyyaml>=6"]
 
 [project.scripts]
 tik = "tik.cli:main"
+
+[tool.hatch.version]
+path = "src/tik/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tik"]

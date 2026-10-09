@@ -9,4 +9,16 @@
     <Company>Arda Kutlu</Company>
     <Copyright>Copyright (c) 2026 Arda Kutlu. All rights reserved.</Copyright>
   </PropertyGroup>
+
+  <!--
+    One version stamp for the engine, the hub and the installers: __version__ in
+    src/tik/__init__.py. "5.0.0.dev0" becomes VersionPrefix 5.0.0 and VersionSuffix dev0
+    (so the hub reports 5.0.0-dev0). /p:Version=... still overrides it.
+  -->
+  <PropertyGroup>
+    <TikVersionFile>$(MSBuildThisFileDirectory)../src/tik/__init__.py</TikVersionFile>
+    <TikPythonVersion Condition="Exists('$(TikVersionFile)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(TikVersionFile)')), '__version__\s*=\s*"([^"]+)"').Groups[1].Value)</TikPythonVersion>
+    <VersionPrefix Condition="'$(TikPythonVersion)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(TikPythonVersion)', '^\d+\.\d+\.\d+').Value)</VersionPrefix>
+    <VersionSuffix Condition="'$(TikPythonVersion)' != ''">$([System.Text.RegularExpressions.Regex]::Replace('$(TikPythonVersion)', '^\d+\.\d+\.\d+[.-]?', ''))</VersionSuffix>
+  </PropertyGroup>
 </Project>
