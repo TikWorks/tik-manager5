@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tik.core.errors import TikError
+from tik.core.metadata import InvalidMetadata
 
 __all__ = [
     "InvalidName",
@@ -12,6 +13,7 @@ __all__ = [
     "DccMismatch",
     "PublishError",
     "SourceFileError",
+    "InvalidMetadata",
 ]
 
 

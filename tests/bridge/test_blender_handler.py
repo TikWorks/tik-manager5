@@ -408,3 +408,28 @@ def test_addon_registers_with_fake_bpy(bpy):
     assert bpy.types.WindowManager.tik_notes[0] == "string"
     addon.unregister()
     assert registered == [] and menus == [] and bpy.app.handlers.load_post == []
+
+
+def test_apply_metadata_sets_fps_range_and_resolution(bpy):
+    handler = BlenderHandler()
+    scene = bpy.context.scene
+    done = handler.apply_metadata(
+        {"fps": 23.976, "start_frame": 1001, "end_frame": 1100, "resolution": [3840, 2160]}
+    )
+    assert done == ["Set fps 23.976", "Set frame range 1001-1100", "Set resolution 3840x2160"]
+    assert handler.get_fps() == pytest.approx(23.976)
+    assert (scene.frame_start, scene.frame_end, scene.use_preview_range) == (1001, 1100, False)
+    render = scene.render
+    assert (render.resolution_x, render.resolution_y, render.resolution_percentage) == (
+        3840,
+        2160,
+        100,
+    )
+    assert handler.metadata_mismatches({"resolution": [1920, 1080]}) == [
+        "The scene renders at 3840x2160; the project says 1920x1080."
+    ]
+    # Only one end of the range: the other stays as the scene has it.
+    handler.apply_metadata({"end_frame": 1200})
+    assert (scene.frame_start, scene.frame_end) == (1001, 1200)
+    # Values of the wrong shape are skipped.
+    assert handler.apply_metadata({"fps": "fast", "resolution": [0, 1]}) == []

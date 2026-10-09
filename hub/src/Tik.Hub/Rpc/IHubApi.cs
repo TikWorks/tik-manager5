@@ -31,6 +31,18 @@ public interface IHubApi : IAsyncDisposable
 
     Task<RecordDto> SetSubprojectTypeAsync(string subprojectId, string subprojectType, CancellationToken ct = default);
 
+    // Metadata (TM4's fps, resolution, frame range...): set on the project, subprojects and
+    // tasks, inherited down the tree. Each change is one metadata.<key> annotation.
+
+    /// <summary>The metadata a record sees, with where each value comes from.</summary>
+    Task<ResolvedMetadata> MetadataAsync(string recordId, CancellationToken ct = default);
+
+    /// <summary>Set (override) a key from typed text (25, 1920x1080, true...), read by its type.</summary>
+    Task<RecordDto> SetMetadataAsync(string recordId, string key, string text, CancellationToken ct = default);
+
+    /// <summary>Drop the record's own value: it inherits again (TM4's reset).</summary>
+    Task<RecordDto> UnsetMetadataAsync(string recordId, string key, CancellationToken ct = default);
+
     Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default);
 
     /// <summary>The publish versions of a work's publish (empty before its first publish).</summary>

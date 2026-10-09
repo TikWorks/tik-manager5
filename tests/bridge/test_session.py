@@ -160,6 +160,7 @@ class _Ctx:
     publish_version: int | None = None
     output_dir: object = None
     elements: tuple = ()
+    metadata: dict = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
@@ -520,3 +521,25 @@ def test_computed_old_file_formats_property_becomes_formats(tmp_path):
     assert handler.formats == handler.file_formats == [".hipnc"]
     with pytest.raises(ValueError):
         handler.save_as(tmp_path / "a.ma")
+
+
+def test_publish_hands_the_resolved_metadata_to_the_plugins(project, handler):
+    engine = project["engine"]
+    engine.set_metadata(engine.index.records("project")[0].id, "fps", 25)
+    engine.set_metadata(project["task"].id, "look", "night")
+    runner = FakeRunner()
+    session = Session(engine, handler, runner=runner)
+    start(session, project)
+    assert session.publish("abc").ok
+    assert all(call[2].metadata == {"fps": 25, "look": "night"} for call in runner.calls)
+
+
+def test_metadata_never_blocks_an_action(project, handler):
+    """A handler with no timeline (the fake) skips what it cannot set; the save goes on."""
+    engine = project["engine"]
+    engine.set_metadata(engine.index.records("project")[0].id, "fps", 25)
+    session = Session(engine, handler)
+    result = start(session, project)
+    assert result.details == []  # FakeHandler has no fps, range or resolution to set
+    assert session.metadata(project["category"].id) == {"fps": 25}
+    assert session.metadata("not-an-id") == {}

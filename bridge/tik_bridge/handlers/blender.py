@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
@@ -198,6 +198,16 @@ class BlenderHandler(DccHandler):
         whole = int(round(fps))
         render.fps = whole
         render.fps_base = 1.0 if whole == fps else whole / float(fps)
+
+    def get_resolution(self) -> Optional[Tuple[int, int]]:
+        render = _bpy().context.scene.render
+        return int(render.resolution_x), int(render.resolution_y)
+
+    def set_resolution(self, width: int, height: int) -> None:
+        render = _bpy().context.scene.render
+        render.resolution_x = int(width)
+        render.resolution_y = int(height)
+        render.resolution_percentage = 100
 
     def get_current_frame(self) -> Optional[float]:
         return float(_bpy().context.scene.frame_current)

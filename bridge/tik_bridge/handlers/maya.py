@@ -15,7 +15,7 @@ Python 3.9 syntax: this file runs inside Maya.
 from __future__ import annotations
 
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from tik_bridge.handlers.base import (
     STAMP_ID_ATTR,
@@ -158,6 +158,20 @@ class MayaHandler(DccHandler):
             _mel().eval("currentUnit -time %sfps;" % value)
         except RuntimeError as exc:
             raise ValueError("Maya has no %s fps time unit" % value) from exc
+
+    def get_resolution(self) -> Optional[Tuple[int, int]]:
+        cmds = _cmds()
+        return (
+            int(cmds.getAttr("defaultResolution.width")),
+            int(cmds.getAttr("defaultResolution.height")),
+        )
+
+    def set_resolution(self, width: int, height: int) -> None:
+        cmds = _cmds()
+        cmds.setAttr("defaultResolution.width", int(width))
+        cmds.setAttr("defaultResolution.height", int(height))
+        # Square pixels: the device aspect follows the new size.
+        cmds.setAttr("defaultResolution.deviceAspectRatio", float(width) / float(height))
 
     def get_current_frame(self) -> Optional[float]:
         return float(_cmds().currentTime(query=True))

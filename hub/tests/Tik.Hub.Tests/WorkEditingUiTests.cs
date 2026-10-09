@@ -236,6 +236,8 @@ public sealed class WorkEditingUiTests
         await Ui.Until(() => vm.Works.Count == 2 && vm.Works.All(w => !w.IsDeleted) && vm.SelectedWork?.Label == "anim_blocking", "the work restored");
         await Ui.Until(() => vm.LastLoad.IsCompleted && vm.WorkVersions.Count == 2, "the restored work's 2 work versions listed");
         Assert.Contains(await api.TreeAsync(), n => n.Id == work.Id);
+        // Let the restore's reload (presence included) finish before the sidecar goes away.
+        await Ui.Until(() => !vm.RestoreWorkCommand.IsRunning, "the restore's reload finished");
         window.Close();
     }
 }

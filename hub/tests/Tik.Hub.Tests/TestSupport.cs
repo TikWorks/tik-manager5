@@ -262,6 +262,63 @@ public sealed class FakeHubApi : IHubApi
         return Task.FromResult(Write("annotation", subprojectId, new { field = "subproject_type", value = subprojectType }));
     }
 
+    /// <summary>Metadata set on each record, as text: record id -> key -> text.</summary>
+    public Dictionary<string, Dictionary<string, string>> Metadata { get; } = [];
+
+    public List<MetadataDefinition> MetadataDefinitions { get; } =
+    [
+        new("fps", "float", JsonSerializer.SerializeToElement(24.0), "24"),
+        new("start_frame", "integer", JsonSerializer.SerializeToElement(1001), "1001"),
+        new("end_frame", "integer", JsonSerializer.SerializeToElement(1100), "1100"),
+    ];
+
+    /// <summary>Nearest value wins, from the record (a category: its task) up to the project.</summary>
+    public Task<ResolvedMetadata> MetadataAsync(string recordId, CancellationToken ct = default)
+    {
+        Calls.Add($"metadata.get {recordId}");
+        var byId = Nodes.ToDictionary(n => n.Id);
+        var owner = byId[recordId];
+        if (owner.Kind == "category")
+            owner = byId[owner.ParentId!];
+        var chain = new List<TreeNode>();
+        for (var n = owner; n is not null; n = n.ParentId is null ? null : byId.GetValueOrDefault(n.ParentId))
+            chain.Add(n);
+        var found = new Dictionary<string, List<(TreeNode Holder, string Text)>>();
+        foreach (var holder in chain)
+        {
+            foreach (var (key, text) in Metadata.GetValueOrDefault(holder.Id) ?? [])
+                (found.TryGetValue(key, out var l) ? l : found[key] = []).Add((holder, text));
+        }
+        var items = new List<MetadataItem>();
+        foreach (var (key, list) in found.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            var (holder, text) = list[0];
+            var overridden = holder.Id == recordId;
+            var above = overridden ? list.Skip(1).FirstOrDefault() : list[0];
+            var source = new MetadataSource(holder.Id, holder.Kind, holder.Label);
+            MetadataSource? from = above.Holder is null ? null : new(above.Holder.Id, above.Holder.Kind, above.Holder.Label);
+            items.Add(new MetadataItem(key, JsonSerializer.SerializeToElement(text), text, "string", source, overridden,
+                JsonSerializer.SerializeToElement(above.Text), above.Text ?? "", from, false, MetadataDefinitions.Any(d => d.Key == key)));
+        }
+        return Task.FromResult(new ResolvedMetadata(recordId, owner.Id, items, MetadataDefinitions));
+    }
+
+    public Task<RecordDto> SetMetadataAsync(string recordId, string key, string text, CancellationToken ct = default)
+    {
+        Calls.Add($"metadata.set {key}={text}");
+        if (key == "start_frame" && !int.TryParse(text, out _))
+            throw new SidecarRpcException(-32007, "start_frame must be a whole number, not '" + text + "'", "InvalidMetadata", null);
+        (Metadata.TryGetValue(recordId, out var m) ? m : Metadata[recordId] = [])[key] = text;
+        return Task.FromResult(Write("annotation", recordId, new { field = "metadata." + key, value = text }));
+    }
+
+    public Task<RecordDto> UnsetMetadataAsync(string recordId, string key, CancellationToken ct = default)
+    {
+        Calls.Add($"metadata.unset {key}");
+        Metadata.GetValueOrDefault(recordId)?.Remove(key);
+        return Task.FromResult(Write("annotation", recordId, new { field = "metadata." + key, value = (string?)null }));
+    }
+
     public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default)
     {
         Calls.Add($"work_versions {workId}");

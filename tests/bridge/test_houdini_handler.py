@@ -462,3 +462,19 @@ def test_houdini_package_dir_from_env(monkeypatch, tmp_path):
 
     monkeypatch.setenv("HOUDINI_USER_PREF_DIR", str(tmp_path))
     assert houdini_setup.user_packages_dir() == str(tmp_path / "packages")
+
+
+def test_apply_metadata_sets_fps_and_range_and_skips_resolution(hou):
+    handler = HoudiniHandler()
+    done = handler.apply_metadata(
+        {"fps": 25, "start_frame": 1001, "end_frame": 1050, "resolution": [1920, 1080]}
+    )
+    # Houdini has no scene-wide resolution: TM4 never set one either.
+    assert done == ["Set fps 25", "Set frame range 1001-1050"]
+    assert hou.current_fps == 25
+    assert hou.playbar.frame_range == (1001.0, 1050.0)
+    assert hou.playbar.playback_range == (1001.0, 1050.0)
+    assert handler.metadata_mismatches({"fps": 25, "start_frame": 1001, "end_frame": 1050}) == []
+    assert handler.metadata_mismatches({"fps": 24}) == [
+        "The scene runs at 25 fps; the project says 24 fps."
+    ]

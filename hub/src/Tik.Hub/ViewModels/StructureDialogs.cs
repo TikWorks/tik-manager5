@@ -160,11 +160,38 @@ public sealed partial class SubprojectDialogViewModel : DialogViewModel
         _name = item.Label;
         _type = item.Type;
         SelectId = item.Id;
+        // TM4's Edit Subproject also edits the subproject's metadata (fps, frame range...).
+        Metadata = new MetadataEditorViewModel(api, item.Id, item.Label, "subproject");
+        Metadata.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MetadataEditorViewModel.Error))
+                Error = Metadata.Error;
+        };
+        MetadataLoading = LoadMetadataAsync();
     }
 
     public TreeItemViewModel? Item { get; }
 
     public bool IsEdit => Item is not null;
+
+    /// <summary>The subproject's metadata (edit only); null for a new subproject.</summary>
+    public MetadataEditorViewModel? Metadata { get; }
+
+    public bool HasMetadata => Metadata is not null;
+
+    public Task MetadataLoading { get; } = Task.CompletedTask;
+
+    private async Task LoadMetadataAsync()
+    {
+        try
+        {
+            await Metadata!.LoadAsync();
+        }
+        catch (Exception ex) when (ex is SidecarException or InvalidOperationException)
+        {
+            Error = MainWindowViewModel.Friendly(ex);
+        }
+    }
 
     public override string Title => IsEdit ? "Edit Subproject" : "New Subproject";
 
@@ -199,7 +226,9 @@ public sealed partial class SubprojectDialogViewModel : DialogViewModel
             return bad;
         if (Type.Trim().Length == 0)
             return "Pick a type, or type one (asset, shot, ...).";
-        return !IsEdit || name != _originalName ? NameRules.Taken(name, _siblings, "subproject") : null;
+        if ((!IsEdit || name != _originalName) && NameRules.Taken(name, _siblings, "subproject") is { } taken)
+            return taken;
+        return Metadata is { IsLoaded: true } ? Metadata.Validate() : null;
     }
 
     protected override async Task ApplyAsync()
@@ -226,6 +255,8 @@ public sealed partial class SubprojectDialogViewModel : DialogViewModel
             changes.Add($"type {type}");
             _originalType = type;
         }
+        if (Metadata is { IsLoaded: true })
+            changes.AddRange(await Metadata.ApplyAsync());
         Done = changes.Count == 0 ? "Nothing changed" : $"Subproject {name}: {string.Join(", ", changes)}";
     }
 }

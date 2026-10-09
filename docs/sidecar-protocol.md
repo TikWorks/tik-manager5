@@ -154,7 +154,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
 | -32005 | `RecordExists` | write-once record id already taken |
 | -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
-| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, or New Work from File was given no usable file |
+| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError`, `InvalidMetadata` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, New Work from File was given no usable file, or a metadata key or value was refused (wrong type, nothing to unset) |
 | -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
 | -32009 | `ClaimNotOwned` | |
 | -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
@@ -418,7 +418,9 @@ The engine fills `body.supersedes` (never pass it); the latest change wins, as
 
 #### `annotations.list`
 `{handle, target_id, field}` → `{records: Record[]}`: every annotation of that
-field on the target, by id. Notes are a log, so read them here.
+field on the target, by id. Notes are a log, so read them here. `field` is one of the
+annotation fields or `metadata.<key>`, which lists that key's history on the record
+(each set, and each unset as a null value).
 
 ### create
 
@@ -526,6 +528,51 @@ NoteEntry = { id: Id, text: string, author: string, at: string,   // at: display
               original: boolean,     // the notes the record was saved with
               current: boolean }     // the text shown now (docs/schema.md, Annotations)
 ```
+
+### metadata
+
+TM4's metadata: `fps`, `resolution`, `start_frame`, `end_frame`, `mode`, `pre_roll`, ...
+(TM4's `defaults/metadata.json`) and any studio key. The project, subprojects and tasks
+carry it; everything below inherits the nearest value (docs/schema.md, Metadata). Every
+change is one `metadata.<key>` annotation on the record (latest change wins) and emits a
+`record.created` event, so other hubs see it through `events.poll`.
+
+#### `metadata.get`
+`{handle, record_id}` → `ResolvedMetadata`. Any record: a category, work or version sees
+its task's metadata (`owner_id` names the task). Needs `read_meta`.
+
+```ts
+ResolvedMetadata = {
+  record_id: Id, owner_id: Id,
+  values: {[key: string]: any},          // what a DCC applies: {"fps": 25, "resolution": [1920, 1080]}
+  items: MetadataItem[],                 // TM4's defined keys first (its order), then custom ones by name
+  definitions: {key: string, type: string, default: any, default_text: string, enum?: string[]}[]  // keys an editor offers
+}
+MetadataItem = {
+  key: string, value: any, text: string,       // text: how to show it ("1920x1080", "25", "true")
+  type: string,                                // string, combo, boolean, integer, float, vector2Int, ...
+  source: {id: Id, kind: string, label: string},   // the record that sets it (nearest up the tree)
+  overridden: boolean,                         // source is this record
+  inherited: any | null, inherited_text: string,   // what it would be without this record's value
+  inherited_from: {id, kind, label} | null,    // null: nothing above sets the key
+  conflicted: boolean,                         // concurrent edits; the shown value won the tie-break
+  defined: boolean                             // a TM4 definition types the key
+}
+```
+
+#### `metadata.set`
+`{handle, record_id, key, value?, text?}` → the `metadata.<key>` annotation `Record`. Give
+exactly one of `value` (JSON) or `text` (what a person typed, read by the key's type:
+`25`, `23.976`, `1920x1080`, `true`, `[1, 2]`, or plain text). A key TM4 defines must match
+its type (`start_frame` a whole number, `resolution` two whole numbers, `mode` one of
+`global`, `asset`, `shot`); a custom key takes any JSON value except null. Only a project,
+subproject or task (`WrongKind` otherwise). `InvalidMetadata` (-32007) for a refused key or
+value. Needs `configure`.
+
+#### `metadata.unset`
+`{handle, record_id, key}` → the annotation `Record` (value null). The record's own value is
+dropped and it inherits again (TM4's reset). `InvalidMetadata` when the record does not set
+the key itself. Needs `configure`.
 
 ### hub views
 

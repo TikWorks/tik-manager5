@@ -146,6 +146,34 @@
           <StackPanel IsVisible="{Binding ShowCategoryHint}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
             <TextBlock Classes="h2" Text="{Binding HintTitle}" HorizontalAlignment="Center" />
             <TextBlock Classes="muted" Text="{Binding HintText}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="440" />
+
+            <!-- Metadata the selected project, subproject or task sees (TM4's fps, range, resolution...) -->
+            <Border x:Name="SelectionMetadataCard" Classes="card" IsVisible="{Binding ShowSelectionMetadata}" Padding="16,12"
+                    Width="520" Margin="0,18,0,0">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="section" Text="{Binding SelectionMetadataTitle}" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" x:Name="EditMetadataButton" Classes="tool" Content="Edit Metadata…"
+                          Command="{Binding EditMetadataCommand}"
+                          ToolTip.Tip="Set fps, frame range, resolution or your own keys here; everything below inherits them" />
+                </Grid>
+                <TextBlock Classes="muted small" TextWrapping="Wrap" IsVisible="{Binding !HasSelectionMetadata}"
+                           Text="No metadata here or above yet. Edit Metadata sets fps, frame range, resolution or your own keys." />
+                <ItemsControl x:Name="SelectionMetadataRows" ItemsSource="{Binding SelectionMetadata}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:MetadataSummaryRow">
+                      <Grid ColumnDefinitions="130,150,*" ColumnSpacing="8" Margin="0,2">
+                        <TextBlock Text="{Binding Key}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1" Text="{Binding Text}" TextTrimming="CharacterEllipsis" Classes.muted="{Binding IsInherited}"
+                                   FontWeight="{Binding IsOverridden, Converter={x:Static views:Converters.Bold}}" />
+                        <TextBlock Grid.Column="2" Text="{Binding Origin}" Classes="muted small" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
           </StackPanel>
 
           <!-- Search results -->
@@ -508,7 +536,7 @@
 
     <!-- Dialogs (New Subproject, New Task, Edit, Rename, Delete), modal over the window -->
     <Grid Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding HasDialog}" Background="{DynamicResource HubScrim}">
-      <Border x:Name="DialogCard" Classes="card" Width="500" MaxHeight="760" HorizontalAlignment="Center"
+      <Border x:Name="DialogCard" Classes="card" Width="560" MaxHeight="800" HorizontalAlignment="Center"
               VerticalAlignment="Center" Padding="24,20">
         <Grid RowDefinitions="Auto,*,Auto,Auto">
           <TextBlock x:Name="DialogTitle" Classes="h1" Text="{Binding Dialog.Title, FallbackValue=''}" Margin="0,0,0,12" />
@@ -541,6 +569,79 @@
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
                     </StackPanel>
+                    <StackPanel Spacing="5" IsVisible="{Binding HasMetadata}">
+                      <TextBlock Classes="section" Text="METADATA" />
+                      <ContentControl Content="{Binding Metadata}" />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <!-- The metadata editor: Edit Metadata, Project Metadata and inside Edit Subproject -->
+                <DataTemplate DataType="vm:MetadataEditorViewModel">
+                  <StackPanel Spacing="8">
+                    <TextBlock Classes="muted small" Text="{Binding Explanation}" TextWrapping="Wrap" />
+                    <TextBlock Classes="muted" Text="Nothing is set here or above yet. Add a key below."
+                               IsVisible="{Binding !HasRows}" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="MetadataRows" ItemsSource="{Binding Rows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:MetadataRowViewModel">
+                          <Grid ColumnDefinitions="120,*,78" RowDefinitions="Auto,Auto" ColumnSpacing="8" Margin="0,3">
+                            <TextBlock Text="{Binding Key}" FontWeight="SemiBold" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding TypeHint}" />
+                            <TextBox Grid.Column="1" x:Name="MetadataValue" Text="{Binding Text}" IsEnabled="{Binding IsOverridden}"
+                                     Watermark="{Binding TypeHint}" Classes.inherited="{Binding IsInherited}" />
+                            <Button Grid.Column="2" x:Name="MetadataOverride" Classes="tool" Content="Override"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                    IsVisible="{Binding CanOverride}" Command="{Binding OverrideCommand}"
+                                    ToolTip.Tip="Give this record its own value" />
+                            <Button Grid.Column="2" x:Name="MetadataReset" Classes="tool" Content="{Binding ResetText}"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" IsVisible="{Binding CanReset}"
+                                    Command="{Binding $parent[ItemsControl].((vm:MetadataEditorViewModel)DataContext).ResetCommand}"
+                                    CommandParameter="{Binding}" ToolTip.Tip="Go back to the inherited value" />
+                            <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8" Margin="2,2,0,0">
+                              <TextBlock x:Name="MetadataOrigin" Classes="muted small" Text="{Binding Origin}" />
+                              <TextBlock Classes="small" Text="{Binding State}" IsVisible="{Binding HasState}"
+                                         Foreground="{DynamicResource HubAccent}" />
+                            </StackPanel>
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <StackPanel Spacing="5" Margin="0,4,0,0">
+                      <TextBlock Classes="section" Text="ADD A KEY" />
+                      <Grid ColumnDefinitions="120,*,78" ColumnSpacing="8">
+                        <TextBox x:Name="NewMetadataKey" Text="{Binding NewKey}" Watermark="e.g. look" />
+                        <TextBox Grid.Column="1" x:Name="NewMetadataValue" Text="{Binding NewValue}" Watermark="value, e.g. night">
+                          <TextBox.KeyBindings>
+                            <KeyBinding Gesture="Enter" Command="{Binding AddKeyCommand}" />
+                          </TextBox.KeyBindings>
+                        </TextBox>
+                        <Button Grid.Column="2" x:Name="AddMetadataButton" Content="Add" HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Center" Command="{Binding AddKeyCommand}" />
+                      </Grid>
+                      <ItemsControl ItemsSource="{Binding Presets}" IsVisible="{Binding HasPresets}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:MetadataEditorViewModel)DataContext).AddKeyCommand}"
+                                    CommandParameter="{Binding}">
+                              <!-- A TextBlock, not string content: keys have underscores and a string would read them as access keys. -->
+                              <TextBlock Text="{Binding StringFormat='+ {0}'}" />
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:MetadataDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <ContentControl Content="{Binding Editor}" />
                   </StackPanel>
                 </DataTemplate>
 

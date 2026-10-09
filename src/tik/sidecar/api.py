@@ -36,7 +36,7 @@ from tik.core.ids import is_id
 from tik.core.records import Record
 from tik.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
 from tik.engine.errors import WrongKind
-from tik.engine.index import ANNOTATION_FIELDS
+from tik.engine.index import ANNOTATION_FIELDS, is_annotation_field
 from tik.engine.presence import OpenBy
 from tik.engine.publishing import RESOLVE_VIA
 from tik.sidecar.errors import (
@@ -917,15 +917,20 @@ def _annotations_set(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | Non
 
 @method(
     "annotations.list",
-    "Every annotation of one field on a record (notes are a log; read them here).",
+    "Every annotation of one field on a record (notes are a log; read them here). The "
+    "field is one of the annotation fields or metadata.<key> (a metadata key's history).",
     (
         HANDLE,
         Param("target_id", "id"),
-        Param("field", "string", enum=tuple(sorted(ANNOTATION_FIELDS))),
+        Param("field", "string"),
     ),
     result="{records: Record[]}",
 )
 def _annotations_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    if not is_annotation_field(p["field"]):
+        raise InvalidParams(
+            f"field must be one of {', '.join(sorted(ANNOTATION_FIELDS))} or metadata.<key>"
+        )
     project, engine = _engine(api, p)
     with project.lock:
         engine.authorize("read", p["target_id"])
@@ -1223,6 +1228,59 @@ def _notes_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     with project.lock:
         engine.refresh()
         return {"notes": engine.notes_of(p["record_id"])}
+
+
+# metadata.* ---------------------------------------------------------------------
+@method(
+    "metadata.get",
+    "The metadata a record sees (TM4's fps, resolution, start_frame, end_frame, mode and "
+    "custom keys): each key's value from the nearest record up the tree that sets it, with "
+    "that record, whether it is set on this record (overridden) and what it would inherit "
+    "without it. Categories, works and versions see their task's. Also the project's known "
+    "keys (definitions) for an editor.",
+    (HANDLE, Param("record_id", "id")),
+    result="ResolvedMetadata",
+)
+def _metadata_get(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return engine.metadata(p["record_id"]).to_dict()
+
+
+@method(
+    "metadata.set",
+    "Set (override) one key on a project, subproject or task: a metadata.<key> annotation. "
+    "Give value (JSON) or text (what a person typed: 25, 1920x1080, true...), not both.",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        Param("key", "string"),
+        Param("value", "any", required=False, nullable=True),
+        Param("text", "string", required=False, nullable=True),
+    ),
+    result="Record (the metadata annotation)",
+)
+def _metadata_set(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    if (p["value"] is None) == (p["text"] is None):
+        raise InvalidParams("metadata.set needs exactly one of value and text")
+    project, engine = _engine(api, p)
+    with project.lock:
+        if p["text"] is not None:
+            return record_dict(engine.set_metadata_text(p["record_id"], p["key"], p["text"]))
+        return record_dict(engine.set_metadata(p["record_id"], p["key"], p["value"]))
+
+
+@method(
+    "metadata.unset",
+    "Remove a record's own value of a key (a null metadata.<key> annotation): it inherits "
+    "again, TM4's reset to the parent's value.",
+    (HANDLE, Param("record_id", "id"), Param("key", "string")),
+    result="Record (the metadata annotation)",
+)
+def _metadata_unset(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.unset_metadata(p["record_id"], p["key"]))
 
 
 # Hub views --------------------------------------------------------------------

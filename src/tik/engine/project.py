@@ -8,12 +8,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from tik.core import metadata as md
 from tik.core.records import Record
 from tik.engine import naming
 from tik.engine.auth import CAPABILITIES, PRINCIPAL_TYPES, Principal
 from tik.engine.context import EngineContext
 from tik.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
-from tik.engine.index import ANNOTATION_FIELDS
+from tik.engine.index import ANNOTATION_FIELDS, is_annotation_field
 
 __all__ = ["Projects", "STRUCTURE_KINDS", "VERSION_KINDS"]
 
@@ -219,14 +220,27 @@ class Projects:
         lists every actor's latest annotation of the field (docs/schema.md "Annotations").
         Notes are a log and supersede nothing.
         """
-        if field not in ANNOTATION_FIELDS:
-            raise ValueError(f"field must be one of {sorted(ANNOTATION_FIELDS)}")
+        if not is_annotation_field(field):
+            raise ValueError(f"field must be one of {sorted(ANNOTATION_FIELDS)} or metadata.<key>")
+        metadata_key = md.key_of(field)
         self.ctx.index.refresh()
-        self.ctx.authorize(principal, f"annotate.{field}", target_id)
+        action = "annotate.metadata" if metadata_key is not None else f"annotate.{field}"
+        self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
             raise WrongKind("annotations cannot be annotated")
-        value = _validate_value(field, value)
+        if metadata_key is not None:
+            if target.kind not in md.METADATA_KINDS:
+                raise WrongKind(
+                    f"metadata is set on a project, subproject or task; {target_id} is a "
+                    f"{target.kind}"
+                )
+            # null unsets the key here (the record inherits again); anything else is checked
+            # against the project's definitions (TM4's metadata types).
+            if value is not None:
+                value = md.check_value(metadata_key, value, self.definitions(target_id))
+        else:
+            value = _validate_value(field, value)
         if field == "subproject_type" and target.kind != "subproject":
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
         # The editing rules hold for every client, annotations.set included.
@@ -244,6 +258,14 @@ class Projects:
         seen = self.ctx.index.latest_per_actor(target_id, field)
         body["supersedes"] = sorted(r.id for r in seen)
         return self.ctx.write(Record.new("annotation", target_id, principal.id, body))
+
+    def definitions(self, record_id: str) -> dict[str, md.MetadataDefinition]:
+        """The metadata definitions of the project ``record_id`` is in: TM4's defaults and
+        any imported from TM4 (``project_metadata.json``, commons ``metadata.json``)."""
+        lineage = self.ctx.index.lineage(record_id)
+        root = self.ctx.index.find(lineage[-1]) if lineage else None
+        settings = root.body.get("settings") if root is not None and root.kind == "project" else {}
+        return md.definitions_from_tm4(settings)
 
     def _check_sibling_label(self, target: Record, label: str) -> None:
         if target.kind != "work":

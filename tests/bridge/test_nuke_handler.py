@@ -98,6 +98,31 @@ class Root:
         self.modified = on
 
 
+class Format:
+    def __init__(self, width, height, name):
+        self._width, self._height, self._name = width, height, name
+
+    def width(self):
+        return self._width
+
+    def height(self):
+        return self._height
+
+    def name(self):
+        return self._name
+
+
+class FormatKnob(Knob):
+    """Nuke's root format knob: set by format name, reads back a format object."""
+
+    def __init__(self, nuke):
+        super().__init__("format", value=nuke.format_list[0])
+        self.nuke = nuke
+
+    def setValue(self, value):  # noqa: N802
+        self._value = next(f for f in self.nuke.format_list if f.name() == value)
+
+
 class Viewer:
     def __init__(self, source):
         self.viewer_node = types.SimpleNamespace(input=lambda i: source if i == 1 else None)
@@ -117,6 +142,15 @@ def make_nuke():
     nuke.GUI = True
     nuke.NUKE_VERSION_STRING = "15.1v2"
     nuke.root_node = Root()
+    nuke.format_list = [Format(1920, 1080, "HD_1080")]
+    nuke.root_node.knobs["format"] = FormatKnob(nuke)
+    nuke.formats = lambda: list(nuke.format_list)
+
+    def add_format(text):
+        width, height, _aspect, name = text.split()
+        nuke.format_list.append(Format(int(width), int(height), name))
+
+    nuke.addFormat = add_format
     nuke.root = lambda: nuke.root_node
     nuke.modified = lambda: nuke.root_node.modified
     nuke.frame = lambda: 1042
@@ -369,3 +403,18 @@ def test_nuke_menu_install(nuke):
     assert len(menu.install()) == 2
     assert added.count(("menu", "Tik Manager")) == 2
     assert ("command", "Publish Scene") in added
+
+
+def test_apply_metadata_sets_fps_range_and_format(nuke):
+    handler = NukeHandler()
+    done = handler.apply_metadata(
+        {"fps": 25, "start_frame": 1001, "end_frame": 1050, "resolution": [2048, 858]}
+    )
+    assert done == ["Set fps 25", "Set frame range 1001-1050", "Set resolution 2048x858"]
+    root = nuke.root()
+    assert root["fps"].value() == 25.0
+    assert (root["first_frame"].value(), root["last_frame"].value()) == (1001.0, 1050.0)
+    assert root["format"].value().name() == "tik_2048x858"
+    assert handler.get_resolution() == (2048, 858)
+    handler.set_resolution(2048, 858)  # the format is added once
+    assert [f.name() for f in nuke.format_list] == ["HD_1080", "tik_2048x858"]

@@ -21,7 +21,12 @@ class FakeCmds:
         self.modified = False
         self.batch = False
         self.dag = list(DEFAULT_DAG_NODES)
-        self.render_globals = {"defaultRenderGlobals.imageFormat": 32}
+        self.render_globals = {
+            "defaultRenderGlobals.imageFormat": 32,
+            "defaultResolution.width": 960,
+            "defaultResolution.height": 540,
+            "defaultResolution.deviceAspectRatio": 960 / 540,
+        }
         # node -> {"type": str, "referenced": bool, "attrs": {name: [value, locked]}}
         self.nodes: dict[str, dict] = {}
         self.ranges = {
@@ -293,3 +298,47 @@ def test_session_over_maya_handler(maya, project):
     assert work_version.body["thumbnail"]
     assert Path(cmds.scene).name == "anim_Animation_main_v001.ma"
     assert session.context().label == "anim / Animation / v001, yours"
+
+
+def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
+    """TM4's metadata on a Maya scene: Save New Work applies the fps, frame range and
+    resolution the task inherits; Increment Version only reports what differs."""
+    cmds, mel = maya
+    engine = project["engine"]
+    proj = engine.index.records("project")[0]
+    engine.set_metadata(proj.id, "fps", 24)
+    engine.set_metadata(proj.id, "resolution", [2048, 858])
+    engine.set_metadata(proj.id, "start_frame", 1001)
+    engine.set_metadata(proj.id, "end_frame", 1100)
+    engine.set_metadata(project["shot"].id, "end_frame", 1050)  # the shot is shorter
+    session = Session(engine, MayaHandler())
+
+    result = session.new_work(project["category"].id, "main", "from maya")
+    assert result.ok, result.message
+    assert result.details == ["Set fps 24", "Set frame range 1001-1050", "Set resolution 2048x858"]
+    assert mel.fps == 24.0 and "currentUnit -time 24fps;" in mel.evals
+    assert cmds.ranges == {
+        "animationStartTime": 1001.0,
+        "minTime": 1001.0,
+        "maxTime": 1050.0,
+        "animationEndTime": 1050.0,
+    }
+    assert (
+        cmds.render_globals["defaultResolution.width"],
+        cmds.render_globals["defaultResolution.height"],
+    ) == (2048, 858)
+
+    # The artist changes the scene; the next version warns, as TM4's pre-check does.
+    mel.fps = 30.0
+    cmds.ranges["animationEndTime"] = 1080.0
+    result = session.increment_version("longer")
+    assert result.ok, result.message
+    assert result.details == [
+        "The scene runs at 30 fps; the project says 24 fps.",
+        "The scene's frame range is 1001-1080; the project says 1001-1050.",
+    ]
+    assert mel.fps == 30.0  # nothing was changed behind the artist's back
+
+    # Opting out leaves the scene as it is.
+    result = session.new_work(project["category"].id, "keep", apply_metadata=False)
+    assert result.ok and result.details == [] and mel.fps == 30.0

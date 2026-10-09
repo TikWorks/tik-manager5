@@ -183,6 +183,13 @@
   <Style Selector="TextBox">
     <Setter Property="CornerRadius" Value="8" />
   </Style>
+  <!-- A metadata value that comes from above: greyed and italic until it is overridden. -->
+  <Style Selector="TextBox.inherited">
+    <Setter Property="FontStyle" Value="Italic" />
+  </Style>
+  <Style Selector="TextBox.inherited:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource HubMuted}" />
+  </Style>
   <Style Selector="TextBox.search">
     <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
     <Setter Property="BorderThickness" Value="1" />

@@ -79,7 +79,7 @@ public sealed class StructureEditingUiTests
 
         // 2. Right-click Assets > New Subproject: a nested one, typed from the chips.
         var menu = Ui.OpenContextMenu(window, Ui.Row(window, "Assets"));
-        Assert.Equal(["New Subproject", "New Task", "-", "Edit Subproject…", "Delete Subproject…"], Ui.MenuHeaders(window));
+        Assert.Equal(["New Subproject", "New Task", "-", "Edit Subproject…", "Edit Metadata…", "Delete Subproject…"], Ui.MenuHeaders(window));
         Ui.Shoot(window, "05-context-menu", menu);
         Ui.ClickMenu(window, "New Subproject");
         Assert.Equal("In Demo  ›  Assets", Ui.All<TextBlock>(window).First(t => t.Text?.StartsWith("In ") == true).Text);

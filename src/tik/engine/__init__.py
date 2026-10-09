@@ -30,6 +30,7 @@ from tik.engine.auth import (
 from tik.engine.cache_index import CacheIndex, as_index
 from tik.engine.context import EngineContext
 from tik.engine.index import IndexPort, ProjectIndex
+from tik.engine.metadata import Metadata, MetadataItem, ResolvedMetadata
 from tik.engine.presence import (
     DEFAULT_HEARTBEAT_INTERVAL,
     OpenBy,
@@ -63,6 +64,8 @@ __all__ = [
     "OpenBy",
     "Presence",
     "PresenceTracker",
+    "MetadataItem",
+    "ResolvedMetadata",
 ]
 
 
@@ -115,6 +118,7 @@ class Engine:
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
         self.works = Works(self.ctx, self.projects, self.work_versions)
+        self._metadata = Metadata(self.ctx, self.projects)
         self.heartbeat_interval = float(heartbeat_interval)
         self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
         # work id -> the note this engine keeps writing while the work is open
@@ -275,6 +279,31 @@ class Engine:
         return self.index.value(
             subproject_id, "subproject_type", record.body.get("subproject_type", "")
         )
+
+    # Metadata (TM4's fps, resolution, frame range... inherited down the tree) -------------
+    def metadata(self, record_id: str) -> ResolvedMetadata:
+        """The metadata ``record_id`` sees: for each key, the value of the nearest record up
+        the tree that sets it, and which record that is. A category, work or version sees
+        its task's. ``.values`` is the plain ``{key: value}`` a DCC applies."""
+        return self._metadata.resolve(self.principal, record_id)
+
+    def set_metadata(self, record_id: str, key: str, value: Any) -> Record:
+        """Set (override) ``key`` on a project, subproject or task: a ``metadata.<key>``
+        annotation. Keys TM4 defines must match their type; custom keys take any JSON value."""
+        return self._metadata.set(self.principal, record_id, key, value)
+
+    def set_metadata_text(self, record_id: str, key: str, text: str) -> Record:
+        """``set_metadata`` from typed text (``25``, ``1920x1080``, ``true``...)."""
+        return self._metadata.set_text(self.principal, record_id, key, text)
+
+    def unset_metadata(self, record_id: str, key: str) -> Record:
+        """Drop this record's own value of ``key`` so it inherits again."""
+        return self._metadata.unset(self.principal, record_id, key)
+
+    def metadata_definitions(self, record_id: str) -> dict[str, Any]:
+        """The project's known keys (TM4's defaults and imported definitions), by key."""
+        self.authorize("read", record_id)
+        return self.projects.definitions(record_id)
 
     # Queries ---------------------------------------------------------------
     def children(

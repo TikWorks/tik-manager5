@@ -133,6 +133,9 @@ class CacheIndex:
     def is_deleted(self, record_id: str) -> bool:
         return self.cache.is_deleted(record_id)
 
+    def metadata_keys(self, target_id: str) -> list[str]:
+        return self.cache.metadata_keys(target_id)
+
     # Work versions and publish versions --------------------------------
     def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
         return self.cache.work_versions(work_id, include_deleted=include_deleted)

@@ -46,8 +46,8 @@ tik init C:\TikTest\MyShow --name "My Show"
 
 In the hub (Start menu: **Tik Manager Hub**), type `C:\TikTest\MyShow` in the "Open a project"
 box and click **Open** (or pick the folder with **Browse…**). Then follow **Step 5** below from "Now build an asset
-and a shot", and **Step 7** for Maya, with two differences: skip the
-`.venv\Scripts\activate` lines, and skip the drag-and-drop in Step 7 (the installer already
+and a shot", **Step 7** for metadata, and **Step 8** for Maya, with two differences: skip the
+`.venv\Scripts\activate` lines, and skip the drag-and-drop in Step 8 (the installer already
 added the Tik Manager menu; restart Maya if it was open).
 
 To check a project, for example after restoring it from a backup:
@@ -69,8 +69,9 @@ The rest of this guide installs Tik Manager 5 from its source code. You will:
 2. download Tik Manager 5,
 3. make a small test project in the hub (the desktop app),
 4. look around it,
-5. save and publish from Maya (optional, needs Maya 2025 or newer),
-6. try one of your Tik Manager 4 projects (optional).
+5. set the frame rate, frame range and resolution (metadata),
+6. save and publish from Maya (optional, needs Maya 2025 or newer),
+7. try one of your Tik Manager 4 projects (optional).
 
 ## Step 1: Install Python
 
@@ -262,7 +263,7 @@ open hub shows the new version and the two publish versions within a second or t
 
 ### Publish versions: Set Live and Promote
 
-Open the **Publish** tab of a category whose work has publishes (after Step 7, or in the
+Open the **Publish** tab of a category whose work has publishes (after Step 8, or in the
 demo project, **Sequences > SEQ010 > SH0010 > anim > Animation**). Each publish version
 shows its badges: a green **● live** on the one that loaders take by default, and a
 yellow **★ promoted** on the approved one. Right-click a publish version (or use the
@@ -277,7 +278,44 @@ buttons above its details):
 Every change shows in other open hubs (a second hub, or a colleague's) within a second or
 two, without clicking **Refresh**.
 
-## Step 7: Save and publish from Maya (optional)
+## Step 7: Set the frame rate, frame range and resolution (metadata)
+
+As in Tik Manager 4, the project and every subproject and task carry **metadata**: `fps`,
+`start_frame`, `end_frame`, `resolution` and more, plus any key you add. Whatever you set
+on the project applies to everything below it, until a subproject or task sets its own
+value. Use the project from Step 5.
+
+1. Right-click the empty space below the tree rows and choose **Project Metadata…**. Click
+   the **+ fps**, **+ start_frame** and **+ end_frame** chips. Each comes with Tik Manager
+   4's default (24, 1001, 1100). Change **fps** to `25` and click **Save**.
+2. Click **SH010** in the tree. The box in the middle lists what it uses: `fps 25`,
+   `start_frame 1001`, `end_frame 1100`, each "from My Show".
+3. Right-click **SH010** > **Edit Metadata…**. The values from above are greyed out, with
+   "Inherited from My Show" under each. Click **Override** next to **end_frame**, type
+   `1050` and click **Save**. A value the key can't take (for example `soon` for a frame)
+   is shown in red inside the dialog.
+4. Click **anim** under SH010: it now shows `end_frame 1050` "from SH010". **Hero** and its
+   tasks still show 1100 from My Show.
+5. To add your own key, type a name and a value under **Add a key** (for example `look` and
+   `night`) and click **Add**. **Edit Subproject…** has the same metadata section.
+6. To undo the override, open **Edit Metadata…** on SH010 again and click **Reset** next to
+   **end_frame**, then **Save**. SH010 and anim use the project's 1100 again.
+
+When you save a **new work** from Maya (Step 8), the scene takes the fps, frame range and
+resolution its task uses.
+
+From a Command Prompt, the same by path (`/` is the project):
+
+```
+tik metadata set C:\TikTest\MyShow / fps 25
+tik metadata set C:\TikTest\MyShow Sequences/SEQ010/SH010 end_frame 1050
+tik metadata show C:\TikTest\MyShow Sequences/SEQ010/SH010/anim
+tik metadata unset C:\TikTest\MyShow Sequences/SEQ010/SH010 end_frame
+```
+
+`tik metadata show` prints each value and where it comes from.
+
+## Step 8: Save and publish from Maya (optional)
 
 Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old for now.
 
@@ -295,7 +333,8 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
 3. Make something simple, like a cube.
 4. Choose **Tik Manager > Panel**. In the panel:
    - **Save New Work**: pick `Assets / Hero / model / Model`, keep the name `main`, then
-     confirm. This saves version 1 (`v001`).
+     confirm. This saves version 1 (`v001`). The scene first takes the fps, frame range
+     and resolution from Step 7; the panel lists what it set.
    - Move the cube, then click **Increment Version**. This saves `v002`.
    - Click **Publish Scene**. This makes the first publish version.
 5. Go back to the hub, click **Refresh**, and open **Assets > Hero > model > Model**. You
@@ -305,7 +344,7 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
 6. In the hub, select `v001` and click **Open in Maya**. Maya opens that file. If the hub
    can't find Maya, set its path in the hub's **Settings**.
 
-## Step 8: Try a Tik Manager 4 project (optional)
+## Step 9: Try a Tik Manager 4 project (optional)
 
 **Use a copy of the project, not the original.** The import adds a hidden `.tik` folder
 next to your files; it never moves or changes your files.
@@ -336,7 +375,7 @@ If your TM4 project keeps its database in a separate folder, add
 - **The hub says it can't start the engine:** check the `--python` path in Step 5 points at
   `C:\tik-manager5\.venv\Scripts\python.exe`.
 - **Maya says to open a scene inside a Tik Manager project:** Maya was started without the
-  `set TIK_PROJECT_ROOT=...` line. Close Maya and start it again as in Step 7.
+  `set TIK_PROJECT_ROOT=...` line. Close Maya and start it again as in Step 8.
 - **The Maya panel says there are no categories:** create a task first (Step 5).
 - **Anything else:** copy the full error text, or take a screenshot, and send it in the
   project thread.

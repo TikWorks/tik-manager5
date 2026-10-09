@@ -75,6 +75,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [NotifyPropertyChangedFor(nameof(IsTreeEmpty))]
     [NotifyCanExecuteChangedFor(nameof(NewSubprojectCommand))]
     [NotifyCanExecuteChangedFor(nameof(NewTaskCommand))]
+    [NotifyCanExecuteChangedFor(nameof(EditMetadataCommand))]
     private bool _isProjectOpen;
 
     public bool ShowPicker => !IsProjectOpen;
@@ -205,6 +206,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [NotifyCanExecuteChangedFor(nameof(EditCommand))]
     [NotifyCanExecuteChangedFor(nameof(DeleteCommand))]
     [NotifyCanExecuteChangedFor(nameof(RestoreCommand))]
+    [NotifyCanExecuteChangedFor(nameof(EditMetadataCommand))]
     private TreeItemViewModel? _selectedTreeItem;
 
     /// <summary>The selected item is itself deleted (the toolbar offers Restore).</summary>
@@ -284,6 +286,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         EditCommand.NotifyCanExecuteChanged();
         DeleteCommand.NotifyCanExecuteChanged();
         RestoreCommand.NotifyCanExecuteChanged();
+        EditMetadataCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>A flattened single project is not a row of the tree.</summary>
@@ -302,6 +305,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         foreach (var parent in value?.Lineage().SkipLast(1) ?? [])
             parent.IsExpanded = true; // a selection made in code must be visible
         LastLoad = value is { IsCategory: true } ? LoadCategoryAsync(value) : Task.CompletedTask;
+        LoadSelectionMetadata(value);
         if (value is not { IsCategory: true })
         {
             ClearCategory();
@@ -483,6 +487,91 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         OpenDialog(new DeleteDialogViewModel(_api, item, WhereOf(item.Parent ?? ProjectItem)));
     }
 
+    // Metadata --------------------------------------------------------------------------------
+    // TM4's metadata (fps, resolution, frame range, mode, custom keys) on the project,
+    // subprojects and tasks; everything below inherits the nearest value.
+
+    /// <summary>The record whose metadata a tree item shows: itself, or a category's task.</summary>
+    private TreeItemViewModel? MetadataOwner(TreeItemViewModel? item) => item switch
+    {
+        null => ProjectItem,
+        { IsCategory: true } => item.Parent,
+        _ => item,
+    };
+
+    private bool CanEditMetadata(TreeItemViewModel? item) =>
+        IsProjectOpen && MetadataOwner(item ?? SelectedTreeItem) is { IsDimmed: false } owner
+        && owner.Kind is "project" or "subproject" or "task";
+
+    [RelayCommand(CanExecute = nameof(CanEditMetadata))]
+    private void EditMetadata(TreeItemViewModel? item)
+    {
+        var owner = MetadataOwner(item ?? SelectedTreeItem);
+        if (owner is null || owner.IsDimmed)
+            return;
+        var label = owner.IsProject ? ProjectName : owner.Label;
+        var where = owner.IsProject ? ProjectRoot : WhereOf(owner.Parent ?? ProjectItem);
+        OpenDialog(new MetadataDialogViewModel(_api, owner.Id, label, owner.Kind, where));
+    }
+
+    /// <summary>What the selected project, subproject or task sees (the panel beside the tree).</summary>
+    public ObservableCollection<MetadataSummaryRow> SelectionMetadata { get; } = [];
+
+    public bool HasSelectionMetadata => SelectionMetadata.Count > 0;
+
+    [ObservableProperty]
+    private string _selectionMetadataTitle = "";
+
+    [ObservableProperty]
+    private bool _showSelectionMetadata;
+
+    private int _metadataLoad;
+
+    /// <summary>The last metadata summary load, so tests can await it.</summary>
+    public Task LastMetadataLoad { get; private set; } = Task.CompletedTask;
+
+    private void LoadSelectionMetadata(TreeItemViewModel? value)
+    {
+        var owner = value is { IsCategory: true } ? null : MetadataOwner(value);
+        if (owner is null || owner.IsDimmed || owner.Kind is not ("project" or "subproject" or "task"))
+        {
+            ++_metadataLoad;
+            SelectionMetadata.Clear();
+            ShowSelectionMetadata = false;
+            OnPropertyChanged(nameof(HasSelectionMetadata));
+            return;
+        }
+        LastMetadataLoad = LoadSelectionMetadataAsync(owner);
+    }
+
+    private async Task LoadSelectionMetadataAsync(TreeItemViewModel owner)
+    {
+        var load = ++_metadataLoad;
+        ResolvedMetadata resolved;
+        try
+        {
+            resolved = await _api.MetadataAsync(owner.Id);
+        }
+        catch (SidecarException ex)
+        {
+            Error = Friendly(ex);
+            return;
+        }
+        if (load != _metadataLoad)
+            return;
+        SelectionMetadata.Clear();
+        foreach (var item in resolved.Items)
+        {
+            var origin = item.Overridden
+                ? item.InheritedFrom is null ? "set here" : $"set here · overrides {item.InheritedText}"
+                : $"from {item.Source.Label}";
+            SelectionMetadata.Add(new MetadataSummaryRow(item.Key, item.Text, origin, item.Overridden));
+        }
+        SelectionMetadataTitle = owner.IsProject ? $"{ProjectName} metadata" : $"{owner.Label} metadata";
+        ShowSelectionMetadata = true;
+        OnPropertyChanged(nameof(HasSelectionMetadata));
+    }
+
     [RelayCommand(CanExecute = nameof(CanRestore))]
     private async Task Restore(TreeItemViewModel? item)
     {
@@ -563,6 +652,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 new("New Subproject", NewSubprojectCommand, target),
                 new("New Task", NewTaskCommand, target),
                 TreeMenuEntry.Separator,
+                new("Project Metadata…", EditMetadataCommand, project),
                 new(ShowDeleted ? "Hide Deleted" : "Show Deleted", ToggleShowDeletedCommand),
             ];
         }
@@ -582,11 +672,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 new("New Task", NewTaskCommand, item),
                 TreeMenuEntry.Separator,
                 new("Edit Subproject…", EditCommand, item),
+                new("Edit Metadata…", EditMetadataCommand, item),
                 new("Delete Subproject…", DeleteCommand, item),
             ],
             "task" =>
             [
                 new("Edit Task…", EditCommand, item),
+                new("Edit Metadata…", EditMetadataCommand, item),
                 TreeMenuEntry.Separator,
                 new("Delete Task…", DeleteCommand, item),
             ],
@@ -963,6 +1055,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             else if (SelectedTreeItem is { IsCategory: true } category)
             {
                 await LoadCategoryAsync(category);
+            }
+            else
+            {
+                // Metadata set elsewhere (another hub, tik metadata) shows beside the tree too.
+                LoadSelectionMetadata(SelectedTreeItem);
+                await LastMetadataLoad;
             }
             Status = "Up to date";
         }

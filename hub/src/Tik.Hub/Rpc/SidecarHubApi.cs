@@ -135,6 +135,17 @@ public sealed class SidecarHubApi : IHubApi
     public Task<RecordDto> SetSubprojectTypeAsync(string subprojectId, string subprojectType, CancellationToken ct = default) =>
         WriteAsync("subproject.set_type", h => new { handle = h, subprojectId, subprojectType }, ct);
 
+    public Task<ResolvedMetadata> MetadataAsync(string recordId, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<ResolvedMetadata>("metadata.get", new { handle = h, recordId }, ct).ConfigureAwait(false)
+            ?? ResolvedMetadata.Empty(recordId), ct);
+
+    public Task<RecordDto> SetMetadataAsync(string recordId, string key, string text, CancellationToken ct = default) =>
+        WriteAsync("metadata.set", h => new { handle = h, recordId, key, text }, ct);
+
+    public Task<RecordDto> UnsetMetadataAsync(string recordId, string key, CancellationToken ct = default) =>
+        WriteAsync("metadata.unset", h => new { handle = h, recordId, key }, ct);
+
     public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default) =>
         RunAsync<IReadOnlyList<WorkVersionDetail>>(async (c, h) =>
             (await c.CallAsync<WorkVersionDetailsResult>("work_versions.details", new { handle = h, workId, includeDeleted }, ct).ConfigureAwait(false))?.WorkVersions ?? [], ct);

@@ -21,7 +21,7 @@ Python 3.9 syntax: this file runs inside Nuke.
 from __future__ import annotations
 
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
@@ -174,6 +174,18 @@ class NukeHandler(DccHandler):
 
     def set_fps(self, fps: float) -> None:
         _nuke().root()["fps"].setValue(fps)
+
+    def get_resolution(self) -> Optional[Tuple[int, int]]:
+        fmt = _nuke().root()["format"].value()
+        return int(fmt.width()), int(fmt.height())
+
+    def set_resolution(self, width: int, height: int) -> None:
+        """Nuke's project format: a ``tik_<w>x<h>`` format, added once, then picked."""
+        nuke = _nuke()
+        name = "tik_%dx%d" % (int(width), int(height))
+        if not any(f.name() == name for f in nuke.formats()):
+            nuke.addFormat("%d %d 1.0 %s" % (int(width), int(height), name))
+        nuke.root()["format"].setValue(name)
 
     def get_current_frame(self) -> Optional[float]:
         return float(_nuke().frame())

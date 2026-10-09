@@ -33,6 +33,7 @@ from tik.core.annotations import (
     supersedes_of,
 )
 from tik.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
+from tik.core.metadata import FIELD_PREFIX, key_of
 from tik.core.records import Record
 from tik.core.scenes import pick_scene_work_version, scene_key
 from tik.store.port import StorePort
@@ -641,6 +642,14 @@ class LocalCache:
         """Concurrent heads of ``field`` (winner first), or [] when there is no conflict."""
         res = self._resolution(self._conn(), target_id, field)
         return self._get_all(a.id for a in res.heads) if res.conflicted else []
+
+    def metadata_keys(self, target_id: str) -> list[str]:
+        """Keys of the ``metadata.<key>`` annotations on the target, sorted."""
+        rows = self._conn().execute(
+            "SELECT DISTINCT field FROM annotations WHERE target_id=? AND substr(field, 1, ?) = ?",
+            (target_id, len(FIELD_PREFIX), FIELD_PREFIX),
+        )
+        return sorted(k for (f,) in rows if (k := key_of(f)) is not None)
 
     def resolve(self, target_id: str, field: str, default: Any = None) -> Any:
         """The one value of ``field`` (latest change wins), or ``default``."""

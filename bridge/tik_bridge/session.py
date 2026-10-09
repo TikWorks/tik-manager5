@@ -12,7 +12,8 @@ Manager 4 names them, are:
 - ``increment_version`` (TM4's Increment Version): save the next work version
   of the current work, with notes.
 - ``new_work`` (TM4's Save New Work): create (or reuse) a work in a category,
-  then save its first work version.
+  set the scene's fps, frame range and resolution from the project's metadata
+  (inherited down to the category's task), then save its first work version.
 - ``publish`` (TM4's Publish Scene): validators and extractors through
   ``tik.plugins`` when it is installed, otherwise a copy of the scene, into a
   two-phase engine publish that adds a publish version to the work's publish.
@@ -20,6 +21,12 @@ Manager 4 names them, are:
 
 Every action returns an ``ActionResult`` instead of raising, so the UI only
 shows messages.
+
+Metadata (TM4's ``fps``, ``start_frame``, ``end_frame``, ``resolution``, resolved by
+``Engine.metadata``): ``new_work`` applies it to the scene through the handler's
+``apply_metadata``; ``save`` and ``increment_version`` leave the scene alone and list
+what differs in ``details`` (TM4's metadata pre-checks, which warn); ``publish`` hands it
+to the plugins as ``context.metadata``.
 
 The engine needs Python 3.11. DCCs that ship 3.9 or 3.10 will talk to the
 engine through the sidecar (``RemoteEngine``); that transport is not built yet,
@@ -425,7 +432,13 @@ class Session:
         except Exception as exc:
             return _failed("save", exc)
         self._track(ctx.work_id, ctx.work_version_id)
-        return ActionResult("save", True, "Saved v%03d." % ctx.number, work_version=record)
+        return ActionResult(
+            "save",
+            True,
+            "Saved v%03d." % ctx.number,
+            work_version=record,
+            details=self._mismatches(ctx.work_id),
+        )
 
     def increment_version(self, notes: str = "") -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
@@ -453,21 +466,35 @@ class Session:
             return _failed(action, exc)
         self._track(record.parent_id, record.id)
         return ActionResult(
-            action, True, "Saved v%03d." % record.body["number"], work_version=record
+            action,
+            True,
+            "Saved v%03d." % record.body["number"],
+            work_version=record,
+            details=self._mismatches(ctx.work_id),
         )
 
     def new_work(
-        self, category_id: str, name: str, notes: str = "", file_format: Optional[str] = None
+        self,
+        category_id: str,
+        name: str,
+        notes: str = "",
+        file_format: Optional[str] = None,
+        apply_metadata: bool = True,
     ) -> ActionResult:
         """TM4's Save New Work: save the open scene as work ``name`` in ``category_id``.
 
         The work is named ``<task>_<category>_<name>`` as TM4 names works, and is
-        created when the category has none of that name for this DCC.
+        created when the category has none of that name for this DCC. Unless
+        ``apply_metadata`` is false, the scene first takes the fps, frame range and
+        resolution the category's task inherits (``details`` says what was set).
         """
+        applied: List[str] = []
         try:
             work = self._find_work(category_id, name)
             if work is None:
                 work = self.engine.create_work(category_id, name, self.handler.name)
+            if apply_metadata:
+                applied = self.apply_metadata(category_id)
             ctx = self.context()
             record = self.engine.new_work_version(
                 work.id,
@@ -484,7 +511,46 @@ class Session:
             True,
             "Saved %s v%03d." % (work.body.get("name", name), record.body["number"]),
             work_version=record,
+            details=applied,
         )
+
+    # -- metadata -------------------------------------------------------------------------
+
+    def metadata(self, record_id: str) -> dict:
+        """The resolved metadata ``{key: value}`` of a record (a category or work sees its
+        task's). Empty when it cannot be read: metadata never blocks an action."""
+        try:
+            return dict(self.engine.metadata(record_id).values)
+        except Exception as exc:
+            LOG.debug("could not read the metadata of %s: %s", record_id, exc)
+            return {}
+
+    def apply_metadata(self, record_id: str) -> List[str]:
+        """Set the open scene's fps, frame range and resolution from ``record_id``'s
+        metadata. Returns what was set, one line each. Never raises."""
+        values = self.metadata(record_id)
+        if not values:
+            return []
+        apply = getattr(self.handler, "apply_metadata", None)
+        if apply is None:
+            return []
+        try:
+            return list(apply(values))
+        except Exception as exc:
+            LOG.warning("could not apply metadata: %s", exc)
+            return ["Could not apply the project's metadata: %s" % exc]
+
+    def _mismatches(self, work_id: str) -> List[str]:
+        """TM4's metadata pre-check after a save: what in the scene differs. Never raises."""
+        check = getattr(self.handler, "metadata_mismatches", None)
+        values = self.metadata(work_id) if check is not None else {}
+        if not values:
+            return []
+        try:
+            return list(check(values))
+        except Exception as exc:
+            LOG.debug("metadata check failed: %s", exc)
+            return []
 
     def _find_work(self, category_id: str, name: str):
         from tik.engine import naming
@@ -571,7 +637,9 @@ class Session:
         )
 
     def _publish_with_runner(self, runner, ctx, notes, ignore, out):
-        context = runner.context(category=ctx.category, name=ctx.work_name)
+        context = runner.context(
+            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+        )
         # Validate before claiming, so a failed check does not burn a publish version number.
         report = runner.validate(context, ignore=ignore)
         for item in getattr(report, "results", []):

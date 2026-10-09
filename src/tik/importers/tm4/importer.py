@@ -25,6 +25,11 @@ principal        ``principal:<user name>``
 annotation       ``annotation:<field>=<value>:<target key>``
 ===============  ============================================================
 
+TM4's metadata (``fps``, ``resolution``, ``mode``... set on the project root and the
+subprojects in ``project_structure.json``, and a task's ``metadata_overrides``) becomes
+one ``metadata.<key>`` annotation per key on the same record, so it is inherited the
+same way (``tik.engine.metadata``).
+
 A publish gets the id the engine would give it (``publish_id_for(work id)``), so an
 import and a TM5 publish of the same work never make two publishes.
 """
@@ -40,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tik.core import metadata as md
 from tik.core.errors import ClaimCollision, PointerConflict, RecordExists, RecordNotFound
 from tik.core.ids import new_id
 from tik.core.records import Record
@@ -53,6 +59,10 @@ from tik.store.port import StorePort
 __all__ = ["TM4Importer"]
 
 Ids = dict[str, str]
+
+#: Keys TM4 keeps beside the metadata on a subproject that are not metadata: deletion is
+#: a ``deleted`` annotation of its own.
+_NOT_METADATA = frozenset({"deleted"})
 
 
 @dataclass
@@ -353,6 +363,7 @@ class _Builder:
         self.m = model
         self.problems = problems
         self.ops: list[_Op] = []
+        self.definitions = md.definitions_from_tm4({"tm4": model.settings})
 
     def build(self) -> list[_Op]:
         m = self.m
@@ -389,6 +400,20 @@ class _Builder:
         key = f"annotation:{fld}={str(value).lower()}:{target_key}"
         self.op(key, "annotation", target_key, {"field": fld, "value": value}, {"path": source})
 
+    def metadata(self, target_key: str, values: dict[str, Any], source: str | None) -> None:
+        """One ``metadata.<key>`` annotation per TM4 metadata value set on the target."""
+        for key, value in values.items():
+            if key in _NOT_METADATA or value is None:
+                continue
+            try:
+                value = md.check_value(key, value, self.definitions)
+            except md.InvalidMetadata as exc:
+                self.problems.append(
+                    Problem(Code.INVALID_METADATA, Severity.WARNING, f"not imported: {exc}", source)
+                )
+                continue
+            self.annotate(target_key, md.field_for(key), value, source)
+
     def deletion(self, target_key: str, deleted: bool, source: str | None) -> None:
         if deleted:
             self.annotate(target_key, "deleted", True, source)
@@ -416,6 +441,7 @@ class _Builder:
             {"name": m.name, "settings": {"tm4": m.settings}},
             {"id": m.tm4_id, "path": m.structure_source},
         )
+        self.metadata(m.key, m.root_overrides, m.structure_source)
 
     def subprojects(self) -> None:
         for sub in self.m.subs.values():  # breadth-first: parents come first
@@ -427,6 +453,7 @@ class _Builder:
                 {"id": sub.tm4_id, "path": sub.source, "subproject": sub.path},
             )
             self.deletion(sub.key, sub.deleted, sub.source)
+            self.metadata(sub.key, sub.overrides, sub.source)
 
     def tasks(self) -> None:
         for task in self.m.tasks.values():
@@ -443,6 +470,7 @@ class _Builder:
                 self.annotate(task.key, "status", "omitted", task.source)
             if task.nice_name != task.name:
                 self.annotate(task.key, "label", task.nice_name, task.source)
+            self.metadata(task.key, task.metadata_overrides, task.source)
         for category in self.m.categories.values():
             task = self.m.tasks[category.task_key]
             self.op(

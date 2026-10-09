@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version` |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`), `value` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, or `metadata.<key>`), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
 
@@ -135,6 +135,36 @@ right-click menus), with the same machinery:
 - Editing notes writes a `note` annotation on the work version or publish version.
   The record keeps the notes it was saved with; the log is every note annotation, and
   the text shown is the one the rule above picks.
+
+### Metadata
+
+TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
+`start_frame`, `end_frame`, `mode`, `pixel_aspect`, `pre_roll`, `post_roll`,
+`pre_handle`, `post_handle`, `lens`, `camera`, `exposure`, `sub_steps`, `colorspace`,
+`<dcc>_version` (TM4's `defaults/metadata.json`, same names) and any key a studio adds.
+
+- Setting a key on a record writes one annotation with `field` `metadata.<key>` and the
+  value. Setting it again, or unsetting it (`value` null: "not set here, inherit"), is a
+  newer annotation; the latest change wins as for every annotation above. Categories,
+  works and versions carry none.
+- **Inheritance**, as TM4 resolves it: a record sees, for each key, the value of the
+  nearest record from itself up to the project that sets it. A shot's `end_frame`
+  overrides the project's; a task under the shot inherits the shot's; a category, work or
+  version sees its task's. `Engine.metadata(record_id)` returns every key with its value,
+  the record it came from, whether this record overrides it, and what it would inherit
+  without the override (`tik.engine.metadata`).
+- **Types.** A key TM4 defines is checked against its type (`integer`, `float`,
+  `vector2Int`, `combo` with its choices, ...). The definitions are TM4's defaults, then
+  the imported commons `metadata.json` and the project's `project_metadata.json`. Other
+  keys take any JSON value but null. People type values as text (`25`, `1920x1080`,
+  `true`); `tik.core.metadata.parse_text` reads it by the key's type.
+- **DCCs.** Save New Work applies the resolved `fps`, `start_frame`/`end_frame` and
+  `resolution` to the scene before its first work version is saved; Save and Increment
+  Version leave the scene alone and report a mismatch, as TM4's metadata pre-checks do.
+  Publish plugins get the resolved values as `context.metadata`.
+- **TM4 import.** The values on TM4's project root and subprojects
+  (`project_structure.json`) and a task's `metadata_overrides` become these annotations
+  on the same records.
 
 ## Streams, claims and pointers
 

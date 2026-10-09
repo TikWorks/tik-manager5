@@ -5,8 +5,8 @@ It implements the one handler protocol the engine and the plugins share:
 ``tik.core.dcc.SceneHandler``. The protocol members are ``name``,
 ``formats``, ``version()``, ``save_as(path) -> str``, ``save(path=None)``,
 ``thumbnail(path, width, height) -> str or None``, ``read_input_stamps()``,
-``open``, ``is_modified``, ``get_scene_file``, ``preview``, frame ranges and
-fps. One handler object serves the engine's save flow and the validators and
+``open``, ``is_modified``, ``get_scene_file``, ``preview``, frame ranges,
+fps and resolution. One handler object serves the engine's save flow and the validators and
 extractors. On top of that it carries the part of TM4's ``MainCore`` the panel
 and ingest use: ``main_window``, ``get_current_frame`` and the input stamp
 writer.
@@ -15,6 +15,12 @@ Subclasses set ``name`` and ``formats`` and override the hooks:
 ``get_dcc_version``, ``_save_as``, ``_save``, ``_capture_thumbnail``,
 ``current_scene`` and the queries. Every DCC import happens inside those
 methods, so a handler module imports in any Python.
+
+``apply_metadata`` sets the scene's fps, frame range and resolution from the
+project's metadata (TM4's keys ``fps``, ``start_frame``, ``end_frame``,
+``resolution``) when a new work starts; ``metadata_mismatches`` is TM4's
+metadata pre-check, reported before a save. Both use the hooks above, so a
+handler only implements ``set_fps``, ``set_ranges`` and ``set_resolution``.
 
 Older spellings still work, cheaply: ``dcc_name`` and ``file_formats`` (as
 class attributes or on instances) alias ``name`` and ``formats``;
@@ -28,9 +34,15 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import List, NamedTuple, Optional
+from typing import Any, List, Mapping, NamedTuple, Optional, Tuple
 
-__all__ = ["DccHandler", "FrameRanges", "STAMP_ID_ATTR", "STAMP_NUMBER_ATTR"]
+__all__ = [
+    "DccHandler",
+    "FrameRanges",
+    "METADATA_SCENE_KEYS",
+    "STAMP_ID_ATTR",
+    "STAMP_NUMBER_ATTR",
+]
 
 LOG = logging.getLogger(__name__)
 
@@ -54,6 +66,29 @@ class FrameRanges(NamedTuple):
 
     def to_list(self) -> List[float]:
         return [self.start, self.min, self.max, self.end]
+
+
+#: The metadata keys a scene takes (TM4's names).
+METADATA_SCENE_KEYS = ("fps", "start_frame", "end_frame", "resolution")
+
+
+def _number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _resolution(value: Any) -> Optional[Tuple[int, int]]:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    width, height = _number(value[0]), _number(value[1])
+    if width is None or height is None or width <= 0 or height <= 0:
+        return None
+    return int(width), int(height)
+
+
+def _frame(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
 
 
 def _norm(path) -> str:
@@ -188,8 +223,98 @@ class DccHandler:
     def set_fps(self, fps: float) -> None:
         raise NotImplementedError("%s has no frame rate" % self.name)
 
+    def get_resolution(self) -> Optional[Tuple[int, int]]:
+        """The scene's render resolution ``(width, height)``, or None when it has none."""
+        return None
+
+    def set_resolution(self, width: int, height: int) -> None:
+        raise NotImplementedError("%s has no scene resolution" % self.name)
+
     def get_current_frame(self) -> Optional[float]:
         return None
+
+    # -- metadata (TM4's fps, frame range and resolution) ---------------------------------
+
+    def apply_metadata(self, metadata: Mapping[str, Any]) -> List[str]:
+        """Set the open scene's fps, frame range and resolution from resolved metadata.
+
+        ``metadata`` is ``Engine.metadata(...).values``. Keys the DCC cannot set (no
+        timeline, no resolution) or values of the wrong shape are skipped; a failure on
+        one key never stops the others. Returns one line per change, for the panel.
+        """
+        done: List[str] = []
+        fps = _number(metadata.get("fps"))
+        if fps is not None and fps > 0:
+            self._try(done, "fps %s" % _frame(fps), lambda: self.set_fps(fps))
+        start = _number(metadata.get("start_frame"))
+        end = _number(metadata.get("end_frame"))
+        if start is not None or end is not None:
+            current = self._query(self.get_ranges)
+            if start is None:
+                start = current.start if current is not None else None
+            if end is None:
+                end = current.end if current is not None else None
+            if start is not None and end is not None and start <= end:
+                ranges = FrameRanges(start, start, end, end)
+                text = "frame range %s-%s" % (_frame(start), _frame(end))
+                self._try(done, text, lambda: self.set_ranges(ranges))
+        resolution = _resolution(metadata.get("resolution"))
+        if resolution is not None:
+            text = "resolution %dx%d" % resolution
+            self._try(done, text, lambda: self.set_resolution(*resolution))
+        return done
+
+    def metadata_mismatches(self, metadata: Mapping[str, Any]) -> List[str]:
+        """TM4's metadata pre-check: what in the open scene differs from the metadata."""
+        out: List[str] = []
+        fps = _number(metadata.get("fps"))
+        current_fps = self._query(self.get_fps)
+        if fps and current_fps and abs(float(current_fps) - fps) > 1e-3:
+            out.append(
+                "The scene runs at %s fps; the project says %s fps."
+                % (_frame(round(float(current_fps), 3)), _frame(fps))
+            )
+        start = _number(metadata.get("start_frame"))
+        end = _number(metadata.get("end_frame"))
+        ranges = self._query(self.get_ranges)
+        if ranges is not None and (start is not None or end is not None):
+            if (start is not None and start != ranges.start) or (
+                end is not None and end != ranges.end
+            ):
+                want = "%s-%s" % (
+                    _frame(start) if start is not None else "?",
+                    _frame(end) if end is not None else "?",
+                )
+                out.append(
+                    "The scene's frame range is %s-%s; the project says %s."
+                    % (_frame(ranges.start), _frame(ranges.end), want)
+                )
+        resolution = _resolution(metadata.get("resolution"))
+        current = self._query(self.get_resolution)
+        if resolution is not None and current is not None and tuple(current) != resolution:
+            out.append(
+                "The scene renders at %dx%d; the project says %dx%d."
+                % (tuple(current) + resolution)
+            )
+        return out
+
+    def _query(self, getter):
+        try:
+            return getter()
+        except Exception as exc:  # a DCC query never breaks a save
+            LOG.debug("%s query failed: %s", self.name, exc)
+            return None
+
+    def _try(self, done: List[str], text: str, action) -> None:
+        try:
+            action()
+        except NotImplementedError:
+            return
+        except Exception as exc:  # one key failing never stops the others
+            LOG.warning("%s could not set %s: %s", self.name, text, exc)
+            done.append("Could not set %s: %s" % (text, exc))
+            return
+        done.append("Set %s" % text)
 
     def main_window(self):
         """The DCC's main Qt window to parent the panel to, or None."""

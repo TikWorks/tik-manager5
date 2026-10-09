@@ -57,6 +57,7 @@ ACTIONS: dict[str, str] = {
     "annotate.label": "configure",
     "annotate.deleted": "configure",
     "annotate.subproject_type": "configure",
+    "annotate.metadata": "configure",
     "annotate.status": "review",
     "annotate.note": "review",
     "annotate.tag": "review",

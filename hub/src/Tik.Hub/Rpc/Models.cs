@@ -158,3 +158,32 @@ public sealed record WorkFromFileResult(RecordDto Work, RecordDto WorkVersion, b
 public sealed record NoteEntry(string Id, string Text, string Author, string At, bool Original, bool Current);
 
 public sealed record NotesResult(List<NoteEntry> Notes);
+
+/// <summary>The record a metadata value is set on.</summary>
+public sealed record MetadataSource(string Id, string Kind, string Label);
+
+/// <summary>
+/// One key of <c>metadata.get</c>: its value (and text form), the record it comes from, whether
+/// the asked record sets it itself, and what it would inherit without that.
+/// </summary>
+public sealed record MetadataItem(
+    string Key,
+    JsonElement Value,
+    string Text,
+    string Type,
+    MetadataSource Source,
+    bool Overridden,
+    JsonElement Inherited,
+    string InheritedText,
+    MetadataSource? InheritedFrom,
+    bool Conflicted,
+    bool Defined);
+
+/// <summary>A key the project knows (TM4's defaults and imported definitions).</summary>
+public sealed record MetadataDefinition(string Key, string Type, JsonElement Default, string DefaultText, List<string>? Enum = null);
+
+/// <summary><c>metadata.get</c>: what a record sees; a category or work sees its task's (<c>OwnerId</c>).</summary>
+public sealed record ResolvedMetadata(string RecordId, string OwnerId, List<MetadataItem> Items, List<MetadataDefinition> Definitions)
+{
+    public static ResolvedMetadata Empty(string recordId) => new(recordId, recordId, [], []);
+}

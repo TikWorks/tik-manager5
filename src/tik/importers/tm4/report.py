@@ -32,6 +32,7 @@ class Code:
     UNMAPPED_WORK_VERSION = "unmapped_work_version"
     CLAIM_COLLISION = "claim_collision"
     MISSING_PROJECT = "missing_project"
+    INVALID_METADATA = "invalid_metadata"
 
 
 @dataclass(frozen=True)

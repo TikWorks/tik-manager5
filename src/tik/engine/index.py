@@ -22,12 +22,14 @@ from tik.core.annotations import (
     supersedes_of,
 )
 from tik.core.errors import RecordNotFound, RecordNotReady
+from tik.core.metadata import is_metadata_field, key_of
 from tik.core.records import Record
 from tik.core.scenes import pick_scene_work_version, scene_key
 from tik.store.port import Event, StorePort
 
 __all__ = [
     "ANNOTATION_FIELDS",
+    "is_annotation_field",
     "IndexPort",
     "ProjectIndex",
     "EventPos",
@@ -36,6 +38,12 @@ __all__ = [
 ]
 
 ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted", "subproject_type"})
+
+
+def is_annotation_field(field: object) -> bool:
+    """One of ``ANNOTATION_FIELDS``, or ``metadata.<key>`` (one metadata value; see
+    ``tik.core.metadata``)."""
+    return field in ANNOTATION_FIELDS or is_metadata_field(field)
 
 
 @dataclass(frozen=True)
@@ -101,6 +109,11 @@ class IndexPort(Protocol):
         ...
 
     def notes(self, record_id: str) -> list[Record]: ...
+
+    def metadata_keys(self, target_id: str) -> list[str]:
+        """Keys with at least one ``metadata.<key>`` annotation on the target, sorted. The
+        latest of them may be null (unset): resolve each with ``value``."""
+        ...
 
     def label(self, record_id: str) -> str: ...
 
@@ -209,7 +222,7 @@ class ProjectIndex:
         self._records[record.id] = record
         if record.kind == "annotation":
             field = record.body.get("field")
-            if record.parent_id and field in ANNOTATION_FIELDS:
+            if record.parent_id and is_annotation_field(field):
                 self._annotations[record.parent_id][field].append(record)
             return
         self._children[record.parent_id].append(record.id)
@@ -339,6 +352,11 @@ class ProjectIndex:
 
     def is_deleted(self, record_id: str) -> bool:
         return self.value(record_id, "deleted", False) is True
+
+    def metadata_keys(self, target_id: str) -> list[str]:
+        with self._lock:
+            fields = list(self._annotations.get(target_id, {}))
+        return sorted(k for k in map(key_of, fields) if k is not None)
 
     # Work versions and publish versions --------------------------------
     def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:

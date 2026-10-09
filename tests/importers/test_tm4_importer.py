@@ -76,7 +76,7 @@ def test_plan_counts_clean_project_and_writes_nothing():
         "work_version": 6,
         "publish": 2,
         "publish_version": 3,
-        "annotation": 3,
+        "annotation": 10,
     }
     assert plan.tm4_counts["work_version"] == 6
     assert plan.tm4_counts["category"] == 4 and plan.tm4_counts["publish"] == 2
@@ -154,7 +154,7 @@ def test_full_import_records(clean_import):
         "work_version": 6,
         "publish": 2,
         "publish_version": 3,
-        "annotation": 3,
+        "annotation": 10,
     }
     assert result.created == counts
     assert all(is_id(v) for v in result.values())
@@ -317,6 +317,7 @@ def test_annotations_for_deleted_and_labels(clean_import):
     notes = {
         (store.get_record(a.parent_id).kind, a.body["field"], str(a.body["value"]))
         for a in records(store, "annotation")
+        if not a.body["field"].startswith("metadata.")
     }
     assert notes == {
         ("subproject", "deleted", "True"),  # Props: "deleted": true in project_structure.json
@@ -555,3 +556,33 @@ def test_run_import_default_file_store(tmp_path):
     assert code in (0, 1)
     store = FileStore(meta, "check")
     assert any(True for _ in store.iter_records("work_version"))
+
+
+def test_metadata_becomes_inherited_annotations(clean_import):
+    """TM4's root, subproject and task metadata arrive as metadata.<key> annotations and
+    resolve as TM4 resolves them: the nearest value wins."""
+    from tik.engine import Engine, Principal
+
+    store, _ = clean_import
+    keyed = by_key(store)
+    meta = {
+        (store.get_record(a.parent_id).meta["tm4"]["key"], a.body["field"], str(a.body["value"]))
+        for a in records(store, "annotation")
+        if a.body["field"].startswith("metadata.")
+    }
+    assert meta == {
+        ("project", "metadata.mode", "global"),
+        ("project", "metadata.fps", "25"),
+        ("project", "metadata.resolution", "[1920, 1080]"),
+        ("subproject:Assets", "metadata.mode", "asset"),
+        ("subproject:Shots", "metadata.mode", "shot"),
+        ("subproject:Shots/SQ010/SH0010", "metadata.fps", "24"),
+        ("task:Assets/Characters/Bob/Bob", "metadata.fps", "30"),
+    }
+    engine = Engine(store, CLEAN, Principal("reader"))
+    shot = engine.metadata(keyed["subproject:Shots/SQ010/SH0010"].id)
+    assert shot.values == {"mode": "shot", "resolution": [1920, 1080], "fps": 24}
+    assert shot.item("fps").overridden and shot.item("fps").inherited == 25
+    assert shot.item("mode").source.label == "Shots"
+    bob = engine.metadata(keyed["task:Assets/Characters/Bob/Bob"].id)
+    assert bob.get("fps") == 30 and bob.get("mode") == "asset"
