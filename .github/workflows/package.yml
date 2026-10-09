@@ -1,0 +1,442 @@
+name: Package
+
+# Builds the installers, installs each one on a clean runner and smoke-tests it:
+#   Windows: Inno Setup installer (per-user, no admin), Python + engine + bridge + hub
+#   macOS:   .dmg per architecture with "TikManager.app" (hub + Python + engine + bridge)
+#   Linux:   tar.gz with install.sh
+# Downloads happen only here, at build time (the pinned Python, NuGet packages, Inno Setup).
+# The packages themselves make no network calls.
+#
+# Signing runs only when the secrets exist (forks and PRs from forks build unsigned):
+#   Windows: WINDOWS_CERT_PFX (base64 .pfx), WINDOWS_CERT_PASSWORD
+#   macOS:   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY
+#            ("Developer ID Application: ..."), and for notarization APPLE_ID,
+#            APPLE_TEAM_ID, APPLE_APP_PASSWORD (an app-specific password)
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  PYTHONUTF8: "1"
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    env:
+      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Version stamp
+        shell: pwsh
+        run: |
+          $v = python packaging/build.py version
+          $n = python packaging/build.py version --format numeric
+          "TIK_VERSION=$v" >> $env:GITHUB_ENV
+          "TIK_VERSION_NUMERIC=$n" >> $env:GITHUB_ENV
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "tag $env:GITHUB_REF_NAME does not match src/tik/__init__.py version $v"
+          }
+
+      - name: Cache the pinned Python
+        uses: actions/cache@v4
+        with:
+          path: build/python-win-x64.tar.gz
+          key: python-win-x64-${{ hashFiles('packaging/python-pins.json') }}
+
+      - name: Download the pinned Python (SHA-256 checked)
+        run: python packaging/build.py fetch-python win-x64 --out build/python-win-x64.tar.gz
+
+      - name: Build the engine wheel
+        run: python -m pip wheel . --no-deps -w build/dist
+
+      - name: Publish the hub (self-contained, single file)
+        run: dotnet publish hub/src/Tik.Hub/Tik.Hub.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o build/hub-win-x64
+
+      - name: Prepare code signing
+        if: env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName | Select-Object -Last 1
+          "SIGN_PFX=$pfx" >> $env:GITHUB_ENV
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+
+      - name: Sign the hub
+        if: env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          & $env:SIGNTOOL sign /f $env:SIGN_PFX /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 build/hub-win-x64/Tik.Hub.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Stage the install folder
+        shell: pwsh
+        run: |
+          $wheel = (Get-Item build/dist/*.whl).FullName
+          python packaging/build.py stage win-x64 --out build/stage-win-x64 --wheel $wheel --hub build/hub-win-x64 --python-archive build/python-win-x64.tar.gz
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build the installer
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $defines = @(
+            "/DAppVersion=$env:TIK_VERSION",
+            "/DAppVersionNumeric=$env:TIK_VERSION_NUMERIC",
+            "/DStageDir=$((Resolve-Path build/stage-win-x64).Path)",
+            "/DOutputDir=$PWD\build\installers"
+          )
+          if ($env:HAS_WINDOWS_CERT -eq 'true') {
+            # $q and $f are Inno Setup's quote and file placeholders, not PowerShell variables.
+            $sign = 'tiksign=$q' + $env:SIGNTOOL + '$q sign /f $q' + $env:SIGN_PFX + '$q /p $q' + $env:WINDOWS_CERT_PASSWORD + '$q /fd sha256 /tr http://timestamp.digicert.com /td sha256 $f'
+            $defines += @("/DSign", "/S$sign")
+          }
+          & $iscc @defines packaging\windows\TikManager5.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = Get-Item build\installers\*.exe
+          "SETUP_EXE=$($setup.FullName)" >> $env:GITHUB_ENV
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($setup.Name)" | Out-File -Encoding ascii "$($setup.FullName).sha256"
+
+      - name: Signing status
+        shell: pwsh
+        run: |
+          if ($env:HAS_WINDOWS_CERT -eq 'true') {
+            "**Windows:** installer, uninstaller and hub signed with the WINDOWS_CERT_PFX certificate." >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "**Windows:** unsigned build (no WINDOWS_CERT_PFX secret). SmartScreen shows 'Windows protected your PC': More info > Run anyway." >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tik-manager5-windows-installer
+          path: build/installers/
+          if-no-files-found: error
+
+      # Smoke test: install the way a user would (silently here), with two fake DCCs that
+      # tik dcc install must find through TIK_MAYA_EXE / TIK_BLENDER_EXE.
+      - name: Make fake DCC installs
+        shell: pwsh
+        run: |
+          $fake = Join-Path $env:RUNNER_TEMP "fakedcc"
+          New-Item -ItemType Directory -Force "$fake\Maya2025\bin", "$fake\Blender 4.2\4.2\python\bin" | Out-Null
+          New-Item -ItemType File -Force "$fake\Maya2025\bin\maya.exe", "$fake\Maya2025\bin\python311.dll" | Out-Null
+          New-Item -ItemType File -Force "$fake\Blender 4.2\blender.exe", "$fake\Blender 4.2\4.2\python\bin\python311.dll" | Out-Null
+          "TIK_MAYA_EXE=$fake\Maya2025\bin\maya.exe" >> $env:GITHUB_ENV
+          "TIK_BLENDER_EXE=$fake\Blender 4.2\blender.exe" >> $env:GITHUB_ENV
+
+      - name: Install silently (per user, no admin)
+        shell: pwsh
+        run: |
+          $p = Start-Process -Wait -PassThru -FilePath $env:SETUP_EXE -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/LOG=$env:RUNNER_TEMP\install.log"
+          Get-Content "$env:RUNNER_TEMP\install.log" -Tail 20
+          if ($p.ExitCode) { throw "installer exited $($p.ExitCode)" }
+          $home5 = "$env:LOCALAPPDATA\Programs\TikManager5"
+          "TIK_HOME=$home5" >> $env:GITHUB_ENV
+          if (-not (Test-Path "$home5\bin\tik.cmd")) { throw "tik.cmd not installed in $home5" }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($userPath -notlike "*$home5\bin*") { throw "bin is not on the user PATH: $userPath" }
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Tik Manager Hub.lnk"
+          if (-not (Test-Path $lnk)) { throw "no Start menu shortcut at $lnk" }
+          $docs = [Environment]::GetFolderPath('MyDocuments')
+          if (-not (Test-Path "$docs\maya\modules\tik_bridge.mod")) { throw "Maya module not installed" }
+          if (-not (Test-Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\tik_manager5.py")) { throw "Blender add-on not installed" }
+          "Installed to $home5; PATH, Start menu shortcut and DCC integrations are in place."
+
+      - name: Smoke test the installed copy
+        shell: pwsh
+        run: |
+          python packaging/smoke.py --home $env:TIK_HOME --work build/smoke --transcript build/smoke-windows.txt --summary $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Screenshot the installed hub
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory -Force build/shots | Out-Null
+          $project = (Resolve-Path build/smoke/SmokeShow).Path
+          $p = Start-Process -PassThru -FilePath "$env:TIK_HOME\hub\Tik.Hub.exe" -ArgumentList "`"$project`""
+          Start-Sleep -Seconds 25
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bitmap.Save("build/shots/windows-installed-hub.png")
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Uninstall and check it cleaned up
+        shell: pwsh
+        run: |
+          Start-Process -Wait -FilePath "$env:TIK_HOME\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          # The uninstaller hands over to a copy of itself in TEMP; wait for it to finish.
+          for ($i = 0; $i -lt 120 -and (Test-Path "$env:TIK_HOME\unins000.exe"); $i++) { Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 3
+          if (Test-Path "$env:TIK_HOME\bin\tik.cmd") { throw "files left in $env:TIK_HOME" }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($userPath -like "*$env:TIK_HOME\bin*") { throw "bin is still on the user PATH" }
+          $docs = [Environment]::GetFolderPath('MyDocuments')
+          if (Test-Path "$docs\maya\modules\tik_bridge.mod") { throw "Maya module left behind" }
+          if (Test-Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\tik_manager5.py") { throw "Blender add-on left behind" }
+          "Uninstalled: files, PATH entry and DCC integrations removed." >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-windows
+          path: |
+            build/smoke-windows.txt
+            build/shots/
+          if-no-files-found: ignore
+
+  macos:
+    name: macOS dmg (${{ matrix.rid }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-latest is Apple silicon: the arm64 build is installed and smoke-tested,
+          # the Intel build is built and checked (its Python cannot run here without Rosetta).
+          - rid: osx-arm64
+            smoke: true
+          - rid: osx-x64
+            smoke: false
+    env:
+      HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Version stamp
+        run: echo "TIK_VERSION=$(python packaging/build.py version)" >> "$GITHUB_ENV"
+
+      - name: Cache the pinned Python
+        uses: actions/cache@v4
+        with:
+          path: build/python-${{ matrix.rid }}.tar.gz
+          key: python-${{ matrix.rid }}-${{ hashFiles('packaging/python-pins.json') }}
+
+      - name: Download the pinned Python (SHA-256 checked)
+        run: python packaging/build.py fetch-python ${{ matrix.rid }} --out build/python-${{ matrix.rid }}.tar.gz
+
+      - name: Build the engine wheel
+        run: python -m pip wheel . --no-deps -w build/dist
+
+      - name: Publish the hub (self-contained)
+        run: dotnet publish hub/src/Tik.Hub/Tik.Hub.csproj -c Release -r ${{ matrix.rid }} --self-contained -p:PublishSingleFile=true -p:DebugType=none -o build/hub-${{ matrix.rid }}
+
+      - name: Stage and make TikManager.app
+        run: |
+          python packaging/build.py stage ${{ matrix.rid }} --out build/stage --wheel build/dist/*.whl --hub build/hub-${{ matrix.rid }} --python-archive build/python-${{ matrix.rid }}.tar.gz
+          python packaging/build.py macos-app --stage build/stage --out build/app
+
+      - name: Import the signing certificate
+        if: env.HAS_MACOS_CERT == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+
+      - name: Sign the app
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [ "$HAS_MACOS_CERT" = "true" ]; then
+            sh packaging/macos/sign.sh "build/app/TikManager.app" "$MACOS_SIGN_IDENTITY"
+          else
+            sh packaging/macos/sign.sh "build/app/TikManager.app" -
+          fi
+
+      - name: Make the dmg
+        run: |
+          mkdir -p build/dmgroot build/installers
+          cp -R "build/app/TikManager.app" build/dmgroot/
+          ln -s /Applications build/dmgroot/Applications
+          cp "packaging/macos/Install into DCCs.command" build/dmgroot/
+          chmod +x "build/dmgroot/Install into DCCs.command"
+          DMG="build/installers/TikManager5-${TIK_VERSION}-${{ matrix.rid }}.dmg"
+          hdiutil create -volname "Tik Manager 5" -srcfolder build/dmgroot -ov -format UDZO "$DMG"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+      - name: Notarize
+        if: env.HAS_MACOS_CERT == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$DMG"
+          xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$DMG"
+
+      - name: Checksum and signing status
+        run: |
+          shasum -a 256 "$DMG" | sed 's# .*/#  #' > "$DMG.sha256"
+          if [ "$HAS_MACOS_CERT" = "true" ] && [ "$HAS_NOTARY" = "true" ]; then
+            echo "**macOS ${{ matrix.rid }}:** signed with Developer ID and notarized." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$HAS_MACOS_CERT" = "true" ]; then
+            echo "**macOS ${{ matrix.rid }}:** signed with Developer ID, not notarized (no APPLE_ID secret)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**macOS ${{ matrix.rid }}:** unsigned (ad-hoc signature; no MACOS_CERT_P12 secret). First start: right-click Tik Manager > Open, or allow it in System Settings > Privacy & Security." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tik-manager5-macos-${{ matrix.rid }}
+          path: build/installers/
+          if-no-files-found: error
+
+      - name: Install from the dmg and smoke test
+        if: matrix.smoke
+        run: |
+          MOUNT=$(hdiutil attach -nobrowse -readonly "$DMG" | awk -F'\t' '/\/Volumes\//{print $NF}')
+          mkdir -p "$HOME/Applications"
+          cp -R "$MOUNT/TikManager.app" "$HOME/Applications/"
+          hdiutil detach "$MOUNT"
+          APP="$HOME/Applications/TikManager.app"
+          python packaging/smoke.py --home "$APP/Contents/Resources/tik" --hub "$APP/Contents/MacOS/Tik.Hub" --work build/smoke --transcript build/smoke-macos.txt --summary "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.smoke
+        with:
+          name: smoke-macos-${{ matrix.rid }}
+          path: build/smoke-macos.txt
+          if-no-files-found: ignore
+
+  linux:
+    name: Linux tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Version stamp
+        run: echo "TIK_VERSION=$(python packaging/build.py version)" >> "$GITHUB_ENV"
+
+      - name: Cache the pinned Python
+        uses: actions/cache@v4
+        with:
+          path: build/python-linux-x64.tar.gz
+          key: python-linux-x64-${{ hashFiles('packaging/python-pins.json') }}
+
+      - name: Download the pinned Python (SHA-256 checked)
+        run: python packaging/build.py fetch-python linux-x64 --out build/python-linux-x64.tar.gz
+
+      - name: Build the engine wheel
+        run: python -m pip wheel . --no-deps -w build/dist
+
+      - name: Publish the hub (self-contained, single file)
+        run: dotnet publish hub/src/Tik.Hub/Tik.Hub.csproj -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o build/hub-linux-x64
+
+      - name: Stage and pack
+        run: |
+          python packaging/build.py stage linux-x64 --out build/stage --wheel build/dist/*.whl --hub build/hub-linux-x64 --python-archive build/python-linux-x64.tar.gz
+          python packaging/build.py linux-tarball --stage build/stage --out build/installers
+          cd build/installers && sha256sum *.tar.gz > "tik-manager5-${TIK_VERSION}-linux-x64.tar.gz.sha256"
+          echo "**Linux:** tar.gz (not signed; check it against the .sha256 file)." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tik-manager5-linux-x64
+          path: build/installers/
+          if-no-files-found: error
+
+      - name: Install with install.sh (fake Maya and Blender to find)
+        run: |
+          FAKE="$RUNNER_TEMP/fakedcc"
+          mkdir -p "$FAKE/maya2025/bin" "$FAKE/maya2025/lib" "$FAKE/blender-4.2.3-linux-x64/4.2/python/lib/python3.11"
+          touch "$FAKE/maya2025/bin/maya" "$FAKE/maya2025/lib/libpython3.11.so.1.0" "$FAKE/blender-4.2.3-linux-x64/blender"
+          echo "TIK_MAYA_EXE=$FAKE/maya2025/bin/maya" >> "$GITHUB_ENV"
+          echo "TIK_BLENDER_EXE=$FAKE/blender-4.2.3-linux-x64/blender" >> "$GITHUB_ENV"
+          export TIK_MAYA_EXE="$FAKE/maya2025/bin/maya" TIK_BLENDER_EXE="$FAKE/blender-4.2.3-linux-x64/blender"
+          mkdir -p "$RUNNER_TEMP/download"
+          tar -xzf build/installers/*.tar.gz -C "$RUNNER_TEMP/download"
+          "$RUNNER_TEMP"/download/tik-manager5-*/install.sh
+          test -f "$HOME/maya/modules/tik_bridge.mod"
+          test -f "$HOME/.config/blender/4.2/scripts/addons/tik_manager5.py"
+          test -x "$HOME/.local/bin/tik"
+          test -f "$HOME/.local/share/applications/tik-manager5-hub.desktop"
+
+      - name: Smoke test the installed copy
+        run: python packaging/smoke.py --home "$HOME/.local/share/tik-manager5" --work build/smoke --transcript build/smoke-linux.txt --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Uninstall and check it cleaned up
+        run: |
+          "$RUNNER_TEMP"/download/tik-manager5-*/install.sh --uninstall
+          test ! -e "$HOME/.local/share/tik-manager5"
+          test ! -e "$HOME/.local/bin/tik"
+          test ! -e "$HOME/maya/modules/tik_bridge.mod"
+          test ! -e "$HOME/.config/blender/4.2/scripts/addons/tik_manager5.py"
+          echo "Uninstalled: files and DCC integrations removed." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-linux
+          path: build/smoke-linux.txt
+          if-no-files-found: ignore
+
+  release:
+    name: Attach to the GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tik-manager5-*
+          path: release
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          draft: true

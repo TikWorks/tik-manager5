@@ -1,0 +1,81 @@
+#!/bin/sh
+# Install Tik Manager 5 for the current user: no root, no network.
+#
+#   ./install.sh                 install to ~/.local/share/tik-manager5, add `tik` and
+#                                `tik-hub` to ~/.local/bin, a "Tik Manager Hub" menu entry,
+#                                and the integration into every Maya, Houdini, Nuke and
+#                                Blender found
+#   ./install.sh --no-dcc        the same without touching the DCCs
+#   ./install.sh --uninstall     remove all of it (DCC integrations included)
+#   --prefix DIR, --bin-dir DIR  install somewhere else (also TIK_PREFIX, TIK_BIN_DIR)
+set -eu
+
+PREFIX="${TIK_PREFIX:-$HOME/.local/share/tik-manager5}"
+BIN_DIR="${TIK_BIN_DIR:-$HOME/.local/bin}"
+APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+DCC=1
+UNINSTALL=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix) PREFIX="$2"; shift 2 ;;
+        --bin-dir) BIN_DIR="$2"; shift 2 ;;
+        --no-dcc) DCC=0; shift ;;
+        --uninstall) UNINSTALL=1; shift ;;
+        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+        *) echo "install.sh: unknown option $1" >&2; exit 2 ;;
+    esac
+done
+
+DESKTOP="$APPS_DIR/tik-manager5-hub.desktop"
+
+if [ "$UNINSTALL" = 1 ]; then
+    if [ -x "$PREFIX/bin/tik" ]; then
+        "$PREFIX/bin/tik" dcc install --all --uninstall || true
+    fi
+    rm -f "$BIN_DIR/tik" "$BIN_DIR/tik-hub" "$DESKTOP"
+    rm -rf "$PREFIX"
+    echo "Tik Manager 5 removed."
+    exit 0
+fi
+
+SRC=$(cd "$(dirname "$0")" && pwd -P)
+if [ ! -x "$SRC/python/bin/python3" ] || [ ! -d "$SRC/src/tik" ]; then
+    echo "install.sh: run it from the unpacked Tik Manager 5 folder" >&2
+    exit 1
+fi
+
+mkdir -p "$(dirname "$PREFIX")"
+if [ "$SRC" != "$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")" ]; then
+    rm -rf "$PREFIX.new"
+    cp -R "$SRC" "$PREFIX.new"
+    rm -rf "$PREFIX"
+    mv "$PREFIX.new" "$PREFIX"
+fi
+
+mkdir -p "$BIN_DIR"
+printf '#!/bin/sh\nexec "%s/bin/tik" "$@"\n' "$PREFIX" > "$BIN_DIR/tik"
+printf '#!/bin/sh\nexec "%s/hub/Tik.Hub" "$@"\n' "$PREFIX" > "$BIN_DIR/tik-hub"
+chmod 755 "$BIN_DIR/tik" "$BIN_DIR/tik-hub"
+
+mkdir -p "$APPS_DIR"
+cat > "$DESKTOP" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Tik Manager Hub
+Comment=Tik Manager 5 project hub
+Exec="$PREFIX/hub/Tik.Hub"
+Terminal=false
+Categories=Graphics;
+EOF
+
+"$PREFIX/bin/tik" --version
+if [ "$DCC" = 1 ]; then
+    "$PREFIX/bin/tik" dcc install --all || echo "Some DCCs could not be set up; see above."
+fi
+
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) echo "Add $BIN_DIR to your PATH to run tik from any terminal." ;;
+esac
+echo "Tik Manager 5 installed in $PREFIX. Start it from your applications menu (Tik Manager Hub) or with tik-hub."

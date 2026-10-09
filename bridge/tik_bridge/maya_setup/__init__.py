@@ -24,6 +24,8 @@ __all__ = [
     "MODULE_VERSION",
     "module_file_text",
     "install_module",
+    "uninstall_module",
+    "is_tik_module_file",
     "bridge_dir",
     "engine_src_dir",
 ]
@@ -56,10 +58,23 @@ def module_file_text(module_dir: str, bridge_path: str, engine_path: Optional[st
     return "\n".join(line.replace("\\", "/") for line in lines) + "\n"
 
 
-def install_module(modules_dir: Optional[str] = None) -> str:
+def _engine_arg(engine_path: Optional[str]) -> Optional[str]:
+    """``None`` means "the engine beside this bridge, if any"; ``""`` means no engine path."""
+    if engine_path is None:
+        return engine_src_dir()
+    return engine_path or None
+
+
+def install_module(
+    modules_dir: Optional[str] = None,
+    bridge_path: Optional[str] = None,
+    engine_path: Optional[str] = None,
+) -> str:
     """Write ``tik_bridge.mod`` into ``modules_dir`` (default: Maya's user modules folder).
 
-    Returns the path written. Maya picks it up on its next start.
+    ``bridge_path`` defaults to this bridge and ``engine_path`` to the engine beside it
+    (pass ``""`` for none), so it also runs outside Maya (``tik dcc install``) when
+    ``modules_dir`` is given. Returns the path written. Maya picks it up on its next start.
     """
     if modules_dir is None:
         from maya import cmds
@@ -68,7 +83,28 @@ def install_module(modules_dir: Optional[str] = None) -> str:
     if not os.path.isdir(modules_dir):
         os.makedirs(modules_dir)
     path = os.path.join(modules_dir, MODULE_NAME + ".mod")
-    text = module_file_text(os.path.join(HERE, "module"), bridge_dir(), engine_src_dir())
+    text = module_file_text(
+        os.path.join(HERE, "module"), bridge_path or bridge_dir(), _engine_arg(engine_path)
+    )
     with open(path, "w") as handle:
         handle.write(text)
+    return path
+
+
+def is_tik_module_file(path: str) -> bool:
+    """True when ``path`` is a module file this installer wrote."""
+    try:
+        with open(path) as handle:
+            first = handle.readline()
+    except (IOError, OSError):
+        return False
+    return first.startswith("+ %s " % MODULE_NAME)
+
+
+def uninstall_module(modules_dir: str) -> Optional[str]:
+    """Remove ``tik_bridge.mod`` from ``modules_dir``; return its path, or None if absent."""
+    path = os.path.join(modules_dir, MODULE_NAME + ".mod")
+    if not is_tik_module_file(path):
+        return None
+    os.remove(path)
     return path

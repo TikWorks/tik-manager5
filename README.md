@@ -12,6 +12,21 @@ and tasks, a task holds categories, a category holds works, a work has work
 versions and one publish, and a publish has publish versions. See
 `docs/schema.md`.
 
+## Install
+
+Download the installer for your computer from a release or from the latest run of the
+**Package** workflow (Actions tab > Package > Artifacts), then:
+
+- **Windows:** run `TikManager5-<version>-win-x64-setup.exe`, click **Install**, then
+  **Finish**. No admin rights; it also installs the Tik Manager menu into the Maya, Houdini,
+  Nuke and Blender it finds and opens the hub.
+- **macOS:** open the `.dmg`, drag TikManager to Applications, double-click
+  **Install into DCCs.command**.
+- **Linux:** unpack the `.tar.gz` and run `install.sh`.
+
+Each package carries its own Python and .NET, makes no network calls and works offline. See
+`docs/installing.md` (signing, silent installs, `tik dcc`, what goes where).
+
 ## Layout
 
 | Path | What it is | License |
@@ -19,6 +34,7 @@ versions and one publish, and a publish has publish versions. See
 | `src/tik/` | The engine: records, the file store, save and publish rules. Python 3.11+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
 | `hub/` | The desktop hub (C#, Avalonia): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Talks to the engine through the sidecar. | Proprietary, see `hub/LICENSE` |
+| `packaging/` | Builds the Windows installer, the macOS dmg and the Linux tarball (`.github/workflows/package.yml`), and smoke-tests an installed copy. | |
 | `tests/` | Unit, contract and concurrency tests. | |
 | `docs/decisions/` | Architecture decisions. | |
 
@@ -32,7 +48,15 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 ## Try it on Windows
 
-Step-by-step guide from a clean machine: `docs/testing-on-windows.md`.
+Step-by-step guide from a clean machine: `docs/testing-on-windows.md` (the installer first,
+the source checkout second).
+
+## Set up the DCCs
+
+```
+tik dcc list                  # Maya, Houdini, Nuke, Blender found; their Python; installed?
+tik dcc install --all         # add the Tik Manager menu to each (--uninstall removes it)
+```
 
 ## Set up a project
 
@@ -60,7 +84,9 @@ dotnet test hub/Tik.Hub.sln
 
 The hub starts the sidecar (`python -m tik.sidecar`, see `docs/sidecar-protocol.md`) or
 attaches to one that is already running. Python is taken from `--python`, then the hub
-settings, then `TIK_PYTHON`, then `python3` / `python`. Settings (Python, DCC executables,
+settings, then `TIK_PYTHON`, then the Python an installer put beside the hub, then
+`python3` / `python`. `--smoke PROJECT_ROOT` opens the project through the sidecar without a
+window and exits 0 when that worked; `--version` prints the version. Settings (Python, DCC executables,
 recent projects) live in `hub.json`: `%APPDATA%\Tik` on Windows,
 `~/Library/Application Support/Tik` on macOS, `~/.config/tik` elsewhere. DCCs not set there
 are found through `TIK_MAYA_EXE` (and so on), the usual install folders, then `PATH`. A TM4

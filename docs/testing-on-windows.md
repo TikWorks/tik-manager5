@@ -1,7 +1,69 @@
 # Testing Tik Manager 5 on Windows
 
-This guide starts from a Windows 10 or 11 computer with nothing installed. It takes about
-30 minutes. You will:
+There are two ways in:
+
+- **The installer (about 5 minutes).** Nothing to install first. Start here.
+- **From the source code (about 30 minutes).** Needs Python and .NET; for trying a change
+  that has no installer yet. It starts at Step 1 below.
+
+Everything you type goes into a **Command Prompt** window. To open one: press the Windows
+key, type `cmd`, press Enter. Type or paste each command, then press Enter. Lines starting
+with `REM` are notes; you don't need to type them.
+
+---
+
+## The installer
+
+1. Download the installer:
+   - from a release: https://github.com/masqu3rad3/tik-manager5/releases, file
+     `TikManager5-<version>-win-x64-setup.exe`;
+   - or from the newest build: open https://github.com/masqu3rad3/tik-manager5/actions/workflows/package.yml,
+     click the newest run with a green tick, scroll to **Artifacts** and download
+     **tik-manager5-windows-installer** (sign in to GitHub if asked). Open the ZIP; the
+     installer is inside.
+2. Double-click `TikManager5-<version>-win-x64-setup.exe`. If Windows says "Windows protected
+   your PC", click **More info**, then **Run anyway** (test builds are not signed yet).
+3. Click **Install**, then **Finish**. Leave both boxes ticked: the first adds the
+   Tik Manager menu to every Maya, Houdini, Nuke and Blender on this computer, the second
+   opens the hub. No admin password is needed.
+
+Check it in a **new** Command Prompt:
+
+```
+tik --version
+tik dcc list
+```
+
+The first prints `tik 5.0.0...`. The second lists the DCCs it found, the Python each one
+uses ("Runs Tik: yes" needs Maya 2025+, Houdini 20.5+, Nuke 16+ or Blender 4.1+) and
+"installed" once the menu is in.
+
+Now make a test project and open it in the hub:
+
+```
+tik init C:\TikTest\MyShow --name "My Show"
+```
+
+In the hub (Start menu: **Tik Manager Hub**), type `C:\TikTest\MyShow` in the "Open a project"
+box and click **Open** (or pick the folder with **Browse…**). Then follow **Step 5** below from "Now build an asset
+and a shot", and **Step 7** for Maya, with two differences: skip the
+`.venv\Scripts\activate` lines, and skip the drag-and-drop in Step 7 (the installer already
+added the Tik Manager menu; restart Maya if it was open).
+
+To check a project, for example after restoring it from a backup:
+
+```
+tik verify C:\TikTest\MyShow
+```
+
+To remove everything: **Settings > Apps > Installed apps > Tik Manager 5 > Uninstall**. That
+also takes the Tik Manager menu out of the DCCs. More details: `docs/installing.md`.
+
+---
+
+## From the source code
+
+The rest of this guide installs Tik Manager 5 from its source code. You will:
 
 1. install three free tools,
 2. download Tik Manager 5,
@@ -9,12 +71,6 @@ This guide starts from a Windows 10 or 11 computer with nothing installed. It ta
 4. look around it,
 5. save and publish from Maya (optional, needs Maya 2025 or newer),
 6. try one of your Tik Manager 4 projects (optional).
-
-Everything you type goes into a **Command Prompt** window. To open one: press the Windows
-key, type `cmd`, press Enter. Type or paste each command, then press Enter. Lines starting
-with `REM` are notes; you don't need to type them.
-
----
 
 ## Step 1: Install Python
 

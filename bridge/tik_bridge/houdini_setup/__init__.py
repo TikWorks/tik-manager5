@@ -27,7 +27,7 @@ import json
 import os
 from typing import Optional
 
-from tik_bridge.maya_setup import bridge_dir, engine_src_dir
+from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
 __all__ = [
     "PACKAGE_NAME",
@@ -35,6 +35,7 @@ __all__ = [
     "package_data",
     "package_json_text",
     "install_package",
+    "uninstall_package",
     "user_packages_dir",
 ]
 
@@ -83,12 +84,29 @@ def user_packages_dir() -> str:
     return os.path.join(pref, "packages")
 
 
-def install_package(packages_dir: Optional[str] = None) -> str:
-    """Write ``tik_bridge.json`` into ``packages_dir``; return its path. Read on next start."""
+def install_package(
+    packages_dir: Optional[str] = None,
+    bridge_path: Optional[str] = None,
+    engine_path: Optional[str] = None,
+) -> str:
+    """Write ``tik_bridge.json`` into ``packages_dir``; return its path. Read on next start.
+
+    ``bridge_path`` defaults to this bridge, ``engine_path`` to the engine beside it
+    (``""`` for none).
+    """
     packages_dir = packages_dir or user_packages_dir()
     if not os.path.isdir(packages_dir):
         os.makedirs(packages_dir)
     path = os.path.join(packages_dir, PACKAGE_NAME + ".json")
     with open(path, "w") as handle:
-        handle.write(package_json_text(bridge_dir(), engine_src_dir()))
+        handle.write(package_json_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
+    return path
+
+
+def uninstall_package(packages_dir: str) -> Optional[str]:
+    """Remove ``tik_bridge.json`` from ``packages_dir``; return its path, or None if absent."""
+    path = os.path.join(packages_dir, PACKAGE_NAME + ".json")
+    if not os.path.isfile(path):
+        return None
+    os.remove(path)
     return path
