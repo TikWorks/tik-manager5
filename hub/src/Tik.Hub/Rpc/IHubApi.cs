@@ -31,10 +31,41 @@ public interface IHubApi : IAsyncDisposable
 
     Task<RecordDto> SetSubprojectTypeAsync(string subprojectId, string subprojectType, CancellationToken ct = default);
 
-    Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default);
+    Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default);
 
     /// <summary>The publish versions of a work's publish (empty before its first publish).</summary>
-    Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, CancellationToken ct = default);
+    Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default);
+
+    // Editing works, work versions and publish versions (TM4's right-click menus). Each is an
+    // annotation except New Work from File, which copies the file in as a work version.
+
+    /// <summary>TM4's New Work from File; <paramref name="dcc"/> null infers it from the extension.</summary>
+    Task<WorkFromFileResult> CreateWorkFromFileAsync(string categoryId, string name, string filePath, string? dcc, string notes, CancellationToken ct = default);
+
+    Task<RecordDto> RenameWorkAsync(string workId, string label, CancellationToken ct = default);
+
+    Task<RecordDto> DeleteWorkAsync(string workId, CancellationToken ct = default);
+
+    Task<RecordDto> RestoreWorkAsync(string workId, CancellationToken ct = default);
+
+    Task<RecordDto> DeleteWorkVersionAsync(string workVersionId, CancellationToken ct = default);
+
+    Task<RecordDto> RestoreWorkVersionAsync(string workVersionId, CancellationToken ct = default);
+
+    Task<RecordDto> DeletePublishVersionAsync(string publishVersionId, CancellationToken ct = default);
+
+    Task<RecordDto> RestorePublishVersionAsync(string publishVersionId, CancellationToken ct = default);
+
+    /// <summary>TM4's Set Live: the live pointer moves to it, forward or back.</summary>
+    Task<RecordDto> SetLiveAsync(string publishVersionId, CancellationToken ct = default);
+
+    /// <summary>TM4's Promote.</summary>
+    Task<RecordDto> PromoteAsync(string publishVersionId, CancellationToken ct = default);
+
+    /// <summary>Edit a work version's or publish version's notes (a note annotation; a log).</summary>
+    Task<RecordDto> AddNoteAsync(string recordId, string text, CancellationToken ct = default);
+
+    Task<IReadOnlyList<NoteEntry>> NotesAsync(string recordId, CancellationToken ct = default);
 
     Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(
         IReadOnlyCollection<string> workIds, CancellationToken ct = default);

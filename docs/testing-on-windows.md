@@ -206,12 +206,76 @@ tik info C:\TikTest\MyShow
 categories. `tik rename`, `tik delete` and `tik restore` edit by path the same way, for
 example `tik rename C:\TikTest\MyShow Assets/Hero Heroine`.
 
-## Step 6: Look around the hub
+## Step 6: Bring a file in and edit works and versions
 
-Click through **Assets > Hero > model > Model**. It is empty for now, because nothing has
-been saved yet. Leave the hub open.
+You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any
+file is copied into the project as version 1 (`v001`) of a work. The original stays where
+it is.
+
+1. Save any Maya file (or make an empty text file named `layout_blocking.ma`) in
+   `C:\TikTest\incoming`.
+2. In the hub, click **SH010 > anim > Animation**. The works list is empty. Click
+   **+ Work from File** at the top right of the middle panel, or right-click the empty
+   works list > **New Work from File…**. You can also drag the file from File Explorer onto
+   the works list.
+3. **Browse…** to the file. The DCC is picked from the extension (`.ma` is **maya**; files
+   no DCC opens become **standalone**). Type the name `blocking`, or click the
+   **Use "layout_blocking"** chip to take the file's name. The line under the name shows
+   the TM4 work name: `anim_Animation_blocking`. Type a note, then click **Create**. The
+   work appears with `v001` selected and your note under **NOTES**. Bringing in another
+   file under the same name adds `v002` to that work, and the button reads
+   **Add version**.
+4. Right-click the work for **Rename Work…**, **Delete Work…**, **Open Folder** and
+   **Copy Path**. A rename changes only the name you see. A name with `/` or `?`, or one
+   another maya work here already has, is refused in red inside the dialog. **Delete
+   Work…** asks first and says how many work versions and publish versions disappear with
+   it. Nothing is deleted from disk. Tick **Show deleted** under the tree to see the work
+   dimmed and crossed out. Right-click it > **Restore Work**.
+5. Right-click a version > **Edit Notes…**. The dialog keeps a history: the notes it was
+   saved with, then each edit, with who made it. The version shows the latest edit and an
+   **edited** badge. The same menu has **Delete Version…** (Show deleted brings it back
+   with a **Restore** button), **Open Folder** and **Copy Path**.
+
+Each of these is also on the keyboard: **F2** renames the selected work, and **Delete**
+asks to delete the selected work or version.
 
 To open the hub again later, run the same `dotnet run` line from Step 5.
+
+**Without Maya:** the hub's sample builder makes a whole demo project with works,
+versions, thumbnails and publishes, and can then act as an artist's Maya on one work. From
+`C:\tik-manager5`, after the two "every time" lines from Step 4:
+
+```
+python hub\tests\Tik.Hub.Tests\sample_project.py build C:\TikTest\Demo
+dotnet run --project hub\src\Tik.Hub -- C:\TikTest\Demo --python C:\tik-manager5\.venv\Scripts\python.exe
+```
+
+The first line prints ids; `anim_work_id` is the work `anim_Animation_main`. With the hub
+still open, run this in the first window, using that id:
+
+```
+python hub\tests\Tik.Hub.Tests\sample_project.py dcc C:\TikTest\Demo ANIM_WORK_ID
+```
+
+That is what Maya's **Increment Version** and two **Publish Scene** clicks would do. The
+open hub shows the new version and the two publish versions within a second or two.
+
+### Publish versions: Set Live and Promote
+
+Open the **Publish** tab of a category whose work has publishes (after Step 7, or in the
+demo project, **Sequences > SEQ010 > SH0010 > anim > Animation**). Each publish version
+shows its badges: a green **● live** on the one that loaders take by default, and a
+yellow **★ promoted** on the approved one. Right-click a publish version (or use the
+buttons above its details):
+
+- **Set Live** moves live to it, backwards too. The next publish moves live on again.
+- **Promote** marks it as the approved one.
+- **Edit Notes…**, **Delete Version…**, **Open Folder**, **Copy Path**. A deleted publish
+  version cannot be live or promoted. If it was, loaders fall back to the newest one
+  that is not deleted.
+
+Every change shows in other open hubs (a second hub, or a colleague's) within a second or
+two, without clicking **Refresh**.
 
 ## Step 7: Save and publish from Maya (optional)
 

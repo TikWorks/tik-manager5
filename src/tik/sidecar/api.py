@@ -1083,6 +1083,148 @@ def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] |
         return record_dict(engine.set_subproject_type(p["subproject_id"], p["subproject_type"]))
 
 
+# works.*, versions and notes --------------------------------------------------
+@method(
+    "works.create_from_file",
+    "TM4's New Work from File: copy a file in as v001 of a new work in a category (or as "
+    "the next work version of the live work with that name and DCC). The DCC comes from "
+    "the extension unless given; a file no DCC opens makes a standalone work.",
+    (
+        HANDLE,
+        Param("category_id", "id"),
+        Param("name", "string", description="What the artist typed; may be empty."),
+        Param("file_path", "string", description="Absolute path of the file to copy in."),
+        Param(
+            "dcc",
+            "string",
+            required=False,
+            nullable=True,
+            description="maya, houdini, nuke, blender, standalone, ...; null: from the extension.",
+        ),
+        Param("notes", "string", required=False, default=""),
+    ),
+    result="{work: Record, work_version: Record, created: boolean}",
+)
+def _works_create_from_file(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        work, work_version, created = engine.create_work_from_file(
+            p["category_id"], p["name"], p["file_path"], dcc=p["dcc"], notes=p["notes"]
+        )
+    return {"work": work.to_dict(), "work_version": work_version.to_dict(), "created": created}
+
+
+@method(
+    "works.rename",
+    "Rename a work: a label annotation. Its folder and files keep the name it was created "
+    "with. Unique among the live works of the same DCC in the category.",
+    (HANDLE, Param("work_id", "id"), Param("label", "string")),
+    result="Record (the label annotation)",
+)
+def _works_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.rename_work(p["work_id"], p["label"]))
+
+
+@method(
+    "works.delete",
+    "Delete a work: a deleted annotation. It, its work versions and its publish leave "
+    "listings; no file is touched.",
+    (HANDLE, Param("work_id", "id")),
+    result="Record (the deleted annotation)",
+)
+def _works_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.delete_work(p["work_id"]))
+
+
+@method(
+    "works.restore",
+    "Restore a deleted work. Refused (ParentDeleted) under a deleted category, task or "
+    "subproject, and (NameCollision) when a live work of the same DCC took its label.",
+    (HANDLE, Param("work_id", "id")),
+    result="Record (the deleted=false annotation)",
+)
+def _works_restore(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.restore_work(p["work_id"]))
+
+
+def _version_method(kind_label: str, verb: str):
+    def run(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+        project, engine = _engine(api, p)
+        record_id = p[f"{kind_label}_id"]
+        with project.lock:
+            if engine.get(record_id).kind != kind_label:
+                raise WrongKind(f"{record_id} is not a {kind_label}")
+            action = engine.delete_version if verb == "delete" else engine.restore_version
+            return record_dict(action(record_id))
+
+    return run
+
+
+for _kind in ("work_version", "publish_version"):
+    _words = _kind.replace("_", " ")
+    method(
+        f"{_kind}s.delete",
+        f"Delete a {_words}: a deleted annotation. It leaves listings (unless "
+        "include_deleted); its files stay on disk.",
+        (HANDLE, Param(f"{_kind}_id", "id")),
+        result="Record (the deleted annotation)",
+    )(_version_method(_kind, "delete"))
+    method(
+        f"{_kind}s.restore",
+        f"Restore a deleted {_words}. Refused (ParentDeleted) while its work or anything "
+        "above it is deleted.",
+        (HANDLE, Param(f"{_kind}_id", "id")),
+        result="Record (the deleted=false annotation)",
+    )(_version_method(_kind, "restore"))
+del _kind, _words
+
+
+@method(
+    "publish_versions.set_live",
+    "Make a publish version the live one of its publish, forward or back (TM4's Set Live). "
+    "The next publish makes the new publish version live.",
+    (HANDLE, Param("publish_version_id", "id")),
+    result="Record (the live publish version)",
+)
+def _publish_versions_set_live(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.set_live_publish_version(p["publish_version_id"]))
+
+
+@method(
+    "notes.add",
+    "Edit the notes of a work version or publish version: a note annotation. Notes are a "
+    "log; the earlier text stays in notes.list.",
+    (HANDLE, Param("record_id", "id"), Param("text", "string")),
+    result="Record (the note annotation)",
+)
+def _notes_add(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.add_note(p["record_id"], p["text"]))
+
+
+@method(
+    "notes.list",
+    "The notes log of a work version or publish version: the notes it was saved with, then "
+    "every edit. current marks the text to show.",
+    (HANDLE, Param("record_id", "id")),
+    result="{notes: NoteEntry[]}",
+)
+def _notes_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return {"notes": engine.notes_of(p["record_id"])}
+
+
 # Hub views --------------------------------------------------------------------
 #: Record kinds ``project.tree`` returns: everything above work versions and publish versions.
 TREE_KINDS = ("project", "subproject", "task", "category", "work", "publish")
@@ -1208,6 +1350,8 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "status": index.status(work_version.id),
                     "deleted": index.is_deleted(work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
+                    "notes": engine.current_notes(work_version),
+                    "notes_edited": bool(index.notes(work_version.id)),
                 }
             )
     return {"work_versions": out}
@@ -1284,6 +1428,8 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
                     "thumbnail_path": _existing(engine, body.get("thumbnail")),
+                    "notes": engine.current_notes(pv),
+                    "notes_edited": bool(index.notes(pv.id)),
                 }
             )
     return {

@@ -53,6 +53,7 @@ ACTIONS: dict[str, str] = {
     "save": "write_work_versions",
     "publish": "publish",
     "promote_publish_version": "publish",
+    "set_live_publish_version": "publish",
     "annotate.label": "configure",
     "annotate.deleted": "configure",
     "annotate.subproject_type": "configure",

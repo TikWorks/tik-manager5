@@ -222,7 +222,7 @@ public sealed class StructureEditingUiTests
 
         // Hide deleted again: the restored subtree stays.
         Ui.Click(Ui.Named<CheckBox>(window, "ShowDeletedToggle"));
-        await Ui.Until(() => !vm.ShowDeleted, "show deleted off");
+        await Ui.Until(() => !vm.ShowDeleted && vm.LastLoad.IsCompleted, "show deleted off (tree reloaded)");
         Assert.Equal(["Assets", "Characters"], vm.TreeRoots.Select(r => r.Label));
 
         // Keyboard: Delete on a row asks, Escape cancels; F2 edits.

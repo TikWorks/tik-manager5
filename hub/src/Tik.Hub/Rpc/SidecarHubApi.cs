@@ -135,14 +135,53 @@ public sealed class SidecarHubApi : IHubApi
     public Task<RecordDto> SetSubprojectTypeAsync(string subprojectId, string subprojectType, CancellationToken ct = default) =>
         WriteAsync("subproject.set_type", h => new { handle = h, subprojectId, subprojectType }, ct);
 
-    public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default) =>
+    public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default) =>
         RunAsync<IReadOnlyList<WorkVersionDetail>>(async (c, h) =>
-            (await c.CallAsync<WorkVersionDetailsResult>("work_versions.details", new { handle = h, workId }, ct).ConfigureAwait(false))?.WorkVersions ?? [], ct);
+            (await c.CallAsync<WorkVersionDetailsResult>("work_versions.details", new { handle = h, workId, includeDeleted }, ct).ConfigureAwait(false))?.WorkVersions ?? [], ct);
 
-    public Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, CancellationToken ct = default) =>
+    public Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>
-            await c.CallAsync<PublishVersionDetailsResult>("publish_versions.details", new { handle = h, workId }, ct).ConfigureAwait(false)
+            await c.CallAsync<PublishVersionDetailsResult>("publish_versions.details", new { handle = h, workId, includeDeleted }, ct).ConfigureAwait(false)
             ?? PublishVersionDetailsResult.Empty, ct);
+
+    public Task<WorkFromFileResult> CreateWorkFromFileAsync(string categoryId, string name, string filePath, string? dcc, string notes, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<WorkFromFileResult>("works.create_from_file", new { handle = h, categoryId, name, filePath, dcc, notes }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("works.create_from_file returned nothing"), ct);
+
+    public Task<RecordDto> RenameWorkAsync(string workId, string label, CancellationToken ct = default) =>
+        WriteAsync("works.rename", h => new { handle = h, workId, label }, ct);
+
+    public Task<RecordDto> DeleteWorkAsync(string workId, CancellationToken ct = default) =>
+        WriteAsync("works.delete", h => new { handle = h, workId }, ct);
+
+    public Task<RecordDto> RestoreWorkAsync(string workId, CancellationToken ct = default) =>
+        WriteAsync("works.restore", h => new { handle = h, workId }, ct);
+
+    public Task<RecordDto> DeleteWorkVersionAsync(string workVersionId, CancellationToken ct = default) =>
+        WriteAsync("work_versions.delete", h => new { handle = h, workVersionId }, ct);
+
+    public Task<RecordDto> RestoreWorkVersionAsync(string workVersionId, CancellationToken ct = default) =>
+        WriteAsync("work_versions.restore", h => new { handle = h, workVersionId }, ct);
+
+    public Task<RecordDto> DeletePublishVersionAsync(string publishVersionId, CancellationToken ct = default) =>
+        WriteAsync("publish_versions.delete", h => new { handle = h, publishVersionId }, ct);
+
+    public Task<RecordDto> RestorePublishVersionAsync(string publishVersionId, CancellationToken ct = default) =>
+        WriteAsync("publish_versions.restore", h => new { handle = h, publishVersionId }, ct);
+
+    public Task<RecordDto> SetLiveAsync(string publishVersionId, CancellationToken ct = default) =>
+        WriteAsync("publish_versions.set_live", h => new { handle = h, publishVersionId }, ct);
+
+    public Task<RecordDto> PromoteAsync(string publishVersionId, CancellationToken ct = default) =>
+        WriteAsync("publish_versions.promote", h => new { handle = h, publishVersionId }, ct);
+
+    public Task<RecordDto> AddNoteAsync(string recordId, string text, CancellationToken ct = default) =>
+        WriteAsync("notes.add", h => new { handle = h, recordId, text }, ct);
+
+    public Task<IReadOnlyList<NoteEntry>> NotesAsync(string recordId, CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<NoteEntry>>(async (c, h) =>
+            (await c.CallAsync<NotesResult>("notes.list", new { handle = h, recordId }, ct).ConfigureAwait(false))?.Notes ?? [], ct);
 
     public Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(
         IReadOnlyCollection<string> workIds, CancellationToken ct = default) =>

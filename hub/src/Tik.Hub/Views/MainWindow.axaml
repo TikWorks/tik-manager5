@@ -176,25 +176,35 @@
           </Grid>
 
           <Grid RowDefinitions="Auto,*" IsVisible="{Binding ShowCategoryPanel}">
-            <StackPanel Spacing="2" Margin="0,0,0,6">
-              <TextBlock Classes="muted small" Text="{Binding CategoryBreadcrumb}" />
-              <TextBlock Classes="h1" Text="{Binding CategoryTitle}" />
-            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+              <StackPanel Spacing="2">
+                <TextBlock Classes="muted small" Text="{Binding CategoryBreadcrumb}" />
+                <TextBlock Classes="h1" Text="{Binding CategoryTitle}" />
+              </StackPanel>
+              <Button Grid.Column="1" x:Name="NewWorkFromFileButton" Classes="tool" VerticalAlignment="Bottom"
+                      Content="+ Work from File" Command="{Binding NewWorkFromFileCommand}"
+                      ToolTip.Tip="New Work from File: copy a file in as v001 of a new work (TM4's create work from path)" />
+            </Grid>
             <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedTab}" Padding="0,8,0,0">
               <TabItem Header="Works">
                 <Grid ColumnDefinitions="230,12,*">
                   <Grid RowDefinitions="Auto,*">
                     <TextBlock Classes="section" Text="WORKS" Margin="4,0,0,6" />
-                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet" Margin="4" IsVisible="{Binding !HasWorks}" />
-                    <ListBox Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}">
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet. Use + Work from File, or right-click here." Margin="4" TextWrapping="Wrap" IsVisible="{Binding !HasWorks}" IsHitTestVisible="False" />
+                    <ListBox x:Name="WorksList" Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}"
+                             Background="Transparent">
+                      <ListBox.KeyBindings>
+                        <KeyBinding Gesture="F2" Command="{Binding RenameWorkCommand}" />
+                        <KeyBinding Gesture="Delete" Command="{Binding DeleteWorkCommand}" />
+                      </ListBox.KeyBindings>
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:WorkViewModel">
-                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Classes.dimmed="{Binding IsDeleted}">
                             <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
                               <StackPanel Orientation="Horizontal" Spacing="6">
-                                <TextBlock Text="{Binding DccName}" Classes="muted small" />
+                                <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
                                 <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasPresence}">
                                   <Ellipse Classes="dot live" Width="7" Height="7" />
                                   <TextBlock Text="{Binding PresenceSummary}" Classes="small"
@@ -211,10 +221,13 @@
                     <TextBlock Classes="section" Text="VERSIONS" Margin="4,0,0,6" />
                     <TextBlock Grid.Row="1" Classes="muted" Text="No work versions yet. Save one from the DCC panel." Margin="4"
                                IsVisible="{Binding !HasWorkVersions}" />
-                    <ListBox Grid.Row="1" ItemsSource="{Binding WorkVersions}" SelectedItem="{Binding SelectedWorkVersion}">
+                    <ListBox x:Name="WorkVersionsList" Grid.Row="1" ItemsSource="{Binding WorkVersions}" SelectedItem="{Binding SelectedWorkVersion}">
+                      <ListBox.KeyBindings>
+                        <KeyBinding Gesture="Delete" Command="{Binding DeleteWorkVersionCommand}" />
+                      </ListBox.KeyBindings>
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:WorkVersionViewModel">
-                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" Classes.dimmed="{Binding IsDeleted}">
                             <Border Width="112" Height="63" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource HubThumb}">
                               <Panel>
                                 <TextBlock Text="{Binding NumberText}" Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -226,6 +239,7 @@
                               <StackPanel Orientation="Horizontal" Spacing="8">
                                 <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
                                 <Border Classes="badge accent" IsVisible="{Binding Published}"><TextBlock Text="published" /></Border>
+                                <Border Classes="badge" IsVisible="{Binding IsDeleted}"><TextBlock Text="deleted" Foreground="{DynamicResource HubDanger}" /></Border>
                                 <Border Classes="badge" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}">
                                   <TextBlock Text="{Binding Status}" />
                                 </Border>
@@ -252,15 +266,16 @@
                 <Grid ColumnDefinitions="230,12,*">
                   <Grid RowDefinitions="Auto,*">
                     <TextBlock Classes="section" Text="WORKS" Margin="4,0,0,6" />
-                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet" Margin="4" IsVisible="{Binding !HasWorks}" />
-                    <ListBox Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}">
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet. Use + Work from File, or right-click here." Margin="4" TextWrapping="Wrap" IsVisible="{Binding !HasWorks}" IsHitTestVisible="False" />
+                    <ListBox x:Name="PublishWorksList" Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}"
+                             Background="Transparent">
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:WorkViewModel">
-                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Classes.dimmed="{Binding IsDeleted}">
                             <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                              <TextBlock Text="{Binding DccName}" Classes="muted small" />
+                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
+                              <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
                             </StackPanel>
                           </Grid>
                         </DataTemplate>
@@ -271,14 +286,18 @@
                     <TextBlock Classes="section" Text="PUBLISH VERSIONS" Margin="4,0,0,6" />
                     <TextBlock Grid.Row="1" Classes="muted" Text="Nothing published yet" Margin="4"
                                IsVisible="{Binding !HasPublishVersions}" />
-                    <ListBox Grid.Row="1" ItemsSource="{Binding PublishVersions}" SelectedItem="{Binding SelectedPublishVersion}">
+                    <ListBox x:Name="PublishVersionsList" Grid.Row="1" ItemsSource="{Binding PublishVersions}" SelectedItem="{Binding SelectedPublishVersion}">
+                      <ListBox.KeyBindings>
+                        <KeyBinding Gesture="Delete" Command="{Binding DeletePublishVersionCommand}" />
+                      </ListBox.KeyBindings>
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:PublishVersionViewModel">
-                          <StackPanel Spacing="3">
+                          <StackPanel Spacing="3" Classes.dimmed="{Binding IsDeleted}">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                               <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
-                              <Border Classes="badge accent" IsVisible="{Binding IsLive}"><TextBlock Text="live" /></Border>
-                              <Border Classes="badge" IsVisible="{Binding IsPromoted}"><TextBlock Text="promoted" /></Border>
+                              <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="● live" /></Border>
+                              <Border Classes="badge promoted" IsVisible="{Binding IsPromoted}"><TextBlock Text="★ promoted" /></Border>
+                              <Border Classes="badge" IsVisible="{Binding IsDeleted}"><TextBlock Text="deleted" Foreground="{DynamicResource HubDanger}" /></Border>
                             </StackPanel>
                             <TextBlock Text="{Binding Meta}" Classes="muted small" />
                             <TextBlock Text="{Binding Notes}" Classes="small" IsVisible="{Binding HasNotes}" TextTrimming="CharacterEllipsis" />
@@ -319,16 +338,34 @@
                 </StackPanel>
                 <TextBlock Classes="muted" Text="{Binding SelectedWorkVersion.Meta, FallbackValue=''}" TextWrapping="Wrap" />
               </StackPanel>
+              <Border IsVisible="{Binding IsSelectedWorkVersionDeleted}" Background="{DynamicResource HubDangerSoft}"
+                      CornerRadius="8" Padding="10,7">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="Deleted. The scene file is still on disk." Foreground="{DynamicResource HubDanger}"
+                             VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <Button Grid.Column="1" x:Name="RestoreWorkVersionButton" Classes="tool" Content="Restore"
+                          Command="{Binding RestoreWorkVersionCommand}" />
+                </Grid>
+              </Border>
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <Button Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                         Command="{Binding OpenInDccCommand}">
                   <TextBlock Text="{Binding SelectedWork.DccName, StringFormat='Open in {0}', FallbackValue='Open'}" />
                 </Button>
-                <Button Grid.Column="1" Content="Reveal" Command="{Binding RevealWorkVersionCommand}" />
+                <Button Grid.Column="1" Content="Open folder" Command="{Binding RevealWorkVersionCommand}" />
               </Grid>
-              <StackPanel Spacing="6" IsVisible="{Binding SelectedWorkVersion.HasNotes, FallbackValue=False}">
-                <TextBlock Classes="section" Text="NOTES" />
-                <TextBlock Text="{Binding SelectedWorkVersion.Notes, FallbackValue=''}" TextWrapping="Wrap" />
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="section" Text="NOTES" VerticalAlignment="Center" />
+                    <Border Classes="badge" IsVisible="{Binding SelectedWorkVersion.NotesEdited, FallbackValue=False}"><TextBlock Text="edited" /></Border>
+                  </StackPanel>
+                  <Button Grid.Column="1" x:Name="EditNotesButton" Classes="tool" Content="Edit notes"
+                          Command="{Binding EditWorkVersionNotesCommand}" />
+                </Grid>
+                <TextBlock x:Name="WorkVersionNotes" Text="{Binding SelectedWorkVersion.Notes, FallbackValue=''}" TextWrapping="Wrap"
+                           IsVisible="{Binding SelectedWorkVersion.HasNotes, FallbackValue=False}" />
+                <TextBlock Classes="muted" Text="No notes" IsVisible="{Binding !SelectedWorkVersion.HasNotes, FallbackValue=False}" />
               </StackPanel>
               <StackPanel Spacing="6">
                 <TextBlock Classes="section" Text="WHO HAS THIS OPEN" />
@@ -355,7 +392,11 @@
                 </ItemsControl>
               </StackPanel>
               <StackPanel Spacing="6">
-                <TextBlock Classes="section" Text="SCENE FILE" />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="section" Text="SCENE FILE" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" x:Name="CopyScenePathButton" Classes="tool" Content="Copy path"
+                          Command="{Binding CopyWorkVersionPathCommand}" />
+                </Grid>
                 <SelectableTextBlock Classes="mono" Text="{Binding SelectedWorkVersion.AbsPath, FallbackValue=''}" TextWrapping="Wrap"
                                      Foreground="{DynamicResource HubMuted}" />
               </StackPanel>
@@ -369,19 +410,45 @@
                 <TextBlock Classes="muted small" Text="{Binding SelectedWork.Label, FallbackValue=''}" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Classes="h1" Text="{Binding SelectedPublishVersion.NumberText, FallbackValue=''}" />
-                  <Border Classes="badge accent" IsVisible="{Binding SelectedPublishVersion.IsLive, FallbackValue=False}">
-                    <TextBlock Text="live" />
+                  <Border Classes="badge live" IsVisible="{Binding SelectedPublishVersion.IsLive, FallbackValue=False}">
+                    <TextBlock Text="● live" />
                   </Border>
-                  <Border Classes="badge" IsVisible="{Binding SelectedPublishVersion.IsPromoted, FallbackValue=False}">
-                    <TextBlock Text="promoted" />
+                  <Border Classes="badge promoted" IsVisible="{Binding SelectedPublishVersion.IsPromoted, FallbackValue=False}">
+                    <TextBlock Text="★ promoted" />
                   </Border>
                 </StackPanel>
                 <TextBlock Classes="muted" Text="{Binding SelectedPublishVersion.Meta, FallbackValue=''}" />
               </StackPanel>
-              <Button Content="Reveal folder" HorizontalAlignment="Left" Command="{Binding RevealPublishVersionCommand}" />
-              <StackPanel Spacing="6" IsVisible="{Binding SelectedPublishVersion.HasNotes, FallbackValue=False}">
-                <TextBlock Classes="section" Text="NOTES" />
-                <TextBlock Text="{Binding SelectedPublishVersion.Notes, FallbackValue=''}" TextWrapping="Wrap" />
+              <Border IsVisible="{Binding IsSelectedPublishVersionDeleted}" Background="{DynamicResource HubDangerSoft}"
+                      CornerRadius="8" Padding="10,7">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="Deleted. Its files are still on disk." Foreground="{DynamicResource HubDanger}"
+                             VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <Button Grid.Column="1" x:Name="RestorePublishVersionButton" Classes="tool" Content="Restore"
+                          Command="{Binding RestorePublishVersionCommand}" />
+                </Grid>
+              </Border>
+              <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="8">
+                <Button x:Name="SetLiveButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Content="Set Live" Command="{Binding SetLiveCommand}"
+                        ToolTip.Tip="Consumers that follow live get this publish version (TM4's Set Live)" />
+                <Button Grid.Column="1" x:Name="PromoteButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Content="Promote" Command="{Binding PromoteCommand}"
+                        ToolTip.Tip="Mark it as the approved one; consumers that follow promoted get it (TM4's Promote)" />
+                <Button Grid.Column="2" Content="Open folder" Command="{Binding RevealPublishVersionCommand}" />
+              </Grid>
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="section" Text="NOTES" VerticalAlignment="Center" />
+                    <Border Classes="badge" IsVisible="{Binding SelectedPublishVersion.NotesEdited, FallbackValue=False}"><TextBlock Text="edited" /></Border>
+                  </StackPanel>
+                  <Button Grid.Column="1" x:Name="EditPublishNotesButton" Classes="tool" Content="Edit notes"
+                          Command="{Binding EditPublishVersionNotesCommand}" />
+                </Grid>
+                <TextBlock Text="{Binding SelectedPublishVersion.Notes, FallbackValue=''}" TextWrapping="Wrap"
+                           IsVisible="{Binding SelectedPublishVersion.HasNotes, FallbackValue=False}" />
+                <TextBlock Classes="muted" Text="No notes" IsVisible="{Binding !SelectedPublishVersion.HasNotes, FallbackValue=False}" />
               </StackPanel>
               <StackPanel Spacing="6">
                 <TextBlock Classes="section" Text="ELEMENTS" />
@@ -542,6 +609,98 @@
                 </DataTemplate>
 
                 <DataTemplate DataType="vm:DeleteDialogViewModel">
+                  <StackPanel Spacing="10">
+                    <TextBlock x:Name="DeleteQuestion" Text="{Binding Question}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Consequence}" TextWrapping="Wrap" />
+                    <TextBlock Classes="muted" Text="{Binding Reassurance}" TextWrapping="Wrap" />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:WorkFromFileDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="FILE" />
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBox x:Name="DialogFile" Text="{Binding FilePath}" Watermark="A scene, image or any file, e.g. D:\incoming\layout.ma" />
+                        <Button Grid.Column="1" x:Name="DialogBrowseFile" Content="Browse…" Command="{Binding BrowseCommand}" />
+                      </Grid>
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="Optional, e.g. main, layout, blocking" />
+                      <Button Classes="chip" HorizontalAlignment="Left" IsVisible="{Binding HasSuggestedName}"
+                              x:Name="UseSuggestedName" Command="{Binding UseSuggestedNameCommand}">
+                        <!-- A TextBlock, not string content: names have underscores and a string would read them as access keys. -->
+                        <TextBlock Text="{Binding SuggestedName, StringFormat='Use “{0}”'}" />
+                      </Button>
+                      <TextBlock Classes="muted small" Text="{Binding WorkName, StringFormat='The work is named {0}, as TM4 names works.'}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="DCC" />
+                      <TextBox x:Name="DialogDcc" Text="{Binding Dcc}" Watermark="From the file's extension" />
+                      <ItemsControl ItemsSource="{Binding Dccs}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Content="{Binding}" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:WorkFromFileDialogViewModel)DataContext).PickDccCommand}"
+                                    CommandParameter="{Binding}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NOTES" />
+                      <TextBox x:Name="DialogNotes" Text="{Binding Notes}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56"
+                               Watermark="What this file is (optional)" />
+                    </StackPanel>
+                    <Border Classes="chip" Padding="10,7" CornerRadius="8">
+                      <TextBlock x:Name="DialogOutcome" Text="{Binding Outcome}" TextWrapping="Wrap" Classes="small" />
+                    </Border>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:RenameWorkDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" />
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; the work's folder and files keep their names." />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:NotesDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding What}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NOTES" />
+                      <TextBox x:Name="DialogNotes" Text="{Binding Notes}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="90" />
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="Saving keeps the earlier notes in the history below; the version itself never changes." />
+                    </StackPanel>
+                    <StackPanel Spacing="5" IsVisible="{Binding HasHistory}">
+                      <TextBlock Classes="section" Text="HISTORY" />
+                      <ItemsControl x:Name="NotesHistory" ItemsSource="{Binding Log}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:NoteEntryViewModel">
+                            <StackPanel Margin="0,3" Spacing="1">
+                              <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontWeight="{Binding IsCurrent, Converter={x:Static views:Converters.Bold}}" />
+                              <TextBlock Text="{Binding Meta}" Classes="muted small" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:ConfirmDialogViewModel">
                   <StackPanel Spacing="10">
                     <TextBlock x:Name="DeleteQuestion" Text="{Binding Question}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding Consequence}" TextWrapping="Wrap" />

@@ -38,6 +38,7 @@ from tik.engine.presence import (
 from tik.engine.project import Projects
 from tik.engine.publishing import OutOfDate, Publishing, PublishTicket
 from tik.engine.work_versions import OpenContext, SceneHandler, WorkVersions
+from tik.engine.works import Works
 from tik.store.port import Claim, Presence, StorePort
 
 #: The metadata folder inside a project root (docs/decisions/0001, decision 2).
@@ -113,6 +114,7 @@ class Engine:
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
+        self.works = Works(self.ctx, self.projects, self.work_versions)
         self.heartbeat_interval = float(heartbeat_interval)
         self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
         # work id -> the note this engine keeps writing while the work is open
@@ -217,6 +219,54 @@ class Engine:
 
     def set_subproject_type(self, subproject_id: str, subproject_type: str) -> Record:
         return self.projects.set_subproject_type(self.principal, subproject_id, subproject_type)
+
+    # Editing works, work versions and publish versions ------------------------
+    def create_work_from_file(
+        self,
+        category_id: str,
+        name: str,
+        file_path: str | os.PathLike[str],
+        dcc: str | None = None,
+        notes: str = "",
+    ) -> tuple[Record, Record, bool]:
+        """TM4's New Work from File: copy a file in as v001 of a new work (or the next work
+        version of the live work of that name and DCC). Returns ``(work, work_version,
+        created)``. The DCC comes from the extension unless given; other files are
+        ``standalone``."""
+        return self.works.create_from_file(
+            self.principal, category_id, name, file_path, dcc=dcc, notes=notes
+        )
+
+    def rename_work(self, work_id: str, label: str) -> Record:
+        """A label annotation; the work's folder and files keep their names."""
+        return self.projects.rename_work(self.principal, work_id, label)
+
+    def delete_work(self, work_id: str) -> Record:
+        return self.projects.delete_work(self.principal, work_id)
+
+    def restore_work(self, work_id: str) -> Record:
+        return self.projects.restore_work(self.principal, work_id)
+
+    def delete_version(self, record_id: str) -> Record:
+        """Delete a work version or publish version (an annotation; files stay)."""
+        return self.projects.delete_version(self.principal, record_id)
+
+    def restore_version(self, record_id: str) -> Record:
+        return self.projects.restore_version(self.principal, record_id)
+
+    def add_note(self, record_id: str, text: str) -> Record:
+        """Edit a work version's or publish version's notes (a note annotation; a log)."""
+        return self.projects.add_note(self.principal, record_id, text)
+
+    def notes_of(self, record_id: str) -> list[dict[str, Any]]:
+        return self.projects.notes_of(self.principal, record_id)
+
+    def current_notes(self, record: Record) -> str:
+        return self.projects.current_notes(record)
+
+    def set_live_publish_version(self, publish_version_id: str) -> Record:
+        """Make this the live publish version of its publish, forward or back (TM4's Set Live)."""
+        return self.publishing.set_live(publish_version_id, self.principal)
 
     def subproject_type(self, subproject_id: str) -> str:
         """The current type: a ``subproject_type`` annotation, else the one it was made with."""

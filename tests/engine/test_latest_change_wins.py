@@ -100,9 +100,12 @@ def test_notes_stay_a_log(make_engine, shot):
     anil = make_engine(ANIL)
     sh = shot["shot"].id
     first = arda.annotate(sh, "note", "one")
+    anil.refresh()
     second = anil.annotate(sh, "note", "two")
-    assert "supersedes" not in first.body and "supersedes" not in second.body
+    # The shown text follows the latest change, but every note stays in the log.
+    assert second.body["supersedes"] == [first.id]
     arda.refresh()
+    assert arda.index.current(sh, "note").body["value"] == "two"
     assert sorted(r.body["value"] for r in arda.index.notes(sh)) == ["one", "two"]
 
 

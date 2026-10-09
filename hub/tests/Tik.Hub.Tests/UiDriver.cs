@@ -93,6 +93,14 @@ public static class Ui
             .FirstOrDefault()
         ?? throw new InvalidOperationException($"no tree row “{label}”");
 
+    /// <summary>The row of a list (by the list's name) whose item matches.</summary>
+    public static ListBoxItem Item<T>(Window window, string list, Func<T, bool> match) where T : class =>
+        All<ListBoxItem>(Named<ListBox>(window, list)).FirstOrDefault(i => i.DataContext is T item && match(item))
+        ?? throw new InvalidOperationException($"no row in {list} matches");
+
+    public static IReadOnlyList<T> Items<T>(Window window, string list) where T : class =>
+        All<ListBoxItem>(Named<ListBox>(window, list)).Select(i => i.DataContext).OfType<T>().ToList();
+
     public static bool HasRow(Window window, string label) =>
         All<TreeViewItem>(window).Any(t => (t.DataContext as TreeItemViewModel)?.Label == label);
 
@@ -105,19 +113,19 @@ public static class Ui
 
     public static ContextMenu OpenContextMenu(MainWindow window, Control target)
     {
-        var before = window.TreeMenu;
+        var before = window.Menu;
         Click(target, MouseButton.Right);
-        var menu = window.TreeMenu;
-        Assert.True(menu is not null && menu != before && menu.IsOpen, "right-click did not open the tree menu");
+        var menu = window.Menu;
+        Assert.True(menu is not null && menu != before && menu.IsOpen, "right-click did not open a menu");
         return menu!;
     }
 
     public static IReadOnlyList<string> MenuHeaders(MainWindow window) =>
-        window.TreeMenu!.Items.Select(i => i is MenuItem m ? (string)m.Header! : "-").ToList();
+        window.Menu!.Items.Select(i => i is MenuItem m ? (string)m.Header! : "-").ToList();
 
     public static void ClickMenu(MainWindow window, string entry)
     {
-        var menu = window.TreeMenu!;
+        var menu = window.Menu!;
         var item = menu.Items.OfType<MenuItem>().FirstOrDefault(m => (string?)m.Header == entry)
             ?? throw new InvalidOperationException($"no menu entry “{entry}” in [{string.Join(", ", MenuHeaders(window))}]");
         Pump();

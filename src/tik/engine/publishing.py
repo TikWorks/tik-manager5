@@ -24,6 +24,8 @@ reused. A work version referenced by a publish version is frozen.
 
 ``promoted/<publish_id>`` is TM4's promoted publish version: set by
 ``promote_publish_version``, to any publish version of the publish, forward or back.
+``set_live`` does the same for ``live/<publish_id>`` (TM4's Set Live); the next commit
+moves ``live`` forward again.
 """
 
 from __future__ import annotations
@@ -358,10 +360,21 @@ class Publishing:
     def promote(self, publish_version_id: str, principal: Principal) -> Record:
         """Point ``promoted/<publish_id>`` at this publish version (TM4's Promote)."""
         self.ctx.authorize(principal, "promote_publish_version", publish_version_id)
+        return self._point_at(promoted_pointer, publish_version_id)
+
+    def set_live(self, publish_version_id: str, principal: Principal) -> Record:
+        """Point ``live/<publish_id>`` at this publish version, forward or back (TM4's
+        Set Live). The next publish moves it forward to the new publish version again."""
+        self.ctx.authorize(principal, "set_live_publish_version", publish_version_id)
+        return self._point_at(live_pointer, publish_version_id)
+
+    def _point_at(self, pointer: Callable[[str], str], publish_version_id: str) -> Record:
         record = self.ctx.get(publish_version_id, "publish_version")
         if self.ctx.index.is_deleted(record.id):
             raise PublishError(f"publish version v{int(record.body['number']):03d} is deleted")
-        name = promoted_pointer(record.parent_id or "")
+        if self.ctx.index.is_deleted(record.parent_id or ""):
+            raise PublishError(f"the publish of v{int(record.body['number']):03d} is deleted")
+        name = pointer(record.parent_id or "")
         for _ in range(_MAX_PROMOTE_ATTEMPTS):
             current = self.ctx.store.read_pointer(name)
             if current is not None and current.value == record.id:
@@ -371,7 +384,7 @@ class Publishing:
                 return record
             except PointerConflict:
                 continue
-        raise TikError(f"could not promote {publish_version_id}: {name} kept changing")
+        raise TikError(f"could not move {name} to {publish_version_id}: it kept changing")
 
     def _pointed(self, name: str, publish_id: str) -> Record | None:
         pointer = self.ctx.store.read_pointer(name)

@@ -92,6 +92,10 @@ public static class Engine
 
     public static void Heartbeat(string root) => Run(SampleScript, "heartbeat", root);
 
+    /// <summary>Another artist's DCC increments the work and publishes twice (sample_project.py dcc).</summary>
+    public static JsonElement DccSession(string root, string workId) =>
+        JsonDocument.Parse(Run(SampleScript, "dcc", root, workId).Trim()).RootElement.Clone();
+
     /// <summary><c>tik ...</c> through <c>tik.cli.main</c>.</summary>
     public static string Tik(params string[] args) =>
         Run(["-c", "import sys; from tik.cli import main; sys.exit(main(sys.argv[1:]))", .. args]);
@@ -258,18 +262,111 @@ public sealed class FakeHubApi : IHubApi
         return Task.FromResult(Write("annotation", subprojectId, new { field = "subproject_type", value = subprojectType }));
     }
 
-    public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, CancellationToken ct = default)
+    public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default)
     {
         Calls.Add($"work_versions {workId}");
-        return Task.FromResult<IReadOnlyList<WorkVersionDetail>>(WorkVersions.TryGetValue(workId, out var v) ? v : []);
+        var found = WorkVersions.TryGetValue(workId, out var v) ? v : [];
+        return Task.FromResult<IReadOnlyList<WorkVersionDetail>>(found.Where(d => includeDeleted || !d.Deleted).ToList());
     }
 
     /// <summary>Keyed by work id, as <c>publish_versions.details</c> is.</summary>
-    public Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, CancellationToken ct = default)
+    public Task<PublishVersionDetailsResult> PublishVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default)
     {
         Calls.Add($"publish_versions {workId}");
-        return Task.FromResult(PublishVersions.TryGetValue(workId, out var p) ? p : PublishVersionDetailsResult.Empty);
+        if (!PublishVersions.TryGetValue(workId, out var p))
+            return Task.FromResult(PublishVersionDetailsResult.Empty);
+        return Task.FromResult(p with { PublishVersions = p.PublishVersions.Where(d => includeDeleted || !d.Deleted).ToList() });
     }
+
+    // Works and versions: in memory, enough for the view model tests.
+    public Task<WorkFromFileResult> CreateWorkFromFileAsync(string categoryId, string name, string filePath, string? dcc, string notes, CancellationToken ct = default)
+    {
+        Calls.Add($"works.create_from_file {name} {Path.GetFileName(filePath)} {dcc}");
+        var category = Nodes.First(n => n.Id == categoryId);
+        var task = Nodes.First(n => n.Id == category.ParentId);
+        var full = name.Length == 0 ? $"{task.Name}_{category.Name}" : $"{task.Name}_{category.Name}_{name}";
+        dcc ??= "standalone";
+        var work = Nodes.FirstOrDefault(n => n.Kind == "work" && n.ParentId == categoryId && !n.Deleted && n.Name == full && n.Type == dcc);
+        var created = work is null;
+        if (work is null)
+        {
+            work = Make.Node("work", categoryId, full, dcc);
+            Nodes.Add(work);
+        }
+        var list = WorkVersions.TryGetValue(work.Id, out var v) ? v : WorkVersions[work.Id] = [];
+        var detail = Make.WorkVersion(work.Id, list.Count + 1);
+        list.Add(detail);
+        return Task.FromResult(new WorkFromFileResult(Make.Record("work", categoryId, new { name = full, dcc }, id: work.Id), detail.Record, created));
+    }
+
+    public Task<RecordDto> RenameWorkAsync(string workId, string label, CancellationToken ct = default) => RenameAsync(workId, label, ct);
+
+    public Task<RecordDto> DeleteWorkAsync(string workId, CancellationToken ct = default) => DeleteAsync(workId, ct);
+
+    public Task<RecordDto> RestoreWorkAsync(string workId, CancellationToken ct = default) => RestoreAsync(workId, ct);
+
+    private Task<RecordDto> SetVersionDeleted(string id, bool deleted)
+    {
+        foreach (var list in WorkVersions.Values)
+        {
+            var i = list.FindIndex(d => d.Record.Id == id);
+            if (i >= 0)
+                list[i] = list[i] with { Deleted = deleted };
+        }
+        foreach (var key in PublishVersions.Keys.ToList())
+        {
+            var p = PublishVersions[key];
+            PublishVersions[key] = p with { PublishVersions = p.PublishVersions.Select(d => d.Record.Id == id ? d with { Deleted = deleted } : d).ToList() };
+        }
+        return Task.FromResult(Write("annotation", id, new { field = "deleted", value = deleted }));
+    }
+
+    public Task<RecordDto> DeleteWorkVersionAsync(string workVersionId, CancellationToken ct = default) => SetVersionDeleted(workVersionId, true);
+
+    public Task<RecordDto> RestoreWorkVersionAsync(string workVersionId, CancellationToken ct = default) => SetVersionDeleted(workVersionId, false);
+
+    public Task<RecordDto> DeletePublishVersionAsync(string publishVersionId, CancellationToken ct = default) => SetVersionDeleted(publishVersionId, true);
+
+    public Task<RecordDto> RestorePublishVersionAsync(string publishVersionId, CancellationToken ct = default) => SetVersionDeleted(publishVersionId, false);
+
+    private Task<RecordDto> Point(string id, bool live)
+    {
+        foreach (var key in PublishVersions.Keys.ToList())
+        {
+            var p = PublishVersions[key];
+            if (p.PublishVersions.All(d => d.Record.Id != id))
+                continue;
+            PublishVersions[key] = live
+                ? p with { LiveId = id, PublishVersions = p.PublishVersions.Select(d => d with { IsLive = d.Record.Id == id }).ToList() }
+                : p with { PromotedId = id, PublishVersions = p.PublishVersions.Select(d => d with { IsPromoted = d.Record.Id == id }).ToList() };
+        }
+        Calls.Add($"{(live ? "set_live" : "promote")} {id}");
+        return Task.FromResult(Make.Record("publish_version", null, new { number = 1 }, id: id));
+    }
+
+    public Task<RecordDto> SetLiveAsync(string publishVersionId, CancellationToken ct = default) => Point(publishVersionId, live: true);
+
+    public Task<RecordDto> PromoteAsync(string publishVersionId, CancellationToken ct = default) => Point(publishVersionId, live: false);
+
+    public Dictionary<string, List<NoteEntry>> Notes { get; } = [];
+
+    public Task<RecordDto> AddNoteAsync(string recordId, string text, CancellationToken ct = default)
+    {
+        var log = Notes.TryGetValue(recordId, out var l) ? l : Notes[recordId] = [new NoteEntry(recordId, "", "arda", "", true, false)];
+        log = log.Select(n => n with { Current = false }).ToList();
+        log.Add(new NoteEntry(Make.Id(), text, "arda", "2026-09-26T10:00:00Z", false, true));
+        Notes[recordId] = log;
+        foreach (var list in WorkVersions.Values)
+        {
+            var i = list.FindIndex(d => d.Record.Id == recordId);
+            if (i >= 0)
+                list[i] = list[i] with { Notes = text, NotesEdited = true };
+        }
+        return Task.FromResult(Write("annotation", recordId, new { field = "note", value = text }));
+    }
+
+    public Task<IReadOnlyList<NoteEntry>> NotesAsync(string recordId, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<NoteEntry>>(Notes.TryGetValue(recordId, out var l) ? l : []);
 
     public Task<IReadOnlyDictionary<string, List<OpenBy>>> WhoHasOpenAsync(IReadOnlyCollection<string> workIds, CancellationToken ct = default)
     {

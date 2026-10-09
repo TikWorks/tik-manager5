@@ -60,7 +60,7 @@ public static class TreeBuilder
                 return;
             foreach (var category in kids.Where(k => k.Kind == "category" && parent is { IsTask: true }))
             {
-                var works = byParent.TryGetValue(category.Id, out var inside) ? Sorted(inside.Where(k => k.Kind == "work" && !k.Deleted)) : [];
+                var works = byParent.TryGetValue(category.Id, out var inside) ? Sorted(inside.Where(k => k.Kind == "work" && (includeDeleted || !k.Deleted))) : [];
                 tree.WorksByCategory[category.Id] = works;
                 foreach (var work in works)
                     tree.CategoryOfWork[work.Id] = category.Id;

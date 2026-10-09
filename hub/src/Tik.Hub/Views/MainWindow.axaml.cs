@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -14,20 +15,29 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Tree.ContextRequested += OnTreeContextRequested;
+        WorksList.ContextRequested += OnWorksContextRequested;
+        PublishWorksList.ContextRequested += OnWorksContextRequested;
+        WorkVersionsList.ContextRequested += OnWorkVersionsContextRequested;
+        PublishVersionsList.ContextRequested += OnPublishVersionsContextRequested;
+        DragDrop.SetAllowDrop(WorksList, true);
+        WorksList.AddHandler(DragDrop.DragOverEvent, OnWorksDragOver);
+        WorksList.AddHandler(DragDrop.DropEvent, OnWorksDrop);
     }
 
     public MainWindow(MainWindowViewModel viewModel) : this()
     {
         DataContext = viewModel;
         viewModel.PickFolder = PickFolderAsync;
+        viewModel.PickFile = PickFileAsync;
+        viewModel.CopyText = CopyTextAsync;
         viewModel.ApplyTheme = App.ApplyTheme;
         viewModel.PropertyChanged += OnViewModelChanged;
     }
 
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
 
-    /// <summary>The menu the last right-click on the tree opened (tests read it).</summary>
-    public ContextMenu? TreeMenu { get; private set; }
+    /// <summary>The menu the last right-click opened, on the tree or a list (tests read it).</summary>
+    public ContextMenu? Menu { get; private set; }
 
     /// <summary>
     /// Right-click on a row: select it and offer what TM4 offers there. Right-click on the
@@ -42,12 +52,46 @@ public partial class MainWindow : Window
         var item = row?.DataContext as TreeItemViewModel;
         if (item is not null)
             vm.SelectedTreeItem = item;
-        var entries = vm.MenuFor(item);
+        OpenMenu(vm.MenuFor(item), row ?? (Control)Tree, e);
+    }
+
+    /// <summary>A list row under the pointer (selected first, as TM4 does), or null for empty space.</summary>
+    private static T? RowItem<T>(ContextRequestedEventArgs e) where T : class =>
+        (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as T;
+
+    private void OnWorksContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (ViewModel is not { } vm || sender is not ListBox list)
+            return;
+        var work = RowItem<WorkViewModel>(e);
+        if (work is not null)
+            vm.SelectedWork = work;
+        OpenMenu(vm.WorkMenuFor(work), (Control?)list.ContainerFromItem(work ?? new object()) ?? list, e);
+    }
+
+    private void OnWorkVersionsContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (ViewModel is not { } vm || sender is not ListBox list || RowItem<WorkVersionViewModel>(e) is not { } version)
+            return;
+        vm.SelectedWorkVersion = version;
+        OpenMenu(vm.WorkVersionMenuFor(version), (Control?)list.ContainerFromItem(version) ?? list, e);
+    }
+
+    private void OnPublishVersionsContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (ViewModel is not { } vm || sender is not ListBox list || RowItem<PublishVersionViewModel>(e) is not { } version)
+            return;
+        vm.SelectedPublishVersion = version;
+        OpenMenu(vm.PublishVersionMenuFor(version), (Control?)list.ContainerFromItem(version) ?? list, e);
+    }
+
+    private void OpenMenu(IReadOnlyList<TreeMenuEntry> entries, Control target, ContextRequestedEventArgs e)
+    {
         if (entries.Count == 0)
             return;
-        TreeMenu?.Close();
-        TreeMenu = BuildMenu(entries);
-        TreeMenu.Open(row ?? (Control)Tree);
+        Menu?.Close();
+        Menu = BuildMenu(entries);
+        Menu.Open(target);
         e.Handled = true;
     }
 
@@ -72,14 +116,38 @@ public partial class MainWindow : Window
         return menu;
     }
 
-    /// <summary>Put the caret in a dialog's name box when it opens.</summary>
+    // A file dropped on the works list starts New Work from File with it.
+    private static string? DroppedFile(DragEventArgs e) =>
+        e.DataTransfer.TryGetFiles()?.Select(f => f.TryGetLocalPath()).FirstOrDefault(p => p is not null && File.Exists(p));
+
+    private void OnWorksDragOver(object? sender, DragEventArgs e)
+    {
+        var ok = ViewModel?.NewWorkFromFileCommand.CanExecute(null) == true && DroppedFile(e) is not null;
+        e.DragEffects = ok ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnWorksDrop(object? sender, DragEventArgs e)
+    {
+        if (ViewModel is { } vm && DroppedFile(e) is { } path && vm.NewWorkFromFileCommand.CanExecute(path))
+            vm.NewWorkFromFileCommand.Execute(path);
+        e.Handled = true;
+    }
+
+    /// <summary>Put the caret in a dialog's first box when it opens.</summary>
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(MainWindowViewModel.Dialog) || ViewModel?.Dialog is null)
+        if (e.PropertyName != nameof(MainWindowViewModel.Dialog) || ViewModel?.Dialog is not { } dialog)
             return;
+        var first = dialog switch
+        {
+            WorkFromFileDialogViewModel { FilePath.Length: 0 } => "DialogFile",
+            NotesDialogViewModel => "DialogNotes",
+            _ => "DialogName",
+        };
         Dispatcher.UIThread.Post(() =>
         {
-            var box = this.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t => t.Name == "DialogName" && t.IsEffectivelyVisible);
+            var box = this.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t => t.Name == first && t.IsEffectivelyVisible);
             if (box is null)
                 return;
             box.Focus();
@@ -95,5 +163,22 @@ public partial class MainWindow : Window
             AllowMultiple = false,
         });
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<string?> PickFileAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "New Work from File",
+            AllowMultiple = false,
+        });
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
+    private async Task CopyTextAsync(string text)
+    {
+        if (Clipboard is null)
+            throw new InvalidOperationException("no clipboard here");
+        await Clipboard.SetTextAsync(text);
     }
 }

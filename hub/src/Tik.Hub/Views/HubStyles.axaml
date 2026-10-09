@@ -66,6 +66,18 @@
   <Style Selector="Border.badge.accent > TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
   </Style>
+  <Style Selector="Border.badge.live">
+    <Setter Property="Background" Value="{DynamicResource HubLiveSoft}" />
+  </Style>
+  <Style Selector="Border.badge.live > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubLive}" />
+  </Style>
+  <Style Selector="Border.badge.promoted">
+    <Setter Property="Background" Value="{DynamicResource HubPromotedSoft}" />
+  </Style>
+  <Style Selector="Border.badge.promoted > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubPromoted}" />
+  </Style>
   <Style Selector="Border.dcc">
     <Setter Property="Width" Value="30" />
     <Setter Property="Height" Value="30" />

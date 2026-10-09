@@ -75,7 +75,9 @@ public sealed record WorkVersionDetail(
     string? ThumbnailPath,
     string? Status,
     bool Deleted,
-    bool Published);
+    bool Published,
+    string? Notes = null,
+    bool NotesEdited = false);
 
 public sealed record WorkVersionDetailsResult(List<WorkVersionDetail> WorkVersions);
 
@@ -98,7 +100,9 @@ public sealed record PublishVersionDetail(
     bool Deleted,
     List<PublishElement> Elements,
     List<PublishInput> Inputs,
-    string? ThumbnailPath);
+    string? ThumbnailPath,
+    string? Notes = null,
+    bool NotesEdited = false);
 
 /// <summary>A work's publish and its publish versions; <c>PublishId</c> is null before the first publish.</summary>
 public sealed record PublishVersionDetailsResult(
@@ -146,3 +150,11 @@ public sealed record EventDto(string Actor, int Seq, string Type, string At, str
 public sealed record PollResult(List<EventDto> Events, Dictionary<string, int> Cursor, bool More);
 
 public sealed record CursorResult(Dictionary<string, int> Cursor);
+
+/// <summary><c>works.create_from_file</c>: the work (new or existing) and its new work version.</summary>
+public sealed record WorkFromFileResult(RecordDto Work, RecordDto WorkVersion, bool Created);
+
+/// <summary>One entry of a version's notes log (<c>notes.list</c>).</summary>
+public sealed record NoteEntry(string Id, string Text, string Author, string At, bool Original, bool Current);
+
+public sealed record NotesResult(List<NoteEntry> Notes);

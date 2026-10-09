@@ -21,8 +21,8 @@ from tik.store.memory import MemoryBackend, MemoryStore
 FIELDS = ("label", "status", "deleted")
 
 
-def _ref(id, by, actor, seq, at="2026-01-01T00:00:00.000Z", value=None):
-    return AnnotationRef(id, by, at, actor, seq, value)
+def _ref(id, by, actor, seq, at="2026-01-01T00:00:00.000Z", value=None, supersedes=()):
+    return AnnotationRef(id, by, at, actor, seq, value, tuple(supersedes))
 
 
 def test_pick_annotation_rule():
@@ -41,6 +41,25 @@ def test_pick_annotation_rule():
     res = resolve_annotations([a, d, e])
     assert res.winner.value == "seen" and not res.conflicted
     assert [r.value for r in pick_annotation([a, d, e])] == ["seen", "other"]
+
+
+def test_an_edit_made_over_another_supersedes_it():
+    """Causal order, not clocks: an annotation names the ones its writer saw."""
+    mine = _ref("05", "arda", "arda@ws", 1, value="wip")
+    over = _ref("02", "anil", "anil@ws", 1, value="approved", supersedes=["05"])
+    # Anil saw Arda's value: his wins although Arda's has the greater id.
+    assert resolve_annotations([mine, over]).winner.value == "approved"
+    # Arda answers having seen Anil's: hers wins again.
+    back = _ref("01", "arda", "arda@ws", 2, value="review", supersedes=["02"])
+    assert resolve_annotations([mine, over, back]).winner.value == "review"
+    # Concurrent edits (neither saw the other) are both heads: the greatest id wins.
+    other = _ref("09", "bora", "bora@ws", 1, value="hold", supersedes=["05"])
+    res = resolve_annotations([mine, over, other])
+    assert [r.value for r in res.heads] == ["hold", "approved"] and res.conflicted
+    # An actor's older annotation does not come back when its latest is superseded.
+    old = _ref("03", "bora", "bora@ws", 0, value="older")
+    res = resolve_annotations([old, other, over])
+    assert [r.value for r in res.heads] == ["hold", "approved"]
 
 
 def test_annotation_actor_fallback():

@@ -11,6 +11,7 @@ __all__ = [
     "ParentDeleted",
     "DccMismatch",
     "PublishError",
+    "SourceFileError",
 ]
 
 
@@ -48,3 +49,7 @@ class DccMismatch(TikError):
 
 class PublishError(TikError):
     """A publish version package is malformed: missing file, duplicate role, stray file."""
+
+
+class SourceFileError(TikError, ValueError):
+    """New Work from File was given something that is not a readable file with an extension."""
