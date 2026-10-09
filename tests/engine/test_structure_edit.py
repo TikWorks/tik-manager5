@@ -40,6 +40,7 @@ def test_rename_changes_the_label_only(engine, shot):
     assert annotation.kind == "annotation" and annotation.body == {
         "field": "label",
         "value": "SH0010",
+        "supersedes": [],  # nothing renamed it before
     }
     assert engine.label(sh.id) == "SH0010"
     assert engine.get(sh.id).body["name"] == "SH010"  # the record (and its folder) keep the name
@@ -155,7 +156,7 @@ def test_subproject_type_is_an_annotation(engine, shot):
     sh = shot["shot"].id
     assert engine.subproject_type(sh) == "shot"
     annotation = engine.set_subproject_type(sh, "asset")
-    assert annotation.body == {"field": "subproject_type", "value": "asset"}
+    assert annotation.body == {"field": "subproject_type", "value": "asset", "supersedes": []}
     assert engine.subproject_type(sh) == "asset"
     assert engine.get(sh).body["subproject_type"] == "shot"  # the record never changes
     with pytest.raises(WrongKind):

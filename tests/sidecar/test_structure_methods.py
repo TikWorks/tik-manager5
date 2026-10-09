@@ -21,7 +21,7 @@ def test_rename_and_set_type_show_in_the_tree(opened):
     shot = opened["shot"]["id"]
     annotation = c("structure.rename", record_id=shot, label="SH0010")
     assert annotation["kind"] == "annotation" and annotation["parent_id"] == shot
-    assert annotation["body"] == {"field": "label", "value": "SH0010"}
+    assert annotation["body"] == {"field": "label", "value": "SH0010", "supersedes": []}
     c("subproject.set_type", subproject_id=shot, subproject_type="asset")
     node = _tree(c)[shot]
     assert (node["name"], node["label"], node["type"]) == ("SH010", "SH0010", "asset")
@@ -127,3 +127,46 @@ def test_annotations_set_obeys_the_same_rules(rpc, opened):
         {"handle": h, "target_id": other["id"], "field": "label", "value": "SH010"},
     )
     assert err["data"]["type"] == "NameCollision"
+
+
+def _anil(rpc, tmp_path):
+    opened = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    handle = opened["handle"]
+
+    def c(method, **params):
+        return rpc.call(method, {"handle": handle, **params})
+
+    return handle, c
+
+
+def test_latest_change_wins_across_clients(rpc, opened, tmp_path):
+    arda = opened["call"]
+    _h, anil = _anil(rpc, tmp_path)
+    shot, task = opened["shot"]["id"], opened["task"]["id"]
+    deleted = arda("structure.delete", record_id=task)
+    restored = anil("structure.restore", record_id=task)
+    assert restored["body"]["supersedes"] == [deleted["id"]]
+    arda("structure.rename", record_id=shot, label="Hero")
+    anil("structure.rename", record_id=shot, label="Villain")
+    for c in (arda, anil):
+        nodes = _tree(c)
+        assert task in nodes  # anil's restore beat arda's earlier delete
+        assert nodes[shot]["label"] == "Villain"  # anil's later rename beat arda's
+
+
+def test_concurrent_renames_through_the_sidecar(api, rpc, opened, tmp_path, monkeypatch):
+    arda = opened["call"]
+    h2, anil = _anil(rpc, tmp_path)
+    shot = opened["shot"]["id"]
+    for handle in (opened["handle"], h2):
+        monkeypatch.setattr(api.project(handle).engine.index, "refresh", lambda: None)
+    a = arda("structure.rename", record_id=shot, label="Hero")
+    b = anil("structure.rename", record_id=shot, label="Villain")
+    assert a["body"]["supersedes"] == [] and b["body"]["supersedes"] == []
+    monkeypatch.undo()
+    winner, loser = sorted([a, b], key=lambda r: r["id"], reverse=True)
+    for handle, c in ((opened["handle"], arda), (h2, anil)):
+        index = api.project(handle).engine.index
+        index.refresh()
+        assert _tree(c)[shot]["label"] == winner["body"]["value"]
+        assert [r.id for r in index.conflicts(shot, "label")] == [winner["id"], loser["id"]]

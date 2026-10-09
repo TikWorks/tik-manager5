@@ -210,8 +210,15 @@ class Projects:
 
     # Annotations -----------------------------------------------------------
     def annotate(self, principal: Principal, target_id: str, field: str, value: Any) -> Record:
+        """Write one annotation. It supersedes what this index sees for (target, field).
+
+        The index is refreshed first so the writer sees the latest state; ``body.supersedes``
+        lists every actor's latest annotation of the field (docs/schema.md "Annotations").
+        Notes are a log and supersede nothing.
+        """
         if field not in ANNOTATION_FIELDS:
             raise ValueError(f"field must be one of {sorted(ANNOTATION_FIELDS)}")
+        self.ctx.index.refresh()
         self.ctx.authorize(principal, f"annotate.{field}", target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
@@ -226,7 +233,10 @@ class Projects:
                 self._check_label(target.parent_id, target.kind, value, exclude_id=target.id)
             elif field == "deleted" and value is False:
                 self._check_restore(target)
-        body = {"field": field, "value": value}
+        body: dict[str, Any] = {"field": field, "value": value}
+        if field != "note":
+            seen = self.ctx.index.latest_per_actor(target_id, field)
+            body["supersedes"] = sorted(r.id for r in seen)
         return self.ctx.write(Record.new("annotation", target_id, principal.id, body))
 
     def _check_restore(self, target: Record) -> None:

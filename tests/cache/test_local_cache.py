@@ -268,13 +268,16 @@ def test_annotations_per_actor_latest_with_two_actors(tmp_path, store, bob):
     # One latest per actor, by the actor's event seq (a2 after a1 despite its created_at).
     latest = cache.annotations(shot.id, "label")
     assert {r.id for r in latest} == {a2.id, b2.id}
-    # The target's creator wins the single-value pick.
-    assert latest[0].id == a2.id
-    assert cache.label(shot.id) == "A2"
-    assert cache.resolve(shot.id, "label") == "A2"
+    # No writer recorded what it had seen: concurrent heads, the greatest id wins
+    # (the target's creator gets no preference) and the conflict is reported.
+    expected = max([a2, b2], key=lambda r: r.id)
+    assert latest[0].id == expected.id
+    assert cache.label(shot.id) == expected.body["value"]
+    assert cache.resolve(shot.id, "label") == expected.body["value"]
+    assert {r.id for r in cache.conflicts(shot.id, "label")} == {a2.id, b2.id}
     assert a1.id and b1.id
 
-    # Nobody who created the target: the lexically greatest record id wins.
+    # Same on a target nobody here created.
     t2 = make(store, "task", shot.id, {"name": "fx"}, by="carol", host="ws3")
     x = annotate(store, t2, "label", "from arda")
     y = annotate(bob, t2, "label", "from bob", by="bob", host="ws2")
@@ -405,10 +408,12 @@ def test_pick_annotation_rule():
         ann("b", "x", "arda", seq=2, at="2099"),
         ann("z", "y", "bob", seq=1),
     ]
-    ranked = pick_annotation(rows, "arda")
-    assert [a.id for a in ranked] == ["a", "z"]
-    assert [a.id for a in pick_annotation(rows, "carol")] == ["z", "a"]
-    assert pick_annotation([], "arda") == []
+    # No supersedes: two concurrent heads, the greatest id first. The creator gets no say.
+    assert [a.id for a in pick_annotation(rows)] == ["z", "a"]
+    # "a" saw "z": it supersedes it, so it wins although its id is smaller.
+    rows[0] = AnnotationRef("a", "arda", "2026-01-01", "x", 5, "a", ("z",))
+    assert [a.id for a in pick_annotation(rows)] == ["a", "z"]
+    assert pick_annotation([]) == []
 
 
 def test_concurrent_readers_during_refresh(tmp_path, store):
@@ -491,5 +496,5 @@ def test_schema_version_one_cache_is_rebuilt(tmp_path, store):
     conn.close()
     cache = LocalCache(path, store)
     cache.refresh()
-    assert CACHE_SCHEMA_VERSION == 3
+    assert CACHE_SCHEMA_VERSION == 4
     assert cache.work_version_by_scene_path("a/main_v001.ma") == v1

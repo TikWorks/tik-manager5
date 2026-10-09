@@ -59,8 +59,9 @@ the work's publish is never re-created, so revive it to publish again.
 ## Annotations
 
 Names, statuses, notes, tags and deletion change over time, so they are
-annotation records, one per change. The rule lives in `tik.core.annotations`
-(`pick_annotation`); `ProjectIndex` and `LocalCache` both call it.
+annotation records, one per change. The latest change wins, judged by what
+each writer had seen (decision 0003). The rule lives in `tik.core.annotations`
+(`resolve_annotations`); `ProjectIndex` and `LocalCache` both call it.
 
 1. **Actor.** An annotation's actor is the `actor` of the `record.created`
    event that names it. An annotation no event names yet (found only by a
@@ -71,14 +72,27 @@ annotation records, one per change. The rule lives in `tik.core.annotations`
 2. **Latest per actor.** Within one actor the annotation with the greatest
    event `seq` wins. An annotation with a known `seq` beats one without;
    between annotations with no known `seq`, the greater `(created_at, id)`
-   wins (one actor is one machine, so this compares one clock only).
-3. **The one value.** Every actor's latest annotation is kept (the hub can
-   show them all). When one value must be picked: the annotation whose
-   `created_by` equals the target's `created_by`; among several such, or
-   when there is none, the lexically greatest record id.
+   wins (one actor is one machine, so this compares one clock only). An
+   actor's latest annotation supersedes its earlier ones.
+3. **What the writer saw.** `body.supersedes` lists the ids of every actor's
+   latest annotation of that (target, field) in the writer's index when it
+   wrote (the engine refreshes the index first). The new annotation
+   supersedes them. The engine fills it; callers never pass it. Annotations
+   without it (written before this rule, TM4 imports) supersede only their
+   own actor's earlier ones.
+4. **Heads and the one value.** The heads are the actors' latest annotations
+   that no annotation supersedes. One head is the value. Several heads are
+   concurrent edits whose writers had not seen each other: the field is
+   *conflicted* (`index.conflicts(target, field)` lists them, winner first),
+   and the lexically greatest record id wins. Ids are UUIDv7, so this roughly
+   follows creation time, but it is only a deterministic tie-break every
+   reader computes alike, not a claim about which edit came last. The next
+   edit by anyone who has seen the heads settles the conflict.
 
-Wall clocks are never compared between actors. `note` is a log: every note
-annotation is kept and shown, not just the picked one.
+Wall clocks are never compared between actors, and the target's creator gets
+no preference. Every actor's latest annotation is kept (the hub can show them
+all). `note` is a log: every note annotation is kept and shown, and a note
+supersedes nothing.
 
 The name a record was created with (`body.name`) is its label until a `label`
 annotation replaces it. `deleted` with value `true` is a tombstone; `false`

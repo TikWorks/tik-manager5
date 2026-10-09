@@ -14,7 +14,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from tik.core.annotations import AnnotationRef, annotation_actor, pick_annotation
+from tik.core.annotations import (
+    AnnotationRef,
+    Resolution,
+    annotation_actor,
+    resolve_annotations,
+    supersedes_of,
+)
 from tik.core.errors import RecordNotFound, RecordNotReady
 from tik.core.records import Record
 from tik.core.scenes import pick_scene_work_version, scene_key
@@ -51,7 +57,8 @@ class IndexPort(Protocol):
       records unless ``include_deleted``.
     - ``work_versions`` and ``publish_versions`` are ordered by claimed ``body.number``.
     - ``label`` is the resolved ``label`` annotation, else ``body.name``, else "".
-    - annotation values follow ``tik.core.annotations.pick_annotation``.
+    - annotation values follow ``tik.core.annotations.resolve_annotations`` (latest change
+      wins); ``conflicts`` lists competing heads, winner first, or nothing.
     """
 
     @property
@@ -88,6 +95,10 @@ class IndexPort(Protocol):
     def current(self, target_id: str, field: str) -> Record | None: ...
 
     def latest_per_actor(self, target_id: str, field: str) -> list[Record]: ...
+
+    def conflicts(self, target_id: str, field: str) -> list[Record]:
+        """The concurrent heads of ``field`` (winner first), or [] when there is no conflict."""
+        ...
 
     def notes(self, record_id: str) -> list[Record]: ...
 
@@ -264,8 +275,8 @@ class ProjectIndex:
         with self._lock:
             return list(self._annotations.get(target_id, {}).get(field, ()))
 
-    def _ranked(self, target_id: str, field: str) -> list[Record]:
-        """Every actor's latest annotation, preferred first (``tik.core.annotations``)."""
+    def _resolve(self, target_id: str, field: str) -> tuple[Resolution, dict[str, Record]]:
+        """Resolve one (target, field) by ``tik.core.annotations`` (latest change wins)."""
         records = {r.id: r for r in self.annotations(target_id, field)}
         with self._lock:
             positions = {rid: self._event_pos.get(rid) for rid in records}
@@ -283,24 +294,29 @@ class ProjectIndex:
                     actor,
                     seq,
                     record.body.get("value"),
+                    supersedes_of(record.body),
                 )
             )
-        target = self.find(target_id)
-        ranked = pick_annotation(refs, target.created_by if target is not None else None)
-        return [records[a.id] for a in ranked]
+        return resolve_annotations(refs), records
 
     def latest_per_actor(self, target_id: str, field: str) -> list[Record]:
         """Each actor's latest annotation of ``field`` on the target, ordered by id.
 
         The actor is the one of the annotation's ``record.created`` event, else
-        ``created_by@host``; see ``tik.core.annotations``.
+        ``created_by@host``; see ``tik.core.annotations``. A new annotation supersedes these.
         """
-        return sorted(self._ranked(target_id, field), key=lambda r: r.id)
+        res, records = self._resolve(target_id, field)
+        return [records[a.id] for a in res.latest]
 
     def current(self, target_id: str, field: str) -> Record | None:
-        """The single annotation to show: the target creator's, else the greatest id."""
-        ranked = self._ranked(target_id, field)
-        return ranked[0] if ranked else None
+        """The single annotation to show: the head nothing supersedes (greatest id on a tie)."""
+        res, records = self._resolve(target_id, field)
+        return records[res.winner.id] if res.winner is not None else None
+
+    def conflicts(self, target_id: str, field: str) -> list[Record]:
+        """Concurrent heads, winner first; [] when one value is unambiguous."""
+        res, records = self._resolve(target_id, field)
+        return [records[a.id] for a in res.heads] if res.conflicted else []
 
     def value(self, target_id: str, field: str, default=None):
         record = self.current(target_id, field)

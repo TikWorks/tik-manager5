@@ -24,7 +24,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tik.core.annotations import AnnotationRef, fallback_actor, pick_annotation
+from tik.core.annotations import (
+    AnnotationRef,
+    Resolution,
+    fallback_actor,
+    pick_annotation,
+    resolve_annotations,
+    supersedes_of,
+)
 from tik.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik.core.records import Record
 from tik.core.scenes import pick_scene_work_version, scene_key
@@ -42,7 +49,7 @@ log = logging.getLogger(__name__)
 
 #: Bump whenever the table layout or the meaning of a column changes. A cache file with any
 #: other version is deleted and rebuilt, never migrated.
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 4
 
 #: Annotation fields whose resolved value is materialized on the records table.
 _MATERIALIZED_FIELDS = ("label", "deleted")
@@ -90,7 +97,8 @@ CREATE TABLE annotations (
     created_at TEXT NOT NULL,
     actor TEXT NOT NULL,
     seq INTEGER,
-    value_json TEXT NOT NULL
+    value_json TEXT NOT NULL,
+    supersedes_json TEXT NOT NULL
 );
 CREATE INDEX annotations_target_field ON annotations (target_id, field);
 CREATE TABLE pending (
@@ -514,7 +522,7 @@ class LocalCache:
         if record.kind == "annotation" and record.parent_id:
             conn.execute(
                 "INSERT INTO annotations (id, target_id, field, created_by, created_at, actor, "
-                "seq, value_json) VALUES (?,?,?,?,?,?,?,?) "
+                "seq, value_json, supersedes_json) VALUES (?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET "
                 "actor=CASE WHEN excluded.seq IS NULL THEN annotations.actor "
                 "ELSE excluded.actor END, seq=COALESCE(excluded.seq, annotations.seq)",
@@ -527,25 +535,24 @@ class LocalCache:
                     actor,
                     seq,
                     _dumps(record.body.get("value")),
+                    _dumps(list(supersedes_of(record.body))),
                 ),
             )
 
     def _recompute(self, conn: sqlite3.Connection, ids: Iterable[str]) -> None:
         """Refresh the materialized label and deleted flag of ``ids``."""
         for rid in ids:
-            row = conn.execute(
-                "SELECT created_by, body_json FROM records WHERE id=?", (rid,)
-            ).fetchone()
+            row = conn.execute("SELECT body_json FROM records WHERE id=?", (rid,)).fetchone()
             if row is None:
                 continue  # an annotation whose target is not indexed yet
-            created_by, body_json = row
-            label_ann = self._resolved(conn, rid, "label", created_by)
+            (body_json,) = row
+            label_ann = self._resolution(conn, rid, "label").winner
             if label_ann is not None and isinstance(label_ann.value, str):
                 label = label_ann.value
             else:
                 name = json.loads(body_json).get("name")
                 label = name if isinstance(name, str) else None
-            deleted_ann = self._resolved(conn, rid, "deleted", created_by)
+            deleted_ann = self._resolution(conn, rid, "deleted").winner
             deleted = 1 if deleted_ann is not None and deleted_ann.value is True else 0
             conn.execute(
                 "UPDATE records SET label=?, label_fold=?, deleted=? WHERE id=?",
@@ -558,23 +565,16 @@ class LocalCache:
         conn: sqlite3.Connection, target_id: str, field: str
     ) -> list[AnnotationRef]:
         return [
-            AnnotationRef(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]))
+            AnnotationRef(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]), tuple(json.loads(r[6])))
             for r in conn.execute(
-                "SELECT id, created_by, created_at, actor, seq, value_json FROM annotations "
-                "WHERE target_id=? AND field=?",
+                "SELECT id, created_by, created_at, actor, seq, value_json, supersedes_json "
+                "FROM annotations WHERE target_id=? AND field=?",
                 (target_id, field),
             )
         ]
 
-    def _resolved(
-        self, conn: sqlite3.Connection, target_id: str, field: str, target_created_by: str | None
-    ) -> AnnotationRef | None:
-        ranked = pick_annotation(self._annotation_rows(conn, target_id, field), target_created_by)
-        return ranked[0] if ranked else None
-
-    def _created_by(self, conn: sqlite3.Connection, record_id: str) -> str | None:
-        row = conn.execute("SELECT created_by FROM records WHERE id=?", (record_id,)).fetchone()
-        return row[0] if row else None
+    def _resolution(self, conn: sqlite3.Connection, target_id: str, field: str) -> Resolution:
+        return resolve_annotations(self._annotation_rows(conn, target_id, field))
 
     # Queries -------------------------------------------------------------
     def _records(self, sql: str, params: Sequence[Any] = ()) -> list[Record]:
@@ -621,24 +621,31 @@ class LocalCache:
         )
         return bool(row and row[0])
 
-    def annotations(self, target_id: str, field: str) -> list[Record]:
-        """Every actor's latest annotation of ``field`` on the target, preferred one first."""
-        conn = self._conn()
-        ranked = pick_annotation(
-            self._annotation_rows(conn, target_id, field), self._created_by(conn, target_id)
-        )
+    def _get_all(self, ids: Iterable[str]) -> list[Record]:
         out = []
-        for ann in ranked:
-            record = self.get(ann.id)
+        for rid in ids:
+            record = self.get(rid)
             if record is not None:
                 out.append(record)
         return out
 
+    def annotations(self, target_id: str, field: str) -> list[Record]:
+        """Every actor's latest annotation of ``field`` on the target, the winner first.
+
+        Then any competing heads, then the superseded ones (see ``pick_annotation``).
+        """
+        rows = self._annotation_rows(self._conn(), target_id, field)
+        return self._get_all(a.id for a in pick_annotation(rows))
+
+    def conflicts(self, target_id: str, field: str) -> list[Record]:
+        """Concurrent heads of ``field`` (winner first), or [] when there is no conflict."""
+        res = self._resolution(self._conn(), target_id, field)
+        return self._get_all(a.id for a in res.heads) if res.conflicted else []
+
     def resolve(self, target_id: str, field: str, default: Any = None) -> Any:
-        """The one value of ``field`` picked by the schema's tie-break, or ``default``."""
-        conn = self._conn()
-        ann = self._resolved(conn, target_id, field, self._created_by(conn, target_id))
-        return default if ann is None else ann.value
+        """The one value of ``field`` (latest change wins), or ``default``."""
+        winner = self._resolution(self._conn(), target_id, field).winner
+        return default if winner is None else winner.value
 
     def _numbered(self, parent_id: str, kind: str, include_deleted: bool) -> list[Record]:
         sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE parent_id=? AND kind=?"

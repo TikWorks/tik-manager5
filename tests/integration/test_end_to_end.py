@@ -127,7 +127,8 @@ def test_annotations_resolve(project):
     root, cache, ids = project
     eng = open_engine(root, cache=cache)
     assert eng.label(ids["shot"]) == "Shot 10"
-    assert eng.status(ids["shot"]) == "wip"  # the creator's value wins
+    assert eng.status(ids["shot"]) == "approved"  # anil saw arda's "wip": latest change wins
+    assert eng.index.conflicts(ids["shot"], "status") == []
     assert len(eng.index.latest_per_actor(ids["shot"], "status")) == 2
     assert eng.label(ids["chair"]) == "Chair (anil)"
     assert eng.is_deleted(ids["model_v1"])

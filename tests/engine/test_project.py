@@ -107,20 +107,22 @@ def test_annotation_values_validated(engine, shot):
     assert engine.index.tags(shot["shot"].id) == ["a", "b"]
 
 
-def test_creator_annotation_wins_over_others(make_engine, shot):
+def test_latest_change_wins_over_the_creator(make_engine, shot):
     arda = make_engine()
     anil = make_engine(ANIL)
     sh = shot["shot"].id  # created by arda
-    arda.annotate(sh, "status", "wip")
-    anil.annotate(sh, "status", "approved")  # later id, but not the creator
+    first = arda.annotate(sh, "status", "wip")
+    second = anil.annotate(sh, "status", "approved")  # anil saw arda's value
+    assert second.body["supersedes"] == [first.id]
     for eng in (arda, anil):
         eng.refresh()
-        assert eng.status(sh) == "wip"
+        assert eng.status(sh) == "approved"
+        assert eng.index.conflicts(sh, "status") == []
         latest = eng.index.latest_per_actor(sh, "status")
         assert sorted(r.body["value"] for r in latest) == ["approved", "wip"]
 
 
-def test_greatest_id_wins_among_non_creators(make_engine, shot):
+def test_a_writer_who_saw_the_value_wins(make_engine, shot):
     anil = make_engine(ANIL)
     other = make_engine(Principal("bora"))
     sh = shot["shot"].id

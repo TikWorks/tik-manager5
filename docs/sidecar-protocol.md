@@ -220,7 +220,8 @@ task `{name}`, category `{name}`, work `{name, dcc}` (`name` is TM4's
 scene_path, file_format, dcc_version, thumbnail, notes, inputs, workstation}`,
 publish `{name}` (the work's name; one per work), publish_version `{number,
 author, work_version_id, entry, elements, inputs, notes, dcc, dcc_version}`,
-annotation `{field, value}`.
+annotation `{field, value, supersedes}` (`supersedes`: the annotation ids the
+writer had seen, filled by the engine; absent on notes and older annotations).
 Paths in bodies are POSIX-style and relative to the project root.
 
 The display name of a record is **not** `body.name` once renamed: use
@@ -411,6 +412,8 @@ every file. Can be slow for large packages; use a longer HTTP timeout.
 
 → the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type` need `configure`;
 `status`/`note`/`tag` need `review`.
+The engine fills `body.supersedes` (never pass it); the latest change wins, as
+`docs/schema.md` (Annotations) describes.
 
 #### `annotations.list`
 `{handle, target_id, field}` → `{records: Record[]}`: every annotation of that

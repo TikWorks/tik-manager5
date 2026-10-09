@@ -8,7 +8,12 @@ from dataclasses import replace
 import pytest
 
 from tik.cache import LocalCache
-from tik.core.annotations import AnnotationRef, annotation_actor, pick_annotation
+from tik.core.annotations import (
+    AnnotationRef,
+    annotation_actor,
+    pick_annotation,
+    resolve_annotations,
+)
 from tik.core.records import Record
 from tik.engine import CacheIndex, Engine, Principal, ProjectIndex, actor_for
 from tik.store.memory import MemoryBackend, MemoryStore
@@ -25,11 +30,17 @@ def test_pick_annotation_rule():
     a = _ref("01", "arda", "arda@ws", 2, at="2000-01-01T00:00:00.000Z", value="new")
     b = _ref("02", "arda", "arda@ws", 1, at="2030-01-01T00:00:00.000Z", value="old")
     c = _ref("03", "arda", "arda@ws", None, at="2040-01-01T00:00:00.000Z", value="scan")
-    assert [r.value for r in pick_annotation([a, b, c], "arda")] == ["new"]
-    # Across actors: the target creator first, then the greatest id; clocks ignored.
+    assert [r.value for r in pick_annotation([a, b, c])] == ["new"]
+    # Across actors, nothing superseded: concurrent heads, the greatest id first; clocks
+    # and the target's creator are ignored.
     d = _ref("09", "anil", "anil@ws", 1, at="2099-01-01T00:00:00.000Z", value="other")
-    assert [r.value for r in pick_annotation([a, d], "arda")] == ["new", "other"]
-    assert [r.value for r in pick_annotation([a, d], "bora")] == ["other", "new"]
+    res = resolve_annotations([a, d])
+    assert [r.value for r in res.heads] == ["other", "new"] and res.conflicted
+    # An annotation that saw the other's supersedes it, whatever the ids or clocks.
+    e = replace(_ref("05", "arda", "arda@ws", 3, value="seen"), supersedes=("09",))
+    res = resolve_annotations([a, d, e])
+    assert res.winner.value == "seen" and not res.conflicted
+    assert [r.value for r in pick_annotation([a, d, e])] == ["seen", "other"]
 
 
 def test_annotation_actor_fallback():
@@ -48,6 +59,7 @@ def _answers(index, targets):
                 current.id if current else None,
                 [r.id for r in index.latest_per_actor(tid, field)],
                 index.value(tid, field),
+                [r.id for r in index.conflicts(tid, field)],
             )
         out[(tid, "label()")] = index.label(tid)
         out[(tid, "deleted()")] = index.is_deleted(tid)

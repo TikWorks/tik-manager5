@@ -98,6 +98,9 @@ class CacheIndex:
     def latest_per_actor(self, target_id: str, field: str) -> list[Record]:
         return sorted(self.cache.annotations(target_id, field), key=lambda r: r.id)
 
+    def conflicts(self, target_id: str, field: str) -> list[Record]:
+        return self.cache.conflicts(target_id, field)
+
     def notes(self, record_id: str) -> list[Record]:
         return [
             r
