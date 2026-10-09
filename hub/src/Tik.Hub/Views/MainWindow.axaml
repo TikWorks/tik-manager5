@@ -91,7 +91,7 @@
       <!-- Tree: subprojects, tasks and categories. Right-click a row (or the empty space for
            the top level) for New Subproject, New Task, Edit, Delete; the same sit above it. -->
       <Border Classes="panel" Grid.Column="0" Padding="6,10">
-        <Grid RowDefinitions="Auto,Auto,*,Auto">
+        <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
           <TextBlock Classes="section" Text="SUB-PROJECTS AND TASKS" Margin="10,0,0,6" />
           <WrapPanel Grid.Row="1" Margin="6,0,6,6">
             <Button x:Name="NewSubprojectButton" Classes="tool" Content="+ Subproject" Command="{Binding NewSubprojectCommand}"
@@ -123,6 +123,7 @@
                              VerticalAlignment="Center" />
                   <TextBlock Text="{Binding Label}" VerticalAlignment="Center" Classes.deleted="{Binding IsDeleted}" />
                   <TextBlock Text="{Binding Subtitle}" Classes="muted small" VerticalAlignment="Center" />
+                  <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
                 </StackPanel>
               </TreeDataTemplate>
             </TreeView.ItemTemplate>
@@ -135,6 +136,14 @@
           </StackPanel>
           <CheckBox x:Name="ShowDeletedToggle" Grid.Row="3" Content="Show deleted" IsChecked="{Binding ShowDeleted}"
                     Margin="10,6,0,0" FontSize="12" ToolTip.Tip="Show deleted items, dimmed, so they can be restored" />
+          <Button x:Name="ConflictSummaryButton" Grid.Row="4" Classes="link" Margin="4,4,4,0" Padding="6,4"
+                  IsVisible="{Binding HasConflicts}" Command="{Binding ShowNextConflictCommand}"
+                  ToolTip.Tip="{Binding ConflictSummaryTip}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Panel Classes="conflict"><Path /><TextBlock /></Panel>
+              <TextBlock Text="{Binding ConflictSummary}" FontSize="12" Foreground="{DynamicResource HubWarning}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
         </Grid>
       </Border>
 
@@ -146,6 +155,15 @@
           <StackPanel IsVisible="{Binding ShowCategoryHint}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
             <TextBlock Classes="h2" Text="{Binding HintTitle}" HorizontalAlignment="Center" />
             <TextBlock Classes="muted" Text="{Binding HintText}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="440" />
+            <Border x:Name="SelectionConflict" Classes="warningbox" IsVisible="{Binding SelectedTreeItem.HasConflict, FallbackValue=False}" Width="520" Margin="0,14,0,0">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedTreeItem.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="SelectionConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedTreeItem}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
 
             <!-- Metadata the selected project, subproject or task sees (TM4's fps, range, resolution...) -->
             <Border x:Name="SelectionMetadataCard" Classes="card" IsVisible="{Binding ShowSelectionMetadata}" Padding="16,12"
@@ -203,7 +221,7 @@
             </ScrollViewer>
           </Grid>
 
-          <Grid RowDefinitions="Auto,*" IsVisible="{Binding ShowCategoryPanel}">
+          <Grid RowDefinitions="Auto,Auto,*" IsVisible="{Binding ShowCategoryPanel}">
             <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
               <StackPanel Spacing="2">
                 <TextBlock Classes="muted small" Text="{Binding CategoryBreadcrumb}" />
@@ -213,7 +231,27 @@
                       Content="+ Work from File" Command="{Binding NewWorkFromFileCommand}"
                       ToolTip.Tip="New Work from File: copy a file in as v001 of a new work (TM4's create work from path)" />
             </Grid>
-            <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedTab}" Padding="0,8,0,0">
+            <StackPanel Grid.Row="1" Spacing="6">
+              <Border x:Name="CategoryConflict" Classes="warningbox" IsVisible="{Binding CurrentCategory.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding CurrentCategory.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="CategoryConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding CurrentCategory}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
+              <Border x:Name="WorkConflict" Classes="warningbox" IsVisible="{Binding SelectedWork.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedWork.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="WorkConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedWork}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
+            </StackPanel>
+            <TabControl Grid.Row="2" SelectedIndex="{Binding SelectedTab}" Padding="0,8,0,0">
               <TabItem Header="Works">
                 <Grid ColumnDefinitions="230,12,*">
                   <Grid RowDefinitions="Auto,*">
@@ -230,7 +268,10 @@
                           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Classes.dimmed="{Binding IsDeleted}">
                             <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
+                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
+                                <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
+                              </StackPanel>
                               <StackPanel Orientation="Horizontal" Spacing="6">
                                 <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
                                 <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasPresence}">
@@ -266,6 +307,7 @@
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
                               <StackPanel Orientation="Horizontal" Spacing="8">
                                 <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
+                                <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
                                 <Border Classes="badge accent" IsVisible="{Binding Published}"><TextBlock Text="published" /></Border>
                                 <Border Classes="badge" IsVisible="{Binding IsDeleted}"><TextBlock Text="deleted" Foreground="{DynamicResource HubDanger}" /></Border>
                                 <Border Classes="badge" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}">
@@ -302,7 +344,10 @@
                           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Classes.dimmed="{Binding IsDeleted}">
                             <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                              <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
+                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
+                                <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
+                              </StackPanel>
                               <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
                             </StackPanel>
                           </Grid>
@@ -323,6 +368,7 @@
                           <StackPanel Spacing="3" Classes.dimmed="{Binding IsDeleted}">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                               <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
+                              <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
                               <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="● live" /></Border>
                               <Border Classes="badge promoted" IsVisible="{Binding IsPromoted}"><TextBlock Text="★ promoted" /></Border>
                               <Border Classes="badge" IsVisible="{Binding IsDeleted}"><TextBlock Text="deleted" Foreground="{DynamicResource HubDanger}" /></Border>
@@ -366,6 +412,15 @@
                 </StackPanel>
                 <TextBlock Classes="muted" Text="{Binding SelectedWorkVersion.Meta, FallbackValue=''}" TextWrapping="Wrap" />
               </StackPanel>
+<Border x:Name="WorkVersionConflict" Classes="warningbox" IsVisible="{Binding SelectedWorkVersion.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedWorkVersion.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="WorkVersionConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedWorkVersion}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
               <Border IsVisible="{Binding IsSelectedWorkVersionDeleted}" Background="{DynamicResource HubDangerSoft}"
                       CornerRadius="8" Padding="10,7">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -447,6 +502,15 @@
                 </StackPanel>
                 <TextBlock Classes="muted" Text="{Binding SelectedPublishVersion.Meta, FallbackValue=''}" />
               </StackPanel>
+<Border x:Name="PublishVersionConflict" Classes="warningbox" IsVisible="{Binding SelectedPublishVersion.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedPublishVersion.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="PublishVersionConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedPublishVersion}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
               <Border IsVisible="{Binding IsSelectedPublishVersionDeleted}" Background="{DynamicResource HubDangerSoft}"
                       CornerRadius="8" Padding="10,7">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -798,6 +862,40 @@
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
                     </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+<DataTemplate DataType="vm:ResolveConflictDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock x:Name="ConflictExplanation" Classes="muted" Text="{Binding Explanation}" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="ConflictChoices" ItemsSource="{Binding Choices}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ConflictChoiceViewModel">
+                          <StackPanel Spacing="6" Margin="0,0,0,12">
+                            <TextBlock Classes="section" Text="{Binding Heading}" />
+                            <Border Classes="warningbox">
+                              <TextBlock Classes="conflicttext small" Text="{Binding Text}" />
+                            </Border>
+                            <ItemsControl ItemsSource="{Binding Options}">
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ConflictOptionViewModel">
+                                  <RadioButton x:Name="ConflictOption" GroupName="{Binding Group}" IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="0,2">
+                                    <!-- TextBlocks, not string content: values may have underscores (access keys). -->
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                      <TextBlock Text="{Binding Text}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                      <TextBlock Text="{Binding By}" Classes="muted" VerticalAlignment="Center" />
+                                      <Border Classes="badge" IsVisible="{Binding IsShown}"><TextBlock Text="shown now" /></Border>
+                                    </StackPanel>
+                                  </RadioButton>
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                          </StackPanel>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="Keeping a value is an ordinary edit made with both changes in view, so it settles the conflict for everyone." />
                   </StackPanel>
                 </DataTemplate>
 

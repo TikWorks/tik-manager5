@@ -28,6 +28,7 @@ from tik.core.annotations import (
     AnnotationRef,
     Resolution,
     fallback_actor,
+    is_annotation_field,
     pick_annotation,
     resolve_annotations,
     supersedes_of,
@@ -642,6 +643,22 @@ class LocalCache:
         """Concurrent heads of ``field`` (winner first), or [] when there is no conflict."""
         res = self._resolution(self._conn(), target_id, field)
         return self._get_all(a.id for a in res.heads) if res.conflicted else []
+
+    def conflicted_fields(self) -> list[tuple[str, str]]:
+        """Every (target id, annotation field) with competing heads, sorted.
+
+        Only fields written by two or more actors can conflict, so only those are resolved.
+        """
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT target_id, field FROM annotations GROUP BY target_id, field "
+            "HAVING COUNT(DISTINCT actor) > 1 ORDER BY target_id, field"
+        ).fetchall()
+        return [
+            (t, f)
+            for t, f in rows
+            if is_annotation_field(f) and self._resolution(conn, t, f).conflicted
+        ]
 
     def metadata_keys(self, target_id: str) -> list[str]:
         """Keys of the ``metadata.<key>`` annotations on the target, sorted."""

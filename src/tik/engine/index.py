@@ -15,14 +15,16 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from tik.core.annotations import (
+    ANNOTATION_FIELDS,
     AnnotationRef,
     Resolution,
     annotation_actor,
+    is_annotation_field,
     resolve_annotations,
     supersedes_of,
 )
 from tik.core.errors import RecordNotFound, RecordNotReady
-from tik.core.metadata import is_metadata_field, key_of
+from tik.core.metadata import key_of
 from tik.core.records import Record
 from tik.core.scenes import pick_scene_work_version, scene_key
 from tik.store.port import Event, StorePort
@@ -36,14 +38,6 @@ __all__ = [
     "scene_key",
     "pick_scene_work_version",
 ]
-
-ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted", "subproject_type"})
-
-
-def is_annotation_field(field: object) -> bool:
-    """One of ``ANNOTATION_FIELDS``, or ``metadata.<key>`` (one metadata value; see
-    ``tik.core.metadata``)."""
-    return field in ANNOTATION_FIELDS or is_metadata_field(field)
 
 
 @dataclass(frozen=True)
@@ -106,6 +100,11 @@ class IndexPort(Protocol):
 
     def conflicts(self, target_id: str, field: str) -> list[Record]:
         """The concurrent heads of ``field`` (winner first), or [] when there is no conflict."""
+        ...
+
+    def conflicted_fields(self) -> list[tuple[str, str]]:
+        """Every (target id, field) whose ``conflicts`` is not empty, sorted. Annotation
+        fields only (``metadata.<key>`` included); a target need not be indexed."""
         ...
 
     def notes(self, record_id: str) -> list[Record]: ...
@@ -330,6 +329,26 @@ class ProjectIndex:
         """Concurrent heads, winner first; [] when one value is unambiguous."""
         res, records = self._resolve(target_id, field)
         return [records[a.id] for a in res.heads] if res.conflicted else []
+
+    def conflicted_fields(self) -> list[tuple[str, str]]:
+        """Every conflicted (target id, field), sorted.
+
+        Only a (target, field) written by two or more actors can have competing heads (each
+        actor contributes at most its latest annotation), so only those are resolved.
+        """
+        with self._lock:
+            candidates = [
+                (target_id, field)
+                for target_id, fields in self._annotations.items()
+                for field, records in fields.items()
+                if len({self._actor_of(r) for r in records}) > 1
+            ]
+        return sorted(c for c in candidates if self._resolve(*c)[0].conflicted)
+
+    def _actor_of(self, record: Record) -> str:
+        pos = self._event_pos.get(record.id)
+        event = (pos.actor, pos.seq) if pos else None
+        return annotation_actor(record.created_by, record.host, event)[0]
 
     def value(self, target_id: str, field: str, default=None):
         record = self.current(target_id, field)

@@ -250,7 +250,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         var previous = SelectedTreeItem;
         var expanded = _tree.Items.Values.Where(i => i.IsExpanded).Select(i => i.Id).ToHashSet();
         _nodes = await _api.TreeAsync(includeDeleted: true);
+        await LoadConflictsAsync();
         _tree = TreeBuilder.Build(_nodes, ShowDeleted);
+        foreach (var item in _tree.Items.Values)
+            item.ConflictText = ConflictsOf(item.Id, item.Node.Conflicts);
         var candidates = new List<string>();
         if (selectId is not null)
             candidates.Add(selectId);
@@ -343,7 +346,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         WorkVersions.Clear();
         PublishVersions.Clear();
         foreach (var node in _tree.Works(category.Id))
-            Works.Add(new WorkViewModel(node));
+            Works.Add(new WorkViewModel(node) { ConflictText = ConflictsOf(node.Id, node.Conflicts) });
         HasCategory = true;
         IsSearchActive = false;
         CategoryTitle = category.Label;
@@ -658,13 +661,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
         var kind = RenameDialogViewModel.Capital(item.Kind);
         if (item.IsDeleted)
-            return [new($"Restore {kind}", RestoreCommand, item)];
+            return WithResolve(item.HasConflict, item, [new($"Restore {kind}", RestoreCommand, item)]);
         if (item.IsDimmed)
         {
             var deleted = item.Lineage().Reverse().First(i => i.IsDeleted);
             return [new($"Restore {deleted.Label} first", null, null, IsEnabled: false)];
         }
-        return item.Kind switch
+        IReadOnlyList<TreeMenuEntry> menu = item.Kind switch
         {
             "subproject" =>
             [
@@ -688,6 +691,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 new($"Delete {kind}…", DeleteCommand, item),
             ],
         };
+        return WithResolve(item.HasConflict, item, menu);
     }
 
     // Works and versions ---------------------------------------------------------------------
@@ -745,7 +749,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 return; // a newer selection won
             WorkVersions.Clear();
             foreach (var v in versions)
-                WorkVersions.Add(new WorkVersionViewModel(v));
+                WorkVersions.Add(new WorkVersionViewModel(v) { ConflictText = ConflictsOf(v.Record.Id, v.Conflicts) });
             SelectedWorkVersion = WorkVersions.FirstOrDefault(v => v.Id == selectWorkVersionId) ?? WorkVersions.FirstOrDefault();
             OnPropertyChanged(nameof(HasWorkVersions));
             MarkOpenWorkVersions();
@@ -780,7 +784,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 return;
             PublishVersions.Clear();
             foreach (var p in NumberOrdering.NewestFirst(result.PublishVersions))
-                PublishVersions.Add(new PublishVersionViewModel(p));
+                PublishVersions.Add(new PublishVersionViewModel(p) { ConflictText = ConflictsOf(p.Record.Id, p.Conflicts) });
             SelectedPublishVersion = PublishVersions.FirstOrDefault(p => p.Id == selectPublishVersionId)
                 ?? PublishVersions.FirstOrDefault(p => p.IsLive)
                 ?? PublishVersions.FirstOrDefault();

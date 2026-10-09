@@ -3,6 +3,8 @@
     python sample_project.py build ROOT      # project, work versions, publishes, presence
     python sample_project.py heartbeat ROOT  # other users' DCCs beat once (presence turns live)
     python sample_project.py dcc ROOT WORK_ID  # Anil's DCC: Increment Version, two publishes
+    python sample_project.py conflict ROOT RECORD_ID FIELD ARDA_JSON ANIL_JSON
+        # Arda and Anil change one field at the same time, on machines not synced yet
 
 Work versions and publish versions are written in-process, as the DCC panel does: the
 sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
@@ -228,8 +230,21 @@ def dcc_session(root: Path, work_id: str) -> dict:
     }
 
 
+def conflict(root: Path, record_id: str, field: str, arda_value, anil_value) -> dict:
+    """Arda and Anil change the same field without seeing each other's change (their
+    machines had not synced): both values compete and the field is conflicted
+    (docs/decisions/0003). Each engine reads the project first, then writes blind."""
+    arda = Engine.open(root, ARDA, host="ws-arda")
+    anil = Engine.open(root, ANIL, host="ws-anil")
+    for engine in (arda, anil):
+        engine.index.refresh = lambda: None  # a sync lag: neither sees the other's write
+    a = arda.annotate(record_id, field, arda_value)
+    b = anil.annotate(record_id, field, anil_value)
+    return {"arda": a.id, "anil": b.id, "shown": max(a.id, b.id)}
+
+
 def main(argv: list[str]) -> int:
-    commands = {"build": 2, "heartbeat": 2, "dcc": 3}
+    commands = {"build": 2, "heartbeat": 2, "dcc": 3, "conflict": 6}
     if not argv or commands.get(argv[0]) != len(argv):
         print(__doc__, file=sys.stderr)
         return 2
@@ -238,6 +253,9 @@ def main(argv: list[str]) -> int:
         print(json.dumps(build(root)))
     elif argv[0] == "dcc":
         print(json.dumps(dcc_session(root, argv[2])))
+    elif argv[0] == "conflict":
+        values = (json.loads(argv[4]), json.loads(argv[5]))
+        print(json.dumps(conflict(root, argv[2], argv[3], *values)))
     else:
         heartbeat(root)
     return 0

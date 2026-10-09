@@ -938,6 +938,63 @@ def _annotations_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     return _records(sorted(found, key=lambda r: r.id))
 
 
+# conflicts.* -------------------------------------------------------------------
+@method(
+    "conflicts.list",
+    "Fields edited at the same time by people who had not seen each other's change "
+    "(docs/decisions/0003): each with every competing value, who wrote it, which one is "
+    "shown and a plain-language sentence. For one record, everything under it (subtree), "
+    "or the whole project (record_id null).",
+    (
+        HANDLE,
+        Param("record_id", "id", required=False, nullable=True),
+        Param(
+            "subtree",
+            "boolean",
+            required=False,
+            default=False,
+            description="Also the records under record_id.",
+        ),
+    ),
+    result="{conflicts: Conflict[]}",
+)
+def _conflicts_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        found = engine.conflicts(p["record_id"], subtree=bool(p["subtree"]))
+    return {"conflicts": [c.to_dict() for c in found]}
+
+
+@method(
+    "conflicts.resolve",
+    "Keep one of a conflicted field's competing values: writes it again as an ordinary "
+    "annotation (the annotate path, editing rules included), which supersedes them all.",
+    (
+        HANDLE,
+        Param("target_id", "id"),
+        Param("field", "string", description="An annotation field or metadata.<key>."),
+        Param("annotation_id", "id", description="The chosen value's annotation_id."),
+    ),
+    result="Record (the new annotation)",
+)
+def _conflicts_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    if not is_annotation_field(p["field"]):
+        raise InvalidParams(
+            f"field must be one of {', '.join(sorted(ANNOTATION_FIELDS))} or metadata.<key>"
+        )
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.resolve_conflict(p["target_id"], p["field"], p["annotation_id"]))
+
+
+def _conflicted_fields(engine: Engine) -> dict[str, list[str]]:
+    """Target id -> its conflicted fields, sorted (cheap: one index pass)."""
+    out: dict[str, list[str]] = {}
+    for target_id, field_name in engine.index.conflicted_fields():
+        out.setdefault(target_id, []).append(field_name)
+    return out
+
+
 # create.* ---------------------------------------------------------------------
 @method(
     "create.project",
@@ -1340,6 +1397,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         engine.refresh()
         index = engine.index
         records = [r for kind in TREE_KINDS for r in index.records(kind)]
+        conflicted = _conflicted_fields(engine)
         hidden: dict[str, bool] = {}
 
         def under_deleted(record_id: str) -> bool:
@@ -1373,6 +1431,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "type": _type_of(record, index),
                     "status": index.status(record.id),
                     "deleted": deleted,
+                    "conflicts": conflicted.get(record.id, []),
                 }
             )
     return {"nodes": nodes}
@@ -1397,6 +1456,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
         engine.refresh()
         index = engine.index
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
+        conflicted = _conflicted_fields(engine)
         for work_version in found:
             scene = _project_file(engine, work_version.body.get("scene_path"))
             out.append(
@@ -1410,6 +1470,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
+                    "conflicts": conflicted.get(work_version.id, []),
                 }
             )
     return {"work_versions": out}
@@ -1470,6 +1531,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         live = engine.resolve(publish.id)
         promoted = engine.resolve(publish.id, via="promoted")
         found = index.publish_versions(publish.id, include_deleted=bool(p["include_deleted"]))
+        conflicted = _conflicted_fields(engine)
         for pv in found:
             body = pv.body
             elements = [
@@ -1488,6 +1550,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "thumbnail_path": _existing(engine, body.get("thumbnail")),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
+                    "conflicts": conflicted.get(pv.id, []),
                 }
             )
     return {

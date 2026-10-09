@@ -154,7 +154,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
 | -32005 | `RecordExists` | write-once record id already taken |
 | -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
-| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError`, `InvalidMetadata` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, New Work from File was given no usable file, or a metadata key or value was refused (wrong type, nothing to unset) |
+| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError`, `InvalidMetadata`, `NotConflicted` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, New Work from File was given no usable file, a metadata key or value was refused (wrong type, nothing to unset), or a conflict was resolved with a value that no longer competes |
 | -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
 | -32009 | `ClaimNotOwned` | |
 | -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
@@ -422,6 +422,55 @@ field on the target, by id. Notes are a log, so read them here. `field` is one o
 annotation fields or `metadata.<key>`, which lists that key's history on the record
 (each set, and each unset as a null value).
 
+### conflicts
+
+Latest change wins (`docs/decisions/0003-latest-change-wins.md`): when two people change
+the same field of the same record without having seen each other's change, both values
+are kept as competing *heads*, the one with the greatest record id is shown and the field
+is *conflicted*. Nothing is lost; these methods show it and let someone settle it.
+
+#### `conflicts.list`
+`{handle, record_id?: Id | null = null, subtree?: boolean = false}` →
+`{conflicts: Conflict[]}`, ordered by record id, then field. With `record_id` null, the
+whole project; else that record's conflicted fields, and with `subtree` also those of every
+record under it. Records the principal may not read are left out; deleted records are
+included (`deleted: true`), since a conflict on `deleted` itself is one of them. Fields:
+`label`, `status`, `note`, `tag`, `deleted`, `subproject_type` and `metadata.<key>`.
+
+```ts
+Conflict = {
+  target_id: Id, kind: string, label: string,   // the record whose field is conflicted (a version: "v003")
+  parent_id: Id | null,       // its parent (a work version's work, a publish version's publish)
+  path: string[],             // labels from the project down to the record
+  deleted: boolean,           // the record is deleted now
+  field: string,              // e.g. "label", "metadata.fps"
+  key: string | null,         // the metadata key for metadata.<key>
+  shown_id: Id,               // the annotation whose value is shown (values[0])
+  values: {                   // the competing values, the shown one first, then by descending id
+    annotation_id: Id, value: any,
+    by: string, host: string, // the writer's principal id and machine
+    shown: boolean,
+    text: string              // the value as it reads in a sentence: “Hero”, deleted, 25
+  }[],
+  text: string                // e.g. "Renamed to “Hero” by anil and to “Villain” by arda at the
+                              // same time; showing “Villain”."
+}
+```
+
+#### `conflicts.resolve`
+`{handle, target_id, field, annotation_id}` → the new annotation `Record`. Keeps the value
+of `annotation_id` (one of the conflict's `values`) by writing it again through the ordinary
+annotate path, editing rules and capabilities included (the same as `annotations.set` or
+`metadata.set`/`metadata.unset` for that field). The engine fills `body.supersedes` with
+every head it sees, so the field has one value again; the rule itself does not change.
+`NotConflicted` (-32007) when `annotation_id` is not a competing value any more (someone
+settled it meanwhile): refresh and look again. Writing any new value with `annotations.set`
+settles a conflict the same way.
+
+The hub's views carry the cheap part: `TreeNode`, `WorkVersionDetail` and
+`PublishVersionDetail` each have `conflicts: string[]`, the conflicted fields of that record
+(empty when none), so a client can badge them without another call.
+
 ### create
 
 Each returns the new `Record`. Name clashes with a sibling on disk (compared
@@ -597,7 +646,8 @@ TreeNode = {
   label: string,         // current label (annotation or name)
   type: string,          // current subproject_type (annotation, else body) for a subproject,
                          // dcc for a work or publish, else ""
-  status: string | null, deleted: boolean
+  status: string | null, deleted: boolean,
+  conflicts: string[]    // fields edited concurrently (see conflicts.list), e.g. ["label"]
 }
 ```
 
@@ -617,7 +667,8 @@ WorkVersionDetail = {
   status: string | null, deleted: boolean,
   published: boolean,             // a publish version was made from it (it is frozen)
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
-  notes_edited: boolean           // notes.add was used on it
+  notes_edited: boolean,          // notes.add was used on it
+  conflicts: string[]             // fields edited concurrently (see conflicts.list)
 }
 ```
 
@@ -638,7 +689,8 @@ PublishVersionDetail = {
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
   thumbnail_path: string | null,
-  notes: string, notes_edited: boolean   // as in WorkVersionDetail
+  notes: string, notes_edited: boolean,  // as in WorkVersionDetail
+  conflicts: string[]                    // as in WorkVersionDetail
 }
 ```
 

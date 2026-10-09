@@ -43,6 +43,14 @@ public interface IHubApi : IAsyncDisposable
     /// <summary>Drop the record's own value: it inherits again (TM4's reset).</summary>
     Task<RecordDto> UnsetMetadataAsync(string recordId, string key, CancellationToken ct = default);
 
+    // Conflicts: a field two people changed at the same time (latest change wins picked one).
+
+    /// <summary>Conflicts of one record (and everything under it with <paramref name="subtree"/>), or of the whole project when <paramref name="recordId"/> is null.</summary>
+    Task<IReadOnlyList<Conflict>> ConflictsAsync(string? recordId = null, bool subtree = false, CancellationToken ct = default);
+
+    /// <summary>Keep one competing value: an annotation of it that supersedes them all.</summary>
+    Task<RecordDto> ResolveConflictAsync(string targetId, string field, string annotationId, CancellationToken ct = default);
+
     Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default);
 
     /// <summary>The publish versions of a work's publish (empty before its first publish).</summary>

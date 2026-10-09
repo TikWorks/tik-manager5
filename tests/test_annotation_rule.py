@@ -18,7 +18,7 @@ from tik.core.records import Record
 from tik.engine import CacheIndex, Engine, Principal, ProjectIndex, actor_for
 from tik.store.memory import MemoryBackend, MemoryStore
 
-FIELDS = ("label", "status", "deleted")
+FIELDS = ("label", "status", "deleted", "subproject_type", "note", "tag", "metadata.fps")
 
 
 def _ref(id, by, actor, seq, at="2026-01-01T00:00:00.000Z", value=None, supersedes=()):
@@ -82,6 +82,7 @@ def _answers(index, targets):
             )
         out[(tid, "label()")] = index.label(tid)
         out[(tid, "deleted()")] = index.is_deleted(tid)
+    out["conflicted_fields()"] = index.conflicted_fields()
     return out
 
 
@@ -108,8 +109,15 @@ def test_same_writes_resolve_identically(tmp_path, seed, scan_only):
     targets = [root.create_subproject(project.id, f"F{i}", "asset").id for i in range(3)]
     targets.append(engines[2].create_subproject(project.id, "Anils", "asset").id)
 
-    values = {"label": ["A", "B", "C"], "status": ["wip", "review", "approved"]}
-    for tick in range(60):
+    values = {
+        "label": ["A", "B", "C"],
+        "status": ["wip", "review", "approved"],
+        "subproject_type": ["asset", "shot"],
+        "note": ["one", "two"],
+        "tag": [["a"], ["b", "c"]],
+        "metadata.fps": [24, 25, None],
+    }
+    for tick in range(120):
         eng = rng.choice(engines)
         tid = rng.choice(targets)
         field = rng.choice(FIELDS)
@@ -133,10 +141,16 @@ def test_same_writes_resolve_identically(tmp_path, seed, scan_only):
         else:
             eng.annotate(tid, field, value)
 
+    # Two edits of one metadata key that had not seen each other: a conflict every seed has.
+    for eng, fps in ((engines[1], 30), (engines[3], 48)):
+        body = {"field": "metadata.fps", "value": fps, "supersedes": []}
+        eng.ctx.write(Record.new("annotation", targets[0], eng.principal.id, body))
+
     store = MemoryStore("reader@x", backend)
     memory = ProjectIndex(store)
     cache = CacheIndex(LocalCache(tmp_path / "cache.sqlite", store))
     expected = _answers(memory, targets)
+    assert (targets[0], "metadata.fps") in expected["conflicted_fields()"]
     assert _answers(cache, targets) == expected
 
     # The writers' own incrementally-built indexes agree once caught up.

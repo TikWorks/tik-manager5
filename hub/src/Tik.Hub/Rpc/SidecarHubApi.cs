@@ -146,6 +146,13 @@ public sealed class SidecarHubApi : IHubApi
     public Task<RecordDto> UnsetMetadataAsync(string recordId, string key, CancellationToken ct = default) =>
         WriteAsync("metadata.unset", h => new { handle = h, recordId, key }, ct);
 
+    public Task<IReadOnlyList<Conflict>> ConflictsAsync(string? recordId = null, bool subtree = false, CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<Conflict>>(async (c, h) =>
+            (await c.CallAsync<ConflictsResult>("conflicts.list", new { handle = h, recordId, subtree }, ct).ConfigureAwait(false))?.Conflicts ?? [], ct);
+
+    public Task<RecordDto> ResolveConflictAsync(string targetId, string field, string annotationId, CancellationToken ct = default) =>
+        WriteAsync("conflicts.resolve", h => new { handle = h, targetId, field, annotationId }, ct);
+
     public Task<IReadOnlyList<WorkVersionDetail>> WorkVersionsAsync(string workId, bool includeDeleted = false, CancellationToken ct = default) =>
         RunAsync<IReadOnlyList<WorkVersionDetail>>(async (c, h) =>
             (await c.CallAsync<WorkVersionDetailsResult>("work_versions.details", new { handle = h, workId, includeDeleted }, ct).ConfigureAwait(false))?.WorkVersions ?? [], ct);

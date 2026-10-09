@@ -99,6 +99,25 @@ annotation replaces it. `deleted` with value `true` is a tombstone; `false`
 revives. A subproject's type is `body.subproject_type` until a `subproject_type`
 annotation (subprojects only) replaces it.
 
+### Conflicts
+
+A conflicted field (rule 4) is shown, not hidden. `index.conflicted_fields()` lists every
+conflicted (target, field) of the project, `label`, `status`, `note`, `tag`, `deleted`,
+`subproject_type` and `metadata.<key>` alike; `ProjectIndex` and `CacheIndex` give the same
+answers. Only a field two or more actors wrote can conflict, so it is cheap.
+`Engine.conflicts(record_id=None, subtree=False)` (`tik.engine.conflicts`) describes them:
+for each, the record, the field, every competing value with who wrote it (principal and
+machine) and which one is shown, and a sentence such as "Renamed to “Hero” by anil and to
+“Villain” by arda at the same time; showing “Villain”." The sidecar serves it as
+`conflicts.list` and flags conflicted fields on the hub's views; the CLI lists them with
+`tik conflicts ROOT [PATH]`.
+
+Resolving changes nothing in the rule: `Engine.resolve_conflict(target, field,
+annotation_id)` writes the chosen head's value again as an ordinary annotation through the
+annotate path (editing rules and capabilities included). Its `supersedes` lists every head
+the writer saw, so the field has one head again. Any other new edit of the field settles it
+the same way.
+
 ### Editing the structure
 
 Subprojects, tasks and categories are created, renamed, deleted and restored by

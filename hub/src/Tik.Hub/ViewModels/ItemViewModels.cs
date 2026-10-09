@@ -45,6 +45,20 @@ public sealed partial class TreeItemViewModel(TreeNode node, TreeItemViewModel? 
 
     public string Subtitle => IsDeleted ? (Node.Type.Length > 0 ? $"{Node.Type} · deleted" : "deleted") : Node.Type;
 
+    /// <summary>
+    /// Fields two people changed at the same time, in plain words (one line each); empty when
+    /// none. Set from the record's conflict flags, then from <c>conflicts.list</c>.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConflict))]
+    [NotifyPropertyChangedFor(nameof(ConflictTip))]
+    private string _conflictText = ConflictWording.Describe(node.Conflicts, null);
+
+    public bool HasConflict => ConflictText.Length > 0;
+
+    /// <summary>The badge's tooltip: what happened and how to settle it.</summary>
+    public string ConflictTip => HasConflict ? $"{ConflictText}\n{ConflictWording.Hint}" : "";
+
     [ObservableProperty]
     private bool _isExpanded;
 
@@ -87,6 +101,20 @@ public sealed partial class WorkViewModel(TreeNode node) : ObservableObject
 
     public string Subtitle => IsDeleted ? $"{DccName} · deleted" : DccName;
 
+    /// <summary>
+    /// Fields two people changed at the same time, in plain words (one line each); empty when
+    /// none. Set from the record's conflict flags, then from <c>conflicts.list</c>.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConflict))]
+    [NotifyPropertyChangedFor(nameof(ConflictTip))]
+    private string _conflictText = ConflictWording.Describe(node.Conflicts, null);
+
+    public bool HasConflict => ConflictText.Length > 0;
+
+    /// <summary>The badge's tooltip: what happened and how to settle it.</summary>
+    public string ConflictTip => HasConflict ? $"{ConflictText}\n{ConflictWording.Hint}" : "";
+
     public ObservableCollection<PresenceViewModel> Presence { get; } = [];
 
     [ObservableProperty]
@@ -119,6 +147,20 @@ public sealed partial class WorkVersionViewModel(WorkVersionDetail detail) : Obs
     private string _openBy = "";
 
     public bool IsOpenByOthers => OpenBy.Length > 0;
+
+    /// <summary>
+    /// Fields two people changed at the same time, in plain words (one line each); empty when
+    /// none. Set from the record's conflict flags, then from <c>conflicts.list</c>.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConflict))]
+    [NotifyPropertyChangedFor(nameof(ConflictTip))]
+    private string _conflictText = ConflictWording.Describe(detail.Conflicts, null);
+
+    public bool HasConflict => ConflictText.Length > 0;
+
+    /// <summary>The badge's tooltip: what happened and how to settle it.</summary>
+    public string ConflictTip => HasConflict ? $"{ConflictText}\n{ConflictWording.Hint}" : "";
 
     public WorkVersionDetail Detail { get; } = detail;
     public string Id => Detail.Record.Id;
@@ -157,8 +199,22 @@ public sealed class ElementViewModel(PublishElement element)
     public bool Missing => !Element.Exists;
 }
 
-public sealed class PublishVersionViewModel(PublishVersionDetail detail)
+public sealed partial class PublishVersionViewModel(PublishVersionDetail detail) : ObservableObject
 {
+    /// <summary>
+    /// Fields two people changed at the same time, in plain words (one line each); empty when
+    /// none. Set from the record's conflict flags, then from <c>conflicts.list</c>.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasConflict))]
+    [NotifyPropertyChangedFor(nameof(ConflictTip))]
+    private string _conflictText = ConflictWording.Describe(detail.Conflicts, null);
+
+    public bool HasConflict => ConflictText.Length > 0;
+
+    /// <summary>The badge's tooltip: what happened and how to settle it.</summary>
+    public string ConflictTip => HasConflict ? $"{ConflictText}\n{ConflictWording.Hint}" : "";
+
     public PublishVersionDetail Detail { get; } = detail;
     public string Id => Detail.Record.Id;
     public int Number => Detail.Record.BodyInt("number");

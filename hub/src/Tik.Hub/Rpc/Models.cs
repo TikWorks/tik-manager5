@@ -64,7 +64,8 @@ public sealed record TreeNode(
     string Label,
     string Type,
     string? Status,
-    bool Deleted);
+    bool Deleted,
+    List<string>? Conflicts = null);
 
 public sealed record TreeResult(List<TreeNode> Nodes);
 
@@ -77,7 +78,8 @@ public sealed record WorkVersionDetail(
     bool Deleted,
     bool Published,
     string? Notes = null,
-    bool NotesEdited = false);
+    bool NotesEdited = false,
+    List<string>? Conflicts = null);
 
 public sealed record WorkVersionDetailsResult(List<WorkVersionDetail> WorkVersions);
 
@@ -102,7 +104,8 @@ public sealed record PublishVersionDetail(
     List<PublishInput> Inputs,
     string? ThumbnailPath,
     string? Notes = null,
-    bool NotesEdited = false);
+    bool NotesEdited = false,
+    List<string>? Conflicts = null);
 
 /// <summary>A work's publish and its publish versions; <c>PublishId</c> is null before the first publish.</summary>
 public sealed record PublishVersionDetailsResult(
@@ -187,3 +190,25 @@ public sealed record ResolvedMetadata(string RecordId, string OwnerId, List<Meta
 {
     public static ResolvedMetadata Empty(string recordId) => new(recordId, recordId, [], []);
 }
+
+/// <summary>One competing value of a conflicted field: who wrote it and how it reads.</summary>
+public sealed record ConflictValue(string AnnotationId, JsonElement Value, string By, string Host, bool Shown, string Text);
+
+/// <summary>
+/// A field two people changed at the same time without seeing each other's change
+/// (<c>conflicts.list</c>). <c>Values</c> lists the shown one first; <c>Text</c> says it in plain words.
+/// </summary>
+public sealed record Conflict(
+    string TargetId,
+    string Kind,
+    string? ParentId,
+    string Label,
+    List<string> Path,
+    bool Deleted,
+    string Field,
+    string? Key,
+    string ShownId,
+    List<ConflictValue> Values,
+    string Text);
+
+public sealed record ConflictsResult(List<Conflict> Conflicts);

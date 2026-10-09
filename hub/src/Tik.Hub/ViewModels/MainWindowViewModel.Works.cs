@@ -359,15 +359,15 @@ public sealed partial class MainWindowViewModel
             return [new("New Work from File…", NewWorkFromFileCommand), TreeMenuEntry.Separator, showDeleted];
         if (work.IsDeleted)
         {
-            return
+            return WithResolve(work.HasConflict, work,
             [
                 new("Restore Work", RestoreWorkCommand, work),
                 TreeMenuEntry.Separator,
                 new("Open Folder", OpenWorkFolderCommand, work),
                 new("Copy Path", CopyWorkPathCommand, work),
-            ];
+            ]);
         }
-        return
+        return WithResolve(work.HasConflict, work,
         [
             new("New Work from File…", NewWorkFromFileCommand),
             TreeMenuEntry.Separator,
@@ -378,7 +378,7 @@ public sealed partial class MainWindowViewModel
             new("Copy Path", CopyWorkPathCommand, work),
             TreeMenuEntry.Separator,
             showDeleted,
-        ];
+        ]);
     }
 
     /// <summary>The right-click menu of a work version.</summary>
@@ -386,15 +386,15 @@ public sealed partial class MainWindowViewModel
     {
         if (version.IsDeleted)
         {
-            return
+            return WithResolve(version.HasConflict, version,
             [
                 new("Restore Version", RestoreWorkVersionCommand, version, SelectedWork is { IsDeleted: false }),
                 TreeMenuEntry.Separator,
                 new("Open Folder", RevealWorkVersionCommand),
                 new("Copy Path", CopyWorkVersionPathCommand, version),
-            ];
+            ]);
         }
-        return
+        return WithResolve(version.HasConflict, version,
         [
             new($"Open in {SelectedWork?.DccName ?? "DCC"}", OpenInDccCommand),
             TreeMenuEntry.Separator,
@@ -403,7 +403,7 @@ public sealed partial class MainWindowViewModel
             TreeMenuEntry.Separator,
             new("Open Folder", RevealWorkVersionCommand),
             new("Copy Path", CopyWorkVersionPathCommand, version),
-        ];
+        ]);
     }
 
     /// <summary>The right-click menu of a publish version.</summary>
@@ -411,15 +411,15 @@ public sealed partial class MainWindowViewModel
     {
         if (version.IsDeleted)
         {
-            return
+            return WithResolve(version.HasConflict, version,
             [
                 new("Restore Version", RestorePublishVersionCommand, version, SelectedWork is { IsDeleted: false }),
                 TreeMenuEntry.Separator,
                 new("Open Folder", RevealPublishVersionCommand),
                 new("Copy Path", CopyPublishVersionPathCommand, version),
-            ];
+            ]);
         }
-        return
+        return WithResolve(version.HasConflict, version,
         [
             new(version.IsLive ? "Live" : "Set Live", SetLiveCommand, version, !version.IsLive),
             new(version.IsPromoted ? "Promoted" : "Promote", PromoteCommand, version, !version.IsPromoted),
@@ -429,6 +429,6 @@ public sealed partial class MainWindowViewModel
             TreeMenuEntry.Separator,
             new("Open Folder", RevealPublishVersionCommand),
             new("Copy Path", CopyPublishVersionPathCommand, version),
-        ];
+        ]);
     }
 }

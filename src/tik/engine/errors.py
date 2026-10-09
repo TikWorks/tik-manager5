@@ -14,6 +14,7 @@ __all__ = [
     "PublishError",
     "SourceFileError",
     "InvalidMetadata",
+    "NotConflicted",
 ]
 
 
@@ -55,3 +56,8 @@ class PublishError(TikError):
 
 class SourceFileError(TikError, ValueError):
     """New Work from File was given something that is not a readable file with an extension."""
+
+
+class NotConflicted(TikError, ValueError):
+    """Resolving a conflict named a value that is not one of the field's competing values
+    (anymore): someone settled it meanwhile, or the id names another annotation."""

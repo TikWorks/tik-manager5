@@ -96,6 +96,13 @@ public static class Engine
     public static JsonElement DccSession(string root, string workId) =>
         JsonDocument.Parse(Run(SampleScript, "dcc", root, workId).Trim()).RootElement.Clone();
 
+    /// <summary>
+    /// Arda and Anil change <paramref name="field"/> of a record at the same time, on machines
+    /// that had not synced (sample_project.py conflict). Values are JSON.
+    /// </summary>
+    public static JsonElement Conflict(string root, string recordId, string field, string ardaJson, string anilJson) =>
+        JsonDocument.Parse(Run(SampleScript, "conflict", root, recordId, field, ardaJson, anilJson).Trim()).RootElement.Clone();
+
     /// <summary><c>tik ...</c> through <c>tik.cli.main</c>.</summary>
     public static string Tik(params string[] args) =>
         Run(["-c", "import sys; from tik.cli import main; sys.exit(main(sys.argv[1:]))", .. args]);
@@ -260,6 +267,46 @@ public sealed class FakeHubApi : IHubApi
     {
         Replace(subprojectId, n => n with { Type = subprojectType });
         return Task.FromResult(Write("annotation", subprojectId, new { field = "subproject_type", value = subprojectType }));
+    }
+
+    /// <summary>Conflicts the fake reports (conflicts.list); nodes carry their fields as flags.</summary>
+    public List<Conflict> Conflicts { get; } = [];
+
+    /// <summary>A concurrent rename of <paramref name="id"/>: <paramref name="shown"/> is shown, both compete.</summary>
+    public Conflict AddLabelConflict(string id, string shown, string shownBy, string other, string otherBy)
+    {
+        var node = Nodes.First(n => n.Id == id);
+        string Q(string s) => $"“{s}”";
+        var conflict = new Conflict(id, node.Kind, node.ParentId, shown, ["Demo", shown], false, "label", null, Make.Id(),
+            [
+                new ConflictValue(Make.Id(), JsonSerializer.SerializeToElement(shown), shownBy, "ws1", true, Q(shown)),
+                new ConflictValue(Make.Id(), JsonSerializer.SerializeToElement(other), otherBy, "ws2", false, Q(other)),
+            ],
+            $"Renamed to {Q(shown)} by {shownBy} and to {Q(other)} by {otherBy} at the same time; showing {Q(shown)}.");
+        conflict = conflict with { ShownId = conflict.Values[0].AnnotationId };
+        Conflicts.Add(conflict);
+        Replace(id, n => n with { Label = shown, Conflicts = [.. n.Conflicts ?? [], "label"] });
+        return conflict;
+    }
+
+    public Task<IReadOnlyList<Conflict>> ConflictsAsync(string? recordId = null, bool subtree = false, CancellationToken ct = default)
+    {
+        Calls.Add($"conflicts.list {recordId}");
+        return Task.FromResult<IReadOnlyList<Conflict>>(Conflicts.Where(c => recordId is null || c.TargetId == recordId).ToList());
+    }
+
+    public Task<RecordDto> ResolveConflictAsync(string targetId, string field, string annotationId, CancellationToken ct = default)
+    {
+        var conflict = Conflicts.First(c => c.TargetId == targetId && c.Field == field);
+        var chosen = conflict.Values.First(v => v.AnnotationId == annotationId);
+        Calls.Add($"conflicts.resolve {field}={chosen.Value}");
+        Conflicts.Remove(conflict);
+        Replace(targetId, n => n with
+        {
+            Label = field == "label" ? chosen.Value.GetString()! : n.Label,
+            Conflicts = (n.Conflicts ?? []).Where(f => f != field).ToList(),
+        });
+        return Task.FromResult(Write("annotation", targetId, new { field, value = chosen.Value }));
     }
 
     /// <summary>Metadata set on each record, as text: record id -> key -> text.</summary>

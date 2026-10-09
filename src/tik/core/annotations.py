@@ -31,15 +31,28 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from tik.core.metadata import is_metadata_field
+
 __all__ = [
+    "ANNOTATION_FIELDS",
     "AnnotationRef",
     "Resolution",
     "annotation_actor",
     "fallback_actor",
+    "is_annotation_field",
     "pick_annotation",
     "resolve_annotations",
     "supersedes_of",
 ]
+
+#: The fields an annotation sets; ``metadata.<key>`` (one metadata value) is one too.
+ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted", "subproject_type"})
+
+
+def is_annotation_field(field: object) -> bool:
+    """One of ``ANNOTATION_FIELDS``, or ``metadata.<key>`` (one metadata value; see
+    ``tik.core.metadata``)."""
+    return field in ANNOTATION_FIELDS or is_metadata_field(field)
 
 
 @dataclass(frozen=True)

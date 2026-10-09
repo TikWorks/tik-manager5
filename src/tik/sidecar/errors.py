@@ -114,6 +114,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     engine_errors.ParentDeleted: INVALID_VALUE,
     engine_errors.SourceFileError: INVALID_VALUE,
     engine_errors.InvalidMetadata: INVALID_VALUE,
+    engine_errors.NotConflicted: INVALID_VALUE,
     core.ClaimCollision: CLAIM_COLLISION,
     core.ClaimNotOwned: CLAIM_NOT_OWNED,
     core.PointerConflict: POINTER_CONFLICT,

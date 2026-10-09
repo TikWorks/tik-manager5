@@ -27,6 +27,9 @@
           <SolidColorBrush x:Key="HubLiveSoft" Color="#1C3324" />
           <SolidColorBrush x:Key="HubPromoted" Color="#E3B341" />
           <SolidColorBrush x:Key="HubPromotedSoft" Color="#3A3020" />
+          <SolidColorBrush x:Key="HubWarning" Color="#F0A22E" />
+          <SolidColorBrush x:Key="HubWarningSoft" Color="#3B2D17" />
+          <SolidColorBrush x:Key="HubOnWarning" Color="#1A1305" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
           <SolidColorBrush x:Key="HubBackground" Color="#F3F4F7" />
@@ -49,6 +52,9 @@
           <SolidColorBrush x:Key="HubLiveSoft" Color="#E3F5E7" />
           <SolidColorBrush x:Key="HubPromoted" Color="#A86A00" />
           <SolidColorBrush x:Key="HubPromotedSoft" Color="#FFF3D6" />
+          <SolidColorBrush x:Key="HubWarning" Color="#C77700" />
+          <SolidColorBrush x:Key="HubWarningSoft" Color="#FFF0D9" />
+          <SolidColorBrush x:Key="HubOnWarning" Color="#FFFFFF" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <views:PathToBitmapConverter x:Key="Thumbnail" />

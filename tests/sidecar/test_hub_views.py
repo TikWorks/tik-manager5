@@ -42,6 +42,7 @@ def test_project_tree(api, opened):
         "type": "shot",
         "status": None,
         "deleted": False,
+        "conflicts": [],
     }
     assert by_id[opened["task"]["id"]]["type"] == ""
     assert by_id[opened["category"]["id"]]["name"] == "Animation"

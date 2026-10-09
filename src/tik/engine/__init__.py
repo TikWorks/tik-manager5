@@ -28,6 +28,7 @@ from tik.engine.auth import (
     authorize,
 )
 from tik.engine.cache_index import CacheIndex, as_index
+from tik.engine.conflicts import Conflicts, ConflictValue, FieldConflict, NotConflicted
 from tik.engine.context import EngineContext
 from tik.engine.index import IndexPort, ProjectIndex
 from tik.engine.metadata import Metadata, MetadataItem, ResolvedMetadata
@@ -66,6 +67,9 @@ __all__ = [
     "PresenceTracker",
     "MetadataItem",
     "ResolvedMetadata",
+    "FieldConflict",
+    "ConflictValue",
+    "NotConflicted",
 ]
 
 
@@ -119,6 +123,7 @@ class Engine:
         self.publishing = Publishing(self.ctx, self.projects)
         self.works = Works(self.ctx, self.projects, self.work_versions)
         self._metadata = Metadata(self.ctx, self.projects)
+        self._conflicts = Conflicts(self.ctx, self.projects)
         self.heartbeat_interval = float(heartbeat_interval)
         self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
         # work id -> the note this engine keeps writing while the work is open
@@ -304,6 +309,21 @@ class Engine:
         """The project's known keys (TM4's defaults and imported definitions), by key."""
         self.authorize("read", record_id)
         return self.projects.definitions(record_id)
+
+    # Conflicts (concurrent edits; docs/decisions/0003) ------------------------------------
+    def conflicts(
+        self, record_id: str | None = None, *, subtree: bool = False
+    ) -> list[FieldConflict]:
+        """Fields edited at the same time by people who had not seen each other's change:
+        every competing value, who wrote it and which one is shown. For ``record_id`` (with
+        ``subtree``, also everything under it), or the whole project when it is None."""
+        return self._conflicts.list(self.principal, record_id, subtree=subtree)
+
+    def resolve_conflict(self, target_id: str, field: str, annotation_id: str) -> Record:
+        """Keep one competing value (``annotation_id``, one of ``conflicts``' values): an
+        ordinary annotation of that value, which supersedes all of them. Raises
+        ``NotConflicted`` when it is no longer a competing value."""
+        return self._conflicts.resolve(self.principal, target_id, field, annotation_id)
 
     # Queries ---------------------------------------------------------------
     def children(

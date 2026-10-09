@@ -71,7 +71,8 @@ The rest of this guide installs Tik Manager 5 from its source code. You will:
 4. look around it,
 5. set the frame rate, frame range and resolution (metadata),
 6. save and publish from Maya (optional, needs Maya 2025 or newer),
-7. try one of your Tik Manager 4 projects (optional).
+7. try one of your Tik Manager 4 projects (optional),
+8. read what the yellow warning triangle means, should you see one (optional).
 
 ## Step 1: Install Python
 
@@ -366,6 +367,26 @@ next to your files; it never moves or changes your files.
 If your TM4 project keeps its database in a separate folder, add
 `--database "path\to\tikDatabase"` to both import commands.
 
+## Step 10: The yellow warning triangle (optional reading)
+
+You will only see this when two people change the same thing at nearly the same moment, on
+machines whose shared project folder had not caught up yet (Dropbox, a slow network drive).
+Say Anil renames shot `SH010` to `SH011` while Arda renames it to `SH010A`. Neither change is
+lost: both are kept, the hub shows one of them, and it puts a small yellow triangle next to
+that shot (in the tree, the works list or a version, wherever the change was).
+
+1. Point at the triangle. The tooltip says what happened in plain words, for example:
+   "Renamed to “SH011” by anil and to “SH010A” by arda at the same time; showing “SH011”."
+   Clicking the item shows the same sentence in a yellow box with a **Resolve…** button.
+2. Click **Resolve…** (or right-click the item > **Resolve Conflict…**). The dialog lists each
+   value with who made it; the one shown now is ticked. Pick the one to keep and click
+   **Keep**. The triangle goes away, for everyone, once their hub refreshes.
+3. Below the tree, "1 conflict needs a decision" counts them; click it to jump to the next one.
+   In a Command Prompt, `tik conflicts C:\TikTest\MyShow` lists them too.
+
+Changing the same thing again (renaming it, editing the notes...) also settles it: a change
+made after seeing both values always wins.
+
 ---
 
 ## If something goes wrong
@@ -377,6 +398,8 @@ If your TM4 project keeps its database in a separate folder, add
 - **Maya says to open a scene inside a Tik Manager project:** Maya was started without the
   `set TIK_PROJECT_ROOT=...` line. Close Maya and start it again as in Step 8.
 - **The Maya panel says there are no categories:** create a task first (Step 5).
+- **A yellow warning triangle next to a name or version:** two people changed it at the same
+  time. Step 10 explains it; **Resolve…** picks the value to keep.
 - **Anything else:** copy the full error text, or take a screenshot, and send it in the
   project thread.
 
