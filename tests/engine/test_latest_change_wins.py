@@ -104,3 +104,22 @@ def test_notes_stay_a_log(make_engine, shot):
     assert "supersedes" not in first.body and "supersedes" not in second.body
     arda.refresh()
     assert sorted(r.body["value"] for r in arda.index.notes(sh)) == ["one", "two"]
+
+
+def test_cache_index_lists_every_annotation_of_a_field(tmp_path):
+    from tik.cache import LocalCache
+    from tik.engine import Engine, Principal, actor_for
+    from tik.engine.cache_index import CacheIndex
+    from tik.store.memory import MemoryBackend, MemoryStore
+
+    arda = Principal("arda")
+    store = MemoryStore(actor_for(arda, "ws"), MemoryBackend())
+    index = CacheIndex(LocalCache(tmp_path / "c.sqlite", store))
+    engine = Engine(store, tmp_path, arda, index=index)
+    project = engine.create_project("Demo")
+    sub = engine.create_subproject(project.id, "Assets", "global")
+    engine.rename(sub.id, "Props")
+    engine.rename(sub.id, "Sets")
+    engine.annotate(sub.id, "status", "wip")
+    labels = engine.index.annotations(sub.id, "label")
+    assert sorted(r.body["value"] for r in labels) == ["Props", "Sets"]

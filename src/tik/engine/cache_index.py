@@ -101,6 +101,14 @@ class CacheIndex:
     def conflicts(self, target_id: str, field: str) -> list[Record]:
         return self.cache.conflicts(target_id, field)
 
+    def annotations(self, target_id: str, field: str) -> list[Record]:
+        """Every annotation of ``field`` on the target, as ``ProjectIndex.annotations``."""
+        return [
+            r
+            for r in self.cache.children(target_id, "annotation", include_deleted=True)
+            if r.body.get("field") == field
+        ]
+
     def notes(self, record_id: str) -> list[Record]:
         return [
             r
