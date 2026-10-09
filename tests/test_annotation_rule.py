@@ -16,8 +16,8 @@ from tik.store.memory import MemoryBackend, MemoryStore
 FIELDS = ("label", "status", "deleted")
 
 
-def _ref(id, by, actor, seq, at="2026-01-01T00:00:00.000Z", value=None):
-    return AnnotationRef(id, by, at, actor, seq, value)
+def _ref(id, by, actor, seq, at="2026-01-01T00:00:00.000Z", value=None, replaces=()):
+    return AnnotationRef(id, by, at, actor, seq, value, tuple(replaces))
 
 
 def test_pick_annotation_rule():
@@ -30,6 +30,26 @@ def test_pick_annotation_rule():
     d = _ref("09", "anil", "anil@ws", 1, at="2099-01-01T00:00:00.000Z", value="other")
     assert [r.value for r in pick_annotation([a, d], "arda")] == ["new", "other"]
     assert [r.value for r in pick_annotation([a, d], "bora")] == ["other", "new"]
+
+
+def test_an_edit_made_over_another_replaces_it():
+    """Causal order, not clocks: an annotation names the ones its writer saw."""
+    mine = _ref("05", "arda", "arda@ws", 1, value="wip")
+    over = _ref("02", "anil", "anil@ws", 1, value="approved", replaces=["05"])
+    # Anil saw Arda's value: his wins although Arda created the target and has the greater id.
+    assert [r.value for r in pick_annotation([mine, over], "arda")] == ["approved"]
+    # Arda answers having seen Anil's: hers wins again.
+    back = _ref("01", "arda", "arda@ws", 2, value="review", replaces=["02"])
+    assert [r.value for r in pick_annotation([mine, over, back], "anil")] == ["review"]
+    # Concurrent edits (neither saw the other) fall back to the tie-break.
+    other = _ref("09", "bora", "bora@ws", 1, value="hold", replaces=["05"])
+    assert [r.value for r in pick_annotation([mine, over, other], "arda")] == [
+        "hold",
+        "approved",
+    ]
+    # An actor's older annotation does not come back when its latest is replaced.
+    old = _ref("03", "bora", "bora@ws", 0, value="older")
+    assert [r.value for r in pick_annotation([old, other, over], "x")] == ["hold", "approved"]
 
 
 def test_annotation_actor_fallback():

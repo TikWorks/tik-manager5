@@ -2,6 +2,7 @@
 
     python sample_project.py build ROOT      # project, work versions, publishes, presence
     python sample_project.py heartbeat ROOT  # other users' DCCs beat once (presence turns live)
+    python sample_project.py dcc ROOT WORK_ID  # Anil's DCC: Increment Version, two publishes
 
 Work versions and publish versions are written in-process, as the DCC panel does: the
 sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
@@ -202,13 +203,41 @@ def heartbeat(root: Path) -> None:
                     engine.store.write_presence(work.id, info)
 
 
+def dcc_session(root: Path, work_id: str) -> dict:
+    """What an artist's DCC panel does with a work the hub made: Increment Version (a new
+    work version derived from the latest), then publish the latest two work versions."""
+    engine = Engine.open(root, ANIL, host="ws-anil")
+    work = engine.get(work_id)
+    latest = engine.latest_work_version(work_id)
+    h = handler(work.body["dcc"], 0.08)
+    increment = engine.new_work_version(
+        work_id, h, "Polish pass on the blocking", derived_from=latest.id
+    )
+
+    def extract(directory: Path):
+        (directory / "anim.abc").write_bytes(b"anim" * 3000)
+        (directory / "anim_preview.mov").write_bytes(b"mov" * 4000)
+        return [("cache", directory / "anim.abc"), ("preview", directory / "anim_preview.mov")]
+
+    first = engine.publish(latest.id, extract, "cache", notes="Blocking for layout")
+    second = engine.publish(increment.id, extract, "cache", notes="Polish for lighting")
+    return {
+        "work_version_id": increment.id,
+        "work_version_number": increment.body["number"],
+        "publish_version_ids": [first.id, second.id],
+    }
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] not in ("build", "heartbeat"):
+    commands = {"build": 2, "heartbeat": 2, "dcc": 3}
+    if not argv or commands.get(argv[0]) != len(argv):
         print(__doc__, file=sys.stderr)
         return 2
     root = Path(argv[1]).resolve()
     if argv[0] == "build":
         print(json.dumps(build(root)))
+    elif argv[0] == "dcc":
+        print(json.dumps(dcc_session(root, argv[2])))
     else:
         heartbeat(root)
     return 0

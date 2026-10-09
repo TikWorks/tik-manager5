@@ -12,6 +12,12 @@ newer than one without, and ``created_at`` (one machine's clock) only breaks tie
 between annotations whose seq is unknown. Across actors wall clocks are never
 compared: every actor's latest annotation is kept, and the one to show is the
 target creator's (``created_by`` equal), then the lexically greatest record id.
+
+Causality settles most of that: an annotation lists in ``body.replaces`` the ids of the
+annotations of its field its writer saw (every actor's latest). An actor's latest
+annotation that another annotation replaces drops out, so a later edit made with
+the earlier one in view wins whoever wrote either. Only edits made without seeing
+each other (concurrent ones) reach the tie-break above.
 """
 
 from __future__ import annotations
@@ -20,7 +26,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["AnnotationRef", "annotation_actor", "fallback_actor", "pick_annotation"]
+__all__ = [
+    "AnnotationRef",
+    "annotation_actor",
+    "fallback_actor",
+    "pick_annotation",
+    "replaces_of",
+]
 
 
 @dataclass(frozen=True)
@@ -33,6 +45,15 @@ class AnnotationRef:
     actor: str
     seq: int | None
     value: Any
+    replaces: tuple[str, ...] = ()
+
+
+def replaces_of(body: Any) -> tuple[str, ...]:
+    """The annotation ids an annotation body says its writer saw (``body.replaces``)."""
+    ids = body.get("replaces") if isinstance(body, dict) else None
+    if not isinstance(ids, (list, tuple)):
+        return ()
+    return tuple(i for i in ids if isinstance(i, str))
 
 
 def fallback_actor(created_by: str, host: str) -> str:
@@ -60,17 +81,20 @@ def pick_annotation(
 ) -> list[AnnotationRef]:
     """Apply the docs/schema.md "Annotations" rule.
 
-    Returns every actor's latest annotation, the preferred one first: the one written by the
-    target's ``created_by``, then the lexically greatest record id. Wall clocks are never
-    compared between actors.
+    Returns every actor's latest annotation that no annotation replaces, the preferred one
+    first: the one written by the target's ``created_by``, then the lexically greatest
+    record id. Wall clocks are never compared between actors.
     """
+    annotations = list(annotations)
+    replaced = {rid for ann in annotations for rid in ann.replaces}
     latest: dict[str, AnnotationRef] = {}
     for ann in annotations:
         current = latest.get(ann.actor)
         if current is None or _within_actor_key(ann) > _within_actor_key(current):
             latest[ann.actor] = ann
+    heads = [ann for ann in latest.values() if ann.id not in replaced]
     return sorted(
-        latest.values(),
+        heads,
         key=lambda a: (a.created_by == target_created_by, a.id),
         reverse=True,
     )

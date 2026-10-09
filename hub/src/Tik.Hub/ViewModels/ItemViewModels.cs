@@ -82,6 +82,11 @@ public sealed partial class WorkViewModel(TreeNode node) : ObservableObject
     public string DccName => Display.DccName(Node.Type);
     public string DccBadge => DccName.Length > 0 ? DccName[..Math.Min(2, DccName.Length)] : "?";
 
+    /// <summary>Deleted (listed only with Show deleted, dimmed, so it can be restored).</summary>
+    public bool IsDeleted => Node.Deleted;
+
+    public string Subtitle => IsDeleted ? $"{DccName} · deleted" : DccName;
+
     public ObservableCollection<PresenceViewModel> Presence { get; } = [];
 
     [ObservableProperty]
@@ -121,8 +126,11 @@ public sealed partial class WorkVersionViewModel(WorkVersionDetail detail) : Obs
     public string NumberText => Display.Number(Number);
     public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
     public string Date => Display.When(Detail.Record.CreatedAt);
-    public string Notes => Detail.Record.BodyString("notes");
+    /// <summary>The current notes: the last edit, else what it was saved with.</summary>
+    public string Notes => Detail.Notes ?? Detail.Record.BodyString("notes");
     public bool HasNotes => Notes.Length > 0;
+    public bool NotesEdited => Detail.NotesEdited;
+    public bool IsDeleted => Detail.Deleted;
     public string DccVersion => Detail.Record.BodyString("dcc_version");
     public string FileFormat => Detail.Record.BodyString("file_format");
     public string Workstation => Detail.Record.BodyString("workstation");
@@ -159,8 +167,10 @@ public sealed class PublishVersionViewModel(PublishVersionDetail detail)
     public bool IsPromoted => Detail.IsPromoted;
     public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
     public string Date => Display.When(Detail.Record.CreatedAt);
-    public string Notes => Detail.Record.BodyString("notes");
+    public string Notes => Detail.Notes ?? Detail.Record.BodyString("notes");
     public bool HasNotes => Notes.Length > 0;
+    public bool NotesEdited => Detail.NotesEdited;
+    public bool IsDeleted => Detail.Deleted;
     public string Dcc => Display.DccName(Detail.Record.BodyString("dcc"));
     public string? ThumbnailPath => Detail.ThumbnailPath;
     public string Meta => string.Join("  ·  ", new[] { Author, Date, Dcc }.Where(s => s.Length > 0));

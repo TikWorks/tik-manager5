@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tik.core.annotations import AnnotationRef, fallback_actor, pick_annotation
+from tik.core.annotations import AnnotationRef, fallback_actor, pick_annotation, replaces_of
 from tik.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik.core.records import Record
 from tik.core.scenes import pick_scene_work_version, scene_key
@@ -558,10 +558,19 @@ class LocalCache:
         conn: sqlite3.Connection, target_id: str, field: str
     ) -> list[AnnotationRef]:
         return [
-            AnnotationRef(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]))
+            AnnotationRef(
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                r[4],
+                json.loads(r[5]),
+                replaces_of(json.loads(r[6] or "{}")),
+            )
             for r in conn.execute(
-                "SELECT id, created_by, created_at, actor, seq, value_json FROM annotations "
-                "WHERE target_id=? AND field=?",
+                "SELECT a.id, a.created_by, a.created_at, a.actor, a.seq, a.value_json, "
+                "r.body_json FROM annotations a LEFT JOIN records r ON r.id = a.id "
+                "WHERE a.target_id=? AND a.field=?",
                 (target_id, field),
             )
         ]

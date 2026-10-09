@@ -318,6 +318,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         SelectedWork = null;
         OnPropertyChanged(nameof(HasPublishVersions));
         HasCategory = false;
+        CurrentCategory = null;
         CategoryTitle = "";
         CategoryBreadcrumb = "";
     }
@@ -326,12 +327,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     /// Fill a category's works (from the tree; no round trip), then the selected work's work
     /// versions and publish versions, and presence.
     /// </summary>
-    public async Task LoadCategoryAsync(TreeItemViewModel category, string? selectWorkId = null)
+    public async Task LoadCategoryAsync(TreeItemViewModel category, string? selectWorkId = null,
+        string? selectWorkVersionId = null, string? selectPublishVersionId = null)
     {
         var load = ++_worksLoad;
         var keepWork = selectWorkId ?? SelectedWork?.Id;
-        var keepWorkVersion = SelectedWorkVersion?.Id;
-        var keepPublishVersion = SelectedPublishVersion?.Id;
+        var keepWorkVersion = selectWorkVersionId ?? SelectedWorkVersion?.Id;
+        var keepPublishVersion = selectPublishVersionId ?? SelectedPublishVersion?.Id;
+        CurrentCategory = category;
         Works.Clear();
         WorkVersions.Clear();
         PublishVersions.Clear();
@@ -359,6 +362,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
         if (load == _worksLoad)
             await RefreshPresenceAsync();
+        NotifyWorkCommands();
     }
 
     // Editing the structure ------------------------------------------------------------------
@@ -512,6 +516,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         if (!applied)
             return;
         Status = dialog.Done;
+        if (dialog.AfterApplied is not null)
+        {
+            try
+            {
+                await dialog.AfterApplied(dialog);
+            }
+            catch (SidecarException ex)
+            {
+                Error = Friendly(ex);
+            }
+            return;
+        }
         var select = dialog is DeleteDialogViewModel deleted && ShowDeleted ? deleted.Item.Id : dialog.SelectId;
         try
         {
@@ -608,6 +624,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     partial void OnSelectedWorkChanged(WorkViewModel? value)
     {
+        NotifyWorkCommands();
         if (_selecting)
             return;
         LastLoad = value is null ? Task.CompletedTask : LoadWorkAsync(value);
@@ -631,7 +648,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         var load = ++_workVersionsLoad;
         try
         {
-            var versions = NumberOrdering.NewestFirst(await _api.WorkVersionsAsync(work.Id));
+            var versions = NumberOrdering.NewestFirst(await _api.WorkVersionsAsync(work.Id, ShowDeleted));
             if (load != _workVersionsLoad)
                 return; // a newer selection won
             WorkVersions.Clear();
@@ -640,6 +657,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             SelectedWorkVersion = WorkVersions.FirstOrDefault(v => v.Id == selectWorkVersionId) ?? WorkVersions.FirstOrDefault();
             OnPropertyChanged(nameof(HasWorkVersions));
             MarkOpenWorkVersions();
+            NotifyWorkCommands();
         }
         catch (SidecarException ex)
         {
@@ -665,7 +683,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         var load = ++_publishVersionsLoad;
         try
         {
-            var result = await _api.PublishVersionsAsync(work.Id);
+            var result = await _api.PublishVersionsAsync(work.Id, ShowDeleted);
             if (load != _publishVersionsLoad)
                 return;
             PublishVersions.Clear();
@@ -675,6 +693,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 ?? PublishVersions.FirstOrDefault(p => p.IsLive)
                 ?? PublishVersions.FirstOrDefault();
             OnPropertyChanged(nameof(HasPublishVersions));
+            NotifyWorkCommands();
         }
         catch (SidecarException ex)
         {
@@ -998,9 +1017,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 else if (!IsProjectOpen)
                     await Task.Delay(1000, ct);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
             {
-                return;
+                return; // stopped, or the window (and its sidecar) went away mid-poll
             }
             catch (Exception ex) when (ex is SidecarException or InvalidOperationException)
             {
@@ -1030,9 +1049,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 await Task.Delay(TimeSpan.FromSeconds(PresencePollSeconds), ct);
                 await onUi(RefreshPresenceAsync);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
             {
-                return;
+                return; // stopped, or the window (and its sidecar) went away mid-poll
             }
         }
     }

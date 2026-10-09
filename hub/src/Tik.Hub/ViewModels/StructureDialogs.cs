@@ -67,6 +67,18 @@ public abstract partial class DialogViewModel : ObservableObject
     /// <summary>What the tree selects once the dialog is done.</summary>
     public string? SelectId { get; protected set; }
 
+    /// <summary>The work the works list selects once the dialog is done (work dialogs).</summary>
+    public string? SelectWorkId { get; protected set; }
+
+    /// <summary>The work version or publish version selected once the dialog is done.</summary>
+    public string? SelectVersionId { get; protected set; }
+
+    /// <summary>
+    /// Set by the host for dialogs about works and versions: reloads the category's lists
+    /// instead of the tree once applied.
+    /// </summary>
+    public Func<DialogViewModel, Task>? AfterApplied { get; set; }
+
     /// <summary>The status line once applied.</summary>
     public string Done { get; protected set; } = "";
 

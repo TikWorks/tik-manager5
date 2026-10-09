@@ -83,8 +83,9 @@ def test_the_rule_holds_through_plain_annotate_too(engine, shot):
         engine.annotate(sh20.id, "label", "SH010")
     with pytest.raises(InvalidName):
         engine.annotate(sh20.id, "label", "a/b")
-    # Works and work versions are not structure: plain labels stay free-form.
-    engine.annotate(shot["work"].id, "label", "any / thing")
+    # Works are renamed from the hub too: their labels follow the same name rule.
+    with pytest.raises(InvalidName):
+        engine.annotate(shot["work"].id, "label", "any / thing")
 
 
 def test_delete_hides_the_subtree_and_restore_brings_it_back(engine, shot, tmp_path):

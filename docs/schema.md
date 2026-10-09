@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version` |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`), `value` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`), `value`, `replaces?` (ids, see Annotations) |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
 
@@ -72,10 +72,16 @@ annotation records, one per change. The rule lives in `tik.core.annotations`
    event `seq` wins. An annotation with a known `seq` beats one without;
    between annotations with no known `seq`, the greater `(created_at, id)`
    wins (one actor is one machine, so this compares one clock only).
-3. **The one value.** Every actor's latest annotation is kept (the hub can
-   show them all). When one value must be picked: the annotation whose
-   `created_by` equals the target's `created_by`; among several such, or
-   when there is none, the lexically greatest record id.
+3. **Replaced.** An annotation's body may list `replaces`: the ids of the
+   annotations of its field that its writer saw (every actor's latest; the
+   engine writes it whenever there are any). An actor's latest annotation that any annotation
+   replaces drops out. So an edit made with an earlier one in view wins,
+   whoever wrote either. An actor's older annotation never comes back this way.
+4. **The one value.** Every remaining actor's latest annotation is kept (the
+   hub can show them all); more than one remains only when edits were made
+   without seeing each other. When one value must be picked: the annotation
+   whose `created_by` equals the target's `created_by`; among several such,
+   or when there is none, the lexically greatest record id.
 
 Wall clocks are never compared between actors. `note` is a log: every note
 annotation is kept and shown, not just the picked one.
@@ -104,6 +110,24 @@ included:
   refused while a record above it is deleted or when a live sibling of the same
   kind has taken its label.
 
+### Editing works and versions
+
+Works, work versions and publish versions are edited from the hub too (TM4's
+right-click menus), with the same machinery:
+
+- **New Work from File** (`create_work_from_file`, TM4's `create_work_from_path`)
+  copies a file in as the next work version through the normal save flow: the DCC
+  comes from the extension (`standalone` for files no DCC opens) unless chosen, and a
+  live work with that name and DCC gets a new work version instead of a second work.
+- A work's label is unique among the live works **of the same DCC** in its category
+  and follows the typed-name rules; renaming never moves its folder or files.
+- Deleting a work, work version or publish version writes `deleted: true`; restoring
+  is refused while anything above it is deleted. A deleted publish version cannot be
+  made live or promoted.
+- Editing notes writes a `note` annotation on the work version or publish version.
+  The record keeps the notes it was saved with; the log is every note annotation, and
+  the text shown is the one the rule above picks.
+
 ## Streams, claims and pointers
 
 | stream | stream id | numbers |
@@ -114,14 +138,18 @@ included:
 Pointers:
 
 - `latest/<work_id>` holds the latest work version id of a work.
-- `live/<publish_id>` holds the newest publish version of a publish; it only
-  moves forward. Consumers resolve through it by default.
+- `live/<publish_id>` holds the live publish version of a publish. Every publish moves
+  it forward to the new publish version; Set Live (`set_live_publish_version`, TM4's
+  Set Live) points it at any publish version, forward or back, until the next publish.
+  Consumers resolve through it by default; while it names a deleted publish version
+  they get the newest one left.
 - `promoted/<publish_id>` holds TM4's promoted publish version, set by
   `promote_publish_version` to any publish version of the publish, forward or
   back. Consumers may resolve through it instead (`via="promoted"`).
 
-`latest` and `live` are hints: they can always be recomputed from records.
-`promoted` is a choice someone made, so it is only ever set by a promote.
+`latest` is a hint: it can always be recomputed from records. `live` is a hint too
+unless someone used Set Live; `promoted` is a choice someone made, so it is only ever set
+by a promote.
 
 Claim states: `claiming` (number reserved, the DCC is saving or the extractors
 are writing), `recorded` (the record exists), `abandoned`. A claim becomes

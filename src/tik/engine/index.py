@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from tik.core.annotations import AnnotationRef, annotation_actor, pick_annotation
+from tik.core.annotations import AnnotationRef, annotation_actor, pick_annotation, replaces_of
 from tik.core.errors import RecordNotFound, RecordNotReady
 from tik.core.records import Record
 from tik.core.scenes import pick_scene_work_version, scene_key
@@ -283,6 +283,7 @@ class ProjectIndex:
                     actor,
                     seq,
                     record.body.get("value"),
+                    replaces_of(record.body),
                 )
             )
         target = self.find(target_id)
@@ -290,7 +291,8 @@ class ProjectIndex:
         return [records[a.id] for a in ranked]
 
     def latest_per_actor(self, target_id: str, field: str) -> list[Record]:
-        """Each actor's latest annotation of ``field`` on the target, ordered by id.
+        """Each actor's latest annotation of ``field`` on the target that no annotation
+        replaces (``body.replaces``), ordered by id.
 
         The actor is the one of the annotation's ``record.created`` event, else
         ``created_by@host``; see ``tik.core.annotations``.

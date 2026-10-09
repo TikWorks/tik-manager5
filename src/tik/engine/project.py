@@ -15,7 +15,7 @@ from tik.engine.context import EngineContext
 from tik.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
 from tik.engine.index import ANNOTATION_FIELDS
 
-__all__ = ["Projects", "STRUCTURE_KINDS"]
+__all__ = ["Projects", "STRUCTURE_KINDS", "VERSION_KINDS"]
 
 # Children whose names share one directory on disk.
 _DIR_SIBLINGS = ("subproject", "task")
@@ -23,6 +23,9 @@ _DIR_SIBLINGS = ("subproject", "task")
 #: The project structure a person edits by hand: renamed, deleted and restored by label.
 #: Labels are unique among the live siblings of one kind (case-insensitive).
 STRUCTURE_KINDS = ("subproject", "task", "category")
+
+#: Numbered records under a work. Deleted and restored by annotation; files never move.
+VERSION_KINDS = ("work_version", "publish_version")
 
 
 class Projects:
@@ -219,17 +222,49 @@ class Projects:
         value = _validate_value(field, value)
         if field == "subproject_type" and target.kind != "subproject":
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
-        if target.kind in STRUCTURE_KINDS:
-            # The structure rules hold for every client, annotations.set included.
+        # The editing rules hold for every client, annotations.set included.
+        if target.kind in STRUCTURE_KINDS or target.kind == "work":
             if field == "label":
                 naming.check_name(value, f"{target.kind} name")
-                self._check_label(target.parent_id, target.kind, value, exclude_id=target.id)
+                self._check_sibling_label(target, value)
             elif field == "deleted" and value is False:
                 self._check_restore(target)
-        body = {"field": field, "value": value}
+        elif field == "deleted" and value is False:
+            self._check_ancestors(target)  # work versions, publishes, publish versions
+        body: dict[str, Any] = {"field": field, "value": value}
+        # What this edit was made over: those annotations stop counting (causal order, not
+        # clocks; docs/schema.md, Annotations).
+        seen = sorted(r.id for r in self.ctx.index.latest_per_actor(target_id, field))
+        if seen:
+            body["replaces"] = seen
         return self.ctx.write(Record.new("annotation", target_id, principal.id, body))
 
-    def _check_restore(self, target: Record) -> None:
+    def _check_sibling_label(self, target: Record, label: str) -> None:
+        if target.kind != "work":
+            self._check_label(target.parent_id, target.kind, label, exclude_id=target.id)
+            return
+        # Works of different DCCs live in different folders: only one DCC's works clash.
+        dcc = naming.collision_key(target.body.get("dcc", "") or "_")
+        key = naming.collision_key(label)
+        for sibling in self.ctx.index.children(target.parent_id, "work"):
+            if sibling.id == target.id:
+                continue
+            if naming.collision_key(sibling.body.get("dcc", "") or "_") != dcc:
+                continue
+            shown = self.ctx.index.label(sibling.id)
+            try:
+                clash = naming.collision_key(shown) == key
+            except InvalidName:
+                continue
+            if clash:
+                raise NameCollision(
+                    label,
+                    shown,
+                    sibling.id,
+                    f"there is already a {target.body.get('dcc', '')} work named {shown!r} here",
+                )
+
+    def _check_ancestors(self, target: Record) -> None:
         index = self.ctx.index
         for ancestor_id in index.lineage(target.id)[1:]:
             if index.is_deleted(ancestor_id):
@@ -238,9 +273,12 @@ class Projects:
                     f"the {ancestor.kind} {index.label(ancestor_id)!r} above it is deleted: "
                     "restore that first"
                 )
-        label = index.label(target.id)
+
+    def _check_restore(self, target: Record) -> None:
+        self._check_ancestors(target)
+        label = self.ctx.index.label(target.id)
         try:
-            self._check_label(target.parent_id, target.kind, label, exclude_id=target.id)
+            self._check_sibling_label(target, label)
         except NameCollision as exc:
             raise NameCollision(
                 exc.name,
@@ -283,6 +321,85 @@ class Projects:
         """Undo a delete. Refused under a deleted parent or when a live sibling took the label."""
         self._structure(target_id)
         return self.revive(principal, target_id)
+
+    # Works, work versions and publish versions -----------------------------
+    def _of_kind(self, target_id: str, kinds: tuple[str, ...]) -> Record:
+        target = self.ctx.get(target_id)
+        if target.kind not in kinds:
+            raise WrongKind(f"{target_id} is a {target.kind}; expected a {' or '.join(kinds)}")
+        return target
+
+    def rename_work(self, principal: Principal, work_id: str, label: str) -> Record:
+        """Rename a work: a label annotation. Its folder and files keep the constructed
+        name (``<task>_<category>_<name>``) it was created with."""
+        self._of_kind(work_id, ("work",))
+        return self.rename(principal, work_id, label)
+
+    def delete_work(self, principal: Principal, work_id: str) -> Record:
+        """Delete a work: it, its work versions and its publish leave listings. No file is
+        touched."""
+        self._of_kind(work_id, ("work",))
+        return self.delete(principal, work_id)
+
+    def restore_work(self, principal: Principal, work_id: str) -> Record:
+        self._of_kind(work_id, ("work",))
+        return self.revive(principal, work_id)
+
+    def delete_version(self, principal: Principal, record_id: str) -> Record:
+        """Delete a work version or publish version (an annotation; its files stay)."""
+        self._of_kind(record_id, VERSION_KINDS)
+        return self.delete(principal, record_id)
+
+    def restore_version(self, principal: Principal, record_id: str) -> Record:
+        """Undo a delete. Refused while the work (or anything above it) is deleted."""
+        self._of_kind(record_id, VERSION_KINDS)
+        return self.revive(principal, record_id)
+
+    def add_note(self, principal: Principal, record_id: str, text: str) -> Record:
+        """Edit the notes of a work version or publish version: a ``note`` annotation. Notes
+        are a log, so the earlier text stays readable (``notes_of``)."""
+        self._of_kind(record_id, VERSION_KINDS)
+        if not isinstance(text, str):
+            raise ValueError("notes must be a string")
+        return self.annotate(principal, record_id, "note", text)
+
+    def notes_of(self, principal: Principal, record_id: str) -> list[dict[str, Any]]:
+        """The notes log of a work version or publish version: the notes it was saved with,
+        then every note annotation (by record id, for display only). ``current`` marks the
+        text to show, picked by the annotation rule (docs/schema.md, Annotations)."""
+        self.ctx.authorize(principal, "read", record_id)
+        target = self._of_kind(record_id, VERSION_KINDS)
+        index = self.ctx.index
+        picked = index.current(record_id, "note")
+        out = [
+            {
+                "id": target.id,
+                "text": str(target.body.get("notes") or ""),
+                "author": str(target.body.get("author") or target.created_by),
+                "at": target.created_at,
+                "original": True,
+                "current": picked is None,
+            }
+        ]
+        for note in sorted(index.notes(record_id), key=lambda r: r.id):
+            value = note.body.get("value")
+            out.append(
+                {
+                    "id": note.id,
+                    "text": "" if value is None else str(value),
+                    "author": note.created_by,
+                    "at": note.created_at,
+                    "original": False,
+                    "current": picked is not None and note.id == picked.id,
+                }
+            )
+        return out
+
+    def current_notes(self, record: Record) -> str:
+        """The notes to show: the picked note annotation, else the notes it was saved with."""
+        picked = self.ctx.index.current(record.id, "note")
+        value = record.body.get("notes") if picked is None else picked.body.get("value")
+        return "" if value is None else str(value)
 
     def set_subproject_type(
         self, principal: Principal, subproject_id: str, subproject_type: str

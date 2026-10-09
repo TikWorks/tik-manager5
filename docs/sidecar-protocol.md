@@ -154,7 +154,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
 | -32005 | `RecordExists` | write-once record id already taken |
 | -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
-| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), or a record under a deleted one was restored on its own |
+| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, or New Work from File was given no usable file |
 | -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
 | -32009 | `ClaimNotOwned` | |
 | -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
@@ -355,7 +355,8 @@ crashed mid-save). `work_id: null` checks every work.
 
 #### Not served: `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`
 These write scene files and need a live DCC scene handler, so they are not
-exposed to the hub in this phase. The DCC panel runs its own in-process
+exposed to the hub in this phase (`works.create_from_file` only copies a file that
+already exists). The DCC panel runs its own in-process
 `tik.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
 Version), `Engine.save` and `Engine.publish` directly. The hub sees the results
 through `events.poll`.
@@ -455,6 +456,74 @@ not a subproject, task or category.
 `annotations.set` with `field` `label`, `deleted` or `subproject_type` on these kinds
 applies the same rules, so no client can get around them.
 
+### works, work versions and publish versions (editing from the hub)
+
+Everything below a category, as TM4's right-click menus offer it. Every edit except
+`works.create_from_file` is one annotation (records stay write-once, nothing on disk
+moves or is deleted) and emits a `record.created` event, so other hubs see it through
+`events.poll`. `WrongKind` (-32007) when an id is not of the kind the method names.
+
+#### `works.create_from_file`
+TM4's New Work from File (`create_work_from_path`).
+
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `category_id` | Id | |
+| `name` | string | what the artist typed; may be empty. The work is named `<task>_<category>_<name>` |
+| `file_path` | string | absolute path of an existing file on this machine; it is copied, never moved |
+| `dcc?` | string \| null = null | `maya`, `houdini`, `nuke`, `blender`, `standalone`, ...; null: from the extension (`.ma .mb` Maya, `.hip .hipnc .hiplc` Houdini, `.nk .nknc` Nuke, `.blend` Blender, anything else `standalone`) |
+| `notes?` | string = `""` | the work version's notes |
+
+→ `{work: Record, work_version: Record, created: boolean}`. The file is copied to the
+generated path in TM4's layout (`<subprojects>/<task>/<category>/<dcc>/<work>/<work>_v001.<ext>`)
+through the normal save flow (claimed number, record, `latest` pointer, event). As in
+TM4, when a live work with that name and DCC already exists, the file becomes its next
+work version and `created` is false. Errors: `SourceFileError` (-32007) when the path is
+missing, a folder, unreadable or has no extension (nothing is written); `InvalidName`
+for a typed name the name rules refuse; `ParentDeleted` when the category or anything
+above it is deleted; `NameCollision` when a deleted work still owns that folder (restore
+it instead). Needs `write_work_versions`.
+
+#### `works.rename`, `works.delete`, `works.restore`
+| method | params | |
+|---|---|---|
+| `works.rename` | `handle`, `work_id`, `label` | a `label` annotation. The name rules above apply; the label must be unique among the live works **of the same DCC** in the category (works of another DCC live in another folder). The folder and files keep the constructed name |
+| `works.delete` | `handle`, `work_id` | a `deleted: true` annotation. The work, its work versions and its publish leave `project.tree` (unless `include_deleted`) and `search.works`; no file is touched |
+| `works.restore` | `handle`, `work_id` | `deleted: false`. `ParentDeleted` under a deleted category/task/subproject; `NameCollision` when a live work of the same DCC took its label |
+
+Each returns the annotation `Record` and needs `configure`.
+
+#### `work_versions.delete`, `work_versions.restore`, `publish_versions.delete`, `publish_versions.restore`
+`{handle, work_version_id}` / `{handle, publish_version_id}` → the annotation `Record`.
+A deleted work version or publish version leaves `work_versions.details`,
+`publish_versions.details` and friends unless `include_deleted`; its files stay. Restore
+is refused with `ParentDeleted` while its work (or anything above it) is deleted. A
+deleted publish version cannot be made live or promoted (`PublishError`); while the live
+one is deleted, `live` resolves to the newest one left, and while the promoted one is
+deleted nothing is promoted. Needs `configure`.
+
+#### `publish_versions.set_live`
+`{handle, publish_version_id}` → the publish version `Record`. Moves `live/<publish_id>`
+to it, forward or back (TM4's Set Live). The next publish makes the new publish version
+live again. `PublishError` when it or its publish is deleted. Needs `publish`.
+
+#### `notes.add`
+`{handle, record_id, text: string}` → the `note` annotation `Record`. Edits the notes of a
+work version or publish version (TM4 lets you edit version notes). The record keeps the
+notes it was saved with; `work_versions.details` and `publish_versions.details` report the
+current text in `notes`. Needs `review`.
+
+#### `notes.list`
+`{handle, record_id}` → `{notes: NoteEntry[]}`: the notes it was saved with first, then
+every edit (by record id: display order only, never a cross-machine order).
+
+```ts
+NoteEntry = { id: Id, text: string, author: string, at: string,   // at: display only
+              original: boolean,     // the notes the record was saved with
+              current: boolean }     // the text shown now (docs/schema.md, Annotations)
+```
+
 ### hub views
 
 Read-only calls shaped for the hub's browser, so it draws a page in one or two
@@ -496,7 +565,9 @@ WorkVersionDetail = {
   scene_exists: boolean,
   thumbnail_path: string | null,  // absolute path, only when the image file exists
   status: string | null, deleted: boolean,
-  published: boolean              // a publish version was made from it (it is frozen)
+  published: boolean,             // a publish version was made from it (it is frozen)
+  notes: string,                  // current notes: the last edit (notes.add), else body.notes
+  notes_edited: boolean           // notes.add was used on it
 }
 ```
 
@@ -516,7 +587,8 @@ PublishVersionDetail = {
              size: number | null, sha256: string | null, entry: boolean}[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
-  thumbnail_path: string | null
+  thumbnail_path: string | null,
+  notes: string, notes_edited: boolean   // as in WorkVersionDetail
 }
 ```
 

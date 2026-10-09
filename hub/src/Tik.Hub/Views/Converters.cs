@@ -47,4 +47,8 @@ public static class Converters
     public static readonly IValueConverter IsZero = new FuncValueConverter<int, bool>(i => i == 0);
 
     public static readonly IValueConverter IsOne = new FuncValueConverter<int, bool>(i => i == 1);
+
+    /// <summary>True to SemiBold (the note shown now, in a notes history).</summary>
+    public static readonly IValueConverter Bold =
+        new FuncValueConverter<bool, Avalonia.Media.FontWeight>(b => b ? Avalonia.Media.FontWeight.SemiBold : Avalonia.Media.FontWeight.Normal);
 }
