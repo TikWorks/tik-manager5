@@ -129,7 +129,8 @@ def test_staged_tik_runs_from_its_own_python(staged, tmp_path):
         [str(staged / "bin/tik"), "dcc", "list", "--json"], capture_output=True, text=True, env=env
     )
     assert listing.returncode == 0, listing.stderr
-    assert json.loads(listing.stdout)["system"] == "linux"
+    expected = "macos" if sys.platform == "darwin" else "linux"
+    assert json.loads(listing.stdout)["system"] == expected
 
 
 def test_smoke_script_against_the_staged_copy(staged, tmp_path):
