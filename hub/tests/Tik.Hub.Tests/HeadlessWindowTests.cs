@@ -29,6 +29,7 @@ public static class HeadlessApp
 /// the sample project through a real sidecar; otherwise fake data. PNGs go to HUB_SHOTS_DIR
 /// (default: a temp folder).
 /// </summary>
+[Collection(Ui.Collection)]
 public sealed class HeadlessWindowTests
 {
     private static string ShotsDir()

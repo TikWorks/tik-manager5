@@ -14,6 +14,7 @@ namespace Tik.Hub.Tests;
 /// Edit Subproject, have the engine refuse a bad value inline, then reset the shot so it
 /// inherits again. Every step goes through the controls and is checked in the records.
 /// </summary>
+[Collection(Ui.Collection)]
 public sealed class MetadataUiTests
 {
     /// <summary>The editor row (key, value box, Override/Reset) for <paramref name="key"/>.</summary>

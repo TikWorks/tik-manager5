@@ -18,6 +18,13 @@ namespace Tik.Hub.Tests;
 /// </summary>
 public static class Ui
 {
+    /// <summary>
+    /// The xUnit collection every window test joins. Headless windows share one UI thread,
+    /// one keyboard and one pointer, so two window tests running side by side steal each
+    /// other's focus and clicks; in one collection they run one after another.
+    /// </summary>
+    public const string Collection = "Headless windows";
+
     public static void Pump()
     {
         for (var i = 0; i < 3; i++)

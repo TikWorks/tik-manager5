@@ -69,6 +69,7 @@ public sealed class FakeKitsuProcess : IDisposable
 /// (TM4's Assets/Shots layout, badges on linked rows), a rename on Kitsu (label only, folder
 /// kept), a re-sync with nothing to change, and Kitsu going down.
 /// </summary>
+[Collection(Ui.Collection)]
 public sealed class TrackerUiTests
 {
     private static Border Badge(MainWindow window, string label) =>

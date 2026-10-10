@@ -16,6 +16,7 @@ namespace Tik.Hub.Tests;
 /// version's notes at once while the hub is open: a refresh badges the version, the summary
 /// under the tree goes to it, and resolving from the details panel clears everything.
 /// </summary>
+[Collection(Ui.Collection)]
 public sealed class ConflictUiTests
 {
     /// <summary>The visible warning badge drawn for <paramref name="item"/>, or null.</summary>

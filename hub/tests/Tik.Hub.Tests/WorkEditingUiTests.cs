@@ -16,6 +16,7 @@ namespace Tik.Hub.Tests;
 /// Promote, then delete and restore publish versions, work versions and the work. Every step
 /// goes through the controls a person uses, and is checked in the window and in the records.
 /// </summary>
+[Collection(Ui.Collection)]
 public sealed class WorkEditingUiTests
 {
     private const string Blocking = "anim_Animation_blocking";

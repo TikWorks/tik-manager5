@@ -15,6 +15,7 @@ namespace Tik.Hub.Tests;
 /// dialog's boxes and buttons), and the results are checked both in the tree the window
 /// shows and in the records the sidecar reports.
 /// </summary>
+[Collection(Ui.Collection)]
 public sealed class StructureEditingUiTests
 {
     private static TreeNode Node(IEnumerable<TreeNode> nodes, string label) => nodes.Single(n => n.Label == label);

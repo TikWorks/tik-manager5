@@ -14,6 +14,7 @@ namespace Tik.Hub.Tests;
 /// address and what that means in its tooltip. Fake engine for the window; a real sidecar for
 /// the relay.status call itself.
 /// </summary>
+[Collection(Ui.Collection)]
 public sealed class RelayIndicatorTests
 {
     private const string Url = "http://relay.studio.example:8765";
