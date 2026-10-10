@@ -134,6 +134,9 @@
   <Style Selector="Ellipse.dot.assumed">
     <Setter Property="Fill" Value="{DynamicResource HubAssumed}" />
   </Style>
+  <Style Selector="Ellipse.dot.danger">
+    <Setter Property="Fill" Value="{DynamicResource HubDanger}" />
+  </Style>
   <Style Selector="Border.chip">
     <Setter Property="CornerRadius" Value="10" />
     <Setter Property="Padding" Value="7,2" />

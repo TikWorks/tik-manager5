@@ -545,7 +545,7 @@ def _project_open(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project = api.open(p["project_root"], principal, p["policy"])
     engine = project.engine
     with project.lock:
-        roots = engine.index.children(None, "project")
+        roots = engine.index.records("project")
     return {**project.describe(), "projects": [r.to_dict() for r in roots]}
 
 
@@ -1774,3 +1774,22 @@ def _events_poll(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         if event.seq > cursor.get(event.actor, 0):
             cursor[event.actor] = event.seq
     return {"events": [_event_dict(e) for e in events], "cursor": cursor, "more": more}
+
+
+# relay ------------------------------------------------------------------------
+@method(
+    "relay.status",
+    "Whether the project claims version numbers through a relay, and whether this machine "
+    "reaches it with a secret it accepts (asks the relay; ~2 s at most).",
+    (HANDLE,),
+    result="RelayStatus",
+)
+def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        projects = engine.index.records("project")
+        project_id = projects[0].id if projects else None
+        url = engine.relay_url(project_id) if project_id is not None else None
+    # The network call runs outside the project lock: a slow relay never stalls the hub.
+    return engine.ctx.numbering.probe(url, project_id).to_dict()

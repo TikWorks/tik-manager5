@@ -175,6 +175,13 @@ public sealed class FakeHubApi : IHubApi
     public Dictionary<string, WorkVersionLocation> Locations { get; } = [];
     public List<string> Calls { get; } = [];
     public bool IsProject { get; set; } = true;
+    public RelayStatus Relay { get; set; } = RelayStatus.Off;
+
+    public Task<RelayStatus> RelayStatusAsync(CancellationToken ct = default)
+    {
+        Calls.Add("relay.status");
+        return Task.FromResult(Relay);
+    }
 
     public Task<OpenProjectResult> OpenProjectAsync(string projectRoot, CancellationToken ct = default)
     {

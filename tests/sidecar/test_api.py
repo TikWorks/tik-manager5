@@ -55,6 +55,7 @@ def test_describe_covers_every_method(rpc):
         "deleted",
         "label",
         "note",
+        "relay",
         "status",
         "subproject_type",
         "tag",

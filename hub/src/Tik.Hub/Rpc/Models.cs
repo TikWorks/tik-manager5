@@ -212,3 +212,13 @@ public sealed record Conflict(
     string Text);
 
 public sealed record ConflictsResult(List<Conflict> Conflicts);
+
+/// <summary>
+/// relay.status: whether the project claims version numbers through a relay, and whether this
+/// machine reaches it. <see cref="State"/> is off, connected, unreachable, rejected, no_secret or
+/// offline.
+/// </summary>
+public sealed record RelayStatus(bool Configured, string? Url, string State, string Message)
+{
+    public static readonly RelayStatus Off = new(false, null, "off", "");
+}

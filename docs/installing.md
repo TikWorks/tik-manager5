@@ -97,6 +97,62 @@ What it writes, all in your own user folders:
 
 Restart the DCC afterwards.
 
+## Running a relay
+
+Only needed when your team shares a project through Dropbox, Google Drive, OneDrive or
+another sync folder. On a sync folder, two people can save at the same moment and both get
+`v006`; the relay stops that. It is a small program that hands out version numbers from one
+place. It never sees or stores your files, only numbers.
+
+**1. Start it** on a computer that stays on and that everyone can reach (a NAS, a small
+server, or one always-on workstation):
+
+```
+tik relay serve --db D:\relay\relay.sqlite3 --host 0.0.0.0 --port 8765
+```
+
+Leave it running. Without `--host` it only answers on that computer itself, which is
+handy for trying it out. Keep the `.sqlite3` file: it remembers the numbers. If the relay
+is reachable over the internet, put it behind HTTPS (any reverse proxy can do that).
+
+**2. Add your project** on the same computer. Give it the project folder (or its id from
+`tik info`):
+
+```
+tik relay add-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
+```
+
+It prints the project's **secret**, a long password. Send it to your team privately (not
+inside the project folder).
+
+**3. Point the project at the relay**, once, on your own machine:
+
+```
+tik relay use D:\Dropbox\MyShow --url http://relay-pc:8765 --secret <the secret>
+```
+
+**4. Each teammate** saves the secret on their machine once the project folder has synced:
+
+```
+tik relay use D:\Dropbox\MyShow --secret <the secret>
+```
+
+From then on every save and publish gets its number from the relay. The hub's status bar
+shows **Relay connected** (green) or **Relay unreachable** (red). `tik relay status <folder>`
+says the same in a terminal.
+
+**If the relay is down**, saving a new version stops with a message saying so, rather than
+risk two `v006` files. Start the relay again and save again. If it will stay down and work
+must go on, turn on offline mode on your machine, and turn it off when the relay is back:
+
+```
+tik relay offline D:\Dropbox\MyShow on
+tik relay offline D:\Dropbox\MyShow off
+```
+
+While offline mode is on, two people can get the same number again; `tik verify` lists any
+duplicate. To stop using the relay for the whole team: `tik relay disable <folder>`.
+
 ## Check a project after a restore
 
 ```

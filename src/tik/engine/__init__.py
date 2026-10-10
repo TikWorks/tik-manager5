@@ -32,6 +32,7 @@ from tik.engine.conflicts import Conflicts, ConflictValue, FieldConflict, NotCon
 from tik.engine.context import EngineContext
 from tik.engine.index import IndexPort, ProjectIndex
 from tik.engine.metadata import Metadata, MetadataItem, ResolvedMetadata
+from tik.engine.numbering import RELAY_FIELD, Numbering, RelayStatus
 from tik.engine.presence import (
     DEFAULT_HEARTBEAT_INTERVAL,
     OpenBy,
@@ -70,6 +71,8 @@ __all__ = [
     "FieldConflict",
     "ConflictValue",
     "NotConflicted",
+    "Numbering",
+    "RelayStatus",
 ]
 
 
@@ -86,6 +89,7 @@ class Engine:
         thumbnail_size: tuple[int, int] = (220, 124),
         heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
         presence_tracker: PresenceTracker | None = None,
+        numbering: Numbering | None = None,
     ):
         """``index`` is any ``IndexPort``, or a ``LocalCache`` (wrapped in ``CacheIndex``).
         By default the policy's index is reused when it reads this store, else a
@@ -99,6 +103,10 @@ class Engine:
         ``heartbeat`` while a work is open; it is written into the presence note so
         readers can size their liveness window. ``presence_tracker`` judges other
         people's notes (see ``tik.engine.presence``); one is made by default.
+
+        ``numbering`` claims version numbers: through the project's relay when it names
+        one (``set_relay``), with this machine's secret from ``tik.relay.local``. The
+        default reads this user's relay settings file.
         """
         if index is None:
             index = getattr(policy, "index", None)
@@ -117,6 +125,7 @@ class Engine:
             policy=policy if policy is not None else AllowAllPolicy(),
             index=index,
             host=host,
+            numbering=numbering if numbering is not None else Numbering(),
         )
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
@@ -139,6 +148,7 @@ class Engine:
         metadata_root: str | os.PathLike[str] | None = None,
         host: str | None = None,
         cache_path: str | os.PathLike[str] | None = None,
+        numbering: Numbering | None = None,
         **store_options: Any,
     ) -> Engine:
         """An engine on a project folder: ``FileStore(<root>/.tik, actor_for(principal, host))``.
@@ -152,7 +162,7 @@ class Engine:
         host = host or socket.gethostname()
         store = FileStore(meta, actor_for(principal, host), **store_options)
         index = LocalCache(cache_path, store) if cache_path is not None else None
-        return cls(store, root, principal, policy, index=index, host=host)
+        return cls(store, root, principal, policy, index=index, host=host, numbering=numbering)
 
     @property
     def store(self) -> StorePort:
@@ -228,6 +238,31 @@ class Engine:
 
     def set_subproject_type(self, subproject_id: str, subproject_type: str) -> Record:
         return self.projects.set_subproject_type(self.principal, subproject_id, subproject_type)
+
+    # The relay -------------------------------------------------------------------
+    def set_relay(self, project_id: str, url: str | None) -> Record:
+        """Claim this project's version numbers through the relay at ``url`` (None: stop).
+
+        A ``relay`` annotation on the project record, so every machine follows it once
+        the project folder has synced. The secret is per machine (``tik.relay.local``).
+        """
+        return self.projects.annotate(self.principal, project_id, RELAY_FIELD, url)
+
+    def relay_url(self, project_id: str) -> str | None:
+        self.authorize("read", project_id)
+        return Numbering.relay_url(self.index, project_id)
+
+    def relay_status(self, project_id: str | None = None) -> RelayStatus:
+        """Whether the project uses a relay and whether it answers (asks it; ~2 s at most).
+
+        ``project_id`` defaults to the first project record in the index.
+        """
+        if project_id is None:
+            projects = self.index.records("project")
+            project_id = projects[0].id if projects else None
+        if project_id is not None:
+            self.authorize("read", project_id)
+        return self.ctx.numbering.status(self.index, project_id)
 
     # Editing works, work versions and publish versions ------------------------
     def create_work_from_file(

@@ -1,0 +1,205 @@
+"""The engine claiming numbers through a project's relay (``tik.engine.numbering``)."""
+
+from __future__ import annotations
+
+import json
+import socket
+
+import pytest
+
+from tik.engine import Engine, Numbering, Principal
+from tik.engine.errors import WrongKind
+from tik.relay.errors import RelayRejected, RelaySecretMissing, RelayUnreachable
+from tik.relay.local import LocalRelaySettings
+from tik.store.fs.conflicts import claim_filename
+from tik.store.port import ClaimState
+
+from ..integration.scenario import FakeSceneHandler, extractor
+
+ARDA = Principal("arda", "Arda")
+
+
+def _closed_port_url() -> str:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return LocalRelaySettings(tmp_path / "relay.json", env={})
+
+
+@pytest.fixture
+def project(tmp_path, settings):
+    """A project with one maya work, on disk, not using a relay yet."""
+    root = tmp_path / "proj"
+    engine = Engine.open(root, ARDA, host="ws1", numbering=Numbering(settings))
+    project = engine.create_project("Demo")
+    task = engine.create_task(project.id, "anim", ["Animation"])
+    (category,) = engine.children(task.id, "category")
+    work = engine.create_work(category.id, "main", "maya")
+    return {"engine": engine, "project": project, "work": work, "root": root}
+
+
+def _use_relay(project, relay, settings, secret: str | None = None) -> str:
+    engine, project_id = project["engine"], project["project"].id
+    if secret is None:
+        secret = relay.server.db.add_project(project_id, "Demo")
+    settings.set_secret(project_id, secret)
+    engine.set_relay(project_id, relay.url)
+    return secret
+
+
+def _claim_doc(root, stream_id: str, number: int) -> dict:
+    path = root / ".tik" / "claims" / stream_id / claim_filename(number)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_without_a_relay_claims_use_claim_files_alone(project):
+    engine, work = project["engine"], project["work"]
+    record = engine.new_work_version(work.id, FakeSceneHandler())
+    assert record.body["number"] == 1
+    assert "relay" not in _claim_doc(project["root"], work.id, 1)["extra"]
+    assert engine.relay_status().state == "off"
+    assert engine.relay_url(project["project"].id) is None
+
+
+def test_numbers_come_from_the_relay_and_the_claim_file_is_still_written(project, relay, settings):
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    numbers = [engine.new_work_version(work.id, FakeSceneHandler()).body["number"] for _ in "abc"]
+    assert numbers == [1, 2, 3]
+    status = relay.server.db.status(project["project"].id, work.id)["stream"]
+    assert status["last"] == 3 and status["claimed"] == 3
+    claim = _claim_doc(project["root"], work.id, 3)
+    assert claim["state"] == ClaimState.RECORDED.value
+    assert claim["extra"]["relay"] == "issued"
+    # The scene files keep TM4's layout.
+    assert (project["root"] / "anim" / "Animation" / "maya" / "anim_Animation_main"
+            / "anim_Animation_main_v003.ma").is_file()  # fmt: skip
+
+
+def test_relay_starts_above_claims_made_before_it(project, relay, settings):
+    engine, work = project["engine"], project["work"]
+    for _ in range(3):
+        engine.new_work_version(work.id, FakeSceneHandler())
+    _use_relay(project, relay, settings)
+    assert engine.new_work_version(work.id, FakeSceneHandler()).body["number"] == 4
+
+
+def test_a_local_claim_file_in_the_way_is_skipped(project, relay, settings):
+    """The relay hands out 1, but this machine already has a v00001 claim (made offline
+    elsewhere and synced here): the engine takes the next number and gives 1 back."""
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    store = engine.store
+    real_highest = store.highest_claimed
+    store.claim(work.id, 1, "someone-offline", {"user": "anil"})
+    store.highest_claimed = lambda stream_id: 0  # this machine had not seen it yet
+    try:
+        record = engine.new_work_version(work.id, FakeSceneHandler())
+    finally:
+        store.highest_claimed = real_highest
+    assert record.body["number"] == 2
+    status = relay.server.db.status(project["project"].id, work.id)["stream"]
+    assert status == {"stream": work.id, "last": 2, "claimed": 1, "abandoned": 1}
+
+
+def test_unreachable_relay_fails_clearly_and_writes_nothing(project, relay, settings):
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    engine.set_relay(project["project"].id, _closed_port_url())
+    handler = FakeSceneHandler()
+    with pytest.raises(RelayUnreachable) as err:
+        engine.new_work_version(work.id, handler)
+    message = str(err.value)
+    assert "nothing was saved" in message and "tik relay offline" in message
+    assert engine.store.highest_claimed(work.id) == 0  # no silent fallback to claim files
+    assert not (project["root"] / "anim").exists()  # and no scene file
+    assert engine.relay_status().state == "unreachable"
+
+
+def test_offline_mode_claims_with_files_and_the_relay_catches_up(project, relay, settings):
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    assert engine.new_work_version(work.id, FakeSceneHandler()).body["number"] == 1
+    settings.set_offline(project["project"].id, True)
+    assert engine.relay_status().state == "offline"
+    assert engine.new_work_version(work.id, FakeSceneHandler()).body["number"] == 2
+    assert _claim_doc(project["root"], work.id, 2)["extra"]["relay"] == "offline"
+    settings.set_offline(project["project"].id, False)
+    # The relay only handed out 1; the hint takes it past the offline claim.
+    assert engine.new_work_version(work.id, FakeSceneHandler()).body["number"] == 3
+
+
+def test_missing_and_wrong_secrets(project, relay, settings):
+    engine, work = project["engine"], project["work"]
+    project_id = project["project"].id
+    relay.server.db.add_project(project_id)
+    engine.set_relay(project_id, relay.url)
+    with pytest.raises(RelaySecretMissing, match="tik relay use"):
+        engine.new_work_version(work.id, FakeSceneHandler())
+    assert engine.relay_status().state == "no_secret"
+    settings.set_secret(project_id, "wrong")
+    with pytest.raises(RelayRejected):
+        engine.new_work_version(work.id, FakeSceneHandler())
+    assert engine.relay_status().state == "rejected"
+    assert engine.store.highest_claimed(work.id) == 0
+
+
+def test_status_connected(project, relay, settings):
+    _use_relay(project, relay, settings)
+    status = project["engine"].relay_status()
+    assert status.state == "connected" and status.url == relay.url
+    assert status.to_dict()["configured"] is True
+
+
+def test_turning_the_relay_off(project, relay, settings):
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    engine.set_relay(project["project"].id, None)
+    assert engine.relay_status().state == "off"
+    engine.new_work_version(work.id, FakeSceneHandler())
+    assert relay.server.db.status(project["project"].id)["streams"] == 0
+
+
+def test_relay_is_set_on_the_project_only_and_must_be_an_address(project):
+    engine, work = project["engine"], project["work"]
+    with pytest.raises(WrongKind):
+        engine.set_relay(work.id, "http://relay:8765")
+    with pytest.raises(ValueError):
+        engine.set_relay(project["project"].id, "relay:8765")
+    record = engine.set_relay(project["project"].id, "http://relay.example:8765/")
+    assert record.body["value"] == "http://relay.example:8765"
+
+
+def test_publish_versions_are_numbered_by_the_relay_and_abandon_tells_it(project, relay, settings):
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    work_version = engine.new_work_version(work.id, FakeSceneHandler())
+    published = engine.publish(work_version.id, extractor({"geo": ("a.abc", b"a")}), "geo")
+    assert published.body["number"] == 1
+    ticket = engine.prepare_publish(work_version.id)
+    assert ticket.number == 2
+    claim = engine.abandon_publish(ticket, "extractor crashed")
+    assert claim.state == ClaimState.ABANDONED
+    status = relay.server.db.status(project["project"].id, published.parent_id)["stream"]
+    assert status == {"stream": published.parent_id, "last": 2, "claimed": 1, "abandoned": 1}
+
+
+def test_settings_file_and_environment(tmp_path):
+    settings = LocalRelaySettings(tmp_path / "sub" / "relay.json", env={})
+    assert settings.for_project("p").secret is None
+    path = settings.set_secret("p", " s3cret \n")
+    assert settings.for_project("p").secret == "s3cret"
+    settings.set_offline("p", True)
+    assert settings.for_project("p").offline and settings.for_project("p").secret == "s3cret"
+    if hasattr(path, "stat") and not __import__("sys").platform.startswith("win"):
+        assert path.stat().st_mode & 0o077 == 0  # only its user can read the secret
+    env = LocalRelaySettings(path, env={"TIK_RELAY_SECRET": "farm", "TIK_RELAY_OFFLINE": "1"})
+    assert env.for_project("other") == type(env.for_project("other"))("farm", True)
+    settings.forget("p")
+    assert settings.for_project("p").secret is None
+    path.write_text("not json", encoding="utf-8")
+    assert settings.for_project("p").secret is None  # a broken file is ignored, not fatal

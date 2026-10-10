@@ -150,6 +150,10 @@ public sealed class SidecarHubApi : IHubApi
         RunAsync<IReadOnlyList<Conflict>>(async (c, h) =>
             (await c.CallAsync<ConflictsResult>("conflicts.list", new { handle = h, recordId, subtree }, ct).ConfigureAwait(false))?.Conflicts ?? [], ct);
 
+    public Task<RelayStatus> RelayStatusAsync(CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<RelayStatus>("relay.status", new { handle = h }, ct).ConfigureAwait(false) ?? RelayStatus.Off, ct);
+
     public Task<RecordDto> ResolveConflictAsync(string targetId, string field, string annotationId, CancellationToken ct = default) =>
         WriteAsync("conflicts.resolve", h => new { handle = h, targetId, field, annotationId }, ct);
 

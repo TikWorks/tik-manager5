@@ -107,7 +107,7 @@ class WorkVersions:
         naming.work_file_path(*names, 1, ext)
 
         token = new_id()
-        claim = streams.claim_next(self.ctx.store, work_id, token, principal.id, host=self.ctx.host)
+        claim = self.ctx.claim_next(work_id, token, principal.id)
         number = claim.number
 
         rel = naming.work_file_path(*names, number, ext)

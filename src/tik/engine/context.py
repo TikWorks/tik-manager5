@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import os
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from tik.core.records import Record
 from tik.engine.auth import Policy, Principal, authorize
 from tik.engine.errors import WrongKind
 from tik.engine.index import IndexPort
-from tik.store.port import StorePort
+from tik.engine.numbering import Numbering
+from tik.store.port import Claim, StorePort
 
 __all__ = ["EngineContext"]
 
@@ -24,6 +27,29 @@ class EngineContext:
     index: IndexPort
     #: Stamped on every record written, so ``created_by@host`` is the store actor.
     host: str = field(default_factory=socket.gethostname)
+    #: Claims numbers: with claim files alone, or through the project's relay.
+    numbering: Numbering = field(default_factory=Numbering)
+
+    def claim_next(
+        self,
+        stream_id: str,
+        owner_token: str,
+        user: str,
+        *,
+        extra: Mapping[str, Any] | None = None,
+    ) -> Claim:
+        """Claim the next number of a stream (a work's work versions, a publish's publish
+        versions), through the project's relay when it has one."""
+        return self.numbering.claim_next(
+            self.store, self.index, stream_id, owner_token, user, extra=extra, host=self.host
+        )
+
+    def abandon_claim(
+        self, stream_id: str, number: int, owner_token: str, reason: str = ""
+    ) -> Claim:
+        return self.numbering.abandon(
+            self.store, self.index, stream_id, number, owner_token, reason
+        )
 
     def authorize(self, principal: Principal, action: str, target_id: str | None) -> None:
         authorize(principal, action, target_id, self.policy)

@@ -15,6 +15,7 @@ from tik.engine.auth import CAPABILITIES, PRINCIPAL_TYPES, Principal
 from tik.engine.context import EngineContext
 from tik.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
 from tik.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik.relay.client import check_url
 
 __all__ = ["Projects", "STRUCTURE_KINDS", "VERSION_KINDS"]
 
@@ -243,6 +244,8 @@ class Projects:
             value = _validate_value(field, value)
         if field == "subproject_type" and target.kind != "subproject":
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
+        if field == "relay" and target.kind != "project":
+            raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
         # The editing rules hold for every client, annotations.set included.
         if target.kind in STRUCTURE_KINDS or target.kind == "work":
             if field == "label":
@@ -460,6 +463,11 @@ def _validate_value(field: str, value: Any) -> Any:
         return value
     if field == "subproject_type":
         return _check_type(value)
+    if field == "relay":
+        # The relay's address, or null (or "") to stop using one. Never its secret.
+        if value is None or value == "":
+            return None
+        return check_url(value)
     if value is not None and not isinstance(value, str):
         raise ValueError(f"{field} must be a string")
     return value

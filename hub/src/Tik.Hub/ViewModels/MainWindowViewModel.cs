@@ -125,6 +125,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         TreeRoots.Clear();
         ClearCategory();
         SearchText = "";
+        Relay = null;
     }
 
     public async Task<bool> OpenProjectAsync(string path)
@@ -155,6 +156,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             IsProjectOpen = true;
             RememberRecent(opened.ProjectRoot);
             Status = $"Opened {ProjectName} as {opened.Principal.Name}";
+            Relay = null;
+            LastRelayCheck = RefreshRelayAsync(); // asks the relay: never holds up the window
             return true;
         }
         catch (Exception ex) when (ex is SidecarException or InvalidOperationException)
@@ -1150,11 +1153,64 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             {
                 await Task.Delay(TimeSpan.FromSeconds(PresencePollSeconds), ct);
                 await onUi(RefreshPresenceAsync);
+                await onUi(RefreshRelayAsync);
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
             {
                 return; // stopped, or the window (and its sidecar) went away mid-poll
             }
+        }
+    }
+
+    // Relay ---------------------------------------------------------------------------------
+    /// <summary>The project's relay as last checked; null before the first check or without a project.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowRelay))]
+    [NotifyPropertyChangedFor(nameof(RelayText))]
+    [NotifyPropertyChangedFor(nameof(RelayTip))]
+    [NotifyPropertyChangedFor(nameof(RelayConnected))]
+    [NotifyPropertyChangedFor(nameof(RelayWarning))]
+    [NotifyPropertyChangedFor(nameof(RelayProblem))]
+    private RelayStatus? _relay;
+
+    /// <summary>The last relay check, so tests (and the view) can await it.</summary>
+    public Task LastRelayCheck { get; private set; } = Task.CompletedTask;
+
+    /// <summary>The indicator shows only for a project that uses a relay.</summary>
+    public bool ShowRelay => Relay is { Configured: true };
+
+    public bool RelayConnected => Relay?.State == "connected";
+
+    public bool RelayWarning => Relay?.State == "offline";
+
+    public bool RelayProblem => ShowRelay && !RelayConnected && !RelayWarning;
+
+    public string RelayText => Relay?.State switch
+    {
+        "connected" => "Relay connected",
+        "unreachable" => "Relay unreachable",
+        "rejected" => "Relay refuses this machine",
+        "no_secret" => "Relay secret missing",
+        "offline" => "Relay offline mode",
+        _ => "",
+    };
+
+    public string RelayTip => Relay is { Configured: true } r
+        ? $"Version numbers for this project come from the relay at {r.Url}.\n{r.Message}".TrimEnd()
+        : "";
+
+    /// <summary>Ask the sidecar whether the project's relay answers. A failure only hides the indicator.</summary>
+    public async Task RefreshRelayAsync()
+    {
+        if (!IsProjectOpen)
+            return;
+        try
+        {
+            Relay = await _api.RelayStatusAsync();
+        }
+        catch (Exception ex) when (ex is SidecarException or InvalidOperationException)
+        {
+            Relay = null; // an older sidecar without relay.status, or no sidecar right now
         }
     }
 

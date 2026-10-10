@@ -162,13 +162,8 @@ class Publishing:
         publish = self._publish_for(principal, work)
 
         token = new_id()
-        claim = streams.claim_next(
-            self.ctx.store,
-            publish.id,
-            token,
-            principal.id,
-            extra={"kind": "publish_version"},
-            host=self.ctx.host,
+        claim = self.ctx.claim_next(
+            publish.id, token, principal.id, extra={"kind": "publish_version"}
         )
         rel_dir = naming.publish_version_dir(*names, claim.number)
         directory = self.ctx.abs_path(rel_dir)
@@ -279,9 +274,7 @@ class Publishing:
         Raises ``ClaimAlreadyRecorded`` if the publish version was committed.
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
-        return self.ctx.store.abandon_claim(
-            ticket.publish_id, ticket.number, ticket.owner_token, reason
-        )
+        return self.ctx.abandon_claim(ticket.publish_id, ticket.number, ticket.owner_token, reason)
 
     def _has_record(self, ticket: PublishTicket) -> bool:
         return any(

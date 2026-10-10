@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version` |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, or `metadata.<key>`), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), or `metadata.<key>`), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
 
@@ -207,6 +207,33 @@ Pointers:
 `latest` is a hint: it can always be recomputed from records. `live` is a hint too
 unless someone used Set Live; `promoted` is a choice someone made, so it is only ever set
 by a promote.
+
+### Claiming through a relay
+
+A project can name a relay (decision 0004): a `relay` annotation on the project record whose
+value is the relay's address (`http://host:port`), or null to stop. The latest change wins as
+for any annotation, and every engine reads it again before each claim. The relay's shared
+secret is never in a record; each machine keeps it in its own settings file
+(`tik.relay.local`).
+
+With a relay, `Engine` claims a number in three steps (`tik.engine.numbering`):
+
+1. Ask the relay for the next number of the stream (`claim(stream, owner_token, hint,
+   request_id)`). `hint` is the highest number this machine's claim files show, so the relay
+   starts above claims made before it or in offline mode. Retries reuse the `request_id` and
+   get the same number back.
+2. Write the claim file `v<NNNNN>.claim` with that number, exactly as without a relay. Its
+   `extra.relay` is `"issued"`. If a claim file already holds the number (claimed offline
+   elsewhere and synced here), the relay's number is given back (`abandon`) and step 1 runs
+   again above both.
+3. Everything else (the record, `promote_claim`, pointers) is unchanged. Readers never ask
+   the relay; the folder layout is the same with or without one.
+
+When the relay does not answer, the claim fails (`RelayUnreachable`) and nothing is written:
+there is no silent fall back to claim files. Offline mode (`tik relay offline ROOT on`, per
+machine) claims with claim files alone and marks them `extra.relay = "offline"`; on a sync
+folder that can produce duplicates again, which the conflict-copy detection reports.
+`abandon_claim` through the engine also tells the relay, when it is reachable.
 
 Claim states: `claiming` (number reserved, the DCC is saving or the extractors
 are writing), `recorded` (the record exists), `abandoned`. A claim becomes

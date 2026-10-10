@@ -1,0 +1,279 @@
+"""The relay service: numbers, idempotent retries, signatures, restarts and concurrency."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import multiprocessing
+import socket
+import threading
+from urllib.parse import urlsplit
+
+import pytest
+
+from tik.core.ids import new_id
+from tik.relay import protocol
+from tik.relay.client import RelayClient, check_url
+from tik.relay.errors import RelayRefused, RelayRejected, RelayUnreachable
+from tik.relay.server import RelayDb
+
+from .conftest import start_relay
+
+
+def _raw_post(url: str, path: str, raw: bytes, headers: dict[str, str]) -> tuple[int, dict]:
+    parts = urlsplit(url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    try:
+        conn.request(
+            "POST", path, body=raw, headers={"Content-Type": "application/json", **headers}
+        )
+        response = conn.getresponse()
+        return response.status, json.loads(response.read() or b"{}")
+    finally:
+        conn.close()
+
+
+def test_numbers_are_consecutive_per_stream(client):
+    a, b = new_id(), new_id()
+    assert [client.claim(a, "tok") for _ in range(3)] == [1, 2, 3]
+    assert client.claim(b, "tok") == 1  # streams are independent
+    assert client.status(a)["stream"] == {"stream": a, "last": 3, "claimed": 3, "abandoned": 0}
+    assert client.status()["streams"] == 2
+
+
+def test_hint_starts_above_what_the_machine_already_sees(client):
+    stream = new_id()
+    assert client.claim(stream, "tok", hint=5) == 6
+    assert client.claim(stream, "tok", hint=2) == 7  # a lower hint never goes back
+    assert client.claim(stream, "tok", hint=7) == 8
+
+
+def test_retry_with_the_same_request_id_gets_the_same_number(client):
+    stream, request = new_id(), new_id()
+    assert client.claim(stream, "tok", request_id=request) == 1
+    assert client.claim(stream, "tok", request_id=request) == 1  # a replayed request
+    assert client.claim(stream, "tok") == 2  # nothing was burnt
+    with pytest.raises(RelayRefused) as err:
+        client.claim(stream, "someone-else", request_id=request)
+    assert err.value.code == "request_reused"
+
+
+def test_replayed_body_is_answered_alike(relay, project_secret):
+    project_id, secret = project_secret
+    body = {
+        "op": "claim",
+        "project": project_id,
+        "stream": "s",
+        "owner_token": "t",
+        "hint": 0,
+        "request_id": "r1",
+    }
+    raw = protocol.encode(body)
+    headers = {
+        protocol.PROJECT_HEADER: project_id,
+        protocol.SIGNATURE_HEADER: protocol.sign(secret, raw),
+    }
+    first = _raw_post(relay.url, "/v1/claim", raw, headers)
+    again = _raw_post(relay.url, "/v1/claim", raw, headers)
+    assert first == (200, {"stream": "s", "number": 1, "replayed": False})
+    assert again == (200, {"stream": "s", "number": 1, "replayed": True})
+
+
+def test_bad_signature_is_rejected(relay, project_secret):
+    project_id, _secret = project_secret
+    wrong = RelayClient(relay.url, project_id, "not-the-secret")
+    with pytest.raises(RelayRejected, match="does not accept this project's secret"):
+        wrong.claim(new_id(), "tok")
+    unknown = RelayClient(relay.url, "no-such-project", "whatever")
+    with pytest.raises(RelayRejected):
+        unknown.status()
+    assert relay.server.db.status(project_id)["streams"] == 0  # nothing was claimed
+
+
+def test_unsigned_tampered_and_mismatched_requests_are_refused(relay, project_secret):
+    project_id, secret = project_secret
+    body = {"op": "claim", "project": project_id, "stream": "s", "owner_token": "t",
+            "request_id": "r"}  # fmt: skip
+    raw = protocol.encode(body)
+    signed = {protocol.PROJECT_HEADER: project_id}
+    assert _raw_post(relay.url, "/v1/claim", raw, signed)[0] == 401  # no signature
+    good = {**signed, protocol.SIGNATURE_HEADER: protocol.sign(secret, raw)}
+    tampered = raw.replace(b'"s"', b'"x"')
+    assert _raw_post(relay.url, "/v1/claim", tampered, good)[0] == 401
+    # A body signed for one op cannot be sent to another.
+    status, doc = _raw_post(relay.url, "/v1/abandon", raw, good)
+    assert (status, doc["error"]) == (400, "bad_request")
+    # Nor for another project.
+    other = relay.server.db.add_project("proj-2")
+    raw2 = protocol.encode({**body, "project": project_id})
+    hdr2 = {
+        protocol.PROJECT_HEADER: "proj-2",
+        protocol.SIGNATURE_HEADER: protocol.sign(other, raw2),
+    }
+    assert _raw_post(relay.url, "/v1/claim", raw2, hdr2)[0] == 400
+    assert relay.server.db.status(project_id)["streams"] == 0
+
+
+def test_oversized_and_unknown_requests(relay, project_secret):
+    project_id, secret = project_secret
+    raw = b"x" * (protocol.MAX_BODY + 1)
+    headers = {
+        protocol.PROJECT_HEADER: project_id,
+        protocol.SIGNATURE_HEADER: protocol.sign(secret, raw),
+    }
+    assert _raw_post(relay.url, "/v1/claim", raw, headers)[0] == 413
+    assert _raw_post(relay.url, "/v1/nothing", b"{}", headers)[0] == 404
+    bad = protocol.encode({"op": "claim", "project": project_id, "stream": "s", "hint": -1,
+                           "owner_token": "t", "request_id": "r"})  # fmt: skip
+    hdr = {**headers, protocol.SIGNATURE_HEADER: protocol.sign(secret, bad)}
+    status, doc = _raw_post(relay.url, "/v1/claim", bad, hdr)
+    assert (status, doc["error"]) == (400, "bad_request")
+
+
+def test_abandon(client):
+    stream = new_id()
+    number = client.claim(stream, "tok")
+    with pytest.raises(RelayRefused) as err:
+        client.abandon(stream, number, "other")
+    assert err.value.code == "not_owner"
+    assert client.abandon(stream, number, "tok")["state"] == "abandoned"
+    assert client.abandon(stream, number, "tok")["state"] == "abandoned"  # idempotent
+    with pytest.raises(RelayRefused) as err:
+        client.abandon(stream, 99, "tok")
+    assert err.value.code == "not_found"
+    assert client.claim(stream, "tok") == 2  # an abandoned number is never handed out again
+    assert client.status(stream)["stream"]["abandoned"] == 1
+
+
+def test_health_needs_no_secret(relay):
+    doc = RelayClient(relay.url, "anything", "anything").health()
+    assert doc == {"ok": True, "service": "tik-relay", "api": protocol.API_VERSION}
+
+
+def test_unreachable_relay_fails_clearly():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]  # closed again: nothing listens there
+    client = RelayClient(f"http://127.0.0.1:{port}", "p", "s", timeout=1, retries=1)
+    with pytest.raises(RelayUnreachable, match="is not answering"):
+        client.claim("stream", "tok")
+
+
+def test_restart_keeps_state(tmp_path):
+    db_path = tmp_path / "relay.sqlite3"
+    first = start_relay(db_path)
+    secret = first.server.db.add_project("p")
+    client = RelayClient(first.url, "p", secret)
+    stream = new_id()
+    assert [client.claim(stream, "tok") for _ in range(3)] == [1, 2, 3]
+    request = new_id()
+    assert client.claim(stream, "tok", request_id=request) == 4
+    first.stop()
+
+    second = start_relay(db_path)
+    try:
+        client = RelayClient(second.url, "p", secret)
+        assert client.claim(stream, "tok", request_id=request) == 4  # still idempotent
+        assert client.claim(stream, "tok") == 5
+    finally:
+        second.stop()
+
+
+def test_db_rotates_and_removes_secrets(tmp_path):
+    db = RelayDb(tmp_path / "r.sqlite3")
+    first = db.add_project("p", "Demo")
+    second = db.add_project("p", "Demo")
+    assert first != second and db.secret("p") == second
+    assert db.projects() == [("p", "Demo")]
+    assert db.remove_project("p") and db.secret("p") is None
+    db.close()
+
+
+def test_check_url():
+    assert check_url(" http://relay.example:8765/ ") == "http://relay.example:8765"
+    for bad in ("relay.example:8765", "ftp://x", "http://", "http://u:p@x", "http://x/?a=1"):
+        with pytest.raises(ValueError):
+            check_url(bad)
+
+
+def test_many_threads_get_distinct_consecutive_numbers(relay, project_secret):
+    project_id, secret = project_secret
+    stream = new_id()
+    threads, per_thread = 16, 10
+    numbers: list[int] = []
+    lock = threading.Lock()
+    start = threading.Barrier(threads)
+
+    def work(i: int) -> None:
+        client = RelayClient(relay.url, project_id, secret, timeout=10)
+        start.wait()
+        for _ in range(per_thread):
+            n = client.claim(stream, f"tok-{i}")
+            with lock:
+                numbers.append(n)
+
+    pool = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
+    for t in pool:
+        t.start()
+    for t in pool:
+        t.join(30)
+    assert sorted(numbers) == list(range(1, threads * per_thread + 1))
+
+
+def _claimer(url: str, project_id: str, secret: str, stream: str, count: int, start, out) -> None:
+    client = RelayClient(url, project_id, secret, timeout=10)
+    start.wait()
+    out.put([client.claim(stream, f"tok-{multiprocessing.current_process().pid}")
+             for _ in range(count)])  # fmt: skip
+
+
+@pytest.mark.slow
+def test_many_processes_get_distinct_consecutive_numbers(relay, project_secret):
+    project_id, secret = project_secret
+    stream = new_id()
+    workers, per_worker = 6, 15
+    ctx = multiprocessing.get_context("spawn")
+    start = ctx.Event()
+    out = ctx.Queue()
+    procs = [
+        ctx.Process(
+            target=_claimer, args=(relay.url, project_id, secret, stream, per_worker, start, out)
+        )
+        for _ in range(workers)
+    ]
+    for p in procs:
+        p.start()
+    start.set()
+    numbers = [n for _ in procs for n in out.get(timeout=60)]
+    for p in procs:
+        p.join(30)
+        assert p.exitcode == 0
+    assert sorted(numbers) == list(range(1, workers * per_worker + 1))
+
+
+def test_two_relay_processes_on_one_database_never_hand_out_a_number_twice(tmp_path):
+    """BEGIN IMMEDIATE: even two relays started on one file by mistake stay correct."""
+    db_path = tmp_path / "shared.sqlite3"
+    a, b = start_relay(db_path), start_relay(db_path)
+    try:
+        secret = a.server.db.add_project("p")
+        stream = new_id()
+        numbers: list[int] = []
+        lock = threading.Lock()
+
+        def work(url: str) -> None:
+            client = RelayClient(url, "p", secret, timeout=10)
+            for _ in range(20):
+                n = client.claim(stream, "tok")
+                with lock:
+                    numbers.append(n)
+
+        pool = [threading.Thread(target=work, args=(r.url,)) for r in (a, b, a, b)]
+        for t in pool:
+            t.start()
+        for t in pool:
+            t.join(30)
+        assert sorted(numbers) == list(range(1, 81))
+    finally:
+        a.stop()
+        b.stop()

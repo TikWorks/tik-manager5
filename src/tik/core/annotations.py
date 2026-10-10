@@ -46,7 +46,9 @@ __all__ = [
 ]
 
 #: The fields an annotation sets; ``metadata.<key>`` (one metadata value) is one too.
-ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted", "subproject_type"})
+ANNOTATION_FIELDS = frozenset(
+    {"label", "status", "note", "tag", "deleted", "subproject_type", "relay"}
+)
 
 
 def is_annotation_field(field: object) -> bool:

@@ -27,6 +27,9 @@ Download the installer for your computer from a release or from the latest run o
 Each package carries its own Python and .NET, makes no network calls and works offline. See
 `docs/installing.md` (signing, silent installs, `tik dcc`, what goes where).
 
+Teams sharing a project through Dropbox or another sync folder can run a small relay so two
+machines never save the same version number (`docs/installing.md`, "Running a relay").
+
 ## Layout
 
 | Path | What it is | License |

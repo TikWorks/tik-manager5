@@ -96,6 +96,9 @@ public interface IHubApi : IAsyncDisposable
 
     Task<WorkVersionLocation> OpenWorkVersionAsync(string workVersionId, CancellationToken ct = default);
 
+    /// <summary>Whether the project gets its version numbers from a relay, and whether it answers.</summary>
+    Task<RelayStatus> RelayStatusAsync(CancellationToken ct = default);
+
     /// <summary>
     /// Wait up to <paramref name="waitMs"/> for records written by anyone (DCC panels, other
     /// machines). Returns true when something changed.

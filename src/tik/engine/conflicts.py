@@ -102,7 +102,7 @@ def value_text(field: str, value: Any) -> str:
     """A value as it reads after "to" (or alone for ``deleted``)."""
     if field == "deleted":
         return "deleted" if value is True else "not deleted"
-    if field in ("label", "status", "subproject_type"):
+    if field in ("label", "status", "subproject_type", "relay"):
         return "none" if value is None else _quote(str(value))
     if field == "note":
         text = " ".join(str(value or "").split())
@@ -132,6 +132,7 @@ def _phrase(field: str, value: Any) -> tuple[str, str]:
     verb = {
         "status": "status set",
         "subproject_type": "type set",
+        "relay": "relay set",
         "note": "notes changed",
         "tag": "tags set",
     }.get(field, f"{field} set")

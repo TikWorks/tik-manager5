@@ -929,13 +929,22 @@
     <!-- Status bar -->
     <Border Grid.Row="2" Background="{DynamicResource HubSurface}" BorderBrush="{DynamicResource HubBorder}"
             BorderThickness="0,1,0,0" Padding="16,6">
-      <Grid ColumnDefinitions="*,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto">
         <StackPanel Orientation="Horizontal" Spacing="8">
           <Ellipse Classes="dot live" IsVisible="{Binding Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
           <TextBlock Classes="muted small" Text="{Binding Status}" VerticalAlignment="Center" />
           <TextBlock Classes="muted small" Text="{Binding Settings.Message}" VerticalAlignment="Center" />
         </StackPanel>
-        <Border Grid.Column="1" IsVisible="{Binding HasError}" Background="{DynamicResource HubDangerSoft}"
+        <!-- Relay: where this project's version numbers come from, and whether it answers -->
+        <Border x:Name="RelayIndicator" Grid.Column="1" Classes="chip" Margin="8,0,0,0" VerticalAlignment="Center"
+                IsVisible="{Binding ShowRelay}" ToolTip.Tip="{Binding RelayTip}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Ellipse x:Name="RelayDot" Classes="dot" Classes.live="{Binding RelayConnected}"
+                     Classes.assumed="{Binding RelayWarning}" Classes.danger="{Binding RelayProblem}" />
+            <TextBlock x:Name="RelayText" Classes="small" Text="{Binding RelayText}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+        <Border Grid.Column="2" Margin="8,0,0,0" IsVisible="{Binding HasError}" Background="{DynamicResource HubDangerSoft}"
                 CornerRadius="6" Padding="10,3">
           <StackPanel Orientation="Horizontal" Spacing="10">
             <TextBlock Text="{Binding Error}" Foreground="{DynamicResource HubDanger}" MaxWidth="900"

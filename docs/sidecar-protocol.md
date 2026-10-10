@@ -408,10 +408,10 @@ every file. Can be slow for large packages; use a longer HTTP timeout.
 |---|---|---|
 | `handle` | string | |
 | `target_id` | Id | the record to annotate (not an annotation) |
-| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"subproject_type"` | |
-| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only |
+| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"relay"` \| `"subproject_type"` | |
+| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only; `relay`: the relay's address (`http(s)://host:port`) or null to stop using one, the project only (see `relay.status`) |
 
-→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type` need `configure`;
+→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type`/`relay` need `configure`;
 `status`/`note`/`tag` need `review`.
 The engine fills `body.supersedes` (never pass it); the latest change wins, as
 `docs/schema.md` (Annotations) describes.
@@ -741,6 +741,31 @@ WorkHit = {
 `{handle, path: string}` → `WorkVersionLocation | null`: the work version whose
 scene file is `path` (absolute). Null when the file is outside the project,
 unknown or its work version is deleted.
+
+### relay
+
+A project may claim its version numbers through a relay (`docs/decisions/0004-relay.md`):
+a `relay` annotation on the project record names it, and each machine keeps the project's
+secret in its own settings file (`tik relay use`). The sidecar never returns the secret.
+
+#### `relay.status`
+`{handle}` → `RelayStatus`. Asks the relay with a signed `status` call (2 s timeout, no
+retry), outside the project's lock, so a slow relay never stalls other calls. The hub calls
+it when a project opens and every 30 s with presence.
+
+```ts
+RelayStatus = {
+  configured: boolean,     // the project names a relay
+  url: string | null,      // its address
+  state: "off"             // no relay: numbers come from claim files alone
+       | "connected"       // the relay answers and accepts this machine's secret
+       | "unreachable"     // nothing answers there: saving a new version fails
+       | "rejected"        // it answers but refuses the secret
+       | "no_secret"       // this machine has no secret for the project
+       | "offline",        // offline mode is on here: claims skip the relay
+  message: string          // a sentence for a tooltip, "" when off
+}
+```
 
 ### events (live refresh)
 
