@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+#: Shared fixtures for external seats, the inbox and the gateway (decision 0007).
+pytest_plugins = ["tests.seat_world"]
+
 
 @pytest.fixture(autouse=True)
 def _private_relay_settings(tmp_path_factory, monkeypatch):
@@ -18,3 +21,10 @@ def _private_relay_settings(tmp_path_factory, monkeypatch):
 def _private_workflow_runs(tmp_path_factory, monkeypatch):
     """Publish workflow run directories go to a temporary folder, not the user's cache."""
     monkeypatch.setenv("TIK_RUNS_DIR", str(tmp_path_factory.mktemp("workflow-runs")))
+
+
+@pytest.fixture(autouse=True)
+def _private_seat_settings(tmp_path_factory, monkeypatch):
+    """Never read or write this user's real seats file (gateway refresh tokens)."""
+    path = tmp_path_factory.mktemp("seat-settings") / "seats.json"
+    monkeypatch.setenv("TIK_SEATS_CONFIG", str(path))

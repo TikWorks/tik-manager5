@@ -247,6 +247,25 @@ class Engine:
     def annotate(self, target_id: str, field: str, value: Any) -> Record:
         return self.projects.annotate(self.principal, target_id, field, value)
 
+    # External seats (decision 0007) -------------------------------------------------
+    def create_assignment(
+        self,
+        task_id: str,
+        principal_id: str,
+        capabilities: Iterable[str] | None = None,
+        inputs: Iterable[str] = (),
+    ) -> Record:
+        """Assign a principal (an external seat, usually) to a task. The assignment derives
+        its grant; ``inputs`` are publishes outside the task it may read too."""
+        return self.projects.create_assignment(
+            self.principal, task_id, principal_id, capabilities, inputs
+        )
+
+    def end_assignment(self, assignment_id: str) -> Record:
+        """End an assignment (a ``deleted`` annotation): its grant goes with it."""
+        record = self.ctx.get(assignment_id, "assignment")
+        return self.projects.annotate(self.principal, record.id, "deleted", True)
+
     # Editing the structure (subprojects, tasks, categories) -----------------
     def rename(self, record_id: str, label: str) -> Record:
         """Rename a subproject, task or category. Only the label changes; folders on disk
@@ -460,11 +479,20 @@ class Engine:
         inputs: Iterable[str] | None = None,
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
+        submission: Mapping[str, Any] | None = None,
     ) -> Record:
         """Commit a prepared publish. ``workflow`` is the publish workflow's provenance
-        (``tik.workflows.WorkflowRunResult.provenance()``), recorded on the publish version."""
+        (``tik.workflows.WorkflowRunResult.provenance()``), recorded on the publish version;
+        ``submission`` the accepted submission it came from (``tik.inbox``)."""
         record = self.publishing.commit_publish(
-            ticket, self.principal, elements, entry_role, inputs, notes, workflow=workflow
+            ticket,
+            self.principal,
+            elements,
+            entry_role,
+            inputs,
+            notes,
+            workflow=workflow,
+            submission=submission,
         )
         self._after_publish(record)
         return record
@@ -477,10 +505,18 @@ class Engine:
         inputs: Iterable[str] | None = None,
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
+        submission: Mapping[str, Any] | None = None,
     ) -> Record:
         """Publish a work version into its work's publish; returns the publish version."""
         record = self.publishing.publish(
-            work_version_id, self.principal, elements, entry_role, inputs, notes, workflow=workflow
+            work_version_id,
+            self.principal,
+            elements,
+            entry_role,
+            inputs,
+            notes,
+            workflow=workflow,
+            submission=submission,
         )
         self._after_publish(record)
         return record

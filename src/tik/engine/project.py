@@ -10,10 +10,10 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from tik.core import metadata as md
-from tik.core.annotations import tracker_of
+from tik.core.annotations import INGEST_STATES, RESERVED_ANNOTATION_FIELDS, tracker_of
 from tik.core.records import Record
 from tik.engine import naming
-from tik.engine.auth import CAPABILITIES, PRINCIPAL_TYPES, Principal
+from tik.engine.auth import ASSIGNMENT_CAPABILITIES, CAPABILITIES, PRINCIPAL_TYPES, Principal
 from tik.engine.context import EngineContext
 from tik.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
 from tik.engine.index import ANNOTATION_FIELDS, is_annotation_field
@@ -215,14 +215,63 @@ class Projects:
         body = {"principal_id": principal_id, "scope_id": scope_id, "capabilities": caps}
         return self.ctx.write(Record.new("grant", project_id, principal.id, body))
 
+    def create_assignment(
+        self,
+        principal: Principal,
+        task_id: str,
+        principal_id: str,
+        capabilities: Iterable[str] | None = None,
+        inputs: Iterable[str] = (),
+    ) -> Record:
+        """Assign ``principal_id`` to a task. The assignment derives its grant on the task
+        (``capabilities``, by default ``ASSIGNMENT_CAPABILITIES``); ``inputs`` are publishes
+        or publish versions outside the task the assignee may read too (decision 0007).
+
+        End it with a ``deleted`` annotation on the assignment.
+        """
+        self.ctx.authorize(principal, "create_assignment", task_id)
+        self.ctx.index.refresh()
+        task = self._parent(task_id, ("task",))
+        lineage = self.ctx.index.lineage(task.id)
+        assignee = self.ctx.index.find(principal_id)
+        if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
+            raise WrongKind(f"{principal_id} is not a principal of this project")
+        caps = sorted(set(ASSIGNMENT_CAPABILITIES if capabilities is None else capabilities))
+        unknown = set(caps) - CAPABILITIES
+        if unknown:
+            raise ValueError(f"unknown capabilities {sorted(unknown)}")
+        refs = list(dict.fromkeys(inputs))
+        for ref in refs:
+            found = self.ctx.index.find(ref)
+            if found is None or found.kind not in ("publish", "publish_version"):
+                raise WrongKind(f"input {ref} is not a publish or publish version")
+        body = {
+            "principal_id": principal_id,
+            "task_id": task.id,
+            "capabilities": caps,
+            "inputs": refs,
+        }
+        return self.ctx.write(Record.new("assignment", task.id, principal.id, body))
+
     # Annotations -----------------------------------------------------------
-    def annotate(self, principal: Principal, target_id: str, field: str, value: Any) -> Record:
+    def annotate(
+        self,
+        principal: Principal,
+        target_id: str,
+        field: str,
+        value: Any,
+        *,
+        reserved: bool = False,
+    ) -> Record:
         """Write one annotation. It supersedes what this index sees for (target, field).
 
         The index is refreshed first so the writer sees the latest state; ``body.supersedes``
         lists every actor's latest annotation of the field (docs/schema.md "Annotations").
-        Notes are a log and supersede nothing.
+        Notes are a log and supersede nothing. Reserved fields (``ingest``) are written only
+        by their own module (``tik.inbox``), which passes ``reserved=True``.
         """
+        if field in RESERVED_ANNOTATION_FIELDS and not reserved:
+            raise ValueError(f"{field} is written by its own commands, not as an annotation")
         if not is_annotation_field(field):
             raise ValueError(
                 f"field must be one of {sorted(ANNOTATION_FIELDS)}, metadata.<key> or "
@@ -264,6 +313,10 @@ class Projects:
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
         if field == "relay" and target.kind != "project":
             raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
+        if field == "ingest" and target.kind != "submission":
+            raise WrongKind(
+                f"only a submission has an ingest state; {target_id} is a {target.kind}"
+            )
         # The editing rules hold for every client, annotations.set included.
         if target.kind in STRUCTURE_KINDS or target.kind == "work":
             if field == "label":
@@ -493,6 +546,13 @@ def _validate_value(field: str, value: Any) -> Any:
         return value
     if field == "subproject_type":
         return _check_type(value)
+    if field == "ingest":
+        if not isinstance(value, dict) or value.get("state") not in INGEST_STATES:
+            raise ValueError(f"ingest must be an object whose state is one of {INGEST_STATES}")
+        try:
+            return json.loads(json.dumps(value, allow_nan=False))
+        except (TypeError, ValueError):
+            raise ValueError("ingest must hold only JSON values") from None
     if field == "relay":
         # The relay's address, or null (or "") to stop using one. Never its secret.
         if value is None or value == "":

@@ -3,7 +3,9 @@
 Every engine operation calls ``authorize()`` before it touches the store. In
 solo and plain-share mode the policy is ``AllowAllPolicy``: anyone who can reach
 the share can already write to it, so checks there would be theatre. The
-gateway and server enforce ``GrantPolicy``, which evaluates ``grant`` records.
+gateway and server enforce ``GrantPolicy``, which evaluates ``grant`` records and
+the grants ``assignment`` records derive. The gateway serves external seats through
+``tik.engine.seats.SeatPolicy``, a narrower ``GrantPolicy`` (decision 0007).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from tik.core.errors import PermissionDenied
 
 if TYPE_CHECKING:
     from tik.cache.local import LocalCache
+    from tik.core.records import Record
     from tik.engine.index import IndexPort
     from tik.store.port import StorePort
 
@@ -31,11 +34,17 @@ __all__ = [
     "capability_for",
     "authorize",
     "actor_for",
+    "ASSIGNMENT_CAPABILITIES",
+    "live_assignments",
 ]
 
 CAPABILITIES = frozenset(
-    {"read_meta", "read_files", "write_work_versions", "publish", "review", "configure"}
+    {"read_meta", "read_files", "write_work_versions", "publish", "submit", "review", "configure"}
 )
+
+#: What an assignment grants on its task when it names no capabilities: an external seat
+#: reads, saves work versions and submits publishes to the studio's inbox (decision 0007).
+ASSIGNMENT_CAPABILITIES = ("read_meta", "read_files", "write_work_versions", "submit")
 PRINCIPAL_TYPES = frozenset({"user", "service", "external"})
 
 #: Engine action -> the capability it needs. A capability name is also a valid action.
@@ -48,6 +57,9 @@ ACTIONS: dict[str, str] = {
     "create_category": "configure",
     "create_principal": "configure",
     "create_grant": "configure",
+    "create_assignment": "configure",
+    # An external seat's publish: a submission to the studio's inbox (tik.inbox).
+    "create_submission": "submit",
     "create_work": "write_work_versions",
     "new_work_version": "write_work_versions",
     "save": "write_work_versions",
@@ -63,6 +75,8 @@ ACTIONS: dict[str, str] = {
     "annotate.tracker": "configure",
     # What a publish posted to the tracker, written by whoever publishes.
     "annotate.tracker_publish": "publish",
+    # A submission's state in the inbox: validating, accepting or rejecting it.
+    "annotate.ingest": "publish",
     "annotate.status": "review",
     "annotate.note": "review",
     "annotate.tag": "review",
@@ -123,15 +137,30 @@ class AllowAllPolicy:
         return True
 
 
+def live_assignments(index: IndexPort, principal_id: str) -> list[Record]:
+    """The principal's assignments that are not deleted and whose task is not deleted."""
+    out = []
+    for record in index.records("assignment"):
+        if record.body.get("principal_id") != principal_id or index.is_deleted(record.id):
+            continue
+        task_id = record.parent_id or ""
+        if index.find(task_id) is None or index.is_deleted(task_id):
+            continue
+        out.append(record)
+    return sorted(out, key=lambda r: r.id)
+
+
 class GrantPolicy:
-    """Evaluates ``grant`` records.
+    """Evaluates ``grant`` records, and the grants ``assignment`` records derive.
 
     A grant gives ``principal_id`` the listed capabilities on ``scope_id`` and on
     every record below it (following ``parent_id``). Grants with a ``deleted``
-    annotation are revoked. Principals of type ``user`` and ``service`` also get
-    ``member_defaults`` everywhere (read-only by default: studio members may see
-    the project, but writing needs a grant). ``external`` principals get nothing
-    they were not explicitly granted.
+    annotation are revoked. An assignment of a principal to a task derives a grant
+    on that task with the assignment's ``capabilities`` (``ASSIGNMENT_CAPABILITIES``
+    when it names none); deleting the assignment revokes it. Principals of type
+    ``user`` and ``service`` also get ``member_defaults`` everywhere (read-only by
+    default: studio members may see the project, but writing needs a grant).
+    ``external`` principals get nothing they were not explicitly granted or assigned.
 
     A ``None`` target (an operation outside any project, such as creating one)
     is only allowed through ``member_defaults``.
@@ -163,9 +192,23 @@ class GrantPolicy:
         chain = set(self.index.lineage(target_id))
         if not chain:
             return False
+        return self.granted(principal, capability, chain) or self.assigned(
+            principal, capability, chain
+        )
+
+    def granted(self, principal: Principal, capability: str, chain: set[str]) -> bool:
+        """A ``grant`` record gives ``capability`` on a record of ``chain``."""
         for grant in self.index.grants_for(principal.id):
             caps = grant.body.get("capabilities") or ()
             if capability in caps and grant.body.get("scope_id") in chain:
+                return True
+        return False
+
+    def assigned(self, principal: Principal, capability: str, chain: set[str]) -> bool:
+        """A live assignment to a task in ``chain`` derives ``capability``."""
+        for assignment in live_assignments(self.index, principal.id):
+            caps = assignment.body.get("capabilities") or ASSIGNMENT_CAPABILITIES
+            if capability in caps and assignment.parent_id in chain:
                 return True
         return False
 

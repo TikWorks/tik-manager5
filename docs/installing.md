@@ -182,6 +182,77 @@ tik tracker sync D:\Projects\MyShow --dry-run
 The ftrack and Flow connections have been tested against stand-in servers only so far; try
 them on a test project first (`docs/decisions/0008-ftrack-and-flow.md`).
 
+## Running a gateway
+
+Only needed when freelancers outside the studio work on a project. A freelancer never mounts
+your share or joins your VPN: they get an invitation, see only the tasks you assign them (and
+the published files those tasks use), and what they publish waits in your **inbox** until
+someone in the studio checks and accepts it. When the job ends you revoke the seat and it
+stops working at once.
+
+The gateway is a separate program in the `gateway` folder of the Tik Manager 5 source code.
+Run it on a studio machine that can reach the project folder, with Tik Manager 5 installed.
+
+**1. Add the project** (once). `--url` is the address freelancers will reach the gateway at:
+
+```
+python gateway\run_gateway.py add-project D:\Projects\MyShow --url https://gateway.mystudio.com --db D:\gateway\gateway.sqlite3
+```
+
+**2. Start it** and leave it running:
+
+```
+python gateway\run_gateway.py serve --db D:\gateway\gateway.sqlite3 --host 0.0.0.0 --port 8770 --tls-cert D:\gateway\cert.pem --tls-key D:\gateway\key.pem
+```
+
+Freelancers connect over the internet, so use HTTPS: give it a certificate with `--tls-cert`
+and `--tls-key`, or put it behind any HTTPS reverse proxy. Without `--host` it only answers on
+that machine itself, which is handy for trying it out. Keep the `.sqlite3` file: it holds the
+seats, their sessions and the audit log.
+
+**3. Invite a freelancer** to one or more tasks:
+
+```
+python gateway\run_gateway.py invite D:\Projects\MyShow --task Shots/SQ010/SH0010/anim --name "Jane Doe" --email jane@example.com --db D:\gateway\gateway.sqlite3
+```
+
+It prints an **invitation** (a line starting with `tik-invite:`). Send it to them privately;
+it works once, for 7 days (`--days` changes that).
+
+**4. The freelancer** installs Tik Manager 5 and runs, on their own machine:
+
+```
+tik seat join tik-invite:...           (add --sandbox D:\Work\MyShow to choose the folder)
+tik seat pull                          the files their task needs, into that folder
+tik seat save Shots/SQ010/SH0010/anim/Animation shot.ma --work main --dcc maya
+tik seat submit <work version id> --element scene=shot_publish.ma --entry scene
+tik seat status                        their tasks, and whether each submission is live yet
+```
+
+**5. In the studio**, the inbox shows what arrived. Check it with the project's publish
+workflow, then accept it (it becomes a normal, live publish version that records who sent
+it) or reject it with a reason the freelancer sees:
+
+```
+tik inbox list D:\Projects\MyShow
+tik inbox validate D:\Projects\MyShow <submission>
+tik inbox accept D:\Projects\MyShow <submission>
+tik inbox reject D:\Projects\MyShow <submission> --reason "Wrong frame range"
+```
+
+Validation runs with the publish plugins installed on that machine (`--plugins <folder>` adds
+a folder of them).
+
+**6. When the job ends**, revoke the seat. Its access stops at once and its assignments end:
+
+```
+python gateway\run_gateway.py list-seats --db D:\gateway\gateway.sqlite3
+python gateway\run_gateway.py revoke <seat id> --reason "job done" --db D:\gateway\gateway.sqlite3
+```
+
+Every request a freelancer makes, file downloads included, is in the gateway's audit log.
+`python gateway\run_gateway.py audit export --out audit.jsonl` writes it as JSON lines.
+
 ## Check a project after a restore
 
 ```

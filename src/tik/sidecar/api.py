@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from tik import __version__
+from tik.core.annotations import RESERVED_ANNOTATION_FIELDS as RESERVED_FIELDS
 from tik.core.annotations import tracker_field
 from tik.core.errors import PermissionDenied
 from tik.core.ids import is_id
@@ -900,7 +901,7 @@ def _publish_versions_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, An
     (
         HANDLE,
         Param("target_id", "id"),
-        Param("field", "string", enum=tuple(sorted(ANNOTATION_FIELDS))),
+        Param("field", "string", enum=tuple(sorted(ANNOTATION_FIELDS - RESERVED_FIELDS))),
         Param(
             "value",
             "any",
@@ -1830,8 +1831,9 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     return engine.ctx.numbering.probe(url, project_id).to_dict()
 
 
-# tracker.* (production trackers) are registered by their own module.
+# Families registered by their own modules: inbox.* and seat.* (external seats'
+# submissions, this machine's seats), tracker.* (production trackers) and workflows.*
+# (publish workflows).
+from tik.sidecar import inbox as _inbox  # noqa: E402, F401
 from tik.sidecar import trackers as _trackers  # noqa: E402, F401
-
-# workflows.* (publish workflows) are registered by their own module.
 from tik.sidecar import workflows as _workflows  # noqa: E402, F401

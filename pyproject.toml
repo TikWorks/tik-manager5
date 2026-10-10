@@ -30,7 +30,7 @@ packages = ["src/tik"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "bridge", "relay"]
+pythonpath = ["src", "bridge", "relay", "gateway"]
 addopts = "-ra"
 markers = [
     "slow: long-running concurrency or scale tests",
@@ -40,7 +40,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "bridge", "relay", "tests"]
+src = ["src", "bridge", "relay", "gateway", "tests"]
 # Verbatim copies of TM4 plugins, kept byte-identical to the originals on purpose.
 extend-exclude = ["tests/fixtures/tm4_plugins"]
 

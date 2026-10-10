@@ -36,6 +36,8 @@ from tik.core.metadata import is_metadata_field
 
 __all__ = [
     "ANNOTATION_FIELDS",
+    "RESERVED_ANNOTATION_FIELDS",
+    "INGEST_STATES",
     "AnnotationRef",
     "Resolution",
     "annotation_actor",
@@ -52,8 +54,16 @@ __all__ = [
 
 #: The fields an annotation sets; ``metadata.<key>`` (one metadata value) is one too.
 ANNOTATION_FIELDS = frozenset(
-    {"label", "status", "note", "tag", "deleted", "subproject_type", "relay"}
+    {"label", "status", "note", "tag", "deleted", "subproject_type", "relay", "ingest"}
 )
+
+#: Fields only their own engine paths write: ``ingest`` (a submission's state in the
+#: studio's inbox) is written by ``tik.inbox`` alone, never by a generic annotate call.
+RESERVED_ANNOTATION_FIELDS = frozenset({"ingest"})
+
+#: A submission's states in the studio's inbox, in the order they usually come
+#: (decision 0007). ``rejected`` and ``live`` are final.
+INGEST_STATES = ("submitted", "quarantined", "validated", "live", "rejected")
 
 #: ``tracker.<name>`` links a record to a production tracker (``tracker.kitsu``): on the
 #: project the link settings, on a subproject, task or category the tracker entity it
