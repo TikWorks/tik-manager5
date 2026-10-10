@@ -83,7 +83,9 @@ class MemoryStore:
         return Record.from_dict(data)
 
     def iter_records(self, kind: str | None = None) -> Iterator[Record]:
-        for data in list(self._backend.records.values()):
+        with self._backend.lock:  # writers on other threads change the dicts
+            snapshot = list(self._backend.records.values())
+        for data in snapshot:
             if kind is None or data["kind"] == kind:
                 yield Record.from_dict(data)
 
@@ -145,10 +147,9 @@ class MemoryStore:
             return abandoned
 
     def list_claims(self, stream_id: str) -> list[Claim]:
-        return sorted(
-            (c for (s, _), c in self._backend.claims.items() if s == stream_id),
-            key=lambda c: c.number,
-        )
+        with self._backend.lock:
+            claims = [c for (s, _), c in self._backend.claims.items() if s == stream_id]
+        return sorted(claims, key=lambda c: c.number)
 
     def highest_claimed(self, stream_id: str) -> int:
         return max((c.number for c in self.list_claims(stream_id)), default=0)
@@ -187,9 +188,10 @@ class MemoryStore:
     def read_events(self, after: Mapping[str, int] | None = None) -> list[Event]:
         after = after or {}
         out: list[Event] = []
-        for actor in sorted(self._backend.events):
-            floor = after.get(actor, 0)
-            out.extend(e for e in self._backend.events[actor] if e.seq > floor)
+        with self._backend.lock:
+            for actor in sorted(self._backend.events):
+                floor = after.get(actor, 0)
+                out.extend(e for e in self._backend.events[actor] if e.seq > floor)
         return out
 
     # Presence ------------------------------------------------------------
