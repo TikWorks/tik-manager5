@@ -45,7 +45,7 @@
           <Button x:Name="SyncTrackerButton" Classes="ghost" Content="{Binding SyncTrackerText}" Command="{Binding SyncTrackerCommand}"
                   IsVisible="{Binding IsTrackerLinked}" ToolTip.Tip="Preview what the production tracker changed, then apply it" />
           <Button x:Name="ProjectSettingsButton" Classes="ghost" Content="Project Settings" Command="{Binding ProjectSettingsCommand}"
-                  IsVisible="{Binding IsProjectOpen}" ToolTip.Tip="Project settings: the production tracker (Kitsu) link" />
+                  IsVisible="{Binding IsProjectOpen}" ToolTip.Tip="Project settings: the production tracker (Kitsu) link and the publish workflows" />
           <Button Classes="ghost" Content="Refresh" Command="{Binding RefreshCommand}" IsVisible="{Binding IsProjectOpen}" />
           <Button Classes="ghost" Content="Projects" Command="{Binding CloseProjectCommand}" IsVisible="{Binding IsProjectOpen}" />
           <Button Classes="ghost" Content="Theme" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="System, dark or light" />
@@ -578,6 +578,34 @@
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
               </StackPanel>
+              <StackPanel x:Name="PublishWorkflow" Spacing="6">
+                <TextBlock Classes="section" Text="MADE BY WORKFLOW" />
+                <TextBlock Classes="muted small" TextWrapping="Wrap" IsVisible="{Binding !SelectedPublishVersion.HasWorkflow, FallbackValue=True}"
+                           Text="No workflow recorded: published before workflows, or without the plugin runner." />
+                <StackPanel Spacing="6" IsVisible="{Binding SelectedPublishVersion.HasWorkflow, FallbackValue=False}">
+                  <StackPanel Spacing="1">
+                    <TextBlock x:Name="PublishWorkflowName" Text="{Binding SelectedPublishVersion.Workflow.Title, FallbackValue=''}" FontWeight="SemiBold" />
+                    <TextBlock x:Name="PublishWorkflowMeta" Classes="muted small" Text="{Binding SelectedPublishVersion.Workflow.Subtitle, FallbackValue=''}"
+                               ToolTip.Tip="{Binding SelectedPublishVersion.Workflow.Hash, FallbackValue=''}" />
+                  </StackPanel>
+                  <ItemsControl x:Name="PublishWorkflowSteps" ItemsSource="{Binding SelectedPublishVersion.Workflow.Steps, FallbackValue={x:Null}}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ProvenanceStepViewModel">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,2" ToolTip.Tip="{Binding Tip}" Classes.dimmed="{Binding IsSkipped}">
+                          <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding Id}" Classes="small" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Kind}" Classes="muted small" VerticalAlignment="Center" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="1" Text="{Binding PluginText}" Classes="mono" VerticalAlignment="Center" />
+                          <Border Grid.Column="2" Classes="badge" Classes.warning="{Binding IsWarning}" MinWidth="58">
+                            <TextBlock Text="{Binding StateText}" HorizontalAlignment="Center" />
+                          </Border>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </StackPanel>
             </StackPanel>
           </ScrollViewer>
         </Panel>
@@ -607,7 +635,7 @@
 
     <!-- Dialogs (New Subproject, New Task, Edit, Rename, Delete), modal over the window -->
     <Grid Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding HasDialog}" Background="{DynamicResource HubScrim}">
-      <Border x:Name="DialogCard" Classes="card" Width="560" MaxHeight="800" HorizontalAlignment="Center"
+      <Border x:Name="DialogCard" Classes="card" Width="{Binding Dialog.DialogWidth, FallbackValue=560}" MaxHeight="800" HorizontalAlignment="Center"
               VerticalAlignment="Center" Padding="24,20">
         <Grid RowDefinitions="Auto,*,Auto,Auto">
           <TextBlock x:Name="DialogTitle" Classes="h1" Text="{Binding Dialog.Title, FallbackValue=''}" Margin="0,0,0,12" />
@@ -973,6 +1001,158 @@
                                 IsVisible="{Binding CanUnlink}" ToolTip.Tip="Remove the link; nothing in the project is deleted" />
                       </Grid>
                     </Border>
+                    <TextBlock Classes="section" Text="PUBLISH WORKFLOWS" Margin="0,6,0,0" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <TextBlock Classes="muted small" TextWrapping="Wrap" VerticalAlignment="Center"
+                                 Text="Which validators and extractors a publish runs, and in what order. See the project's workflows and pick one for the project, a subproject, a task or a category." />
+                      <Button Grid.Column="1" x:Name="ShowWorkflowsButton" Classes="tool" Content="Publish Workflows…"
+                              Command="{Binding ShowWorkflowsCommand}" VerticalAlignment="Center" />
+                    </Grid>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:PublishWorkflowsDialogViewModel">
+                  <StackPanel Spacing="14" Margin="0,0,6,4">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <TextBlock x:Name="WorkflowsSummary" Classes="small" Text="{Binding Summary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button x:Name="WorkflowsCheckAgain" Classes="tool" Content="Check again" Command="{Binding CheckAgainCommand}"
+                                ToolTip.Tip="Read and check the workflow files again (after a TD changed one)" />
+                        <Button x:Name="WorkflowsRevealFolder" Classes="tool" Content="Open folder" Command="{Binding RevealFolderCommand}"
+                                ToolTip.Tip="Open the workflows folder; TDs edit the JSON files there" />
+                      </StackPanel>
+                    </Grid>
+
+                    <!-- Which workflow the selected item uses, and changing it -->
+                    <Border x:Name="WorkflowSelectionCard" Classes="selectionbox">
+                      <StackPanel Spacing="8">
+                        <TextBlock Classes="section" Text="{Binding SelectionTitle}" />
+                        <TextBlock Classes="muted small" Text="{Binding Where}" TextWrapping="Wrap"
+                                   IsVisible="{Binding Where, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        <TextBlock x:Name="WorkflowUses" Text="{Binding UsesText}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                        <TextBlock x:Name="WorkflowReason" Classes="muted small" Text="{Binding ReasonText}" TextWrapping="Wrap" />
+                        <Border x:Name="WorkflowSelectionProblem" Classes="warningbox" IsVisible="{Binding HasSelectionProblem}">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                            <TextBlock Grid.Column="1" Classes="conflicttext small" Text="{Binding SelectionProblem}" />
+                          </Grid>
+                        </Border>
+                        <ItemsControl x:Name="WorkflowCategoryRows" ItemsSource="{Binding CategoryRows}" IsVisible="{Binding HasCategoryRows}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:CategoryWorkflowRow">
+                              <Grid ColumnDefinitions="140,*" Margin="0,1">
+                                <TextBlock Text="{Binding Category}" Classes="small" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="1" Text="{Binding Workflow}" Classes="small" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource HubAccent}" />
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Classes="small" Text="{Binding ChooseText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                        <ItemsControl x:Name="WorkflowChoices" ItemsSource="{Binding Choices}">
+                          <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                          </ItemsControl.ItemsPanel>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:WorkflowChoiceViewModel">
+                              <Button Classes="chip" Classes.selected="{Binding IsSelected}" Margin="0,2,6,2"
+                                      Command="{Binding $parent[ItemsControl].((vm:PublishWorkflowsDialogViewModel)DataContext).ChooseCommand}"
+                                      CommandParameter="{Binding}">
+                                <TextBlock Text="{Binding Text}" />
+                              </Button>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                          <Button x:Name="WorkflowReset" Classes="tool" Content="Reset to inherited" Command="{Binding ResetToInheritedCommand}"
+                                  VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Classes="muted small" Text="{Binding ResetHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock x:Name="WorkflowPending" Classes="small" Text="{Binding PendingText}" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource HubAccent}" IsVisible="{Binding HasPendingChange}" />
+                      </StackPanel>
+                    </Border>
+
+                    <!-- The workflows, each a list of steps in plain words -->
+                    <StackPanel Spacing="4">
+                      <TextBlock Classes="section" Text="WORKFLOWS" />
+                      <TextBlock x:Name="WorkflowsChecked" Classes="muted small" Text="{Binding CheckedText}" TextWrapping="Wrap"
+                                 IsVisible="{Binding CheckedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    </StackPanel>
+                    <ItemsControl x:Name="WorkflowCards" ItemsSource="{Binding Workflows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkflowCardViewModel">
+                          <Border Classes="workflow" Margin="0,0,0,10">
+                            <StackPanel Spacing="8">
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                <StackPanel Spacing="1">
+                                  <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Name}" Classes="mono" Foreground="{DynamicResource HubMuted}" VerticalAlignment="Center"
+                                               IsVisible="{Binding !IsBuiltin}" />
+                                    <Border Classes="badge live" IsVisible="{Binding IsReady}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge warning" IsVisible="{Binding HasWarnings}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge danger" IsVisible="{Binding HasErrors}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge" IsVisible="{Binding IsBuiltin}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge accent" IsVisible="{Binding Usage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                      <TextBlock Text="{Binding Usage}" />
+                                    </Border>
+                                  </StackPanel>
+                                  <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="WorkflowRevealFile" Classes="tool" Content="Show file" VerticalAlignment="Top"
+                                        IsVisible="{Binding HasFile}" ToolTip.Tip="{Binding Path}"
+                                        Command="{Binding $parent[ItemsControl].((vm:PublishWorkflowsDialogViewModel)DataContext).RevealFileCommand}"
+                                        CommandParameter="{Binding}" />
+                              </Grid>
+                              <TextBlock Text="{Binding Description}" Classes="small" TextWrapping="Wrap" IsVisible="{Binding HasDescription}" />
+                              <ItemsControl ItemsSource="{Binding Problems}" IsVisible="{Binding HasProblems}">
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate x:DataType="vm:WorkflowProblemViewModel">
+                                    <Border x:Name="WorkflowProblem" Classes="warningbox" Classes.error="{Binding IsError}" Margin="0,0,0,4" Padding="10,6">
+                                      <TextBlock Classes="small" Text="{Binding Text}" TextWrapping="Wrap" />
+                                    </Border>
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                              <ItemsControl x:Name="WorkflowSteps" ItemsSource="{Binding Steps}" IsVisible="{Binding HasSteps}">
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate x:DataType="vm:WorkflowStepViewModel">
+                                    <Grid ColumnDefinitions="26,*" Margin="0,3">
+                                      <Border Classes="stepnumber" VerticalAlignment="Top"><TextBlock Text="{Binding Number}" /></Border>
+                                      <StackPanel Grid.Column="1" Spacing="1">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                          <TextBlock Text="{Binding Id}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                          <Border Classes="badge accent" IsVisible="{Binding IsExplicitKind}"><TextBlock Text="{Binding Kind}" /></Border>
+                                          <TextBlock Text="{Binding PluginText}" Classes="muted small" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock Classes="small" Classes.branch="{Binding IsBranch}" Text="{Binding Order}" TextWrapping="Wrap" />
+                                        <TextBlock Classes="small" Text="{Binding Condition}" TextWrapping="Wrap" IsVisible="{Binding HasCondition}"
+                                                   Foreground="{DynamicResource HubPromoted}" />
+                                        <TextBlock Classes="muted small" Text="{Binding Roles}" TextWrapping="Wrap" IsVisible="{Binding HasRoles}" />
+                                        <TextBlock Classes="mono" Text="{Binding Settings}" TextWrapping="Wrap" IsVisible="{Binding HasSettings}"
+                                                   Foreground="{DynamicResource HubMuted}" />
+                                        <ItemsControl ItemsSource="{Binding Problems}" IsVisible="{Binding HasProblems}">
+                                          <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:WorkflowProblemViewModel">
+                                              <Border x:Name="WorkflowProblem" Classes="warningbox" Classes.error="{Binding IsError}" Margin="0,3,0,0" Padding="10,6">
+                                                <TextBlock Classes="small" Text="{Binding Text}" TextWrapping="Wrap" />
+                                              </Border>
+                                            </DataTemplate>
+                                          </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                      </StackPanel>
+                                    </Grid>
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                            </StackPanel>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="Workflows are JSON files TDs edit (or write with tik workflow). Artists never see them: a publish runs the steps of the workflow its category uses, and records it." />
                   </StackPanel>
                 </DataTemplate>
 

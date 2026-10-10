@@ -77,6 +77,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [NotifyCanExecuteChangedFor(nameof(NewTaskCommand))]
     [NotifyCanExecuteChangedFor(nameof(EditMetadataCommand))]
     [NotifyCanExecuteChangedFor(nameof(ProjectSettingsCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PublishWorkflowsCommand))]
     private bool _isProjectOpen;
 
     public bool ShowPicker => !IsProjectOpen;
@@ -212,6 +213,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [NotifyCanExecuteChangedFor(nameof(DeleteCommand))]
     [NotifyCanExecuteChangedFor(nameof(RestoreCommand))]
     [NotifyCanExecuteChangedFor(nameof(EditMetadataCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PublishWorkflowsCommand))]
     private TreeItemViewModel? _selectedTreeItem;
 
     /// <summary>The selected item is itself deleted (the toolbar offers Restore).</summary>
@@ -663,6 +665,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 TreeMenuEntry.Separator,
                 new("Project Metadata…", EditMetadataCommand, project),
                 new("Project Settings…", ProjectSettingsCommand),
+                new("Publish Workflows…", PublishWorkflowsCommand, project),
                 .. (IsTrackerLinked ? new TreeMenuEntry[] { new($"{SyncTrackerText}…", SyncTrackerCommand) } : []),
                 new(ShowDeleted ? "Hide Deleted" : "Show Deleted", ToggleShowDeletedCommand),
             ];
@@ -684,18 +687,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 TreeMenuEntry.Separator,
                 new("Edit Subproject…", EditCommand, item),
                 new("Edit Metadata…", EditMetadataCommand, item),
+                new("Publish Workflow…", PublishWorkflowsCommand, item),
                 new("Delete Subproject…", DeleteCommand, item),
             ],
             "task" =>
             [
                 new("Edit Task…", EditCommand, item),
                 new("Edit Metadata…", EditMetadataCommand, item),
+                new("Publish Workflow…", PublishWorkflowsCommand, item),
                 TreeMenuEntry.Separator,
                 new("Delete Task…", DeleteCommand, item),
             ],
             _ =>
             [
                 new($"Rename {kind}…", EditCommand, item),
+                new("Publish Workflow…", PublishWorkflowsCommand, item),
                 new($"Delete {kind}…", DeleteCommand, item),
             ],
         };

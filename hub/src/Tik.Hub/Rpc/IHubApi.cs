@@ -40,6 +40,9 @@ public interface IHubApi : IAsyncDisposable
     /// <summary>Set (override) a key from typed text (25, 1920x1080, true...), read by its type.</summary>
     Task<RecordDto> SetMetadataAsync(string recordId, string key, string text, CancellationToken ct = default);
 
+    /// <summary>Set (override) a key to a JSON value as it is (a workflow name, an object...).</summary>
+    Task<RecordDto> SetMetadataValueAsync(string recordId, string key, object value, CancellationToken ct = default);
+
     /// <summary>Drop the record's own value: it inherits again (TM4's reset).</summary>
     Task<RecordDto> UnsetMetadataAsync(string recordId, string key, CancellationToken ct = default);
 
@@ -125,6 +128,21 @@ public interface IHubApi : IAsyncDisposable
 
     /// <summary>Post one publish version, or every pending one (null), to its tracker task.</summary>
     Task<IReadOnlyList<PushOutcome>> TrackerPushAsync(string? publishVersionId = null, bool dryRun = false, string tracker = "kitsu", CancellationToken ct = default);
+
+    // Publish workflows (read-only: TDs edit the files). Which one a category uses is the
+    // publish_workflow metadata key, set with SetMetadataValueAsync like any metadata.
+
+    /// <summary>The project's workflow files and whether the default is the built-in one.</summary>
+    Task<WorkflowList> WorkflowsAsync(CancellationToken ct = default);
+
+    /// <summary>One workflow file's JSON and what reading it found.</summary>
+    Task<WorkflowDocument> WorkflowAsync(string name, CancellationToken ct = default);
+
+    /// <summary>Check a saved workflow again (graph, conditions, roles), without a DCC's plugins.</summary>
+    Task<WorkflowCheck> CheckWorkflowAsync(string name, CancellationToken ct = default);
+
+    /// <summary>Which workflow publishes under a category (or a work, version... in it) use. A missing file is WorkflowError.</summary>
+    Task<WorkflowSelection> SelectedWorkflowAsync(string recordId, CancellationToken ct = default);
 
     /// <summary>
     /// Wait up to <paramref name="waitMs"/> for records written by anyone (DCC panels, other

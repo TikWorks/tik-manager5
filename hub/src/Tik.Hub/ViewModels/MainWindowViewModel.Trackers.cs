@@ -32,7 +32,40 @@ public sealed partial class MainWindowViewModel
     private bool CanOpenProjectSettings() => IsProjectOpen;
 
     [RelayCommand(CanExecute = nameof(CanOpenProjectSettings))]
-    private void ProjectSettings() => OpenDialog(new ProjectSettingsDialogViewModel(_api, ProjectName));
+    private void ProjectSettings() =>
+        OpenDialog(new ProjectSettingsDialogViewModel(_api, ProjectName) { OpenWorkflows = () => PublishWorkflows(ProjectItem) });
+
+    // Publish workflows (docs/decisions/0006) -------------------------------------------------
+    // Project Settings, the project's right-click menu and every subproject, task and category
+    // open one view: the workflows in plain words, and which one the item's publishes use.
+
+    private bool CanShowWorkflows(TreeItemViewModel? item) => IsProjectOpen && (item ?? SelectedTreeItem ?? ProjectItem) is not { IsDimmed: true };
+
+    [RelayCommand(CanExecute = nameof(CanShowWorkflows))]
+    private void PublishWorkflows(TreeItemViewModel? item)
+    {
+        item ??= SelectedTreeItem ?? ProjectItem;
+        if (_projectId is null || item is { IsDimmed: true })
+            return;
+        PublishWorkflowsDialogViewModel dialog;
+        if (item is null || item.IsProject)
+        {
+            dialog = new PublishWorkflowsDialogViewModel(_api, _projectId, "project", ProjectName, "");
+        }
+        else if (item.IsCategory && item.Parent is { } task)
+        {
+            dialog = new PublishWorkflowsDialogViewModel(_api, item.Id, "category", item.Label, item.Breadcrumb, task.Id, task.Label);
+        }
+        else
+        {
+            var categories = item.IsTask
+                ? _nodes.Where(n => n.ParentId == item.Id && n.Kind == "category" && !n.Deleted).Select(n => (n.Id, n.Label)).ToList()
+                : [];
+            dialog = new PublishWorkflowsDialogViewModel(_api, item.Id, item.Kind, item.Label, item.Breadcrumb, categories: categories);
+        }
+        dialog.Reveal = Reveal;
+        OpenDialog(dialog);
+    }
 
     [RelayCommand(CanExecute = nameof(IsTrackerLinked))]
     private void SyncTracker()

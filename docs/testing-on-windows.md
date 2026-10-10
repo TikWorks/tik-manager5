@@ -429,6 +429,23 @@ window open while you try this; close it to stop the server. Its login is
 The same works in a Command Prompt: `tik tracker status C:\TikTest\MyShow`, then
 `tik tracker sync C:\TikTest\MyShow --dry-run`.
 
+## Step 12: See and pick publish workflows (optional)
+
+A publish workflow says which checks and exports a publish runs, in what order. TDs write them
+as small JSON files; the hub shows them and lets you pick one.
+
+1. In a Command Prompt, write a starter workflow: `tik workflow init C:\TikTest\MyShow anim`.
+2. In the hub, click **Project Settings**, then **Publish Workflows…** (or right-click the
+   tree's empty space). Each workflow is listed with its steps in order, said in words
+   ("runs after frame_range only", "only when the category is Animation"). Problems found
+   in a file show in yellow (a warning) or red (an error: publishes using it stop).
+   Without any file, publishes use the built-in default, as before.
+3. Right-click a category (or a task, subproject) and pick **Publish Workflow…**. The top
+   says which workflow its publishes use and why. Click a workflow's name, then **Save**.
+   **Reset to inherited** takes the choice away again.
+4. After publishing from Maya (Step 8), click the publish version on the **Publish** tab:
+   **MADE BY WORKFLOW** lists the workflow and each step's plugin version.
+
 ---
 
 ## If something goes wrong

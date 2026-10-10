@@ -52,6 +52,9 @@ public abstract partial class DialogViewModel : ObservableObject
 
     public virtual string SubmitText => "OK";
 
+    /// <summary>How wide the dialog card is drawn.</summary>
+    public virtual double DialogWidth => 560;
+
     /// <summary>The submit button is drawn as a destructive action.</summary>
     public virtual bool IsDanger => false;
 
