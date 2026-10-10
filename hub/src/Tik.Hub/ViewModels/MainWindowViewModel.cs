@@ -129,6 +129,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         ClearCategory();
         SearchText = "";
         Relay = null;
+        Seat = null;
+        InboxCount = 0;
+        SeatSubmissions.Clear();
+        SelectionAssignments.Clear();
+        ShowSelectionAssignments = false;
     }
 
     public async Task<bool> OpenProjectAsync(string path)
@@ -161,6 +166,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             Status = $"Opened {ProjectName} as {opened.Principal.Name}";
             Relay = null;
             LastRelayCheck = RefreshRelayAsync(); // asks the relay: never holds up the window
+            Seat = null;
+            SeatSubmissions.Clear();
+            LastInboxCheck = RefreshInboxAsync();
+            LastSeatCheck = RefreshSeatAsync(); // a freelancer's sandbox? asks their gateway too
             return true;
         }
         catch (Exception ex) when (ex is SidecarException or InvalidOperationException)
@@ -543,6 +552,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     private void LoadSelectionMetadata(TreeItemViewModel? value)
     {
+        LoadSelectionAssignments(value);
         var owner = value is { IsCategory: true } ? null : MetadataOwner(value);
         if (owner is null || owner.IsDimmed || owner.Kind is not ("project" or "subproject" or "task"))
         {
@@ -1086,6 +1096,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 LoadSelectionMetadata(SelectedTreeItem);
                 await LastMetadataLoad;
             }
+            await RefreshInboxAsync();
             if (announce)
                 Status = "Up to date";
         }

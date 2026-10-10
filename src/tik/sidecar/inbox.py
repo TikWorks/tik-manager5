@@ -1,5 +1,6 @@
-"""``inbox.*`` and ``seat.*`` sidecar methods: the studio's inbox of external seats'
-submissions, and this machine's own seats (decision 0007).
+"""``inbox.*``, ``assignments.list`` and ``seat.*`` sidecar methods: the studio's inbox of
+external seats' submissions, who is assigned to which task, and this machine's own seats
+(decision 0007).
 
 Registered into ``tik.sidecar.api.REGISTRY`` when ``tik.sidecar.api`` is imported.
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from tik.core.annotations import INGEST_STATES
+from tik.core.records import Record
 from tik.engine import Engine
 from tik.inbox import (
     Submission,
@@ -170,6 +172,77 @@ def _inbox_reject(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         return _detail(engine, reject(engine, p["submission_id"], p["reason"]))
+
+
+@method(
+    "assignments.list",
+    "Who is assigned to tasks (external seats, usually), oldest first: the principal, the "
+    "task and its path, the capabilities the assignment grants and its extra inputs. An "
+    "ended assignment (deleted annotation, or its seat revoked) only with include_ended.",
+    (
+        HANDLE,
+        Param(
+            "task_id",
+            "id",
+            required=False,
+            nullable=True,
+            description="Only this task's assignments; null: the whole project.",
+        ),
+        Param(
+            "include_ended",
+            "boolean",
+            required=False,
+            default=False,
+            description="Also ended assignments.",
+        ),
+    ),
+    result="{assignments: Assignment[]}",
+)
+def _assignments_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        index = engine.index
+        task_id = p["task_id"]
+        if task_id is not None:
+            task = index.find(task_id)
+            if task is None or task.kind != "task":
+                raise InvalidParams(f"{task_id} is not a task of this project")
+            engine.authorize("read", task_id)
+        out = []
+        for record in sorted(index.records("assignment"), key=lambda r: r.id):
+            if task_id is not None and record.parent_id != task_id:
+                continue
+            if not engine.ctx.policy.allows(engine.principal, "read_meta", record.id):
+                continue
+            ended = index.is_deleted(record.id)
+            if ended and not p["include_ended"]:
+                continue
+            out.append(_assignment(engine, record, ended))
+        return {"assignments": out}
+
+
+def _assignment(engine: Engine, record: Record, ended: bool) -> dict[str, Any]:
+    index = engine.index
+    task_id = record.parent_id or ""
+    principal_id = str(record.body.get("principal_id", ""))
+    principal = index.find(principal_id)
+    body = principal.body if principal is not None and principal.kind == "principal" else {}
+    labels = [index.label(r.id) for r in index.ancestors(task_id)][:-1]
+    return {
+        "id": record.id,
+        "task_id": task_id,
+        "task_path": "/".join([*reversed(labels), index.label(task_id)]),
+        "principal_id": principal_id,
+        "principal_name": str(body.get("name") or principal_id),
+        "principal_type": str(body.get("principal_type") or ""),
+        "email": str(body.get("email") or ""),
+        "capabilities": list(record.body.get("capabilities") or ()),
+        "inputs": list(record.body.get("inputs") or ()),
+        "created_by": record.created_by,
+        "created_at": record.created_at,
+        "ended": ended,
+    }
 
 
 @method(

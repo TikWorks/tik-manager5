@@ -14,6 +14,7 @@ namespace Tik.Hub.Services;
 ///   "python": "C:/tik/.venv/Scripts/python.exe",
 ///   "engine_path": null,
 ///   "dcc_executables": { "maya": "C:/Program Files/Autodesk/Maya2025/bin/maya.exe" },
+///   "plugin_dirs": ["//studio/pipeline/tik_plugins"],
 ///   "recent_projects": ["D:/jobs/demo"],
 ///   "theme": "system"
 /// }
@@ -39,6 +40,12 @@ public sealed class HubSettings
 
     /// <summary>DCC name (maya, houdini, nuke, blender) to executable. Wins over every search.</summary>
     public Dictionary<string, string> DccExecutables { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Folders of plugin <c>.py</c> files the inbox's Validate loads, besides the plugins
+    /// installed for the hub's Python (the studio's validators run over a freelancer's submission).
+    /// </summary>
+    public List<string> PluginDirs { get; set; } = [];
 
     public List<string> RecentProjects { get; set; } = [];
 
@@ -82,6 +89,7 @@ public sealed class HubSettings
         }
         settings.DccExecutables = new Dictionary<string, string>(settings.DccExecutables ?? [], StringComparer.OrdinalIgnoreCase);
         settings.RecentProjects ??= [];
+        settings.PluginDirs ??= [];
         settings.FilePath = path;
         return settings;
     }

@@ -1069,6 +1069,29 @@ match the report; anything else is -32019. The publish version records
 `{handle, submission_id: Id, reason: string}` → `InboxSubmission`. The reason (required) is
 what the seat sees. Final.
 
+### assignments (who works on a task)
+
+An **assignment** (docs/schema.md) puts a principal, usually an external seat, on a task and
+derives its grant there. The hub shows them on a task; inviting and revoking seats is the
+gateway's (`run_gateway.py invite` / `revoke`).
+
+#### `assignments.list`
+`{handle, task_id?: Id | null, include_ended?: boolean = false}` → `{assignments: Assignment[]}`,
+oldest first (by id). `task_id` that is not a task is -32602. Ended assignments (a `deleted`
+annotation, which revoking a seat writes) only with `include_ended`.
+
+```ts
+Assignment = {
+  id: Id, task_id: Id, task_path: string,        // "Shots/SH010/anim"
+  principal_id: Id, principal_name: string,
+  principal_type: string,                        // "external", "user", "service"
+  email: string,
+  capabilities: string[], inputs: Id[],          // what the assignment grants; extra inputs
+  created_by: string, created_at: string,        // who assigned; the writer's clock, display only
+  ended: boolean
+}
+```
+
 ### seat (this machine as an external seat)
 
 For a freelancer's hub: the seats this user joined with `tik seat join`, kept in the user's

@@ -7,6 +7,10 @@
         # Arda and Anil change one field at the same time, on machines not synced yet
     python sample_project.py workflows ROOT  # publish workflow files, a selection, and a
         # publish version made by the anim workflow (after build)
+    python sample_project.py inbox ROOT STATE  # a real gateway: two freelancers invited,
+        # three submissions in the studio's inbox, one validated (after build)
+    python sample_project.py gateway STATE  # serve that gateway again until stdin closes,
+        # after the freelancer pulls (prints {"url": ...} when ready)
 
 Work versions and publish versions are written in-process, as the DCC panel does: the
 sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
@@ -15,10 +19,14 @@ sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
 from __future__ import annotations
 
 import colorsys
+import contextlib
+import io
 import json
 import math
+import os
 import struct
 import sys
+import threading
 import zlib
 from pathlib import Path
 
@@ -449,8 +457,219 @@ def workflows(root: Path) -> dict:
     }
 
 
+# External seats and the studio's inbox (docs/decisions/0007) --------------------------------
+# A real gateway (gateway/run_gateway.py's server, in this process) serves the project; two
+# freelancers are invited, join, save work versions and submit publishes through HTTP, as
+# `tik seat` does. The studio's plugins (STATE/plugins) are what the hub's Validate runs.
+
+INBOX_PLUGINS = """
+from pathlib import Path
+
+from tik.plugins.api import Extractor, ValidationResult, Validator
+
+
+class SceneSaved(Validator):
+    name = "scene_saved"
+    dcc = "maya"
+    target = "scene"
+
+    def check(self, context):
+        scene = context.dcc.get_scene_file() if context.dcc else None
+        if not scene or not Path(scene).is_file() or not Path(scene).read_text().strip():
+            return ValidationResult.failed("The Maya scene is empty.")
+        return ValidationResult.ok()
+
+
+class Alembic(Extractor):
+    name = "alembic"
+    dcc = "maya"
+    role = "cache"
+
+    def extract(self, output_dir, context):
+        raise RuntimeError("never run on a studio machine for a submission")
+
+
+class FrameRange(Validator):
+    name = "frame_range"
+    dcc = "maya"
+    target = "package"
+
+    def check(self, context):
+        for element in context.elements:
+            if element.role != "cache":
+                continue
+            first = Path(element.path).read_text().splitlines()[0]
+            end = int(first.rsplit("-", 1)[-1])
+            if end != 1096:
+                return ValidationResult.failed(
+                    f"The cache stops at frame {end}; the shot ends at 1096."
+                )
+        return ValidationResult.ok()
+"""
+
+
+def _gateway_modules():
+    """``tik_gateway`` from the checkout this engine comes from (``<repo>/gateway``)."""
+    import tik
+
+    gateway = Path(tik.__file__).resolve().parents[2] / "gateway"
+    if str(gateway) not in sys.path:
+        sys.path.insert(0, str(gateway))
+    from tik_gateway.cli import main as gateway_main
+    from tik_gateway.server import make_server
+
+    return gateway_main, make_server
+
+
+def _quiet(call, *argv) -> str:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        code = call([str(a) for a in argv])
+    if code != 0:
+        raise RuntimeError(f"{argv[0]} failed ({code}): {out.getvalue()}")
+    return out.getvalue()
+
+
+def _serve(make_server, db: Path, port: int = 0):
+    server = make_server(db, "127.0.0.1", port)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    return server, thread
+
+
+def _stop(server, thread) -> None:
+    server.shutdown()
+    server.server_close()
+    thread.join(5)
+    server.db.close()
+
+
+def inbox(root: Path, state: Path) -> dict:
+    """Jane Doe (SH0010/anim) and Bob Freelance (SH0020/anim) join through a real gateway and
+    submit: Jane's first take (validated by the studio here), Bob's take whose cache stops
+    short of the shot (fails Validate) and Jane's second take (held). Jane's sandbox is
+    pulled, so the hub can open it as her."""
+    from tik.cli import main as tik_main
+    from tik.inbox import validate
+    from tik.seats import GatewayClient, SeatProfiles, decode_invitation
+
+    gateway_main, make_server = _gateway_modules()
+    state.mkdir(parents=True, exist_ok=True)
+    os.environ["TIK_SEATS_CONFIG"] = str(state / "seats.json")
+    os.environ["TIK_USER"] = ARDA.id
+    plugins = state / "plugins"
+    plugins.mkdir(exist_ok=True)
+    (plugins / "studio_checks.py").write_text(INBOX_PLUGINS, encoding="utf-8")
+    db = state / "gateway.sqlite3"
+    server, thread = _serve(make_server, db)
+    try:
+        url = server.url
+        _quiet(gateway_main, "add-project", root, "--db", db, "--url", url)
+
+        def invite(name: str, task: str) -> tuple[str, str]:
+            out = _quiet(gateway_main, "invite", root, "--db", db, "--name", name, "--task", task)
+            seat_id = out.split()[1]
+            invitation = next(x for x in out.splitlines() if x.startswith("tik-invite:"))
+            return seat_id, invitation
+
+        jane_id, jane_invite = invite("Jane Doe", "Sequences/SEQ010/SH0010/anim")
+        bob_id, bob_invite = invite("Bob Freelance", "Sequences/SEQ010/SH0020/anim")
+        sandbox = state / "jane-sandbox"
+        _quiet(tik_main, "seat", "join", jane_invite, "--sandbox", sandbox)
+        profile = SeatProfiles().get()
+        jane = GatewayClient(profile.url, refresh_token=profile.refresh_token)
+        bob = GatewayClient(url)
+        bob.join(decode_invitation(bob_invite)[1])
+
+        studio = Engine.open(root, ARDA, host="ws-arda")
+
+        def animation(shot: str) -> str:
+            for task in studio.index.records("task"):
+                parent = studio.index.find(task.parent_id or "")
+                if task.body["name"] == "anim" and parent and studio.label(parent.id) == shot:
+                    return next(
+                        c.id
+                        for c in studio.children(task.id, "category")
+                        if c.body["name"] == "Animation"
+                    )
+            raise LookupError(shot)
+
+        files = state / "files"
+        files.mkdir(exist_ok=True)
+
+        def take(client, category_id, work, notes, end, *, work_id=None):
+            if work_id is None:
+                work_id = client.create_work(category_id, work, "maya")["id"]
+            scene = files / f"{work}_{end}.ma"
+            scene.write_text(f"maya scene by {work}: frames 1001-{end}\n")
+            wv = client.save_work_version(work_id, scene, notes=notes, dcc_version="2025")
+            cache = files / f"{work}_{end}.abc"
+            cache.write_text(f"frames 1001-{end}\n" + "alembic " * 400)
+            preview = files / f"{work}_{end}_preview.mov"
+            preview.write_bytes(b"mov" * 2500)
+            answer = client.submit(
+                wv["id"], [("cache", cache), ("preview", preview)], "cache", notes=notes
+            )
+            return work_id, wv, answer["submission"]["id"]
+
+        jane_work, _, first = take(
+            jane, animation("SH0010"), "jane", "Blocking pass, ready for review", 1096
+        )
+        _, _, bob_take = take(bob, animation("SH0020"), "bob", "First pass on SH0020", 1090)
+        _, _, second = take(
+            jane, None, "jane", "Polish pass with new arcs", 1096, work_id=jane_work
+        )
+        studio.refresh()
+        validate(studio, first, plugin_dirs=[plugins], entry_points=False)
+        _quiet(tik_main, "seat", "pull")
+    finally:
+        _stop(server, thread)
+    return {
+        "gateway_url": url,
+        "plugins": str(plugins),
+        "seats_config": str(state / "seats.json"),
+        "sandbox": str(sandbox),
+        "jane_id": jane_id,
+        "bob_id": bob_id,
+        "validated": first,
+        "failing": bob_take,
+        "held": second,
+        "sh10_anim_task_id": studio.index.get(animation("SH0010")).parent_id,
+    }
+
+
+def gateway(state: Path) -> None:
+    """Serve STATE's gateway again on the address the seat joined, let Jane pull (her
+    sandbox catches up with the studio's decisions), say so and serve until stdin closes."""
+    from urllib.parse import urlsplit
+
+    from tik.cli import main as tik_main
+    from tik.seats import SeatProfiles
+
+    _gateway_main, make_server = _gateway_modules()
+    os.environ["TIK_SEATS_CONFIG"] = str(state / "seats.json")
+    profile = SeatProfiles().get()
+    server, thread = _serve(make_server, state / "gateway.sqlite3", urlsplit(profile.url).port)
+    try:
+        _quiet(tik_main, "seat", "pull")
+        print(json.dumps({"url": server.url}), flush=True)
+        sys.stdin.read()
+    finally:
+        _stop(server, thread)
+
+
 def main(argv: list[str]) -> int:
-    commands = {"build": 2, "heartbeat": 2, "dcc": 3, "conflict": 6, "workflows": 2}
+    commands = {
+        "build": 2,
+        "heartbeat": 2,
+        "dcc": 3,
+        "conflict": 6,
+        "workflows": 2,
+        "inbox": 3,
+        "gateway": 2,
+    }
     if not argv or commands.get(argv[0]) != len(argv):
         print(__doc__, file=sys.stderr)
         return 2
@@ -461,6 +680,10 @@ def main(argv: list[str]) -> int:
         print(json.dumps(dcc_session(root, argv[2])))
     elif argv[0] == "workflows":
         print(json.dumps(workflows(root)))
+    elif argv[0] == "inbox":
+        print(json.dumps(inbox(root, Path(argv[2]).resolve())))
+    elif argv[0] == "gateway":
+        gateway(root)
     elif argv[0] == "conflict":
         values = (json.loads(argv[4]), json.loads(argv[5]))
         print(json.dumps(conflict(root, argv[2], argv[3], *values)))

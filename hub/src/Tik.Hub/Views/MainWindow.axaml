@@ -14,6 +14,7 @@
     <!-- Header -->
     <Border Grid.Row="0" Background="{DynamicResource HubSurface}" BorderBrush="{DynamicResource HubBorder}"
             BorderThickness="0,0,0,1" Padding="16,10">
+      <StackPanel>
       <Grid ColumnDefinitions="Auto,Auto,*,Auto">
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Border Width="30" Height="30" CornerRadius="8" Background="{DynamicResource HubAccent}">
@@ -42,6 +43,16 @@
         </TextBox>
 
         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <!-- The studio's inbox: freelancers' submissions waiting to be validated and accepted -->
+          <Button x:Name="InboxButton" Classes="ghost" Command="{Binding OpenInboxCommand}" IsVisible="{Binding ShowInbox}"
+                  ToolTip.Tip="{Binding InboxTip}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Inbox" VerticalAlignment="Center" />
+              <Border x:Name="InboxCount" Classes="badge warning" IsVisible="{Binding HasInboxWaiting}">
+                <TextBlock Text="{Binding InboxCount}" />
+              </Border>
+            </StackPanel>
+          </Button>
           <Button x:Name="SyncTrackerButton" Classes="ghost" Content="{Binding SyncTrackerText}" Command="{Binding SyncTrackerCommand}"
                   IsVisible="{Binding IsTrackerLinked}" ToolTip.Tip="Preview what the production tracker changed, then apply it" />
           <Button x:Name="ProjectSettingsButton" Classes="ghost" Content="Project Settings" Command="{Binding ProjectSettingsCommand}"
@@ -52,6 +63,40 @@
           <Button Classes="ghost" Content="Settings" Command="{Binding Settings.ToggleCommand}" />
         </StackPanel>
       </Grid>
+
+      <!-- A freelancer's seat sandbox: who they work as, and the states of their submissions -->
+      <Border x:Name="SeatBanner" Classes="seatbanner" IsVisible="{Binding IsSeatSandbox}" Margin="0,10,0,0">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="SeatBannerText" Text="{Binding SeatBanner}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasSeatSubmissions}">
+              <TextBlock Classes="muted small" Text="Your submissions:" VerticalAlignment="Top" Margin="0,3,0,0" />
+              <ItemsControl x:Name="SeatSubmissionRows" ItemsSource="{Binding SeatSubmissions}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SeatSubmissionViewModel">
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,1">
+                      <TextBlock Text="{Binding What}" Classes="small" VerticalAlignment="Center" />
+                      <Border Classes="badge warning" IsVisible="{Binding IsQuarantined}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <Border Classes="badge accent" IsVisible="{Binding IsValidated}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <Border Classes="badge danger" IsVisible="{Binding IsRejected}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <TextBlock Text="{Binding Reason}" Classes="small" IsVisible="{Binding HasReason}" VerticalAlignment="Center"
+                                 Foreground="{DynamicResource HubDanger}" TextWrapping="Wrap" MaxWidth="760" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+          <Border x:Name="SeatConnectionChip" Grid.Column="1" Classes="chip" VerticalAlignment="Top">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Ellipse Classes="dot" Classes.live="{Binding SeatConnected}" Classes.danger="{Binding SeatProblem}" />
+              <TextBlock x:Name="SeatConnectionText" Classes="small" Text="{Binding SeatConnection}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+      </StackPanel>
     </Border>
 
     <!-- Project picker -->
@@ -197,6 +242,30 @@
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <!-- Who is assigned to the selected task: freelancers' seats (read-only; the gateway invites and revokes) -->
+            <Border x:Name="SelectionAssignmentsCard" Classes="card" IsVisible="{Binding ShowSelectionAssignments}" Padding="16,12"
+                    Width="520" Margin="0,12,0,0">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="section" Text="{Binding SelectionAssignmentsTitle}" />
+                <ItemsControl x:Name="SelectionAssignmentRows" ItemsSource="{Binding SelectionAssignments}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AssignmentRowViewModel">
+                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Margin="0,3">
+                        <Border Classes="badge accent" VerticalAlignment="Top" Margin="0,2,0,0"><TextBlock Text="seat" /></Border>
+                        <StackPanel Grid.Column="1" Spacing="1">
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                          <TextBlock Text="{Binding Detail}" Classes="muted small" TextWrapping="Wrap" />
+                          <TextBlock Text="{Binding Capabilities, StringFormat='Can: {0}'}" Classes="small" TextWrapping="Wrap" />
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Classes="muted small" TextWrapping="Wrap"
+                           Text="Seats are invited and revoked on the studio's gateway (run_gateway.py invite, revoke). Their publishes arrive in the Inbox, quarantined." />
               </StackPanel>
             </Border>
           </StackPanel>
@@ -508,6 +577,9 @@
                   </Border>
                 </StackPanel>
                 <TextBlock Classes="muted" Text="{Binding SelectedPublishVersion.Meta, FallbackValue=''}" />
+                <TextBlock x:Name="PublishVersionSubmission" Classes="small" Text="{Binding SelectedPublishVersion.SubmissionText, FallbackValue=''}"
+                           IsVisible="{Binding SelectedPublishVersion.HasSubmission, FallbackValue=False}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource HubAccent}" />
               </StackPanel>
 <Border x:Name="PublishVersionConflict" Classes="warningbox" IsVisible="{Binding SelectedPublishVersion.HasConflict, FallbackValue=False}">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
@@ -626,6 +698,9 @@
         <TextBox Text="{Binding Settings.Houdini}" Watermark="Houdini executable" />
         <TextBox Text="{Binding Settings.Nuke}" Watermark="Nuke executable" />
         <TextBox Text="{Binding Settings.Blender}" Watermark="Blender executable" />
+        <TextBlock Classes="section" Text="INBOX PLUGIN FOLDERS" Margin="0,6,0,0" />
+        <TextBox x:Name="SettingsPluginDirs" Text="{Binding Settings.PluginDirs}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48"
+                 Watermark="Folders of studio plugin .py files, one per line: Validate runs them over freelancers' submissions" />
         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,6,0,0">
           <Button Content="Cancel" Command="{Binding Settings.ToggleCommand}" />
           <Button Classes="primary" Content="Save" Command="{Binding Settings.SaveCommand}" />
@@ -1199,6 +1274,155 @@
                       </ItemsControl>
                     </StackPanel>
                     <TextBlock Classes="muted small" TextWrapping="Wrap" Text="{Binding Reassurance}" />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:InboxDialogViewModel">
+                  <Grid RowDefinitions="Auto,*" RowSpacing="12" Height="610">
+                    <StackPanel Spacing="2">
+                      <TextBlock x:Name="InboxSummary" Text="{Binding Summary}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                      <TextBlock Classes="muted small" Text="{Binding PluginsText}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Grid Grid.Row="1" ColumnDefinitions="390,14,*">
+                      <ListBox x:Name="InboxList" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}" Background="Transparent">
+                        <ListBox.ItemTemplate>
+                          <DataTemplate x:DataType="vm:InboxRowViewModel">
+                            <StackPanel Spacing="2" Margin="0,3">
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBlock Text="{Binding What}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <Panel Grid.Column="1">
+                                  <Border Classes="badge warning" IsVisible="{Binding IsQuarantined}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge accent" IsVisible="{Binding IsValidated}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge danger" IsVisible="{Binding IsRejected}"><TextBlock Text="{Binding Badge}" /></Border>
+                                </Panel>
+                              </Grid>
+                              <TextBlock Text="{Binding Where}" Classes="muted small" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding Subtitle}" Classes="small" />
+                              <TextBlock Text="{Binding Reason}" Classes="small" Foreground="{DynamicResource HubDanger}" IsVisible="{Binding HasReason}"
+                                         TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ListBox.ItemTemplate>
+                      </ListBox>
+                      <TextBlock Classes="muted" IsVisible="{Binding IsEmpty}" TextWrapping="Wrap" Margin="6" IsHitTestVisible="False"
+                                 Text="Nothing here yet. Invite a freelancer with run_gateway.py invite; what they submit lands here." />
+
+                      <Border Grid.Column="2" Classes="workflow" IsVisible="{Binding HasSelection}">
+                        <Grid RowDefinitions="*,Auto" RowSpacing="10">
+                          <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Spacing="12" Margin="0,0,10,0">
+                              <StackPanel Spacing="3">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                  <TextBlock x:Name="InboxDetailTitle" Text="{Binding DetailTitle}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
+                                  <Border Classes="badge warning" IsVisible="{Binding IsQuarantined}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge accent" IsVisible="{Binding IsValidated}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge danger" IsVisible="{Binding IsRejected}"><TextBlock Text="{Binding Badge}" /></Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding DetailWhere}" Classes="muted small" TextWrapping="Wrap" />
+                                <TextBlock x:Name="InboxDetailBy" Text="{Binding DetailBy}" Classes="small" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding DetailNotes, StringFormat='“{0}”'}" Classes="small" FontStyle="Italic" TextWrapping="Wrap"
+                                           IsVisible="{Binding HasDetailNotes}" />
+                              </StackPanel>
+                              <TextBlock x:Name="InboxStateLine" Text="{Binding StateLine}" TextWrapping="Wrap" />
+                              <Border x:Name="InboxLive" Classes="selectionbox" IsVisible="{Binding HasLiveText}">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                  <TextBlock x:Name="InboxLiveText" Text="{Binding LiveText}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                             Foreground="{DynamicResource HubLive}" FontWeight="SemiBold" />
+                                  <Button Grid.Column="1" x:Name="InboxShowPublishVersion" Classes="tool" Content="Show publish version"
+                                          Command="{Binding ShowPublishVersionCommand}" VerticalAlignment="Center"
+                                          ToolTip.Tip="Close the inbox and select it beside the work's other publish versions" />
+                                </Grid>
+                              </Border>
+
+                              <StackPanel Spacing="4">
+                                <TextBlock Classes="section" Text="FILES" />
+                                <ItemsControl x:Name="InboxFiles" ItemsSource="{Binding Files}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SubmissionFileViewModel">
+                                      <Grid ColumnDefinitions="120,*,70,110" ColumnSpacing="8" Margin="0,2" ToolTip.Tip="{Binding Sha256, StringFormat='sha256 {0}'}">
+                                        <TextBlock Text="{Binding RoleText}" Foreground="{DynamicResource HubAccent}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Size}" Classes="muted small" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="3" Text="{Binding ShortHash}" Classes="mono" Foreground="{DynamicResource HubMuted}" VerticalAlignment="Center" />
+                                      </Grid>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                              </StackPanel>
+
+                              <StackPanel Spacing="6">
+                                <TextBlock Classes="section" Text="VALIDATION" />
+                                <TextBlock Classes="muted small" Text="Not validated yet on a studio machine." IsVisible="{Binding !HasReport}" />
+                                <TextBlock x:Name="InboxReportTitle" Text="{Binding ReportTitle}" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           IsVisible="{Binding HasReport}" Classes.ok="{Binding ReportOk}" Classes.failed="{Binding !ReportOk}" />
+                                <TextBlock Text="{Binding ReportWorkflow}" Classes="muted small" TextWrapping="Wrap"
+                                           IsVisible="{Binding ReportWorkflow, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                <ItemsControl x:Name="InboxProblems" ItemsSource="{Binding Problems}" IsVisible="{Binding HasProblems}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="x:String">
+                                      <Border x:Name="InboxProblem" Classes="warningbox error" Margin="0,0,0,4" Padding="10,6">
+                                        <TextBlock Classes="small" Text="{Binding}" TextWrapping="Wrap" />
+                                      </Border>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <ItemsControl ItemsSource="{Binding Warnings}" IsVisible="{Binding HasWarnings}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="x:String">
+                                      <Border Classes="warningbox" Margin="0,0,0,4" Padding="10,6">
+                                        <TextBlock Classes="small" Text="{Binding}" TextWrapping="Wrap" />
+                                      </Border>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <ItemsControl x:Name="InboxSteps" ItemsSource="{Binding Steps}" IsVisible="{Binding HasSteps}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ValidationStepViewModel">
+                                      <Grid ColumnDefinitions="18,*" Margin="0,2">
+                                        <Ellipse Classes="dot" Classes.live="{Binding IsOk}" Classes.assumed="{Binding IsWarning}" Classes.danger="{Binding IsFailed}"
+                                                 VerticalAlignment="Top" Margin="0,5,0,0" />
+                                        <StackPanel Grid.Column="1" Spacing="1">
+                                          <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="{Binding Step}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding StateText}" Classes="small" VerticalAlignment="Center" Classes.failedtext="{Binding IsFailed}" />
+                                            <TextBlock Text="{Binding PluginText}" Classes="muted small" VerticalAlignment="Center" />
+                                          </StackPanel>
+                                          <TextBlock Text="{Binding Message}" Classes="muted small" TextWrapping="Wrap" IsVisible="{Binding HasMessage}" />
+                                        </StackPanel>
+                                      </Grid>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                              </StackPanel>
+                            </StackPanel>
+                          </ScrollViewer>
+                          <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock x:Name="InboxActionHint" Classes="muted small" Text="{Binding ActionHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                              <Button x:Name="InboxValidate" Classes="tool" Content="Validate" Command="{Binding ValidateSubmissionCommand}"
+                                      ToolTip.Tip="Run the category's publish workflow over the submitted files" />
+                              <Button x:Name="InboxReject" Classes="tool" Content="Reject…" Command="{Binding RejectCommand}"
+                                      ToolTip.Tip="Turn it down with a reason the freelancer sees" />
+                              <Button x:Name="InboxAccept" Classes="primary" Content="Accept" Command="{Binding AcceptCommand}"
+                                      ToolTip.Tip="Publish it: it becomes the live publish version (validated submissions only)" />
+                            </StackPanel>
+                          </Grid>
+                          <ProgressBar Grid.Row="1" IsIndeterminate="True" IsVisible="{Binding IsWorking}" VerticalAlignment="Top" Margin="0,-8,0,0" Height="3" />
+                        </Grid>
+                      </Border>
+                    </Grid>
+                  </Grid>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:RejectSubmissionDialogViewModel">
+                  <StackPanel Spacing="10">
+                    <TextBlock x:Name="RejectQuestion" Text="{Binding Question}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Consequence}" TextWrapping="Wrap" />
+                    <TextBlock Classes="section" Text="REASON (REQUIRED)" Margin="0,4,0,0" />
+                    <TextBox x:Name="RejectReason" Text="{Binding Reason}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80"
+                             Watermark="What to fix, e.g. the hand pops at frame 1040; smooth it before you submit again" />
                   </StackPanel>
                 </DataTemplate>
 
