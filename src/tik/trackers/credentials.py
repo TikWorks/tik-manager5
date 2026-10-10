@@ -4,9 +4,13 @@ A project only records *which* tracker server and project it is linked to. Who l
 the person's business, so credentials are looked up on the machine, in this order:
 
 1. Environment variables, for render farms and studio launchers (``<NAME>`` is the tracker
-   in capitals, ``KITSU``):
+   in capitals: ``KITSU``, ``FTRACK``, ``FLOW``):
 
-   - ``TIK_<NAME>_TOKEN``: an API token (Kitsu: a bot's token), or
+   - ``TIK_<NAME>_TOKEN``: an API token or key (Kitsu: a bot's token; ftrack: the API key,
+     also read from ``TIK_FTRACK_API_KEY``; Flow: a script's key, also read from
+     ``TIK_FLOW_SCRIPT_KEY``), with ``TIK_<NAME>_LOGIN`` naming whose key it is where the
+     tracker needs that (ftrack: the API user, also ``TIK_FTRACK_API_USER``; Flow: the
+     script name, also ``TIK_FLOW_SCRIPT_NAME``), or
    - ``TIK_<NAME>_LOGIN`` (or ``TIK_<NAME>_EMAIL``) and ``TIK_<NAME>_PASSWORD``.
 
 2. The user's tracker config file, ``trackers.json`` next to the hub's settings:
@@ -17,10 +21,14 @@ the person's business, so credentials are looked up on the machine, in this orde
    ``tik tracker login`` writes it, readable by the user only::
 
        {"kitsu": {"https://kitsu.example.com": {"login": "arda@example.com",
-                                               "password": "..."}}}
+                                               "password": "..."}},
+        "ftrack": {"https://studio.ftrackapp.com": {"login": "arda", "token": "<API key>"}},
+        "flow": {"https://studio.shotgrid.autodesk.com": {"login": "tik_pipeline",
+                                                          "token": "<script key>"}}}
 
-   An entry may hold ``token`` instead of ``login``/``password``. Entries are keyed by the
-   server URL, so one file serves several studios.
+   An entry may hold ``token`` instead of ``login``/``password`` (or a ``token`` with the
+   ``login`` it belongs to). Entries are keyed by the server URL, so one file serves
+   several studios.
 """
 
 from __future__ import annotations
@@ -84,14 +92,37 @@ def config_path() -> Path:
     return (Path(xdg) if xdg else Path.home() / ".config") / "tik" / "trackers.json"
 
 
+#: Other names a tracker's own tools use for the token and login variables.
+_ALIASES = {
+    "ftrack": {"api_key": "token", "api_user": "login"},
+    "flow": {"script_key": "token", "script_name": "login"},
+}
+
+
 def env_names(tracker: str) -> dict[str, str]:
+    """Every environment variable read for ``tracker``: ``token``, ``login``, ``email``,
+    ``password`` and the tracker's aliases (``api_key``, ``script_name``...)."""
     prefix = f"TIK_{tracker.upper()}_"
-    return {
+    names = {
         "token": prefix + "TOKEN",
         "login": prefix + "LOGIN",
         "email": prefix + "EMAIL",
         "password": prefix + "PASSWORD",
     }
+    for alias in _ALIASES.get(tracker, {}):
+        names[alias] = prefix + alias.upper()
+    return names
+
+
+def _first_env(names: dict[str, str], tracker: str, field: str) -> tuple[str, str]:
+    """(value, variable) of the first set variable for ``field`` (``token`` or ``login``)."""
+    keys = [field] + (["email"] if field == "login" else [])
+    keys += [alias for alias, of in _ALIASES.get(tracker, {}).items() if of == field]
+    for key in keys:
+        value = os.environ.get(names[key], "")
+        if value:
+            return value, names[key]
+    return "", ""
 
 
 def normalize_url(url: str) -> str:
@@ -120,23 +151,28 @@ def _read_config(path: Path) -> dict[str, Any]:
 def load_credentials(tracker: str, url: str) -> Credentials:
     """The login for ``url`` from the environment, else the config file; empty when none."""
     names = env_names(tracker)
-    token = os.environ.get(names["token"], "")
+    token, token_var = _first_env(names, tracker, "token")
+    login, login_var = _first_env(names, tracker, "login")
     if token:
-        return Credentials(token=token, source=f"environment ({names['token']})")
-    login = os.environ.get(names["login"]) or os.environ.get(names["email"], "")
+        return Credentials(login=login, token=token, source=f"environment ({token_var})")
     password = os.environ.get(names["password"], "")
     if login and password:
-        which = names["login"] if os.environ.get(names["login"]) else names["email"]
-        return Credentials(login, password, source=f"environment ({which})")
+        return Credentials(login, password, source=f"environment ({login_var})")
     path = config_path()
     entry = _read_config(path).get(tracker, {})
     if isinstance(entry, dict):
         found = entry.get(normalize_url(url))
         if isinstance(found, dict):
             creds = Credentials(
-                str(found.get("login") or found.get("email") or ""),
+                str(
+                    found.get("login")
+                    or found.get("email")
+                    or found.get("api_user")
+                    or found.get("script_name")
+                    or ""
+                ),
                 str(found.get("password") or ""),
-                str(found.get("token") or ""),
+                str(found.get("token") or found.get("api_key") or found.get("script_key") or ""),
                 source=f"config file ({path})",
             )
             if creds.usable:
@@ -175,6 +211,8 @@ def save_credentials(
     record: dict[str, str] = {}
     if token:
         record["token"] = token
+        if login:
+            record["login"] = login  # whose key it is (ftrack's API user, Flow's script)
     else:
         record["login"] = login
         record["password"] = password

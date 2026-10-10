@@ -187,9 +187,10 @@ TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
 
 ### Production trackers
 
-A project can be linked to a production tracker (Kitsu now; Flow, ftrack and SyncSketch
-later) and its structure pulled from it (`tik.trackers`, decision 0005). Every link is an
-annotation with `field` `tracker.<name>` (`tracker.kitsu`; a name is lowercase letters,
+A project can be linked to a production tracker (Kitsu, ftrack or Flow Production
+Tracking; SyncSketch later) and its structure pulled from it (`tik.trackers`, decisions 0005
+and 0008). Every link is an annotation with `field` `tracker.<name>` (`tracker.kitsu`,
+`tracker.ftrack`, `tracker.flow`; a name is lowercase letters,
 digits and `_`), so existing records can be linked and the latest change wins as above.
 The value is a JSON object, or null to unlink:
 
@@ -197,7 +198,7 @@ The value is a JSON object, or null to unlink:
 |---|---|
 | project | `{url, project_id, project_name, push_on_publish, publish_status}`: the server, the tracker project, whether a publish posts to the tracker and which status it sets |
 | subproject, task, category | `{entity, id, name, data}`: the tracker entity it mirrors (`root` for the Assets and Shots subprojects, `asset_type`, `asset`, `episode`, `sequence`, `shot`; a category mirrors one tracker `task`, the asset's or shot's task of that task type), its name and its metadata (`start_frame`, `end_frame`, `fps`) at the last sync |
-| publish version | `{state, task_id, comment_id, status}` once posted, or `{state: "pending", task_id, error}` while the tracker could not be reached |
+| publish version | `{state, task_id, comment_id, status}` once posted (plus `version_id` for the ftrack AssetVersion or Flow Version it made), or `{state: "pending", task_id, error}` while the tracker could not be reached |
 
 - **No credentials in the project.** Logins come from the environment or the user's
   `trackers.json` (`docs/sidecar-protocol.md`, trackers). A link names a server, never a

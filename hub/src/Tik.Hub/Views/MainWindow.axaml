@@ -45,7 +45,7 @@
           <Button x:Name="SyncTrackerButton" Classes="ghost" Content="{Binding SyncTrackerText}" Command="{Binding SyncTrackerCommand}"
                   IsVisible="{Binding IsTrackerLinked}" ToolTip.Tip="Preview what the production tracker changed, then apply it" />
           <Button x:Name="ProjectSettingsButton" Classes="ghost" Content="Project Settings" Command="{Binding ProjectSettingsCommand}"
-                  IsVisible="{Binding IsProjectOpen}" ToolTip.Tip="Project settings: the production tracker (Kitsu) link and the publish workflows" />
+                  IsVisible="{Binding IsProjectOpen}" ToolTip.Tip="Project settings: the production tracker link (Kitsu, ftrack, Flow) and the publish workflows" />
           <Button Classes="ghost" Content="Refresh" Command="{Binding RefreshCommand}" IsVisible="{Binding IsProjectOpen}" />
           <Button Classes="ghost" Content="Projects" Command="{Binding CloseProjectCommand}" IsVisible="{Binding IsProjectOpen}" />
           <Button Classes="ghost" Content="Theme" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="System, dark or light" />
@@ -938,30 +938,34 @@
                   <StackPanel Spacing="12" Margin="0,0,0,4">
                     <TextBlock Classes="muted small" Text="{Binding ProjectName}" TextWrapping="Wrap" />
                     <TextBlock Classes="section" Text="PRODUCTION TRACKER" />
-                    <TextBlock Classes="muted small" TextWrapping="Wrap"
-                               Text="Link this project to a Kitsu project. Sync then brings its asset types, assets, sequences, shots and tasks in as subprojects, tasks and categories, and each publish posts a comment to its Kitsu task." />
+                    <StackPanel x:Name="TrackerKind" Orientation="Horizontal" Spacing="16" IsEnabled="{Binding CanChooseTracker}"
+                                ToolTip.Tip="Which production tracker this project links to (Unlink first to switch)">
+                      <RadioButton x:Name="TrackerKindKitsu" GroupName="TrackerKind" Content="Kitsu" IsChecked="{Binding IsKitsu, Mode=TwoWay}" />
+                      <RadioButton x:Name="TrackerKindFtrack" GroupName="TrackerKind" Content="ftrack" IsChecked="{Binding IsFtrack, Mode=TwoWay}" />
+                      <RadioButton x:Name="TrackerKindFlow" GroupName="TrackerKind" Content="Flow Production Tracking" IsChecked="{Binding IsFlow, Mode=TwoWay}" />
+                    </StackPanel>
+                    <TextBlock x:Name="TrackerIntro" Classes="muted small" TextWrapping="Wrap" Text="{Binding Intro}" />
                     <StackPanel Spacing="5">
-                      <TextBlock Classes="section" Text="KITSU ADDRESS" />
-                      <TextBox x:Name="TrackerUrl" Text="{Binding Url}" Watermark="e.g. https://kitsu.mystudio.com" />
+                      <TextBlock x:Name="TrackerAddressHeader" Classes="section" Text="{Binding AddressHeader}" />
+                      <TextBox x:Name="TrackerUrl" Text="{Binding Url}" Watermark="{Binding AddressWatermark}" />
                     </StackPanel>
                     <StackPanel Spacing="5">
                       <TextBlock Classes="section" Text="LOGIN" />
                       <TextBlock x:Name="TrackerLoginState" Classes="small" Text="{Binding LoginState}" TextWrapping="Wrap" />
                       <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowLoginFields}">
-                        <TextBox x:Name="TrackerEmail" Text="{Binding Email}" Watermark="Kitsu email" />
-                        <TextBox Grid.Column="1" x:Name="TrackerPassword" Text="{Binding Password}" PasswordChar="●" Watermark="Password" />
+                        <TextBox x:Name="TrackerEmail" Text="{Binding Email}" Watermark="{Binding LoginWatermark}" />
+                        <TextBox Grid.Column="1" x:Name="TrackerPassword" Text="{Binding Password}" PasswordChar="●" Watermark="{Binding SecretWatermark}" />
                       </Grid>
                       <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button x:Name="TrackerConnect" Classes="tool" Content="Connect" Command="{Binding ConnectCommand}"
-                                VerticalAlignment="Center" ToolTip.Tip="Log in (or use the saved login) and list the Kitsu projects" />
+                                VerticalAlignment="Center" ToolTip.Tip="{Binding ConnectTip}" />
                         <Button Classes="link" Content="Use another login" Command="{Binding UseOtherLoginCommand}"
                                 VerticalAlignment="Center" Padding="6,4" FontSize="12" Foreground="{DynamicResource HubAccent}" IsVisible="{Binding !ShowLoginFields}" />
                       </StackPanel>
-                      <TextBlock Classes="muted small" TextWrapping="Wrap"
-                                 Text="The login stays on this computer (your user's trackers.json, or TIK_KITSU_LOGIN / TIK_KITSU_PASSWORD / TIK_KITSU_TOKEN). It is never written into the project." />
+                      <TextBlock x:Name="TrackerLoginHelp" Classes="muted small" TextWrapping="Wrap" Text="{Binding LoginHelp}" />
                     </StackPanel>
                     <StackPanel Spacing="5" IsVisible="{Binding HasProjects}">
-                      <TextBlock Classes="section" Text="KITSU PROJECT" />
+                      <TextBlock Classes="section" Text="{Binding ProjectHeader}" />
                       <ComboBox x:Name="TrackerProject" ItemsSource="{Binding Projects}" SelectedItem="{Binding SelectedProject}" HorizontalAlignment="Stretch">
                         <ComboBox.ItemTemplate>
                           <DataTemplate x:DataType="rpc:TrackerProject">
@@ -976,9 +980,9 @@
                     <StackPanel Spacing="5">
                       <TextBlock Classes="section" Text="ON PUBLISH" />
                       <CheckBox x:Name="TrackerPushOnPublish" IsChecked="{Binding PushOnPublish}"
-                                Content="Post a comment to the category's Kitsu task" />
+                                Content="{Binding PushText}" />
                       <TextBox x:Name="TrackerPublishStatus" Text="{Binding PublishStatus}" IsEnabled="{Binding PushOnPublish}"
-                               Watermark="Status to set, e.g. Waiting For Approval (empty keeps the task's status)" />
+                               Watermark="{Binding StatusWatermark}" />
                       <ItemsControl ItemsSource="{Binding Statuses}" IsVisible="{Binding HasStatuses}">
                         <ItemsControl.ItemsPanel>
                           <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
@@ -1194,8 +1198,7 @@
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
                     </StackPanel>
-                    <TextBlock Classes="muted small" TextWrapping="Wrap"
-                               Text="Sync only adds and links. Nothing is deleted, here or on Kitsu; a rename on Kitsu changes the label only, folders keep their names." />
+                    <TextBlock Classes="muted small" TextWrapping="Wrap" Text="{Binding Reassurance}" />
                   </StackPanel>
                 </DataTemplate>
 

@@ -1,6 +1,11 @@
-"""``tik tracker``: link a project to a production tracker (Kitsu), sync it, post publishes.
+"""``tik tracker``: link a project to a production tracker (Kitsu, ftrack or Flow), sync it,
+post publishes.
 
     tik tracker login --url https://kitsu.example.com --login arda@example.com
+    tik tracker login --tracker ftrack --url https://studio.ftrackapp.com --login arda
+                                             # asks for the API key (or --token-stdin)
+    tik tracker login --tracker flow --url https://studio.shotgrid.autodesk.com \
+        --login tik_pipeline --token-stdin   # a script name and its key
     tik tracker projects --url https://kitsu.example.com
     tik tracker link ROOT --url https://kitsu.example.com --project "Sintel Shorts"
     tik tracker sync ROOT --dry-run          # what would be created, linked or renamed
@@ -9,10 +14,15 @@
     tik tracker push ROOT [PUBLISH_VERSION_ID] [--dry-run]
     tik tracker unlink ROOT
 
+``--tracker`` is ``kitsu`` by default for ``login``, ``projects`` and ``link``; the other
+actions use the tracker the project is linked to.
+
 Logins never go into the project: ``login`` saves them in the user's ``trackers.json``,
-and ``TIK_KITSU_LOGIN``/``TIK_KITSU_PASSWORD`` (or ``TIK_KITSU_TOKEN``) override it (see
-``tik.trackers.credentials``). Sync creates subprojects, tasks and categories the way TM4's
-Kitsu sync lays them out and never deletes anything (docs/decisions/0005).
+and ``TIK_<TRACKER>_LOGIN``/``TIK_<TRACKER>_PASSWORD`` or ``TIK_<TRACKER>_TOKEN`` override it
+(ftrack: ``TIK_FTRACK_API_USER``/``TIK_FTRACK_API_KEY``; Flow:
+``TIK_FLOW_SCRIPT_NAME``/``TIK_FLOW_SCRIPT_KEY``; see ``tik.trackers.credentials``). Sync
+creates subprojects, tasks and categories the way TM4's tracker sync lays them out and never
+deletes anything (docs/decisions/0005, 0008).
 """
 
 from __future__ import annotations
@@ -29,6 +39,7 @@ from tik.trackers import (
     TRACKERS,
     TrackerError,
     link_project,
+    linked_tracker,
     open_tracker,
     pick_status,
     require_link,
@@ -46,17 +57,25 @@ _OPS = {"create": "+", "link": "=", "update": "~"}
 def register(subparsers) -> None:
     parser = subparsers.add_parser(
         "tracker",
-        help="link to a production tracker (Kitsu), sync it, post publishes",
-        description="Production trackers: link this project to a Kitsu project, pull its "
-        "assets, sequences, shots and tasks into subprojects, tasks and categories, and "
-        "post a comment when something is published.",
+        help="link to a production tracker (Kitsu, ftrack, Flow), sync it, post publishes",
+        description="Production trackers: link this project to a Kitsu, ftrack or Flow "
+        "Production Tracking project, pull its assets, sequences, shots and tasks into "
+        "subprojects, tasks and categories, and post a comment when something is published.",
     )
     actions = parser.add_subparsers(dest="action", metavar="<action>", required=True)
 
-    def tracker_arg(p: argparse.ArgumentParser) -> None:
-        p.add_argument(
-            "--tracker", default="kitsu", choices=sorted(TRACKERS), help="default: kitsu"
-        )
+    def tracker_arg(p: argparse.ArgumentParser, linked: bool = False) -> None:
+        if linked:
+            p.add_argument(
+                "--tracker",
+                default=None,
+                choices=sorted(TRACKERS),
+                help="default: the one the project is linked to",
+            )
+        else:
+            p.add_argument(
+                "--tracker", default="kitsu", choices=sorted(TRACKERS), help="default: kitsu"
+            )
 
     def user_arg(p: argparse.ArgumentParser) -> None:
         p.add_argument("--user", help="principal id to act as (default: $TIK_USER or login)")
@@ -64,9 +83,18 @@ def register(subparsers) -> None:
     login = actions.add_parser("login", help="check a login and remember it for this user")
     tracker_arg(login)
     login.add_argument("--url", required=True, help="e.g. https://kitsu.example.com")
-    login.add_argument("--login", help="email or login (asked when missing)")
+    login.add_argument(
+        "--login",
+        help="email or login; ftrack: the API user; Flow: a login or a script name "
+        "(asked when missing)",
+    )
     login.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
-    login.add_argument("--token-stdin", action="store_true", help="read an API token from stdin")
+    login.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="read an API token or key from stdin (Kitsu: a bot token; ftrack: the API key; "
+        "Flow: the script's key)",
+    )
     login.add_argument("--no-remember", action="store_true", help="only check it; save nothing")
     login.set_defaults(func=run_login)
 
@@ -94,7 +122,7 @@ def register(subparsers) -> None:
 
     unlink = actions.add_parser("unlink", help="unlink this project (records keep their links)")
     add_project_arguments(unlink)
-    tracker_arg(unlink)
+    tracker_arg(unlink, linked=True)
     user_arg(unlink)
     unlink.set_defaults(func=run_unlink)
 
@@ -102,7 +130,7 @@ def register(subparsers) -> None:
         "sync", help="pull the tracker project into subprojects, tasks and categories"
     )
     add_project_arguments(sync)
-    tracker_arg(sync)
+    tracker_arg(sync, linked=True)
     sync.add_argument(
         "--dry-run", action="store_true", help="only list what would change; write nothing"
     )
@@ -121,7 +149,7 @@ def register(subparsers) -> None:
         "push", help="post publish versions to their tracker tasks (the pending ones by default)"
     )
     add_project_arguments(push)
-    tracker_arg(push)
+    tracker_arg(push, linked=True)
     push.add_argument("publish_version_id", nargs="?", help="one publish version id")
     push.add_argument("--dry-run", action="store_true", help="only say what would be posted")
     user_arg(push)
@@ -132,16 +160,37 @@ def _fail(exc: Exception) -> CommandError:
     return CommandError(str(exc))
 
 
+#: What ``login`` asks for: (login prompt, secret prompt, the secret is a key (token)).
+_PROMPTS = {
+    "kitsu": ("Kitsu login (email): ", "Password: ", False),
+    "ftrack": ("ftrack API user: ", "ftrack API key: ", True),
+    "flow": ("Flow login or script name: ", "Password: ", False),
+}
+
+
 def run_login(args: argparse.Namespace) -> int:
     label = tracker_info(args.tracker).label
+    ask_login, ask_secret, secret_is_key = _PROMPTS.get(
+        args.tracker, (f"{label} login: ", "Password: ", False)
+    )
     token = password = ""
     login = args.login or ""
     if args.token_stdin:
         token = sys.stdin.readline().strip()
+        if not login and args.tracker != "kitsu":
+            raise CommandError(f"{label} needs --login with the key (whose key it is)")
     else:
         if not login:
-            login = input(f"{label} login (email): ").strip()
-        password = sys.stdin.readline().rstrip("\n") if args.password_stdin else getpass.getpass()
+            login = input(ask_login).strip()
+        secret = (
+            sys.stdin.readline().rstrip("\n")
+            if args.password_stdin
+            else getpass.getpass(ask_secret)
+        )
+        if secret_is_key:
+            token = secret
+        else:
+            password = secret
     creds = Credentials(login, password, token, source="typed in")
     if not creds.usable:
         raise CommandError("give a login and password, or a token")
@@ -208,11 +257,12 @@ def run_link(args: argparse.Namespace) -> int:
 def run_unlink(args: argparse.Namespace) -> int:
     engine, _project = _open(args)
     try:
-        unlink_project(engine, args.tracker)
+        name = linked_tracker(engine, args.tracker)
+        unlink_project(engine, name)
     except TikError as exc:
         raise _fail(exc) from None
     print(
-        f"Unlinked from {tracker_info(args.tracker).label}; subprojects, tasks and categories "
+        f"Unlinked from {tracker_info(name).label}; subprojects, tasks and categories "
         "keep their links for a later link."
     )
     return 0
@@ -250,7 +300,7 @@ def format_sync(result: SyncResult) -> str:
 def run_sync(args: argparse.Namespace) -> int:
     engine, _project = _open(args)
     try:
-        link = require_link(engine, args.tracker)
+        link = require_link(engine, linked_tracker(engine, args.tracker))
         port = open_tracker(link.tracker, link.url)
         sync = Sync(engine, port, link)
         plan = sync.plan()
@@ -310,15 +360,14 @@ def run_status(args: argparse.Namespace) -> int:
 def run_push(args: argparse.Namespace) -> int:
     engine, _project = _open(args)
     try:
-        require_link(engine, args.tracker)
+        name = linked_tracker(engine, args.tracker)
+        require_link(engine, name)
         if args.publish_version_id:
             outcomes = [
-                push_publish_version(
-                    engine, args.publish_version_id, args.tracker, dry_run=args.dry_run
-                )
+                push_publish_version(engine, args.publish_version_id, name, dry_run=args.dry_run)
             ]
         else:
-            outcomes = push_pending(engine, args.tracker, dry_run=args.dry_run)
+            outcomes = push_pending(engine, name, dry_run=args.dry_run)
     except (TikError, ValueError) as exc:
         raise _fail(exc) from None
     if not outcomes:

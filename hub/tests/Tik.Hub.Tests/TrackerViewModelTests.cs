@@ -164,4 +164,64 @@ public sealed class TrackerViewModelTests
         Assert.Null(vm.Dialog);
         Assert.DoesNotContain("tracker.sync dry_run=False", api.Calls);
     }
+
+    [Fact]
+    public async Task Settings_choose_ftrack_or_flow_and_show_their_login_fields()
+    {
+        var (api, vm) = await Open();
+        vm.ProjectSettingsCommand.Execute(null);
+        var settings = Assert.IsType<ProjectSettingsDialogViewModel>(vm.Dialog);
+        await settings.Loading;
+        Assert.True(settings.IsKitsu && settings.CanChooseTracker);
+        Assert.Equal(("KITSU ADDRESS", "Kitsu email", "Password"), (settings.AddressHeader, settings.LoginWatermark, settings.SecretWatermark));
+
+        // Flow: a site, a script name and its key.
+        settings.Url = "https://kitsu.example.test";
+        settings.Email = "typed for Kitsu";
+        settings.IsFlow = true;
+        Assert.Equal(("flow", "Flow"), (settings.Tracker, settings.TrackerLabel));
+        Assert.Equal(("FLOW SITE", "Script name", "Script key"), (settings.AddressHeader, settings.LoginWatermark, settings.SecretWatermark));
+        Assert.Contains("TIK_FLOW_SCRIPT_NAME", settings.LoginHelp);
+        Assert.Equal("", settings.Email); // what was typed for Kitsu does not carry over
+        Assert.StartsWith("Not connected. Enter the Flow site address and your script name and script key", settings.LoginState);
+
+        // ftrack: a server, an API user and an API key, sent as a key (not a password).
+        settings.IsFtrack = true;
+        Assert.Equal(("FTRACK SERVER", "API key", "FTRACK PROJECT"), (settings.AddressHeader, settings.SecretWatermark, settings.ProjectHeader));
+        Assert.Equal("Post a version and a note to the category's ftrack task", settings.PushText);
+        settings.Url = "https://studio.ftrackapp.test";
+        settings.Email = "arda";
+        settings.Password = "nope";
+        await settings.ConnectCommand.ExecuteAsync(null);
+        await settings.LastConnect;
+        Assert.Contains("refused", settings.Error);
+        Assert.Contains("tracker.login ftrack https://studio.ftrackapp.test arda password=False token=True", api.Calls);
+        settings.Password = "secret";
+        await settings.ConnectCommand.ExecuteAsync(null);
+        await settings.LastConnect;
+        Assert.Equal("", settings.Error);
+        Assert.Equal("Sintel Shorts", settings.SelectedProject?.Name);
+        await Submit(settings);
+        Assert.Null(vm.Dialog);
+        Assert.Contains("tracker.link ftrack kp-1 push=True status=", api.Calls);
+        Assert.StartsWith("Linked to ftrack project “Sintel Shorts”", vm.Status);
+        Assert.Equal("Sync with ftrack", vm.SyncTrackerText);
+
+        // Open again: ftrack is chosen and locked until Unlink.
+        vm.ProjectSettingsCommand.Execute(null);
+        settings = Assert.IsType<ProjectSettingsDialogViewModel>(vm.Dialog);
+        await settings.Loading;
+        Assert.True(settings.IsFtrack && settings.IsLinked);
+        Assert.False(settings.CanChooseTracker);
+        Assert.Equal("https://studio.ftrackapp.test", settings.Url);
+        await settings.CancelCommand.ExecuteAsync(null);
+
+        // Sync asks ftrack, not Kitsu.
+        vm.SyncTrackerCommand.Execute(null);
+        var sync = Assert.IsType<TrackerSyncDialogViewModel>(vm.Dialog);
+        await sync.Loading;
+        Assert.Equal("Sync with ftrack", sync.Title);
+        Assert.Contains("tracker.sync ftrack dry_run=True", api.Calls);
+        Assert.Contains("on ftrack", sync.Reassurance);
+    }
 }

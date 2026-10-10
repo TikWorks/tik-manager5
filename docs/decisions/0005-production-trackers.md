@@ -126,6 +126,6 @@ result.
 
 **What can follow on the same seam:**
 
-- Flow, ftrack and SyncSketch adapters.
+- Flow and ftrack adapters (done: `docs/decisions/0008-ftrack-and-flow.md`), and SyncSketch.
 - Pushing previews (TM4 uploads a preview with the comment).
 - A two-way status view.

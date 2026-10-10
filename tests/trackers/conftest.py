@@ -22,11 +22,12 @@ ARDA = Principal("arda", "Arda", "user")
 
 @pytest.fixture(autouse=True)
 def tracker_config(tmp_path, monkeypatch):
-    """A private trackers.json per test, and no Kitsu login from the real environment."""
+    """A private trackers.json per test, and no tracker login from the real environment."""
     path = tmp_path / "config" / "trackers.json"
     monkeypatch.setenv("TIK_TRACKERS_CONFIG", str(path))
-    for name in env_names("kitsu").values():
-        monkeypatch.delenv(name, raising=False)
+    for tracker in ("kitsu", "ftrack", "flow"):
+        for name in env_names(tracker).values():
+            monkeypatch.delenv(name, raising=False)
     return path
 
 

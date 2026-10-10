@@ -1,11 +1,14 @@
-"""Production trackers: link a TM5 project to Kitsu (Flow, ftrack and SyncSketch to follow).
+"""Production trackers: link a TM5 project to Kitsu, ftrack or Flow Production Tracking.
 
 TM4 users keep their Kitsu and ShotGrid sync in TM5 through this package
-(docs/decisions/0005-production-trackers.md):
+(docs/decisions/0005-production-trackers.md, 0008-ftrack-and-flow.md):
 
 - ``port``: the ``TrackerPort`` every adapter implements (connect, projects, pull, statuses,
   post a publish), in tracker-neutral shapes.
 - ``kitsu``: Kitsu over its REST API with ``urllib`` (no gazu).
+- ``ftrack``: ftrack over its JSON API with ``urllib`` (no ftrack_api).
+- ``flow``: Flow Production Tracking (formerly ShotGrid) over its REST API with ``urllib``
+  (no shotgun_api3).
 - ``credentials``: logins from the environment or the user's ``trackers.json``; never stored
   in a project.
 - ``links``: the ``tracker.<name>`` link annotations on the project and on the records sync
@@ -24,6 +27,8 @@ from typing import Any
 
 from tik.core.annotations import tracker_field
 from tik.trackers.credentials import Credentials, load_credentials
+from tik.trackers.flow import FlowTracker
+from tik.trackers.ftrack import FtrackTracker
 from tik.trackers.kitsu import KitsuTracker
 from tik.trackers.links import ProjectLink, project_link, project_record, record_links
 from tik.trackers.port import (
@@ -50,6 +55,7 @@ __all__ = [
     "link_project",
     "unlink_project",
     "require_link",
+    "linked_tracker",
     "pick_status",
     "status",
 ]
@@ -67,9 +73,11 @@ class TrackerInfo:
         return {"name": self.name, "label": self.label}
 
 
-#: Trackers by link key. Flow (ShotGrid), ftrack and SyncSketch slot in here.
+#: Trackers by link key (the ``tracker.<name>`` annotation). SyncSketch slots in here.
 TRACKERS: dict[str, TrackerInfo] = {
     "kitsu": TrackerInfo("kitsu", "Kitsu", KitsuTracker),
+    "ftrack": TrackerInfo("ftrack", "ftrack", FtrackTracker),
+    "flow": TrackerInfo("flow", "Flow", FlowTracker),
 }
 
 
@@ -114,6 +122,16 @@ def pick_status(port: TrackerPort, text: str) -> str:
             + ", ".join(port.statuses())
         )
     return found
+
+
+def linked_tracker(engine, name: str | None = None) -> str:
+    """``name`` when given, else the tracker the project is linked to (Kitsu when it is
+    linked to none, or to several and none was named)."""
+    if name:
+        tracker_info(name)
+        return name
+    linked = [t for t in TRACKERS if project_link(engine.index, t) is not None]
+    return linked[0] if len(linked) == 1 else "kitsu"
 
 
 def require_link(engine, name: str = "kitsu") -> ProjectLink:
