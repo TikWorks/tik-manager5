@@ -4,7 +4,7 @@ using Tik.Hub.Services;
 
 namespace Tik.Hub.ViewModels;
 
-/// <summary>The settings panel: Python for the sidecar and one executable per DCC.</summary>
+/// <summary>The settings panel: Python for the sidecar, one executable per DCC and the inbox's plugin folders.</summary>
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly HubSettings _settings;
@@ -38,6 +38,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private string _blender = "";
 
+    /// <summary>The inbox's plugin folders, one per line.</summary>
+    [ObservableProperty]
+    private string _pluginDirs = "";
+
     [ObservableProperty]
     private string _message = "";
 
@@ -49,6 +53,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Houdini = Get("houdini");
         Nuke = Get("nuke");
         Blender = Get("blender");
+        PluginDirs = string.Join(Environment.NewLine, _settings.PluginDirs);
     }
 
     private string Get(string dcc) => _settings.DccExecutables.TryGetValue(dcc, out var v) ? v : "";
@@ -74,6 +79,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         Set("houdini", Houdini);
         Set("nuke", Nuke);
         Set("blender", Blender);
+        _settings.PluginDirs = PluginDirs.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(d => d.Trim('"')).Where(d => d.Length > 0).ToList();
         try
         {
             _settings.Save();

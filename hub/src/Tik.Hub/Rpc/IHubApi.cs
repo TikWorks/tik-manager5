@@ -144,6 +144,30 @@ public interface IHubApi : IAsyncDisposable
     /// <summary>Which workflow publishes under a category (or a work, version... in it) use. A missing file is WorkflowError.</summary>
     Task<WorkflowSelection> SelectedWorkflowAsync(string recordId, CancellationToken ct = default);
 
+    // External seats and the studio's inbox (docs/decisions/0007). A freelancer's publish is a
+    // submission, quarantined until a studio machine validates and accepts it.
+
+    /// <summary>The project's submissions in the sidecar's order (oldest first); <paramref name="states"/> null: all.</summary>
+    Task<IReadOnlyList<InboxItem>> InboxAsync(IReadOnlyList<string>? states = null, CancellationToken ct = default);
+
+    /// <summary>One submission: its files, who submitted it, its state and the last validation report.</summary>
+    Task<InboxSubmission> InboxSubmissionAsync(string submissionId, CancellationToken ct = default);
+
+    /// <summary>Run the category's publish workflow over it (with these plugin folders too): validated, or still quarantined.</summary>
+    Task<ValidateResult> ValidateSubmissionAsync(string submissionId, IReadOnlyList<string>? pluginDirs = null, CancellationToken ct = default);
+
+    /// <summary>Publish a validated submission: it becomes the live publish version of its work's publish.</summary>
+    Task<AcceptResult> AcceptSubmissionAsync(string submissionId, string? notes = null, CancellationToken ct = default);
+
+    /// <summary>Turn it down; the reason (required) is what the seat sees. Final.</summary>
+    Task<InboxSubmission> RejectSubmissionAsync(string submissionId, string reason, CancellationToken ct = default);
+
+    /// <summary>Who is assigned to a task (or every task when null): external seats, usually.</summary>
+    Task<IReadOnlyList<Assignment>> AssignmentsAsync(string? taskId = null, bool includeEnded = false, CancellationToken ct = default);
+
+    /// <summary>The seats this machine's user joined (tik seat join); with <paramref name="check"/> each gateway is asked. Needs no project.</summary>
+    Task<IReadOnlyList<SeatStatus>> SeatStatusAsync(bool check = true, CancellationToken ct = default);
+
     /// <summary>
     /// Wait up to <paramref name="waitMs"/> for records written by anyone (DCC panels, other
     /// machines). Returns true when something changed.

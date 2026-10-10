@@ -263,6 +263,21 @@
     <Setter Property="Foreground" Value="{DynamicResource HubDanger}" />
   </Style>
 
+  <!-- External seats: the freelancer's banner and the inbox's validation report -->
+  <Style Selector="Border.seatbanner">
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubAccent}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="TextBlock.ok">
+    <Setter Property="Foreground" Value="{DynamicResource HubLive}" />
+  </Style>
+  <Style Selector="TextBlock.failed, TextBlock.failedtext">
+    <Setter Property="Foreground" Value="{DynamicResource HubDanger}" />
+  </Style>
+
   <!-- Deleted items, shown with Show deleted -->
   <Style Selector=":is(Panel).dimmed">
     <Setter Property="Opacity" Value="0.45" />

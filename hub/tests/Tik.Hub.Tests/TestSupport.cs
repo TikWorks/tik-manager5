@@ -107,9 +107,62 @@ public static class Engine
     public static JsonElement Conflict(string root, string recordId, string field, string ardaJson, string anilJson) =>
         JsonDocument.Parse(Run(SampleScript, "conflict", root, recordId, field, ardaJson, anilJson).Trim()).RootElement.Clone();
 
+    /// <summary>
+    /// A real gateway serves the sample; two freelancers join and submit three publishes, one
+    /// validated by the studio (sample_project.py inbox). <paramref name="state"/> keeps the
+    /// gateway's database, the studio's plugins, the seats file and Jane's sandbox.
+    /// </summary>
+    public static JsonElement SampleInbox(string root, string state) =>
+        JsonDocument.Parse(Run(SampleScript, "inbox", root, state).Trim()).RootElement.Clone();
+
+    /// <summary>Serve the sample's gateway again (Jane pulls first) until disposed (sample_project.py gateway).</summary>
+    public static RunningProcess ServeGateway(string state)
+    {
+        var start = new ProcessStartInfo(Python!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+        };
+        foreach (var a in new[] { SampleScript, "gateway", state })
+            start.ArgumentList.Add(a);
+        start.Environment["PYTHONPATH"] = EngineSrc;
+        start.Environment["PYTHONIOENCODING"] = "utf-8";
+        var p = Process.Start(start)!;
+        var stderr = p.StandardError.ReadToEndAsync();
+        var ready = p.StandardOutput.ReadLineAsync();
+        if (!ready.Wait(60_000) || ready.Result is null)
+        {
+            p.Kill(true);
+            throw new InvalidOperationException($"the gateway did not start: {stderr.Result}");
+        }
+        return new RunningProcess(p, JsonDocument.Parse(ready.Result).RootElement.Clone());
+    }
+
     /// <summary><c>tik ...</c> through <c>tik.cli.main</c>.</summary>
     public static string Tik(params string[] args) =>
         Run(["-c", "import sys; from tik.cli import main; sys.exit(main(sys.argv[1:]))", .. args]);
+}
+
+/// <summary>A background Python process that stops when its stdin closes (or is killed on dispose).</summary>
+public sealed class RunningProcess(Process process, JsonElement ready) : IDisposable
+{
+    public JsonElement Ready { get; } = ready;
+
+    public void Dispose()
+    {
+        try
+        {
+            process.StandardInput.Close();
+            if (!process.WaitForExit(10_000))
+                process.Kill(true);
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        process.Dispose();
+    }
 }
 
 /// <summary>A temporary folder removed on dispose.</summary>
@@ -690,6 +743,76 @@ public sealed class FakeHubApi : IHubApi
         if (!WorkflowFiles.ContainsKey(name))
             throw new SidecarRpcException(-32018, $"workflow '{name}' is selected ({reason}) but {WorkflowsDirectory}/{name}.json does not exist", "WorkflowError", null);
         return new WorkflowSelection(name, reason, false, category.Id, category.Label);
+    }
+
+    // External seats: submissions, their reports, assignments and this machine's seats.
+    public List<InboxSubmission> Submissions { get; } = [];
+    public Dictionary<string, ValidationReport> Reports { get; } = [];
+    public List<Assignment> Assignments { get; } = [];
+    public List<SeatStatus> Seats { get; } = [];
+
+    public Task<IReadOnlyList<InboxItem>> InboxAsync(IReadOnlyList<string>? states = null, CancellationToken ct = default)
+    {
+        Calls.Add(states is null ? "inbox.list" : $"inbox.list {string.Join(",", states)}");
+        return Task.FromResult<IReadOnlyList<InboxItem>>(Submissions.Where(s => states is null || states.Contains(s.State)).Select(s => s.Item).ToList());
+    }
+
+    public Task<InboxSubmission> InboxSubmissionAsync(string submissionId, CancellationToken ct = default)
+    {
+        Calls.Add($"inbox.get {submissionId}");
+        return Task.FromResult(Submissions.Single(s => s.Id == submissionId));
+    }
+
+    private InboxSubmission Change(string id, Func<InboxSubmission, InboxSubmission> change)
+    {
+        var i = Submissions.FindIndex(s => s.Id == id);
+        if (Submissions[i].State is "live" or "rejected")
+            throw new SidecarRpcException(-32019, $"the submission is {Submissions[i].State} already", "SubmissionError", null);
+        Submissions[i] = change(Submissions[i]);
+        return Submissions[i];
+    }
+
+    public Task<ValidateResult> ValidateSubmissionAsync(string submissionId, IReadOnlyList<string>? pluginDirs = null, CancellationToken ct = default)
+    {
+        Calls.Add($"inbox.validate {submissionId} {string.Join(",", pluginDirs ?? [])}");
+        var report = Reports.TryGetValue(submissionId, out var r) ? r : new ValidationReport(true, [], [], [], new ValidationSelection("default", "publish_workflow is not set", true), []);
+        var changed = Change(submissionId, s => s with
+        {
+            State = report.Ok ? "validated" : "quarantined",
+            Reason = report.Ok ? "" : report.Problems[0],
+            Validated = report.Ok,
+            Validation = report,
+            By = "arda",
+        });
+        return Task.FromResult(new ValidateResult(changed, report));
+    }
+
+    public Task<AcceptResult> AcceptSubmissionAsync(string submissionId, string? notes = null, CancellationToken ct = default)
+    {
+        Calls.Add($"inbox.accept {submissionId}");
+        if (Submissions.Single(s => s.Id == submissionId).State != "validated")
+            throw new SidecarRpcException(-32019, "the submission is quarantined: validate it before accepting it", "SubmissionError", null);
+        var pv = Make.Record("publish_version", "pub-1", new { number = 3 }, id: "pv-" + submissionId);
+        var changed = Change(submissionId, s => s with { State = "live", PublishVersionId = pv.Id, By = "arda" });
+        return Task.FromResult(new AcceptResult(changed, pv, []));
+    }
+
+    public Task<InboxSubmission> RejectSubmissionAsync(string submissionId, string reason, CancellationToken ct = default)
+    {
+        Calls.Add($"inbox.reject {submissionId} {reason}");
+        return Task.FromResult(Change(submissionId, s => s with { State = "rejected", Reason = reason, By = "arda" }));
+    }
+
+    public Task<IReadOnlyList<Assignment>> AssignmentsAsync(string? taskId = null, bool includeEnded = false, CancellationToken ct = default)
+    {
+        Calls.Add($"assignments.list {taskId}");
+        return Task.FromResult<IReadOnlyList<Assignment>>(Assignments.Where(a => (taskId is null || a.TaskId == taskId) && (includeEnded || !a.Ended)).ToList());
+    }
+
+    public Task<IReadOnlyList<SeatStatus>> SeatStatusAsync(bool check = true, CancellationToken ct = default)
+    {
+        Calls.Add($"seat.status {check}");
+        return Task.FromResult<IReadOnlyList<SeatStatus>>(Seats.Select(s => check ? s : s with { State = "unchecked", Submissions = null }).ToList());
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

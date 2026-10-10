@@ -78,3 +78,24 @@ def test_seat_status_reports_each_joined_seat(invite, served, capsys, tmp_path):
     _studio, gateway = served
     gateway.db.revoke_seat(seat_id)
     assert rpc.call("seat.status", {})["seats"][0]["state"] == "revoked"
+
+
+def test_assignments_list_by_task_and_ended(hub, studio):
+    rpc, call = hub
+    (assignment,) = call("assignments.list")["assignments"]
+    assert assignment["id"] == studio.assignment.id
+    assert assignment["task_id"] == studio.anim.id
+    assert assignment["task_path"] == "Shots/SH010/anim"
+    assert (assignment["principal_name"], assignment["principal_type"]) == ("Jane Doe", "external")
+    assert assignment["email"] == "jane@example.com" and not assignment["ended"]
+    assert "submit" in assignment["capabilities"]
+    assert call("assignments.list", task_id=studio.anim.id)["assignments"] == [assignment]
+    assert call("assignments.list", task_id=studio.lighting.id)["assignments"] == []
+    with pytest.raises(Exception) as err:
+        call("assignments.list", task_id=studio.shot.id)
+    assert Dispatcher._error(err.value, "assignments.list")["code"] == -32602
+
+    studio.engine.end_assignment(studio.assignment.id)
+    assert call("assignments.list", task_id=studio.anim.id)["assignments"] == []
+    (ended,) = call("assignments.list", task_id=studio.anim.id, include_ended=True)["assignments"]
+    assert ended["ended"] and ended["id"] == studio.assignment.id

@@ -289,6 +289,41 @@ public sealed class SidecarHubApi : IHubApi
             await c.CallAsync<WorkflowSelection>("workflows.selected", new { handle = h, recordId }, ct).ConfigureAwait(false)
             ?? throw new SidecarException("workflows.selected returned nothing"), ct);
 
+    public Task<IReadOnlyList<InboxItem>> InboxAsync(IReadOnlyList<string>? states = null, CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<InboxItem>>(async (c, h) =>
+            (await c.CallAsync<InboxListResult>("inbox.list", new { handle = h, states }, ct).ConfigureAwait(false))?.Submissions ?? [], ct);
+
+    public Task<InboxSubmission> InboxSubmissionAsync(string submissionId, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<InboxSubmission>("inbox.get", new { handle = h, submissionId }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("inbox.get returned nothing"), ct);
+
+    public Task<ValidateResult> ValidateSubmissionAsync(string submissionId, IReadOnlyList<string>? pluginDirs = null, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<ValidateResult>("inbox.validate", new { handle = h, submissionId, pluginDirs }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("inbox.validate returned nothing"), ct);
+
+    public Task<AcceptResult> AcceptSubmissionAsync(string submissionId, string? notes = null, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<AcceptResult>("inbox.accept", new { handle = h, submissionId, notes }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("inbox.accept returned nothing"), ct);
+
+    public Task<InboxSubmission> RejectSubmissionAsync(string submissionId, string reason, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<InboxSubmission>("inbox.reject", new { handle = h, submissionId, reason }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("inbox.reject returned nothing"), ct);
+
+    public Task<IReadOnlyList<Assignment>> AssignmentsAsync(string? taskId = null, bool includeEnded = false, CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<Assignment>>(async (c, h) =>
+            (await c.CallAsync<AssignmentsResult>("assignments.list", new { handle = h, taskId, includeEnded }, ct).ConfigureAwait(false))?.Assignments ?? [], ct);
+
+    public async Task<IReadOnlyList<SeatStatus>> SeatStatusAsync(bool check = true, CancellationToken ct = default)
+    {
+        await ConnectAsync(ct).ConfigureAwait(false);
+        var result = await _connection!.Client.CallAsync<SeatStatusResult>("seat.status", new { check }, ct).ConfigureAwait(false);
+        return result?.Seats ?? [];
+    }
+
     public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>
         {

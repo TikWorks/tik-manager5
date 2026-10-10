@@ -455,6 +455,56 @@ as small JSON files; the hub shows them and lets you pick one.
 4. After publishing from Maya (Step 8), click the publish version on the **Publish** tab:
    **MADE BY WORKFLOW** lists the workflow and each step's plugin version.
 
+## Step 13: The studio's inbox and a freelancer's seat (optional)
+
+Freelancers never publish straight into the project: their publish arrives in the studio's
+**Inbox**, quarantined, until someone in the studio validates and accepts it. Setting up a real
+gateway is in docs\installing.md ("Running a gateway"); for a try-out, the source code makes
+a practice project with a real gateway and two freelancers who already submitted work. In a
+Command Prompt (after the two "every time" lines from Step 4):
+
+```
+python hub\tests\Tik.Hub.Tests\sample_project.py build C:\TikTest\Inbox
+python hub\tests\Tik.Hub.Tests\sample_project.py inbox C:\TikTest\Inbox C:\TikTest\InboxGateway
+dotnet run --project hub\src\Tik.Hub -- C:\TikTest\Inbox --python C:\tik-manager5\.venv\Scripts\python.exe
+```
+
+1. Click **Settings** (top right). Under **INBOX PLUGIN FOLDERS** type
+   `C:\TikTest\InboxGateway\plugins` and click **Save**: these are the studio's checks that
+   **Validate** runs over a freelancer's files.
+2. The top bar shows **Inbox 3**. Click it. The list shows the three submissions, who sent
+   each one, for which shot, task and category, and a badge: **validated** or **quarantined**.
+3. Click Bob's submission, then **Validate**. It fails, in words: "frame_range: The cache
+   stops at frame 1090; the shot ends at 1096." **Accept** stays greyed out.
+4. Click Jane's **v002**, then **Reject…**. Clicking **Reject** with an empty reason says a
+   reason is needed. Type one and click **Reject**: the badge turns red with your reason.
+5. Click Jane's **v001** (validated) and **Accept**. It turns **live**. Click **Show publish
+   version**: the hub jumps to it on the **Publish** tab, and it says "Submitted by Jane Doe
+   through the inbox".
+6. Close the inbox and click the task **anim** under **SH0010**: **ASSIGNED TO ANIM** shows
+   Jane's seat and what it may do.
+
+Now be Jane, the freelancer. Keep the hub open or close it. In a second Command Prompt (the
+two "every time" lines first) start her studio's gateway and leave the window open:
+
+```
+python hub\tests\Tik.Hub.Tests\sample_project.py gateway C:\TikTest\InboxGateway
+```
+
+In a third Command Prompt (the two "every time" lines first), open Jane's sandbox as her:
+
+```
+set TIK_SEATS_CONFIG=C:\TikTest\InboxGateway\seats.json
+dotnet run --project hub\src\Tik.Hub -- C:\TikTest\InboxGateway\jane-sandbox --python C:\tik-manager5\.venv\Scripts\python.exe
+```
+
+7. A blue banner says "Working as Jane Doe for Demo Show — only your assigned tasks are
+   shown", with **Studio gateway connected**. Her submissions are listed with their states:
+   v001 **live**, v002 **rejected** with your reason. The tree has only her shot; there is no
+   **Inbox** button.
+8. Close the gateway's window (or press Ctrl+Z, then Enter, in it). Reopen Jane's sandbox:
+   the banner says the gateway is unreachable and shows the states as last pulled.
+
 ---
 
 ## If something goes wrong

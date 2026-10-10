@@ -324,3 +324,118 @@ public sealed record WorkflowCheck(bool Ok, string? Hash, List<WorkflowProblem> 
 
 /// <summary><c>workflows.selected</c>: which workflow a category's publishes use, and why.</summary>
 public sealed record WorkflowSelection(string Name, string Reason, bool Builtin, string CategoryId, string Category);
+
+// External seats and the studio's inbox (docs/sidecar-protocol.md, inbox, assignments, seat;
+// docs/decisions/0007). A freelancer's publish arrives as a submission, held quarantined until
+// a studio machine validates and accepts it.
+
+/// <summary>
+/// One submission as <c>inbox.list</c> sums it up. <see cref="State"/> is submitted,
+/// quarantined, validated, live or rejected; <see cref="CreatedAt"/> is the gateway's clock,
+/// for display only (the list keeps the sidecar's order).
+/// </summary>
+public sealed record InboxItem(
+    string Id,
+    string State,
+    string Reason,
+    string SubmittedBy,
+    string SubmittedByName,
+    string? WorkId,
+    string WorkName,
+    string WorkVersionId,
+    int? WorkVersionNumber,
+    string? Entry,
+    List<string?> Roles,
+    string Notes,
+    string CreatedAt,
+    bool Validated,
+    string? PublishVersionId);
+
+public sealed record InboxListResult(List<InboxItem> Submissions);
+
+/// <summary>One step a validation ran: ok, warning, failed, skipped or blocked.</summary>
+public sealed record ValidationStep(string Step, string Plugin, string Kind, string Target, string State, string Message, bool Cached, bool Ignored);
+
+/// <summary>Which workflow validated a submission, and why that one.</summary>
+public sealed record ValidationSelection(string Name, string Reason, bool Builtin);
+
+/// <summary>What <c>inbox.validate</c> found: problems keep the submission quarantined.</summary>
+public sealed record ValidationReport(
+    bool Ok,
+    List<string> Problems,
+    List<string> Warnings,
+    List<ValidationStep> Steps,
+    ValidationSelection? Selection,
+    Dictionary<string, string>? Files);
+
+/// <summary><c>inbox.get</c>: the item, its record (the files are in its body) and the last report.</summary>
+public sealed record InboxSubmission(
+    string Id,
+    string State,
+    string Reason,
+    string SubmittedBy,
+    string SubmittedByName,
+    string? WorkId,
+    string WorkName,
+    string WorkVersionId,
+    int? WorkVersionNumber,
+    string? Entry,
+    List<string?> Roles,
+    string Notes,
+    string CreatedAt,
+    bool Validated,
+    string? PublishVersionId,
+    RecordDto Record,
+    string By,
+    ValidationReport? Validation)
+{
+    public InboxItem Item => new(Id, State, Reason, SubmittedBy, SubmittedByName, WorkId, WorkName, WorkVersionId,
+        WorkVersionNumber, Entry, Roles, Notes, CreatedAt, Validated, PublishVersionId);
+}
+
+public sealed record ValidateResult(InboxSubmission Submission, ValidationReport Report);
+
+public sealed record AcceptResult(InboxSubmission Submission, RecordDto PublishVersion, List<string> Messages);
+
+/// <summary>A principal (an external seat, usually) assigned to a task; <c>Ended</c> once revoked.</summary>
+public sealed record Assignment(
+    string Id,
+    string TaskId,
+    string TaskPath,
+    string PrincipalId,
+    string PrincipalName,
+    string PrincipalType,
+    string Email,
+    List<string> Capabilities,
+    List<string> Inputs,
+    string CreatedBy,
+    string CreatedAt,
+    bool Ended);
+
+public sealed record AssignmentsResult(List<Assignment> Assignments);
+
+/// <summary>An assignment as the gateway tells the seat itself.</summary>
+public sealed record SeatAssignment(string Id, string TaskId, string Path, List<string> Capabilities);
+
+/// <summary>One of the seat's own submissions, with its state and (rejected) the reason.</summary>
+public sealed record SeatSubmission(string Id, string WorkVersionId, string? Entry, List<string?> Roles, string Notes, string CreatedAt, string State, string Reason, string? PublishVersionId);
+
+/// <summary>
+/// A seat this machine's user joined (<c>seat.status</c>). <see cref="State"/> is connected,
+/// unreachable, revoked, unauthorized, forbidden, error or unchecked.
+/// </summary>
+public sealed record SeatStatus(
+    string Alias,
+    string Url,
+    string ProjectId,
+    string ProjectName,
+    string SeatId,
+    string SeatName,
+    string Sandbox,
+    bool Default,
+    string State,
+    string Message,
+    List<SeatAssignment>? Assignments = null,
+    List<SeatSubmission>? Submissions = null);
+
+public sealed record SeatStatusResult(List<SeatStatus> Seats);

@@ -181,7 +181,23 @@ public sealed partial class WorkVersionViewModel(WorkVersionDetail detail) : Obs
     public string Id => Detail.Record.Id;
     public int Number => Detail.Record.BodyInt("number");
     public string NumberText => Display.Number(Number);
-    public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
+    public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a
+        ? (Submission is { } s && s.By == a && s.Name.Length > 0 ? s.Name : a)
+        : Detail.Record.CreatedBy;
+
+    /// <summary>A freelancer's submission accepted from the inbox (<c>body.submission</c>), or null.</summary>
+    private (string By, string Name, string AcceptedBy)? Submission =>
+        Detail.Record.Body.ValueKind == System.Text.Json.JsonValueKind.Object
+        && Detail.Record.Body.TryGetProperty("submission", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.Object
+            ? (WorkflowWording.String(s, "submitted_by"), WorkflowWording.String(s, "submitted_by_name"), WorkflowWording.String(s, "accepted_by"))
+            : null;
+
+    /// <summary>"Submitted by Jane Doe through the inbox, accepted by arda."</summary>
+    public string SubmissionText => Submission is { } s
+        ? $"Submitted by {(s.Name.Length > 0 ? s.Name : s.By)} through the inbox, accepted by {s.AcceptedBy}."
+        : "";
+
+    public bool HasSubmission => Submission is not null;
     public string Date => Display.When(Detail.Record.CreatedAt);
     /// <summary>The current notes: the last edit, else what it was saved with.</summary>
     public string Notes => Detail.Notes ?? Detail.Record.BodyString("notes");
@@ -236,7 +252,23 @@ public sealed partial class PublishVersionViewModel(PublishVersionDetail detail)
     public string NumberText => Display.Number(Number);
     public bool IsLive => Detail.IsLive;
     public bool IsPromoted => Detail.IsPromoted;
-    public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a ? a : Detail.Record.CreatedBy;
+    public string Author => Detail.Record.BodyString("author") is { Length: > 0 } a
+        ? (Submission is { } s && s.By == a && s.Name.Length > 0 ? s.Name : a)
+        : Detail.Record.CreatedBy;
+
+    /// <summary>A freelancer's submission accepted from the inbox (<c>body.submission</c>), or null.</summary>
+    private (string By, string Name, string AcceptedBy)? Submission =>
+        Detail.Record.Body.ValueKind == System.Text.Json.JsonValueKind.Object
+        && Detail.Record.Body.TryGetProperty("submission", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.Object
+            ? (WorkflowWording.String(s, "submitted_by"), WorkflowWording.String(s, "submitted_by_name"), WorkflowWording.String(s, "accepted_by"))
+            : null;
+
+    /// <summary>"Submitted by Jane Doe through the inbox, accepted by arda."</summary>
+    public string SubmissionText => Submission is { } s
+        ? $"Submitted by {(s.Name.Length > 0 ? s.Name : s.By)} through the inbox, accepted by {s.AcceptedBy}."
+        : "";
+
+    public bool HasSubmission => Submission is not null;
     public string Date => Display.When(Detail.Record.CreatedAt);
     public string Notes => Detail.Notes ?? Detail.Record.BodyString("notes");
     public bool HasNotes => Notes.Length > 0;
