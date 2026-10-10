@@ -145,3 +145,11 @@ def test_sidecar_relay_status(tmp_path, relay):
     relay.stop()
     status = rpc.call("relay.status", {"handle": handle})
     assert status["state"] == "unreachable" and "is not answering" in status["message"]
+
+
+def test_new_secrets_can_follow_secret_on_the_command_line(tmp_path):
+    from tik_relay.server import RelayDb
+
+    db = RelayDb(tmp_path / "relay.sqlite3")
+    secrets = [db.add_project(f"p{i}") for i in range(50)]
+    assert all(s[0] != "-" and int(s, 16) >= 0 for s in secrets)  # argparse reads "-x" as an option

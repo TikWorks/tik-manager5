@@ -152,7 +152,8 @@ class RelayDb:
         """
         if not project_id or len(project_id) > _MAX_TEXT:
             raise ValueError("project id must be a string of 1..200 characters")
-        secret = secret or secrets.token_urlsafe(32)
+        # Hex, not base64: a secret starting with "-" reads as an option after --secret.
+        secret = secret or secrets.token_hex(32)
         with self._write() as conn:
             conn.execute(
                 "INSERT INTO projects (project_id, secret, name) VALUES (?, ?, ?) "
