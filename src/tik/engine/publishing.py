@@ -33,9 +33,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from tik.core import canonical
 from tik.core.errors import PointerConflict, RecordExists, RecordNotFound, TikError
@@ -82,6 +83,14 @@ def promoted_pointer(publish_id: str) -> str:
 def publish_id_for(work_id: str) -> str:
     """The id the publish of ``work_id`` has, wherever and whoever creates it."""
     return derived_id(work_id, "publish")
+
+
+def _workflow_provenance(workflow: Mapping[str, Any]) -> dict[str, Any]:
+    """A JSON copy of a workflow provenance mapping; it must name the workflow and its hash."""
+    data = canonical.loads(canonical.dumps(dict(workflow)))
+    if not isinstance(data.get("name"), str) or not isinstance(data.get("hash"), str):
+        raise PublishError("workflow provenance needs a name and a hash")
+    return data
 
 
 def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
@@ -185,12 +194,16 @@ class Publishing:
         entry_role: str,
         inputs: Iterable[str] | None = None,
         notes: str = "",
+        workflow: Mapping[str, Any] | None = None,
     ) -> Record:
         """Hash the package, write its manifest and publish version record, move ``live``.
 
         ``elements`` are ``(role, path)`` pairs; a relative path is relative to the
         package directory, and every file must be inside it. ``inputs`` (publish
-        version ids) defaults to the work version's inputs.
+        version ids) defaults to the work version's inputs. ``workflow`` is the
+        provenance of the publish workflow that made the package
+        (``WorkflowRunResult.provenance()``: name, version, content hash and every
+        step's plugin version); it goes in the record and manifest as given.
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
         publish = self.ctx.get(ticket.publish_id, "publish")
@@ -217,6 +230,8 @@ class Publishing:
             "dcc": work.body.get("dcc", ""),
             "dcc_version": work_version.body.get("dcc_version", ""),
         }
+        if workflow is not None:
+            body["workflow"] = _workflow_provenance(workflow)
         manifest = {
             "schema_version": 1,
             "publish_version_id": publish_version_id,
@@ -243,6 +258,7 @@ class Publishing:
         entry_role: str,
         inputs: Iterable[str] | None = None,
         notes: str = "",
+        workflow: Mapping[str, Any] | None = None,
     ) -> Record:
         """``prepare_publish`` then ``commit_publish``; returns the publish version.
 
@@ -252,7 +268,9 @@ class Publishing:
         ticket = self.prepare_publish(work_version_id, principal)
         try:
             spec = elements(ticket.directory) if callable(elements) else elements
-            return self.commit_publish(ticket, principal, spec, entry_role, inputs, notes)
+            return self.commit_publish(
+                ticket, principal, spec, entry_role, inputs, notes, workflow=workflow
+            )
         except BaseException as exc:
             if not self._has_record(ticket):
                 try:

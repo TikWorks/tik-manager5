@@ -1,0 +1,817 @@
+"""Run a publish workflow: one runner, steps executed by a host.
+
+:class:`WorkflowRunner` is a :class:`~tik.plugins.PublishRunner` that runs a
+workflow's steps in order. The in-process host (:class:`InProcessHost`) is the
+only host in Phase 2; a host that runs each step in its own process (a farm)
+implements the same ``run_step`` and gets the same gating, caching and
+reporting from the runner.
+
+Rules, in the order the runner applies them to each step:
+
+1. **Stopped.** With ``stop_on_failed``, the first failed validator stops the
+   validators after it that check the same target (the scene, or the package),
+   as before workflows.
+2. **Blocked.** A validation failure the artist has not ignored blocks every step
+   after it, except validators of the same target: those still run, so the artist
+   sees every problem at once. A failed extractor blocks nothing; a step that
+   requires its role fails instead (rule 4).
+3. **Condition.** A step whose ``when`` does not hold is skipped.
+4. **Inputs.** A step whose required roles no earlier step wrote in this run fails.
+5. **Output.** The first step that writes or reads the package asks for the output
+   folder: ``output_dir``, or ``prepare()``, which the bridge uses to claim the
+   publish version number only once the scene validators passed.
+6. **Resume.** With a run directory, a step whose inputs hash matches its last
+   successful run is not run again: its validation result, or its files (copied
+   from where they were written, after checking their hashes), are reused.
+
+Artists never see the graph: a failure is the plugin's message, with its select
+and fix actions; the step id is diagnostic metadata on :class:`StepResult`.
+
+Python 3.9 syntax: the DCC bridge imports this package.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import shutil
+import sys
+import traceback
+import warnings
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from tik import __version__
+from tik.core import canonical
+from tik.plugins.api import (
+    ExtractedElement,
+    Plugin,
+    PluginContext,
+    ValidationResult,
+    ValidationState,
+)
+from tik.plugins.registry import PluginRegistry
+from tik.plugins.runner import ExtractionOutcome, PublishRunner, ValidationReport, extract_with
+from tik.plugins.settings import SettingsWarning, merge_settings
+from tik.workflows.bind import BoundStep, BoundWorkflow, bind_workflow, default_workflow
+from tik.workflows.model import Condition, Workflow, WorkflowError
+from tik.workflows.runs import RunDir, hash_path
+
+__all__ = [
+    "STEP_STATES",
+    "StepResult",
+    "PlannedStep",
+    "WorkflowRunResult",
+    "InProcessHost",
+    "WorkflowRunner",
+]
+
+#: What became of a step in one run.
+STEP_STATES = ("ok", "warning", "failed", "skipped", "blocked")
+
+_VALIDATION_STATES = {
+    ValidationState.OK: "ok",
+    ValidationState.WARNING: "warning",
+    ValidationState.FAILED: "failed",
+}
+
+#: ``prepare()`` returns the output folder, or ``(folder, publish version number)``.
+Prepared = Any
+
+
+@dataclass
+class StepResult:
+    """What one step did. ``validation`` is the validator's result (with its fix and
+    select actions), ``elements`` what an extractor wrote. ``cached`` means it was
+    reused from an earlier run instead of run again."""
+
+    step: str
+    plugin: str
+    kind: str
+    target: str = ""
+    state: str = "ok"
+    message: str = ""
+    detail: str = ""
+    validation: ValidationResult | None = None
+    elements: list[ExtractedElement] = field(default_factory=list)
+    cached: bool = False
+    inputs_hash: str | None = None
+    ignored: bool = False
+
+    @property
+    def blocks(self) -> bool:
+        """A validation failure the artist did not ignore: later steps wait for it."""
+        return self.kind == "validator" and self.state == "failed" and not self.ignored
+
+    @property
+    def ran(self) -> bool:
+        return self.state not in ("skipped", "blocked")
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "step": self.step,
+            "plugin": self.plugin,
+            "kind": self.kind,
+            "target": self.target,
+            "state": self.state,
+            "message": self.message,
+            "cached": self.cached,
+            "ignored": self.ignored,
+            "elements": [{"role": e.role, "path": str(e.path)} for e in self.elements],
+        }
+        if self.validation is not None:
+            out["items"] = list(self.validation.items)
+        return out
+
+
+@dataclass(frozen=True)
+class PlannedStep:
+    """One line of a dry run: what would run, after what, and whether its condition holds."""
+
+    step: str
+    plugin: str
+    kind: str
+    target: str
+    version: str
+    after: tuple[str, ...]
+    requires: tuple[str, ...]
+    produces: tuple[str, ...]
+    condition: str
+    will_run: bool
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "step": self.step,
+            "plugin": self.plugin,
+            "kind": self.kind,
+            "target": self.target,
+            "version": self.version,
+            "after": list(self.after),
+            "requires": list(self.requires),
+            "produces": list(self.produces),
+            "condition": self.condition,
+            "will_run": self.will_run,
+            "reason": self.reason,
+        }
+
+
+@dataclass
+class WorkflowRunResult:
+    """Every step's result, plus the views the publish flow had before workflows."""
+
+    workflow: BoundWorkflow
+    steps: list[StepResult] = field(default_factory=list)
+    ignore: frozenset[str] = frozenset()
+    warnings: list[str] = field(default_factory=list)
+    output_dir: Path | None = None
+    publish_version: int | None = None
+    manifest: dict[str, Any] | None = None
+
+    def result(self, step_id: str) -> StepResult:
+        for r in self.steps:
+            if r.step == step_id:
+                return r
+        raise KeyError(step_id)
+
+    def _report(self, target: str) -> ValidationReport:
+        results = [
+            r.validation
+            for r in self.steps
+            if r.kind == "validator" and r.target == target and r.validation is not None
+        ]
+        ignored = set(self.ignore)
+        ignored.update(r.plugin for r in self.steps if r.ignored)
+        return ValidationReport(results=results, ignored=frozenset(ignored))
+
+    @property
+    def report(self) -> ValidationReport:
+        """The scene validators' results, as ``PublishRunner.validate`` gives them."""
+        return self._report("scene")
+
+    @property
+    def package_report(self) -> ValidationReport:
+        return self._report("package")
+
+    @property
+    def extractions(self) -> list[ExtractionOutcome]:
+        """The extractors that ran or were skipped by their condition."""
+        return [
+            ExtractionOutcome(r.plugin, r.state, list(r.elements), r.message, r.detail)
+            for r in self.steps
+            if r.kind == "extractor" and r.state != "blocked"
+        ]
+
+    @property
+    def elements(self) -> list[tuple[str, Path]]:
+        """``[(role, path)]`` for the engine to commit."""
+        return [(e.role, Path(e.path)) for r in self.steps for e in r.elements]
+
+    @property
+    def blocking(self) -> list[StepResult]:
+        return [r for r in self.steps if r.blocks]
+
+    @property
+    def failed(self) -> list[StepResult]:
+        return [r for r in self.steps if r.state == "failed" and not r.ignored]
+
+    @property
+    def ok(self) -> bool:
+        """No failure left standing, and something was written."""
+        return not self.failed and bool(self.elements)
+
+    def provenance(self) -> dict[str, Any]:
+        """What a publish version records: the workflow's name, version and content
+        hash, and every step's plugin pinned by version and source hash."""
+        states = {r.step: r for r in self.steps}
+        steps = []
+        for bound in self.workflow.steps:
+            entry = bound.identity()
+            entry.pop("source", None)
+            result = states.get(bound.id)
+            entry["state"] = result.state if result is not None else "blocked"
+            if result is not None and result.cached:
+                entry["cached"] = True
+            steps.append(entry)
+        workflow = self.workflow.workflow
+        return {
+            "name": workflow.name,
+            "version": workflow.version,
+            "hash": workflow.hash,
+            "builtin": workflow.builtin,
+            "steps": steps,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "workflow": self.provenance(),
+            "ok": self.ok,
+            "output_dir": None if self.output_dir is None else str(self.output_dir),
+            "publish_version": self.publish_version,
+            "steps": [r.to_dict() for r in self.steps],
+            "warnings": list(self.warnings),
+        }
+
+
+class InProcessHost:
+    """Runs each step's plugin in this process (inside the DCC for the bridge).
+
+    A host implements ``run_step(step, plugin, context) -> StepResult``. A host that
+    runs steps elsewhere would rebuild the plugin from ``step.identity()`` there and
+    send back the result; validators' fix and select actions only exist in process.
+    """
+
+    name = "in_process"
+
+    def run_step(self, step: BoundStep, plugin: Plugin, context: PluginContext) -> StepResult:
+        if step.kind == "validator":
+            result = plugin.run(context)  # type: ignore[attr-defined]
+            return StepResult(
+                step=step.id,
+                plugin=plugin.name,
+                kind="validator",
+                target=step.target,
+                state=_VALIDATION_STATES[result.state],
+                message=result.message,
+                detail=result.detail,
+                validation=result,
+            )
+        assert context.output_dir is not None
+        outcome = extract_with(plugin, context.output_dir, context)  # type: ignore[arg-type]
+        return StepResult(
+            step=step.id,
+            plugin=plugin.name,
+            kind="extractor",
+            state=outcome.state,
+            message=outcome.message,
+            detail=outcome.detail,
+            elements=list(outcome.elements) if outcome.state == "ok" else [],
+        )
+
+
+class _Output:
+    """The output folder, asked for the first time a step needs it."""
+
+    def __init__(self, directory, prepare, transport) -> None:
+        self.directory: Path | None = Path(directory) if directory is not None else None
+        self.number: int | None = None
+        self.prepare = prepare
+        self.transport = transport
+        self.ready = False
+        self.written: list[Path] = []
+        self.flushed = False
+
+    def get(self) -> tuple[Path, int | None]:
+        if not self.ready:
+            if self.directory is None:
+                got = self.prepare()
+                if isinstance(got, tuple):
+                    self.directory, self.number = Path(got[0]), got[1]
+                else:
+                    self.directory = Path(got)
+            assert self.directory is not None
+            self.transport.before_write(self.directory)
+            self.directory.mkdir(parents=True, exist_ok=True)
+            self.ready = True
+        assert self.directory is not None
+        return self.directory, self.number
+
+    def flush(self) -> None:
+        if self.written and not self.flushed:
+            self.transport.after_write(list(self.written))
+        self.flushed = True
+
+
+class WorkflowRunner(PublishRunner):
+    """Run publish workflows for one DCC. Everything ``PublishRunner`` does still works.
+
+    ``host`` runs each step (:class:`InProcessHost` by default).
+    """
+
+    def __init__(
+        self,
+        registry: PluginRegistry,
+        dcc: str,
+        *,
+        host: InProcessHost | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(registry, dcc, **kwargs)
+        self.host = host or InProcessHost()
+
+    @classmethod
+    def from_runner(cls, runner: PublishRunner) -> WorkflowRunner:
+        """A workflow runner with the same plugins, DCC, transport and studio settings."""
+        if isinstance(runner, WorkflowRunner):
+            return runner
+        return cls(
+            runner.registry,
+            runner.dcc,
+            dcc_handler=runner.dcc_handler,
+            transport=runner.transport,
+            studio_settings=runner.studio_settings,
+        )
+
+    # -- workflows ---------------------------------------------------------------
+
+    def default_workflow(self) -> Workflow:
+        """The built-in default for this DCC: today's validators-then-extractors order."""
+        return default_workflow(self.registry, self.dcc)
+
+    def bind(self, workflow: Workflow | BoundWorkflow | None = None) -> BoundWorkflow:
+        """``workflow`` (the default when None) bound to this runner's plugins.
+        Raises :class:`WorkflowError` when it would not run."""
+        if isinstance(workflow, BoundWorkflow):
+            return workflow
+        return bind_workflow(workflow or self.default_workflow(), self.registry, self.dcc)
+
+    def plan(
+        self, workflow: Workflow | BoundWorkflow | None = None, context: PluginContext | None = None
+    ) -> list[PlannedStep]:
+        """A dry run: the steps in run order and whether each one's condition holds.
+        Nothing runs and nothing is written."""
+        bound = self.bind(workflow)
+        context = context or self.context()
+        edges = bound.workflow.edges()
+        out = []
+        for step in bound.steps:
+            condition = step.step.when
+            will_run, reason = True, ""
+            if condition is not None:
+                try:
+                    plugin = step.info.plugin()
+                    settings = self._merged(plugin, step, None)
+                except Exception as exc:
+                    will_run, reason = False, f"the plugin could not start: {exc}"
+                else:
+                    actual = self._condition_value(condition, context, settings)
+                    if not condition.holds(actual):
+                        will_run = False
+                        reason = f"{_source(condition)} is {json.dumps(actual, default=str)}"
+            out.append(
+                PlannedStep(
+                    step=step.id,
+                    plugin=step.info.name,
+                    kind=step.kind,
+                    target=step.target,
+                    version=step.info.version,
+                    after=edges[step.id],
+                    requires=step.requires,
+                    produces=step.produces,
+                    condition=condition.describe() if condition is not None else "",
+                    will_run=will_run,
+                    reason=reason,
+                )
+            )
+        return out
+
+    def run_workflow(
+        self,
+        workflow: Workflow | BoundWorkflow | None = None,
+        context: PluginContext | None = None,
+        *,
+        output_dir: Path | str | None = None,
+        prepare: Callable[[], Prepared] | None = None,
+        ignore: Iterable[str] = (),
+        stop_on_failed: bool = False,
+        run_dir: RunDir | Path | str | None = None,
+        scene_hash: str | None = None,
+    ) -> WorkflowRunResult:
+        """Run ``workflow`` (the default when None) and return every step's result.
+
+        ``ignore`` holds plugin names or step ids whose ignorable failures the artist
+        chose to ignore. ``run_dir`` turns on resuming; ``scene_hash`` (the saved
+        scene's content hash) lets steps that read the scene be reused, and without
+        it they always run. Never raises for a plugin's sake; raises
+        :class:`WorkflowError` when the workflow cannot run at all.
+        """
+        bound = self.bind(workflow)
+        if output_dir is None and prepare is None and any(s.needs_output for s in bound.steps):
+            raise WorkflowError(
+                f"workflow {bound.workflow.name!r} writes a publish version; give an output folder"
+            )
+        context = context or self.context()
+        ignore = frozenset(ignore)
+        run = (
+            RunDir(run_dir) if run_dir is not None and not isinstance(run_dir, RunDir) else run_dir
+        )
+        result = WorkflowRunResult(bound, ignore=ignore, warnings=[str(p) for p in bound.warnings])
+        if run is not None:
+            result.manifest = run.begin(self._manifest(bound, context, scene_hash))
+        output = _Output(output_dir, prepare, self.transport)
+        last_extractor = max(
+            (i for i, s in enumerate(bound.steps) if s.kind == "extractor"), default=-1
+        )
+        produced: dict[str, list[ExtractedElement]] = {}
+        hashes: dict[str, str] = {}
+        by_id: dict[str, StepResult] = {}
+        stopped: set[str] = set()
+        try:
+            for index, step in enumerate(bound.steps):
+                outcome = self._step(
+                    bound,
+                    step,
+                    context,
+                    output,
+                    produced,
+                    hashes,
+                    by_id,
+                    stopped,
+                    ignore,
+                    run,
+                    scene_hash,
+                    result.warnings,
+                )
+                if output.ready:
+                    context = replace(
+                        context,
+                        output_dir=output.directory,
+                        publish_version=(
+                            output.number if output.number is not None else context.publish_version
+                        ),
+                    )
+                by_id[step.id] = outcome
+                result.steps.append(outcome)
+                if outcome.kind == "extractor" and outcome.state == "ok":
+                    produced[step.id] = list(outcome.elements)
+                if stop_on_failed and outcome.kind == "validator" and outcome.state == "failed":
+                    stopped.add(outcome.target)
+                if index == last_extractor:
+                    output.flush()
+        finally:
+            output.flush()
+        result.output_dir = output.directory if output.ready else None
+        result.publish_version = output.number
+        return result
+
+    # -- one step ------------------------------------------------------------------
+
+    def _step(
+        self,
+        bound: BoundWorkflow,
+        step: BoundStep,
+        context: PluginContext,
+        output: _Output,
+        produced: Mapping[str, list[ExtractedElement]],
+        hashes: dict[str, str],
+        by_id: Mapping[str, StepResult],
+        stopped: set[str],
+        ignore: frozenset[str],
+        run: RunDir | None,
+        scene_hash: str | None,
+        notes: list[str],
+    ) -> StepResult:
+        def result(state: str, message: str = "", **kwargs: Any) -> StepResult:
+            return StepResult(
+                step.id, step.info.name, step.kind, step.target, state, message, **kwargs
+            )
+
+        upstream = bound.ancestors[step.id]
+        if step.kind == "validator" and step.target in stopped:
+            return result("blocked", "Not run: validation stopped at the first failure.")
+        blockers = [by_id[a] for a in upstream if by_id[a].blocks]
+        if blockers and not (
+            step.kind == "validator"
+            and all(b.kind == "validator" and b.target == step.target for b in blockers)
+        ):
+            return result("blocked", f"Not run: {blockers[0].plugin} failed.")
+
+        try:
+            plugin = step.info.plugin()
+            settings = self._merged(plugin, step, notes)
+        except Exception as exc:
+            message = f"{step.info.label} could not start: {exc}"
+            detail = traceback.format_exc()
+            validation = None
+            if step.kind == "validator":
+                validation = ValidationResult.failed(
+                    message, plugin=step.info.name, detail=detail, ignorable=False
+                )
+            return result("failed", message, detail=detail, validation=validation)
+
+        condition = step.step.when
+        if condition is not None:
+            actual = self._condition_value(condition, context, settings)
+            if not condition.holds(actual):
+                return result(
+                    "skipped",
+                    f"Skipped: {_source(condition)} is {json.dumps(actual, default=str)}.",
+                )
+
+        available = [e for s in bound.steps if s.id in upstream for e in produced.get(s.id, ())]
+        roles = {e.role for e in available}
+        missing = [r for r in step.requires if r not in roles]
+        if missing:
+            message = "{} needs {}, which no earlier step wrote in this run.".format(
+                step.info.label,
+                ", ".join(repr(r) for r in missing),
+            )
+            validation = None
+            if step.kind == "validator":
+                validation = ValidationResult.failed(
+                    message, plugin=step.info.name, ignorable=False
+                )
+            return result("failed", message, validation=validation)
+
+        step_context = context.with_settings(settings)
+        if step.needs_output:
+            directory, number = output.get()
+            step_context = replace(
+                step_context,
+                output_dir=directory,
+                publish_version=number if number is not None else step_context.publish_version,
+            )
+        if step.target == "package":
+            elements = tuple(available)
+        else:
+            elements = tuple(e for e in available if e.role in step.requires)
+        step_context = replace(step_context, elements=elements)
+
+        inputs_hash = None
+        if run is not None:
+            inputs_hash = self._inputs_hash(step, step_context, scene_hash, hashes, output)
+            if inputs_hash is not None:
+                reused = self._reuse(run, step, inputs_hash, output, hashes)
+                if reused is not None:
+                    return reused
+
+        outcome = self.host.run_step(step, plugin, step_context)
+        outcome.inputs_hash = inputs_hash
+        if outcome.state == "failed" and outcome.validation is not None:
+            outcome.ignored = outcome.validation.ignorable and bool(
+                {step.id, step.info.name} & ignore
+            )
+        if outcome.kind == "extractor":
+            output.written.extend(Path(e.path) for e in outcome.elements)
+        if run is not None:
+            run.write_step(step.id, self._state(outcome, output, hashes))
+        return outcome
+
+    # -- settings and conditions -------------------------------------------------------
+
+    def _merged(self, plugin: Plugin, step: BoundStep, notes: list[str] | None) -> dict[str, Any]:
+        schema = plugin.settings_schema()
+        merged = merge_settings(
+            plugin.default_settings(),
+            self.studio_settings.get(plugin.name),
+            schema=schema,
+            plugin=plugin.name,
+            warn=False,
+        )
+        problems = list(merged.warnings)
+        values = merged.values
+        if step.step.settings:
+            again = merge_settings(
+                values, step.step.settings, schema=schema, plugin=plugin.name, warn=False
+            )
+            values = again.values
+            problems.extend(f"step {step.id!r}: {p}" for p in again.warnings)
+        for problem in problems:
+            warnings.warn(f"plugin {plugin.name!r}: {problem}", SettingsWarning, stacklevel=4)
+            if notes is not None:
+                notes.append(f"{plugin.name}: {problem}")
+        return values
+
+    def _condition_value(
+        self, condition: Condition, context: PluginContext, settings: Mapping[str, Any]
+    ) -> Any:
+        if condition.source == "metadata":
+            return (context.metadata or {}).get(condition.key)
+        if condition.source == "setting":
+            value: Any = settings
+            for part in condition.key.split("."):
+                if not isinstance(value, Mapping) or part not in value:
+                    return None
+                value = value[part]
+            return value
+        if condition.key == "dcc":
+            return self.dcc
+        return getattr(context, condition.key, None)
+
+    # -- resuming ----------------------------------------------------------------------
+
+    def _manifest(
+        self, bound: BoundWorkflow, context: PluginContext, scene_hash: str | None
+    ) -> dict[str, Any]:
+        workflow = bound.workflow
+        return {
+            "schema_version": 1,
+            "workflow": {
+                "name": workflow.name,
+                "version": workflow.version,
+                "hash": workflow.hash,
+                "builtin": workflow.builtin,
+            },
+            "dcc": self.dcc,
+            "host": getattr(self.host, "name", type(self.host).__name__),
+            "python": platform.python_version(),
+            "platform": sys.platform,
+            "tik_version": __version__,
+            "context": {
+                "category": context.category,
+                "name": context.name,
+                "metadata": _jsonable(dict(context.metadata or {})),
+            },
+            "scene_hash": scene_hash,
+            "steps": [s.identity() for s in bound.steps],
+        }
+
+    def _inputs_hash(
+        self,
+        step: BoundStep,
+        context: PluginContext,
+        scene_hash: str | None,
+        hashes: Mapping[str, str],
+        output: _Output,
+    ) -> str | None:
+        """Everything the step can read, hashed; None when that cannot be pinned (no scene
+        hash for a step that reads the scene, a plugin without a source file)."""
+        if step.info.sha256 is None:
+            return None
+        if step.reads_scene and scene_hash is None:
+            return None
+        elements = []
+        for e in context.elements:
+            sha = hashes.get(str(Path(e.path)))
+            if sha is None:
+                return None
+            elements.append([e.role, _relative(Path(e.path), output.directory), sha])
+        data: dict[str, Any] = {
+            "step": step.step.to_dict(),
+            "plugin": {k: v for k, v in step.identity().items() if k not in ("origin", "source")},
+            "settings": context.settings,
+            "context": {
+                "dcc": self.dcc,
+                "category": context.category,
+                "name": context.name,
+                "metadata": dict(context.metadata or {}),
+            },
+            "scene": scene_hash if step.reads_scene else None,
+            "elements": elements,
+        }
+        if step.needs_output and getattr(step.info.plugin, "uses_publish_version", True):
+            data["publish_version"] = context.publish_version
+        try:
+            return canonical.content_hash(data)
+        except (TypeError, ValueError):
+            return None
+
+    def _state(
+        self, outcome: StepResult, output: _Output, hashes: dict[str, str]
+    ) -> dict[str, Any]:
+        state: dict[str, Any] = {
+            "plugin": outcome.plugin,
+            "kind": outcome.kind,
+            "state": outcome.state,
+            "message": outcome.message,
+            "inputs_hash": outcome.inputs_hash,
+        }
+        if outcome.validation is not None:
+            state["validation"] = outcome.validation.to_dict()
+        elements = []
+        for e in outcome.elements:
+            path = Path(e.path)
+            sha, size = hash_path(path)
+            hashes[str(path)] = sha
+            elements.append(
+                {
+                    "role": e.role,
+                    "path": str(path.resolve()),
+                    "rel": _relative(path, output.directory),
+                    "sha256": sha,
+                    "size": size,
+                    "meta": _jsonable(dict(e.meta or {})),
+                }
+            )
+        state["elements"] = elements
+        return state
+
+    def _reuse(
+        self,
+        run: RunDir,
+        step: BoundStep,
+        inputs_hash: str,
+        output: _Output,
+        hashes: dict[str, str],
+    ) -> StepResult | None:
+        """The step's last result when its inputs are unchanged and it succeeded."""
+        saved = run.read_step(step.id)
+        if not saved or saved.get("inputs_hash") != inputs_hash:
+            return None
+        if saved.get("state") not in ("ok", "warning"):
+            return None
+        if step.kind == "validator":
+            raw = saved.get("validation") or {}
+            state = ValidationState(raw.get("state", saved["state"]))
+            validation = ValidationResult(
+                state,
+                str(raw.get("message", "")),
+                tuple(raw.get("items", ())),
+                plugin=step.info.name,
+            )
+            return StepResult(
+                step.id,
+                step.info.name,
+                "validator",
+                step.target,
+                saved["state"],
+                validation.message,
+                validation=validation,
+                cached=True,
+                inputs_hash=inputs_hash,
+            )
+        directory = output.directory
+        if directory is None:
+            return None
+        elements = []
+        try:
+            for item in saved.get("elements") or ():
+                source = Path(item["path"])
+                if not source.exists() or hash_path(source)[0] != item["sha256"]:
+                    return None
+                target = directory / item["rel"]
+                if source.resolve() != target.resolve():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if source.is_dir():
+                        shutil.copytree(str(source), str(target), dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(str(source), str(target))
+                hashes[str(target)] = item["sha256"]
+                elements.append(
+                    ExtractedElement(item["role"], target, dict(item.get("meta") or {}))
+                )
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+        if not elements:
+            return None
+        output.written.extend(Path(e.path) for e in elements)
+        return StepResult(
+            step.id,
+            step.info.name,
+            "extractor",
+            "",
+            "ok",
+            "Reused from the last run: inputs unchanged.",
+            elements=elements,
+            cached=True,
+            inputs_hash=inputs_hash,
+        )
+
+
+def _source(condition: Condition) -> str:
+    return f"{condition.source} {condition.key}"
+
+
+def _relative(path: Path, directory: Path | None) -> str:
+    if directory is not None:
+        try:
+            return path.resolve().relative_to(directory.resolve()).as_posix()
+        except ValueError:
+            pass
+    return path.name
+
+
+def _jsonable(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str))

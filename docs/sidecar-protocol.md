@@ -165,6 +165,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32015 | `TrackerError`, `TrackerNotFound`, `TrackerNotLinked` | a production tracker answered something unusable (not a Kitsu server, an unknown tracker project or status), or the project is not linked to that tracker |
 | -32016 | `TrackerAuthError` | the tracker refused the login, or this machine has none: log in again (`tracker.login`) |
 | -32017 | `TrackerUnavailable` | the tracker could not be reached (down, wrong address, timeout, 5xx); `data.retryable = true` |
+| -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
 `PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
@@ -934,6 +935,69 @@ tracker task linked to the publish version's category. Null posts every pending 
 Already-posted publish versions are `skipped`; a tracker failure is a `pending` outcome,
 not an error. Publishing already posts on its own when `push_on_publish` is set; this
 is the retry.
+
+### workflows (publish workflows)
+
+Which validators and extractors a publish runs, in what order, is a publish workflow: one
+JSON file per workflow in `<metadata root>/workflows/` (`docs/decisions/0006-publish-workflows.md`,
+format in `docs/schema.md`, Publish workflows). These methods read and check them for the
+hub; they never write and never run a workflow (that needs the DCC's scene and happens in
+the DCC panel). TDs write workflows with `tik workflow` or an editor.
+
+```ts
+WorkflowProblem = {
+  code: string,        // "duplicate_step", "unknown_step", "cycle", "invalid_condition",
+                       // "missing_input", "duplicate_role", "unknown_plugin",
+                       // "ambiguous_plugin", "wrong_dcc", "no_extractor", "invalid_json",
+                       // "name_mismatch", "not_canonical", "unknown_key", ...
+  message: string,     // a sentence for a TD
+  step: string,        // the step id, "" for the whole workflow
+  severity: "error" | "warning"   // errors stop it from running
+}
+WorkflowSummary = {
+  name: string, label: string, version: number | null, dcc: string,   // dcc "*": any
+  steps: number, hash: string | null,   // "sha256:<hex>"; null when it has errors
+  errors: number, warnings: number, path: string
+}
+WorkflowList = { directory: string, workflows: WorkflowSummary[], default_builtin: boolean }
+WorkflowDocument = {
+  name: string, builtin: boolean,        // builtin: the engine's default, made from plugins
+  path: string | null,
+  workflow: object | null,               // the file's JSON (defaults left out); null if unreadable
+  hash: string | null, layout: object | null,   // <name>.layout.json, free-form
+  problems: WorkflowProblem[]
+}
+WorkflowCheck = { ok: boolean, hash: string | null, problems: WorkflowProblem[] }
+WorkflowSelection = {
+  name: string, reason: string,          // "publish_workflow names it for Model"
+  builtin: boolean, category_id: Id, category: string
+}
+```
+
+#### `workflows.list`
+`{handle}` → `WorkflowList`. Sorted by name. `default_builtin` is true when the project has
+no `default.json`, so unselected categories publish with the built-in default (every scene
+validator, then every extractor, then every package validator).
+
+#### `workflows.get`
+`{handle, name: string}` → `WorkflowDocument`. `"default"` without a file returns
+`builtin: true` and `workflow: null`: the built-in default is made from the DCC's installed
+plugins, which the sidecar does not load. A name that is not a valid workflow name is
+-32602.
+
+#### `workflows.check`
+`{handle, name?: string | null, workflow?: object | null, dcc?: string | null}` →
+`WorkflowCheck`. Give exactly one of `name` (a saved workflow) or `workflow` (an unsaved
+document from an editor). Without `dcc` only the file is checked: graph, conditions, and
+roles required but produced by no earlier step. With `dcc` the steps' plugins are also
+looked up among the plugins installed in the sidecar's Python for that DCC, which is usually
+none: use it only where the DCC's plugins are installed as packages.
+
+#### `workflows.selected`
+`{handle, record_id: Id}` → `WorkflowSelection` for a category, or a work, work version,
+publish or publish version under one (-32007 `WrongKind` for anything else). Reads the
+`publish_workflow` metadata key as the category's task sees it. A selected workflow whose
+file is missing is -32018 `WorkflowError`, which is what a publish there would say.
 
 ### events (live refresh)
 

@@ -358,3 +358,27 @@ def test_publish_with_relative_project_root(backend, tmp_path, monkeypatch):
     pv = engine.publish(work_version.id, _extract({"cache": ("cache.abc", b"abc")}), "cache")
     assert pv.body["number"] == 1
     assert engine.verify_publish_version(pv.id) == []
+
+
+def test_commit_records_workflow_provenance(engine, work_version):
+    ticket = engine.prepare_publish(work_version.id)
+    (ticket.directory / "cache.abc").write_bytes(b"abc")
+    workflow = {
+        "name": "anim",
+        "version": 2,
+        "hash": "sha256:" + "0" * 64,
+        "builtin": False,
+        "steps": [{"id": "abc", "kind": "extractor", "plugin": "alembic", "version": "3"}],
+    }
+    pv = engine.commit_publish(ticket, [("cache", "cache.abc")], "cache", workflow=workflow)
+    assert pv.body["workflow"] == workflow
+    manifest = json.loads((ticket.directory / "manifest.json").read_text())
+    assert manifest["workflow"] == workflow
+    # Without a workflow the body is as before.
+    ticket = engine.prepare_publish(work_version.id)
+    (ticket.directory / "cache.abc").write_bytes(b"abc")
+    assert "workflow" not in engine.commit_publish(ticket, [("cache", "cache.abc")], "cache").body
+    ticket = engine.prepare_publish(work_version.id)
+    (ticket.directory / "cache.abc").write_bytes(b"abc")
+    with pytest.raises(PublishError, match="needs a name and a hash"):
+        engine.commit_publish(ticket, [("cache", "cache.abc")], "cache", workflow={"name": "x"})

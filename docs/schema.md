@@ -48,7 +48,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work` | category | `name` (TM4's constructed name `<task>_<category>_<name>`, or `<task>_<category>` when the typed name is empty), `dcc` |
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
-| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version` |
+| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, and `workflow` when a publish workflow made it (see Publish workflows) |
 | `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `metadata.<key>`, or `tracker.<name>`), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
@@ -216,6 +216,57 @@ The value is a JSON object, or null to unlink:
   and the link's status to the tracker task linked to the publish version's category, as
   TM4 does. A tracker failure never fails the publish: the publish version is marked
   `pending` and `tik tracker push` (or the hub's Sync) posts it later.
+
+## Publish workflows
+
+Which validators and extractors a publish runs, and in what order, is a publish workflow
+(decision 0006, `tik.workflows`). Workflows are project configuration, not records: one
+JSON file each, edited by TDs and kept in git or the sync folder with the project.
+
+```
+<metadata root>/workflows/<name>.json          the workflow
+<metadata root>/workflows/<name>.layout.json   optional editor layout, never hashed
+```
+
+| key | meaning |
+|---|---|
+| `schema_version` | `1` |
+| `name` | equals the file name: lowercase letters, digits, `_`, `-` |
+| `version` | an integer the TD bumps (default 1) |
+| `label`, `description` | for people |
+| `dcc` | the DCC it is written for, or absent for any |
+| `steps` | the ordered list of steps: `{id, plugin, kind?, after?, when?, requires?, produces?, settings?}` |
+
+A step runs after the one listed before it unless `after` names others (`[]`: none). `when`
+is one comparison, such as `{"metadata": "mode", "equals": "anim"}` (sources `metadata`,
+`setting`, `context`; operators `equals`, `not_equals`).
+Files are written with sorted keys, a two-space indent and a final newline; the workflow's
+hash is `sha256:` of its canonical JSON (`tik.core.canonical`).
+
+**Selection.** The `publish_workflow` metadata key (inherited like every metadata key) holds
+a workflow name, or `{<category name>: <workflow name>, "*": <workflow name>}`. Unset or
+`default` means `default.json` if the project has one, else the built-in default: every scene
+validator, every extractor, then every package validator, as before workflows.
+
+**Provenance.** A publish version made by a workflow records it in its body and in its
+`manifest.json`:
+
+```json
+"workflow": {
+  "name": "anim", "version": 3, "hash": "sha256:...", "builtin": false,
+  "steps": [{"id": "abc", "kind": "extractor", "plugin": "alembic", "dcc": "maya",
+             "version": "2", "api_version": 1, "sha256": "<plugin source sha256>",
+             "origin": "entry_point", "state": "ok", "cached": true}]
+}
+```
+
+`state` is what the step did (`ok`, `warning`, `failed` but ignored by the artist, `skipped`
+by its condition); `cached` marks a step reused from an earlier, failed attempt (its inputs
+hash matched). Publish versions made before workflows, or without the plugin runner, have no
+`workflow` key.
+
+Run directories (what each step did, for resuming) are per machine and outside the project
+(`TIK_RUNS_DIR` or the user's cache folder); see decision 0006.
 
 ## Streams, claims and pointers
 

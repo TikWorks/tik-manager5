@@ -1832,3 +1832,6 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 # tracker.* (production trackers) are registered by their own module.
 from tik.sidecar import trackers as _trackers  # noqa: E402, F401
+
+# workflows.* (publish workflows) are registered by their own module.
+from tik.sidecar import workflows as _workflows  # noqa: E402, F401
