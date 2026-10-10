@@ -1,0 +1,17 @@
+{
+    "name": "Bob",
+    "nice_name": "Bob",
+    "creator": "Admin",
+    "task_id": 2002,
+    "subproject_id": 1004,
+    "categories": [
+        "Model",
+        "Rig"
+    ],
+    "path": "Assets/Characters/Bob",
+    "file_name": "Bob.ttask",
+    "metadata_overrides": {
+        "fps": 30
+    },
+    "state": "active"
+}

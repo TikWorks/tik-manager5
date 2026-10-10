@@ -1,0 +1,465 @@
+# Record schema, Phase 1
+
+## Terminology
+
+Tik Manager 5 uses Tik Manager 4's terms exactly, in code, RPC methods, the CLI,
+the hub and these documents:
+
+| term | what it is | record kind |
+|---|---|---|
+| **project** | the root of a show | `project` |
+| **subproject** | a nesting level under the project: assets, a character, a sequence, a shot | `subproject` |
+| **task** | a unit of work under a project or subproject, holding categories | `task` |
+| **category** | one kind of work in a task (`Model`, `Rig`, `Animation`, ...), in the order they were made | `category` |
+| **work** | one stream of scene files for a category in one DCC | `work` |
+| **work version** | one saved scene of a work (TM4's Increment Version makes the next one) | `work_version` |
+| **publish** | the one publish of a work, named after it, created on its first publish | `publish` |
+| **publish version** | one published package of a publish | `publish_version` |
+
+The hierarchy:
+
+```
+project
+└── subproject (nests: subproject → subproject → ...)
+    └── task (also directly under the project)
+        └── category
+            └── work
+                ├── work version
+                └── publish (exactly one per work, from its first publish)
+                    └── publish version
+```
+
+Every record uses the envelope in `src/tik/core/records.py`: `kind`, `id`,
+`parent_id`, `schema_version`, `created_by`, `created_at`, `host`, `body`,
+`meta`. Ids are UUIDv7 strings. Paths inside bodies are POSIX-style and
+relative to the project root, never absolute.
+
+`meta` is a namespaced bag for studio fields and provenance. The TM4 importer
+writes `meta.tm4 = {"id": <int>, "path": <str>}`.
+
+## Kinds and bodies
+
+| kind | parent | body |
+|---|---|---|
+| `project` | none | `name`, `settings` (dict) |
+| `subproject` | project or subproject | `name`, `subproject_type` (`asset`, `sequence`, `shot`, `show`, `season`, `episode`, `level`, `character`, `build`, `global` for TM4's generic subprojects, or a studio type) |
+| `task` | subproject or project | `name` |
+| `category` | task | `name` (`Model`, `Rig`, `Animation`, ...; `create_task` makes the first ones, `create_category` adds more) |
+| `work` | category | `name` (TM4's constructed name `<task>_<category>_<name>`, or `<task>_<category>` when the typed name is empty), `dcc` |
+| `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
+| `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
+| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `metadata.<key>`, or `tracker.<name>`), `value`, `supersedes` |
+| `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
+| `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
+| `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
+| `submission` | work version | `principal_id`, `work_version_id`, `work_id`, `entry`, `elements` (list of `{role, name, path, sha256, size}`, `path` relative to `<metadata root>/inbox/<submission id>/`), `inputs`, `notes`, `dcc`, `dcc_version`. An external seat's publish, held in the inbox |
+
+A deleted publish (a `deleted` annotation on it) refuses new publish versions:
+the work's publish is never re-created, so revive it to publish again.
+
+## Annotations
+
+Names, statuses, notes, tags and deletion change over time, so they are
+annotation records, one per change. The latest change wins, judged by what
+each writer had seen (decision 0003). The rule lives in `tik.core.annotations`
+(`resolve_annotations`); `ProjectIndex` and `LocalCache` both call it.
+
+1. **Actor.** An annotation's actor is the `actor` of the `record.created`
+   event that names it. An annotation no event names yet (found only by a
+   scan) has actor `<created_by>@<host>`. The engine writes through a store
+   whose actor is `actor_for(principal, host)` = `<principal id>@<host>` and
+   stamps every record with that same `host`, so for engine writes the two
+   are the same string.
+2. **Latest per actor.** Within one actor the annotation with the greatest
+   event `seq` wins. An annotation with a known `seq` beats one without;
+   between annotations with no known `seq`, the greater `(created_at, id)`
+   wins (one actor is one machine, so this compares one clock only). An
+   actor's latest annotation supersedes its earlier ones.
+3. **What the writer saw.** `body.supersedes` lists the ids of every actor's
+   latest annotation of that (target, field) in the writer's index when it
+   wrote (the engine refreshes the index first). The new annotation
+   supersedes them. The engine fills it; callers never pass it. Annotations
+   without it (written before this rule, TM4 imports) supersede only their
+   own actor's earlier ones.
+4. **Heads and the one value.** The heads are the actors' latest annotations
+   that no annotation supersedes. One head is the value. Several heads are
+   concurrent edits whose writers had not seen each other: the field is
+   *conflicted* (`index.conflicts(target, field)` lists them, winner first),
+   and the lexically greatest record id wins. Ids are UUIDv7, so this roughly
+   follows creation time, but it is only a deterministic tie-break every
+   reader computes alike, not a claim about which edit came last. The next
+   edit by anyone who has seen the heads settles the conflict.
+
+Wall clocks are never compared between actors, and the target's creator gets
+no preference. Every actor's latest annotation is kept (the hub can show them
+all). `note` is a log: every note annotation is kept and shown, and a note
+supersedes nothing.
+
+The name a record was created with (`body.name`) is its label until a `label`
+annotation replaces it. `deleted` with value `true` is a tombstone; `false`
+revives. A subproject's type is `body.subproject_type` until a `subproject_type`
+annotation (subprojects only) replaces it.
+
+### Conflicts
+
+A conflicted field (rule 4) is shown, not hidden. `index.conflicted_fields()` lists every
+conflicted (target, field) of the project, `label`, `status`, `note`, `tag`, `deleted`,
+`subproject_type` and `metadata.<key>` alike; `ProjectIndex` and `CacheIndex` give the same
+answers. Only a field two or more actors wrote can conflict, so it is cheap.
+`Engine.conflicts(record_id=None, subtree=False)` (`tik.engine.conflicts`) describes them:
+for each, the record, the field, every competing value with who wrote it (principal and
+machine) and which one is shown, and a sentence such as "Renamed to “Hero” by anil and to
+“Villain” by arda at the same time; showing “Villain”." The sidecar serves it as
+`conflicts.list` and flags conflicted fields on the hub's views; the CLI lists them with
+`tik conflicts ROOT [PATH]`.
+
+Resolving changes nothing in the rule: `Engine.resolve_conflict(target, field,
+annotation_id)` writes the chosen head's value again as an ordinary annotation through the
+annotate path (editing rules and capabilities included). Its `supersedes` lists every head
+the writer saw, so the field has one head again. Any other new edit of the field settles it
+the same way.
+
+### Editing the structure
+
+Subprojects, tasks and categories are created, renamed, deleted and restored by
+people (the hub's tree, `tik create` / `rename` / `delete` / `restore`). The engine
+(`tik.engine.project`) holds these rules for every client, `annotations.set`
+included:
+
+- A typed name is non-empty, does not start or end with a space or end with a dot,
+  and has none of `< > : " / \ | ? *` or control characters.
+- Labels are unique among the **live** siblings of the same kind, compared
+  case-insensitively after sanitizing. A new subproject or task also must not land
+  on a folder a sibling subproject or task already owns, deleted ones included.
+- Renaming writes a `label` annotation. Folders and files on disk keep the name the
+  record was created with; nothing moves.
+- Deleting writes `deleted: true`. The record and everything under it leave
+  listings; nothing on disk is deleted. Restoring writes `deleted: false` and is
+  refused while a record above it is deleted or when a live sibling of the same
+  kind has taken its label.
+
+### Editing works and versions
+
+Works, work versions and publish versions are edited from the hub too (TM4's
+right-click menus), with the same machinery:
+
+- **New Work from File** (`create_work_from_file`, TM4's `create_work_from_path`)
+  copies a file in as the next work version through the normal save flow: the DCC
+  comes from the extension (`standalone` for files no DCC opens) unless chosen, and a
+  live work with that name and DCC gets a new work version instead of a second work.
+- A work's label is unique among the live works **of the same DCC** in its category
+  and follows the typed-name rules; renaming never moves its folder or files.
+- Deleting a work, work version or publish version writes `deleted: true`; restoring
+  is refused while anything above it is deleted. A deleted publish version cannot be
+  made live or promoted.
+- Editing notes writes a `note` annotation on the work version or publish version.
+  The record keeps the notes it was saved with; the log is every note annotation, and
+  the text shown is the one the rule above picks.
+
+### Metadata
+
+TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
+`start_frame`, `end_frame`, `mode`, `pixel_aspect`, `pre_roll`, `post_roll`,
+`pre_handle`, `post_handle`, `lens`, `camera`, `exposure`, `sub_steps`, `colorspace`,
+`<dcc>_version` (TM4's `defaults/metadata.json`, same names) and any key a studio adds.
+
+- Setting a key on a record writes one annotation with `field` `metadata.<key>` and the
+  value. Setting it again, or unsetting it (`value` null: "not set here, inherit"), is a
+  newer annotation; the latest change wins as for every annotation above. Categories,
+  works and versions carry none.
+- **Inheritance**, as TM4 resolves it: a record sees, for each key, the value of the
+  nearest record from itself up to the project that sets it. A shot's `end_frame`
+  overrides the project's; a task under the shot inherits the shot's; a category, work or
+  version sees its task's. `Engine.metadata(record_id)` returns every key with its value,
+  the record it came from, whether this record overrides it, and what it would inherit
+  without the override (`tik.engine.metadata`).
+- **Types.** A key TM4 defines is checked against its type (`integer`, `float`,
+  `vector2Int`, `combo` with its choices, ...). The definitions are TM4's defaults, then
+  the imported commons `metadata.json` and the project's `project_metadata.json`. Other
+  keys take any JSON value but null. People type values as text (`25`, `1920x1080`,
+  `true`); `tik.core.metadata.parse_text` reads it by the key's type.
+- **DCCs.** Save New Work applies the resolved `fps`, `start_frame`/`end_frame` and
+  `resolution` to the scene before its first work version is saved; Save and Increment
+  Version leave the scene alone and report a mismatch, as TM4's metadata pre-checks do.
+  Publish plugins get the resolved values as `context.metadata`.
+- **TM4 import.** The values on TM4's project root and subprojects
+  (`project_structure.json`) and a task's `metadata_overrides` become these annotations
+  on the same records.
+
+### Production trackers
+
+A project can be linked to a production tracker (Kitsu, ftrack or Flow Production
+Tracking; SyncSketch later) and its structure pulled from it (`tik.trackers`, decisions 0005
+and 0008). Every link is an annotation with `field` `tracker.<name>` (`tracker.kitsu`,
+`tracker.ftrack`, `tracker.flow`; a name is lowercase letters,
+digits and `_`), so existing records can be linked and the latest change wins as above.
+The value is a JSON object, or null to unlink:
+
+| on | value |
+|---|---|
+| project | `{url, project_id, project_name, push_on_publish, publish_status}`: the server, the tracker project, whether a publish posts to the tracker and which status it sets |
+| subproject, task, category | `{entity, id, name, data}`: the tracker entity it mirrors (`root` for the Assets and Shots subprojects, `asset_type`, `asset`, `episode`, `sequence`, `shot`; a category mirrors one tracker `task`, the asset's or shot's task of that task type), its name and its metadata (`start_frame`, `end_frame`, `fps`) at the last sync |
+| publish version | `{state, task_id, comment_id, status}` once posted (plus `version_id` for the ftrack AssetVersion or Flow Version it made), or `{state: "pending", task_id, error}` while the tracker could not be reached |
+
+- **No credentials in the project.** Logins come from the environment or the user's
+  `trackers.json` (`docs/sidecar-protocol.md`, trackers). A link names a server, never a
+  login.
+- **Sync** creates subprojects, tasks and categories through the normal create calls
+  (TM4's layout: `Assets/<asset type>/<asset>/<task type>`,
+  `Shots/[<episode>/]<sequence>/<shot>/<task type>`), then annotates each with its link. A
+  record is found by its link first, then by an unlinked live sibling with the same label,
+  so a re-sync never duplicates. It never deletes: entities gone or cancelled on the
+  tracker, and records deleted in TM5, are reported. A rename on the tracker becomes a
+  `label` annotation (the folder keeps its name), and only when the tracker's name changed
+  since the last sync, so a label changed in TM5 stays. Metadata follows the same rule.
+- **Capabilities.** Linking (`tracker.<name>` on the project, subprojects, tasks and
+  categories) needs `configure`; recording a post on a publish version needs `publish`.
+- **Publishing** posts a comment ("Published <work> v003 from Tik Manager (<author>).")
+  and the link's status to the tracker task linked to the publish version's category, as
+  TM4 does. A tracker failure never fails the publish: the publish version is marked
+  `pending` and `tik tracker push` (or the hub's Sync) posts it later.
+
+## Publish workflows
+
+Which validators and extractors a publish runs, and in what order, is a publish workflow
+(decision 0006, `tik.workflows`). Workflows are project configuration, not records: one
+JSON file each, edited by TDs and kept in git or the sync folder with the project.
+
+```
+<metadata root>/workflows/<name>.json          the workflow
+<metadata root>/workflows/<name>.layout.json   optional editor layout, never hashed
+```
+
+| key | meaning |
+|---|---|
+| `schema_version` | `1` |
+| `name` | equals the file name: lowercase letters, digits, `_`, `-` |
+| `version` | an integer the TD bumps (default 1) |
+| `label`, `description` | for people |
+| `dcc` | the DCC it is written for, or absent for any |
+| `steps` | the ordered list of steps: `{id, plugin, kind?, after?, when?, requires?, produces?, settings?}` |
+
+A step runs after the one listed before it unless `after` names others (`[]`: none). `when`
+is one comparison, such as `{"metadata": "mode", "equals": "anim"}` (sources `metadata`,
+`setting`, `context`; operators `equals`, `not_equals`).
+Files are written with sorted keys, a two-space indent and a final newline; the workflow's
+hash is `sha256:` of its canonical JSON (`tik.core.canonical`).
+
+**Selection.** The `publish_workflow` metadata key (inherited like every metadata key) holds
+a workflow name, or `{<category name>: <workflow name>, "*": <workflow name>}`. Unset or
+`default` means `default.json` if the project has one, else the built-in default: every scene
+validator, every extractor, then every package validator, as before workflows.
+
+**Provenance.** A publish version made by a workflow records it in its body and in its
+`manifest.json`:
+
+```json
+"workflow": {
+  "name": "anim", "version": 3, "hash": "sha256:...", "builtin": false,
+  "steps": [{"id": "abc", "kind": "extractor", "plugin": "alembic", "dcc": "maya",
+             "version": "2", "api_version": 1, "sha256": "<plugin source sha256>",
+             "origin": "entry_point", "state": "ok", "cached": true}]
+}
+```
+
+`state` is what the step did (`ok`, `warning`, `failed` but ignored by the artist, `skipped`
+by its condition); `cached` marks a step reused from an earlier, failed attempt (its inputs
+hash matched). Publish versions made before workflows, or without the plugin runner, have no
+`workflow` key.
+
+Run directories (what each step did, for resuming) are per machine and outside the project
+(`TIK_RUNS_DIR` or the user's cache folder); see decision 0006.
+
+## External seats and the inbox
+
+A freelancer (an **external seat**) works on a studio's project through the studio's gateway
+and never mounts the share (decision 0007). What makes that work is in the records:
+
+- **Principal.** Each seat is a `principal` record with `principal_type: external`. External
+  principals get nothing by default.
+- **Assignment.** An `assignment` record under a task names the principal. It derives its
+  grant: the listed capabilities on the task and everything below it. `inputs` adds
+  publishes or publish versions outside the task the seat may read. Ending it is a `deleted`
+  annotation on the assignment (the latest change wins); a new task is a new assignment.
+  `GrantPolicy` honours assignments for every principal type.
+- **The seat's view** (`tik.engine.seats`, served by `SeatPolicy`, the gateway's policy): the
+  assigned tasks with their categories, works, publishes and publish versions; of the work
+  versions and submissions there only the seat's own; the names of the records above each
+  task; the inputs the tasks depend on (every publish version listed in the `inputs` of a
+  work version or publish version under the task, those the assignment names, and the newest
+  and the live publish version of each of their publishes); and the annotations of all of
+  these except `tracker.<name>` links and `relay`. Reading needs the record in the view,
+  `read_files` a work version or publish version in it; writing (`write_work_versions`,
+  `submit`) needs a record under an assigned task whose assignment lists the capability.
+- **Capability `submit`.** A seat never has `publish`; its publish is a submission
+  (`create_submission` needs `submit` on the work version, which must be the seat's own).
+
+**Submissions.** A `submission` record under the work version holds what the seat sent; the
+files are held outside the project tree, in the inbox:
+
+```
+<metadata root>/inbox/<submission id>/package/<role>/<file name>
+```
+
+Its state is the `ingest` annotation on it, an object `{state, by, reason?, validation?,
+publish_version_id?}`; the latest change wins as for every annotation. Only `tik.inbox` writes
+it (`annotations.set` refuses the field). States:
+
+| state | meaning |
+|---|---|
+| `submitted` | the record exists and nothing has written a state yet |
+| `quarantined` | the gateway checked the files against the seat's hashes and holds them (the default on arrival); also after a failed validation, with its report |
+| `validated` | the category's publish workflow ran over it on a studio machine and passed; `validation.files` pins the hashes it checked |
+| `live` | accepted: a publish version made through the normal publish path records it (`body.submission`); a publish version naming the submission makes it live even before its `ingest` says so. Final |
+| `rejected` | turned down with a `reason` the seat sees. Final |
+
+Validating, accepting and rejecting need `publish` on the submission (`annotate.ingest`). An
+accepted publish version keeps the seat as its `author` and records
+`body.submission = {id, submitted_by, submitted_by_name, accepted_by, validated_by}`; its
+`created_by` is whoever accepted it. Tokens, sessions and the gateway's audit log are the
+gateway's own state, never records (decision 0007).
+
+## Streams, claims and pointers
+
+| stream | stream id | numbers |
+|---|---|---|
+| work versions | the work id | `work_version.body.number` |
+| publish versions | the publish id | `publish_version.body.number` |
+
+Pointers:
+
+- `latest/<work_id>` holds the latest work version id of a work.
+- `live/<publish_id>` holds the live publish version of a publish. Every publish moves
+  it forward to the new publish version; Set Live (`set_live_publish_version`, TM4's
+  Set Live) points it at any publish version, forward or back, until the next publish.
+  Consumers resolve through it by default; while it names a deleted publish version
+  they get the newest one left.
+- `promoted/<publish_id>` holds TM4's promoted publish version, set by
+  `promote_publish_version` to any publish version of the publish, forward or
+  back. Consumers may resolve through it instead (`via="promoted"`).
+
+`latest` is a hint: it can always be recomputed from records. `live` is a hint too
+unless someone used Set Live; `promoted` is a choice someone made, so it is only ever set
+by a promote.
+
+### Claiming through a relay
+
+A project can name a relay (decision 0004): a `relay` annotation on the project record whose
+value is the relay's address (`http://host:port`), or null to stop. The latest change wins as
+for any annotation, and every engine reads it again before each claim. The relay's shared
+secret is never in a record; each machine keeps it in its own settings file
+(`tik.relay.local`).
+
+With a relay, `Engine` claims a number in three steps (`tik.engine.numbering`):
+
+1. Ask the relay for the next number of the stream (`claim(stream, owner_token, hint,
+   request_id)`). `hint` is the highest number this machine's claim files show, so the relay
+   starts above claims made before it or in offline mode. Retries reuse the `request_id` and
+   get the same number back.
+2. Write the claim file `v<NNNNN>.claim` with that number, exactly as without a relay. Its
+   `extra.relay` is `"issued"`. If a claim file already holds the number (claimed offline
+   elsewhere and synced here), the relay's number is given back (`abandon`) and step 1 runs
+   again above both.
+3. Everything else (the record, `promote_claim`, pointers) is unchanged. Readers never ask
+   the relay; the folder layout is the same with or without one.
+
+When the relay does not answer, the claim fails (`RelayUnreachable`) and nothing is written:
+there is no silent fall back to claim files. Offline mode (`tik relay offline ROOT on`, per
+machine) claims with claim files alone and marks them `extra.relay = "offline"`; on a sync
+folder that can produce duplicates again, which the conflict-copy detection reports.
+`abandon_claim` through the engine also tells the relay, when it is reachable.
+
+Claim states: `claiming` (number reserved, the DCC is saving or the extractors
+are writing), `recorded` (the record exists), `abandoned`. A claim becomes
+`abandoned` either because its owner released it (`abandon_claim`, used by
+`Engine.abandon_publish` when an extraction fails; the reason goes in
+`extra.abandon_reason`, and the claim can no longer be promoted) or because
+readers derive it (still `claiming` long after, or a higher number is
+recorded). An abandoned number is never reused.
+
+## Presence
+
+"Who has this open." Opening a work (the panel's open, New Work, Increment Version)
+writes a note; the panel heartbeats it every 60 s and clears it on close. The
+hub and panel show "Anil has had this open since 10:02". Presence is advisory:
+it never blocks a save, an open or a publish, and a presence failure never
+fails an action.
+
+Notes are not records: they are small documents each actor replaces in place.
+
+```
+<metadata root>/presence/<work_id>/<actor>.json
+```
+
+Each actor writes only its own note, by atomic replace (temp file, then
+rename), so no lock is needed. Two DCCs of one actor on one workstation share
+the note; the last write wins.
+
+| field | meaning |
+|---|---|
+| `user` | principal id |
+| `host` | workstation name |
+| `pid` | writer's process id |
+| `since` | when this open began, writer's wall clock (ISO-8601 UTC), display only |
+| `heartbeat_at` | when the note was last written, writer's wall clock, display only |
+| `beat` | write counter: 1 on open, +1 on every heartbeat |
+| `info` | display fields: `name` (display name), `work_version_id`, `dcc`, `interval` (seconds between heartbeats) |
+
+A new open replaces the note (`beat` 1, fresh `since`); a heartbeat keeps
+`since` and bumps `beat`.
+
+**Liveness rule.** Readers never compare their clock with the writer's to
+decide whether a note is live. Each reader (`PresenceTracker`, one per engine)
+remembers per note the `(beat, heartbeat_at, since)` it last saw and when it
+first saw it, on its own monotonic clock:
+
+- **live**: the reader saw the note change, and the last change is younger
+  than the liveness window (3 x the writer's `interval`, 180 s by default) on
+  the reader's monotonic clock;
+- **assumed**: the reader has not watched a full window yet, and the writer's
+  `heartbeat_at` is within 10 minutes of the reader's wall clock. This is the
+  one cross-machine clock comparison, a display fallback for the first sight
+  only; the window is generous so ordinary skew cannot flip it, and it hides
+  notes left behind by a crash;
+- **stale**: anything else: the note stopped changing for a full window while
+  the reader watched, or it was first seen with a `heartbeat_at` more than
+  10 minutes old.
+
+Live and assumed notes are shown; stale ones are hidden (the hub may list them
+as "probably closed"). A reader that polls less often than the window still
+sees a live writer as live, because every poll sees a new `beat`.
+
+## Events
+
+The engine appends one event per record it writes: `type = "record.created"`,
+`record_id = <id>`, `payload = {"kind": <kind>, "parent_id": <id or null>}`.
+The cache uses events to catch up without rescanning records.
+
+## Work files on disk
+
+Work files keep human-readable paths generated by the engine, in TM4's
+layout:
+
+```
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/<work>/<work>_v<NNN>.<ext>
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/thumbnails/<work>_v<NNN>_thumbnail.jpg
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/<files>
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/manifest.json
+```
+
+`<work>` is the work's constructed name (`anim_Animation_main`), so a work
+version file reads `anim_Animation_main_v003.ma`. `publish` and `thumbnails`
+are reserved work folder names. Names go through the sanitizer (reserved
+Windows names, case, NFC) before they reach the disk. Renaming a record never
+moves these files.
+
+Where this differs from TM4:
+
+- Each publish version is its own `v<NNN>/` folder with a `manifest.json`
+  (roles, sizes, SHA-256); TM4 writes publish files flat into
+  `publish/<work>/`, next to its `.tik` database.
+- Thumbnails live in the project tree next to the DCC folder; TM4 keeps them
+  in its database folder.
+- TM4 keeps work and publish metadata in per-work JSON files; TM5 keeps
+  write-once records and moves `live/` and `promoted/` pointers.

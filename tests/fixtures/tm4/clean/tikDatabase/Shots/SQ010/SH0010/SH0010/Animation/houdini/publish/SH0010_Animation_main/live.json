@@ -1,0 +1,17 @@
+{
+    "publish_id": 4003,
+    "name": "SH0010_Animation_main",
+    "path": "Shots/SQ010/SH0010/SH0010/Animation/houdini/publish",
+    "version_number": 1,
+    "elements": [
+        {
+            "name": "Source",
+            "type": "source",
+            "suffix": ".hip",
+            "path": "SH0010_Animation_main/SOURCE_SH0010_Animation_main_v001.hip",
+            "bundled": false,
+            "bundle_info": {},
+            "bundle_match_id": 0
+        }
+    ]
+}

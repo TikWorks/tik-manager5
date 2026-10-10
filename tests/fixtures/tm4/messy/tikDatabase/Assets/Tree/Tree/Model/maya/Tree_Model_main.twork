@@ -1,0 +1,70 @@
+{
+    "name": "Tree_Model_main",
+    "creator": "Admin",
+    "category": "Model",
+    "dcc": "maya",
+    "dcc_version": "2024",
+    "versions": [
+        {
+            "version_number": 1,
+            "user": "Ghost User",
+            "scene_path": "Tree_Model_main/Tree_Model_main_v001.ma",
+            "file_format": ".ma",
+            "notes": "",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Tree_Model_main_v001_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        },
+        {
+            "version_number": 2,
+            "user": "Ghost User",
+            "scene_path": "Tree_Model_main/Tree_Model_main_v002.ma",
+            "file_format": ".ma",
+            "notes": "save A",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Tree_Model_main_v002_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        },
+        {
+            "version_number": 2,
+            "user": "Other User",
+            "scene_path": "Tree_Model_main/Tree_Model_main_v002_B.ma",
+            "file_format": ".ma",
+            "notes": "save B",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Tree_Model_main_v002_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        },
+        {
+            "version_number": 5,
+            "user": "Ghost User",
+            "scene_path": "Tree_Model_main/Tree_Model_main_v005.ma",
+            "file_format": ".ma",
+            "notes": "",
+            "dcc_version": "2024",
+            "localized": false,
+            "localized_path": "",
+            "previews": {},
+            "thumbnail": "thumbnails/Tree_Model_main_v005_thumbnail.jpg",
+            "workstation": "WS01",
+            "deleted": false
+        }
+    ],
+    "work_id": 30,
+    "task_name": "Tree",
+    "task_id": 20,
+    "path": "Assets/Tree/Tree/Model/maya",
+    "state": "working"
+}

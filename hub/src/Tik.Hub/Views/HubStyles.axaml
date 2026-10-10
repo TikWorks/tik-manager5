@@ -1,0 +1,349 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <Style Selector="Window">
+    <Setter Property="Background" Value="{DynamicResource HubBackground}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubText}" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+
+  <!-- Panels -->
+  <Style Selector="Border.panel">
+    <Setter Property="Background" Value="{DynamicResource HubSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+  </Style>
+  <Style Selector="Border.card">
+    <Setter Property="Background" Value="{DynamicResource HubSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="14" />
+    <Setter Property="BoxShadow" Value="0 8 30 0 #22000000" />
+  </Style>
+
+  <!-- Type -->
+  <Style Selector="TextBlock.h1">
+    <Setter Property="FontSize" Value="20" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.h2">
+    <Setter Property="FontSize" Value="15" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.section">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource HubMuted}" />
+    <Setter Property="LetterSpacing" Value="0.6" />
+  </Style>
+  <Style Selector="TextBlock.muted">
+    <Setter Property="Foreground" Value="{DynamicResource HubMuted}" />
+  </Style>
+  <Style Selector="TextBlock.small">
+    <Setter Property="FontSize" Value="12" />
+  </Style>
+  <Style Selector="SelectableTextBlock.mono, TextBlock.mono">
+    <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace" />
+    <Setter Property="FontSize" Value="11.5" />
+  </Style>
+
+  <!-- Badges and dots -->
+  <Style Selector="Border.badge">
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="6,1" />
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.badge > TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource HubMuted}" />
+  </Style>
+  <Style Selector="Border.badge.accent">
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+  <Style Selector="Border.badge.accent > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+  </Style>
+  <Style Selector="Border.badge.live">
+    <Setter Property="Background" Value="{DynamicResource HubLiveSoft}" />
+  </Style>
+  <Style Selector="Border.badge.live > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubLive}" />
+  </Style>
+  <Style Selector="Border.badge.promoted">
+    <Setter Property="Background" Value="{DynamicResource HubPromotedSoft}" />
+  </Style>
+  <Style Selector="Border.badge.promoted > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubPromoted}" />
+  </Style>
+  <!-- Conflicts: a warning triangle on a record two people changed at the same time -->
+  <Style Selector="Panel.conflict">
+    <Setter Property="Width" Value="15" />
+    <Setter Property="Height" Value="13" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Panel.conflict > Path">
+    <Setter Property="Data" Value="M7.5,0 L15,13 L0,13 Z" />
+    <Setter Property="Fill" Value="{DynamicResource HubWarning}" />
+  </Style>
+  <Style Selector="Panel.conflict > TextBlock">
+    <Setter Property="Text" Value="!" />
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="Foreground" Value="{DynamicResource HubOnWarning}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Bottom" />
+  </Style>
+  <Style Selector="Border.warningbox">
+    <Setter Property="Background" Value="{DynamicResource HubWarningSoft}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubWarning}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="10,8" />
+  </Style>
+  <Style Selector="Border.warningbox TextBlock.conflicttext">
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="Border.dcc">
+    <Setter Property="Width" Value="30" />
+    <Setter Property="Height" Value="30" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+  <Style Selector="Border.dcc > TextBlock">
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+  </Style>
+  <Style Selector="Ellipse.dot">
+    <Setter Property="Width" Value="8" />
+    <Setter Property="Height" Value="8" />
+    <Setter Property="Fill" Value="{DynamicResource HubStale}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Ellipse.dot.live">
+    <Setter Property="Fill" Value="{DynamicResource HubLive}" />
+  </Style>
+  <Style Selector="Ellipse.dot.assumed">
+    <Setter Property="Fill" Value="{DynamicResource HubAssumed}" />
+  </Style>
+  <Style Selector="Ellipse.dot.danger">
+    <Setter Property="Fill" Value="{DynamicResource HubDanger}" />
+  </Style>
+  <Style Selector="Border.chip">
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="7,2" />
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+  </Style>
+
+  <!-- Buttons -->
+  <Style Selector="Button">
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="12,6" />
+  </Style>
+  <Style Selector="Button.primary">
+    <Setter Property="Background" Value="{DynamicResource HubAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubOnAccent}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubOnAccent}" />
+    <Setter Property="Opacity" Value="0.9" />
+  </Style>
+  <Style Selector="Button.ghost">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource HubMuted}" />
+  </Style>
+  <Style Selector="Button.ghost:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubHover}" />
+  </Style>
+  <Style Selector="Button.link">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="8,6" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+  </Style>
+  <Style Selector="Button.link:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubHover}" />
+  </Style>
+
+  <Style Selector="Button.primary.danger">
+    <Setter Property="Background" Value="{DynamicResource HubDanger}" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Button.primary.danger:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubDanger}" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <!-- Small bordered buttons above the tree and in dialog rows -->
+  <Style Selector="Button.tool">
+    <Setter Property="Padding" Value="8,3" />
+    <Setter Property="Margin" Value="0,0,4,4" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Grid > Button.tool">
+    <Setter Property="Margin" Value="0" />
+  </Style>
+  <Style Selector="Button.chip">
+    <Setter Property="CornerRadius" Value="11" />
+    <Setter Property="Padding" Value="10,2" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+  </Style>
+
+  <Style Selector="Button.chip.selected">
+    <Setter Property="Background" Value="{DynamicResource HubAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubOnAccent}" />
+  </Style>
+  <Style Selector="Button.chip.selected:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubOnAccent}" />
+  </Style>
+
+  <!-- Publish workflows -->
+  <Style Selector="Border.workflow">
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="14,12" />
+  </Style>
+  <Style Selector="Border.selectionbox">
+    <Setter Property="BorderBrush" Value="{DynamicResource HubAccent}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="14,12" />
+  </Style>
+  <Style Selector="TextBlock.branch">
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+  </Style>
+  <Style Selector="Border.stepnumber">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Margin" Value="0,1,0,0" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+  <Style Selector="Border.stepnumber > TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.warningbox.error">
+    <Setter Property="Background" Value="{DynamicResource HubDangerSoft}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubDanger}" />
+  </Style>
+  <Style Selector="Border.badge.warning">
+    <Setter Property="Background" Value="{DynamicResource HubWarningSoft}" />
+  </Style>
+  <Style Selector="Border.badge.warning > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubWarning}" />
+  </Style>
+  <Style Selector="Border.badge.danger">
+    <Setter Property="Background" Value="{DynamicResource HubDangerSoft}" />
+  </Style>
+  <Style Selector="Border.badge.danger > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubDanger}" />
+  </Style>
+
+  <!-- External seats: the freelancer's banner and the inbox's validation report -->
+  <Style Selector="Border.seatbanner">
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubAccent}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="TextBlock.ok">
+    <Setter Property="Foreground" Value="{DynamicResource HubLive}" />
+  </Style>
+  <Style Selector="TextBlock.failed, TextBlock.failedtext">
+    <Setter Property="Foreground" Value="{DynamicResource HubDanger}" />
+  </Style>
+
+  <!-- Deleted items, shown with Show deleted -->
+  <Style Selector=":is(Panel).dimmed">
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
+  <Style Selector="TextBlock.deleted">
+    <Setter Property="TextDecorations" Value="Strikethrough" />
+  </Style>
+
+  <!-- Inputs -->
+  <Style Selector="TextBox">
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <!-- A metadata value that comes from above: greyed and italic until it is overridden. -->
+  <Style Selector="TextBox.inherited">
+    <Setter Property="FontStyle" Value="Italic" />
+  </Style>
+  <Style Selector="TextBox.inherited:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource HubMuted}" />
+  </Style>
+  <Style Selector="TextBox.search">
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="Padding" Value="10,7" />
+  </Style>
+
+  <!-- Lists: quiet rows, accent-tinted selection -->
+  <Style Selector="ListBox">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="ListBoxItem">
+    <Setter Property="Padding" Value="8,6" />
+    <Setter Property="Margin" Value="0,1" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubHover}" />
+  </Style>
+  <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+  <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+  <Style Selector="TreeView">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="TreeViewItem">
+    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="CornerRadius" Value="7" />
+  </Style>
+  <Style Selector="TreeViewItem:selected /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+  <Style Selector="TreeViewItem:selected:pointerover /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+
+  <!-- Tabs -->
+  <Style Selector="TabItem">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="MinHeight" Value="36" />
+    <Setter Property="Padding" Value="4,0,16,0" />
+  </Style>
+
+  <Style Selector="GridSplitter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+</Styles>

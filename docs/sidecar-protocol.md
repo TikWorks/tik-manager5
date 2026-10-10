@@ -1,0 +1,1175 @@
+# Sidecar protocol, version 2
+
+The sidecar is the TM5 engine running as a helper process beside the hub. The
+hub (C#/Avalonia) talks to it with JSON-RPC 2.0 over HTTP on `127.0.0.1`. This
+document is the whole contract: a client can be written from it alone.
+
+- Engine side: `src/tik/sidecar/` (`api.py` holds the methods, `server.py` the
+  HTTP transport). The machine-readable form of the method list is the
+  `engine.describe` method.
+- Decision: `docs/decisions/0001-stage-0-defaults.md`, decision 3.
+- `protocol_version` (from `engine.hello` and the discovery file) is `2`. It is
+  bumped only when a method's params or result change incompatibly. New methods
+  and new result fields may appear without a bump: ignore fields you do not know.
+- Version 2 took Tik Manager 4's terms (see `docs/schema.md`, Terminology):
+  folder became subproject, a task holds categories and works live in a
+  category, version became work version, product became the work's one publish
+  and publish became publish version. The methods were renamed to match.
+
+## 1. Starting and finding the sidecar
+
+Launch:
+
+```
+tik sidecar [--port 0] [--runtime-dir DIR] [--idle-timeout SECONDS] [--parent-stdin]
+            [--principal ID] [--principal-name NAME] [--max-body BYTES] [--log-level LEVEL]
+python -m tik.sidecar ...   # same arguments
+```
+
+(`tik sidecar` is wired by the CLI calling `tik.sidecar.serve.run(argv)`; until
+then use `python -m tik.sidecar`.)
+
+| option | default | meaning |
+|---|---|---|
+| `--port` | `0` | TCP port on 127.0.0.1; `0` picks a free ephemeral port. Always use 0 from the hub. |
+| `--runtime-dir` | per-user (below) | Where the discovery file goes. |
+| `--idle-timeout` | `0` (never) | Exit after this many seconds with no request in flight and none received. |
+| `--parent-stdin` | off | Exit when stdin reaches end of file. The hub launches with a stdin pipe and never writes to it; when the hub dies the OS closes the pipe and the sidecar exits. |
+| `--principal` | login name, lower-cased | Default principal id for `project.open`. |
+| `--max-body` | `1048576` | Largest accepted request body in bytes. |
+| `--log-level` | `WARNING` | Logs go to stderr. Tracebacks are logged there, never sent to clients. |
+
+**Recommended hub launch:** `--parent-stdin --idle-timeout 300`, stdin a pipe the
+hub keeps open, stdout read for the ready line, stderr to the hub's log.
+
+When it is listening the sidecar prints one line to stdout and flushes:
+
+```json
+{"event": "ready", "pid": 4242, "port": 51234, "discovery": "/run/user/1000/tik/sidecar.json"}
+```
+
+The line deliberately has no token. Read the token from the discovery file.
+
+### Discovery file
+
+`sidecar.json`, written atomically (temp file + rename) before the ready line and
+removed on a clean shutdown (only if it still holds this sidecar's token):
+
+```json
+{
+  "pid": 4242,
+  "port": 51234,
+  "protocol_version": 1,
+  "started_at": "2026-09-26T10:15:02Z",
+  "token": "q3V...43 url-safe base64 characters...",
+  "version": "5.0.0.dev0"
+}
+```
+
+Location (unless `--runtime-dir` is given):
+
+| platform | directory | permissions |
+|---|---|---|
+| Linux/macOS | `$XDG_RUNTIME_DIR/tik` if `XDG_RUNTIME_DIR` is set, else `~/.tik/run` | directory `0700`, file `0600`; the sidecar refuses a directory owned by another user |
+| Windows | `%LOCALAPPDATA%\Tik\run` | inherits the user profile ACL |
+
+A stale file may survive a crash (`kill -9`, power loss). Before trusting a file,
+check that `pid` is alive and `engine.ping` answers; if not, launch a new sidecar.
+A new sidecar overwrites the file.
+
+## 2. Transport
+
+- `POST http://127.0.0.1:<port>/rpc`, HTTP/1.1, keep-alive supported.
+- Request headers:
+  - `Host: 127.0.0.1:<port>` (or `localhost:<port>`). .NET `HttpClient` sets this
+    from the URL; use the literal `127.0.0.1` URL.
+  - `Authorization: Bearer <token>`
+  - `Content-Type: application/json` (a `; charset=utf-8` suffix is fine)
+  - `Content-Length: <n>`. Chunked bodies are refused, so send a buffered
+    `ByteArrayContent`/`StringContent`, not a stream of unknown length.
+- Bodies are UTF-8 JSON.
+- Do **not** send `Origin` or any `Sec-Fetch-*` header.
+- Bypass any system proxy (`HttpClientHandler.UseProxy = false`).
+
+### Transport-level rejections
+
+These are plain HTTP errors with body `{"error": "<text>"}` (not JSON-RPC) and
+`Connection: close`. They mean the client is misconfigured or the request is
+hostile, not that a method failed.
+
+| status | cause |
+|---|---|
+| 401 | missing or wrong `Authorization: Bearer <token>` (header `WWW-Authenticate: Bearer`) |
+| 403 | peer not loopback; `Host` not exactly `127.0.0.1:<port>`/`localhost:<port>`; `Origin` or `Sec-Fetch-*` present |
+| 404 | path is not `/rpc` |
+| 405 | method is not `POST` (header `Allow: POST`) |
+| 411 | no `Content-Length`, or `Transfer-Encoding` present |
+| 413 | body larger than `--max-body` |
+| 415 | `Content-Type` is not `application/json` |
+
+Checks run in the order of the table rows 403 (peer, Host, browser headers),
+404/405, 401, 411, 413, 415.
+
+Successful exchanges return `200` with a JSON-RPC response, or `204` with no body
+when every request in the body was a notification (no `id`).
+
+## 3. JSON-RPC
+
+Standard JSON-RPC 2.0:
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "records.get", "params": {"handle": "p-1a2b3c4d5e6f7a8b", "record_id": "0192..."}}
+```
+
+```json
+{"jsonrpc": "2.0", "id": 7, "result": { ... }}
+{"jsonrpc": "2.0", "id": 7, "error": {"code": -32003, "message": "record not found: 0192...", "data": {"type": "RecordNotFound"}}}
+```
+
+- `params` must be an **object** (by-name). Positional arrays are refused with
+  `-32602`. Unknown param names are refused with `-32602` (catches typos).
+- `id` may be a string, a number or null. Omit `id` for a notification (no reply).
+- Batches (a JSON array of requests) are supported; the reply is an array of the
+  non-notification responses, in request order.
+- Calls on one connection are answered in order; calls on different connections
+  run concurrently. Calls on one project handle are serialized inside the sidecar.
+
+### Errors
+
+Every error has `data.type`: a stable identifier (the engine exception class
+name). Switch on `code` for broad handling and on `data.type` for the exact case.
+`message` is a human sentence to show or log; do not parse it.
+
+| code | `data.type` values | meaning |
+|---|---|---|
+| -32700 | `ParseError` | body is not valid JSON |
+| -32600 | `InvalidRequest` | not a JSON-RPC 2.0 request object (or an empty batch) |
+| -32601 | `MethodNotFound` | unknown method |
+| -32602 | `InvalidParams`, `ProjectRootNotFound`, `ValueError` | missing/unknown/mistyped param, bad id, value refused by the engine (e.g. an empty label) |
+| -32603 | `InternalError` | a bug. `data.incident` (8 hex chars) matches a traceback in the sidecar's stderr log |
+| -32000 | any other engine error name | other engine error |
+| -32001 | `PermissionDenied` | the principal lacks the capability; do not retry |
+| -32002 | `IncrementVersionRequired` | plain save refused; the user must increment the version. `data.reason` |
+| -32003 | `RecordNotFound` | no such record |
+| -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
+| -32005 | `RecordExists` | write-once record id already taken |
+| -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
+| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError`, `InvalidMetadata`, `NotConflicted` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, New Work from File was given no usable file, a metadata key or value was refused (wrong type, nothing to unset), or a conflict was resolved with a value that no longer competes |
+| -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
+| -32009 | `ClaimNotOwned` | |
+| -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
+| -32011 | `StoreBusy` | filesystem kept failing (antivirus, open handle); `data.retryable = true` |
+| -32012 | `SchemaTooNew` | the project was written by a newer TM5 |
+| -32013 | `PublishError` | malformed publish version package, or the work's publish is deleted |
+| -32014 | `DccMismatch` | |
+| -32015 | `TrackerError`, `TrackerNotFound`, `TrackerNotLinked` | a production tracker answered something unusable (not a Kitsu server, an unknown tracker project or status), or the project is not linked to that tracker |
+| -32016 | `TrackerAuthError` | the tracker refused the login, or this machine has none: log in again (`tracker.login`) |
+| -32017 | `TrackerUnavailable` | the tracker could not be reached (down, wrong address, timeout, 5xx); `data.retryable = true` |
+| -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s |
+| -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
+| -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
+| -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
+
+`PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
+codes; the hub must never treat one as the other.
+
+## 4. Shared shapes
+
+Types below use TypeScript-like notation. `Id` is a UUIDv7 string in canonical
+lowercase form (`"0192f0c4-7b1e-7c3a-8d2e-3f4a5b6c7d8e"`). Timestamps are
+ISO-8601 UTC strings, for display only: never order anything by them.
+
+```ts
+Record = {
+  kind: "project" | "subproject" | "task" | "category" | "work" | "work_version"
+      | "publish" | "publish_version" | "annotation" | "principal" | "grant",
+  id: Id,
+  parent_id: Id | null,
+  schema_version: number,
+  created_by: string,        // principal id
+  created_at: string,        // display only
+  host: string,
+  body: object,              // per kind, see docs/schema.md
+  meta: object               // namespaced studio fields, e.g. meta.tm4
+}
+
+RecordState = { label: string, status: string | null, tags: string[], deleted: boolean }
+
+OpenProject = {
+  handle: string,            // "p-" + 16 hex; pass to every project-scoped method
+  project_root: string,      // absolute path as given
+  metadata_root: string | null,  // "<project_root>/.tik"
+  actor: string,             // "<principal id>@<host>": names this writer's event log
+  principal: Principal
+}
+
+Principal = { id: string, name: string, type: "user" | "service" | "external" }
+
+Event = {
+  actor: string, seq: number, type: string,   // "record.created"
+  at: string, record_id: Id | null,
+  payload: object                              // {kind, parent_id} for record.created
+}
+
+Cursor = { [actor: string]: number }          // last seen seq per actor
+
+Claim = {
+  stream_id: Id, number: number, state: "claiming" | "recorded" | "abandoned",
+  user: string, host: string, pid: number, claimed_at: string,
+  record_id: Id | null, conflicted: boolean, extra: object
+}
+```
+
+Record bodies (see `docs/schema.md`): subproject `{name, subproject_type}`,
+task `{name}`, category `{name}`, work `{name, dcc}` (`name` is TM4's
+`<task>_<category>_<name>`), work_version `{number, author, derived_from,
+scene_path, file_format, dcc_version, thumbnail, notes, inputs, workstation}`,
+publish `{name}` (the work's name; one per work), publish_version `{number,
+author, work_version_id, entry, elements, inputs, notes, dcc, dcc_version}`,
+annotation `{field, value, supersedes}` (`supersedes`: the annotation ids the
+writer had seen, filled by the engine; absent on notes and older annotations).
+Paths in bodies are POSIX-style and relative to the project root.
+
+The display name of a record is **not** `body.name` once renamed: use
+`records.label` / `records.state`.
+
+## 5. Methods
+
+Params marked `?` are optional; the default is shown. Every project-scoped
+method takes `handle: string` (from `project.open`); it is listed as `handle`
+below.
+
+### engine
+
+#### `engine.hello`
+Call first. Params: none. Result:
+```ts
+{
+  name: "tik-sidecar", protocol_version: 2, engine_version: string,
+  python_version: string, platform: string, pid: number, host: string,
+  principal: Principal,             // default principal for project.open
+  capabilities: {
+    methods: string[],              // every method name served
+    batch: true,
+    events_wait: true,              // events.poll supports wait_ms
+    policies: ["allow_all", "grants"],
+    in_process_only: ["work_versions.new_work_version", "work_versions.save",
+                      "publish_versions.publish"]
+  }
+}
+```
+
+#### `engine.ping`
+Params: none. Result `{pong: true}`. Resets the idle timer (so does any request).
+
+#### `engine.describe`
+Params: none. Result `{methods: [{name, summary, params: [{name, type, required,
+nullable, description, default?, enum?}], result}]}`. Param `type` is one of
+`string`, `id`, `integer`, `number`, `boolean`, `object`, `array`, `principal`, `any`.
+
+#### `engine.shutdown`
+Params: none. Result `{shutting_down: true}`; the process exits about 0.2 s later,
+removing the discovery file. All handles are closed.
+
+### project
+
+#### `project.open`
+| param | type | |
+|---|---|---|
+| `project_root` | string | absolute path of an existing project folder |
+| `principal?` | string \| Principal \| null = sidecar default | who acts. A string is a user id. `type` defaults to `"user"` |
+| `policy?` | `"allow_all"` \| `"grants"` = `"allow_all"` | `allow_all` for solo/plain share mode; `grants` evaluates grant records |
+
+Metadata lives at `<project_root>/.tik` and is created on the first write. The
+store's actor is `<principal id>@<host>`. Every `open` returns a new handle, even
+for the same root.
+
+Result: `OpenProject & { projects: Record[] }`: the project records found at the
+root (empty for a new folder; then call `create.project`).
+
+Errors: `-32602 ProjectRootNotFound` if the folder does not exist; `-32602` for a
+malformed principal.
+
+#### `project.close`
+`{handle}` → `{closed: boolean}` (false if it was not open). Idempotent.
+
+#### `project.list`
+No params → `{projects: OpenProject[]}`.
+
+#### `project.refresh`
+`{handle}` → `{refreshed: true}`. Catches the index up with records other writers
+(other machines, the DCC panel) created. `events.poll` does this automatically.
+
+### records
+
+#### `records.get`
+`{handle, record_id: Id}` → `Record`. Errors: `RecordNotFound`, `PermissionDenied`.
+
+#### `records.children`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `parent_id` | Id \| null | required; `null` lists project (root) records |
+| `kind?` | string \| null = null | only children of this kind |
+| `include_deleted?` | boolean = false | include records with a `deleted` tombstone |
+
+→ `{records: Record[]}`, oldest first (by id). Annotations are never returned.
+
+#### `records.label`
+`{handle, record_id}` → `{label: string}`: the current `label` annotation, else `body.name`.
+
+#### `records.state`
+`{handle, record_ids: Id[]}` (at most 5000) → `{states: {[id]: RecordState}}`.
+Use after `records.children` to fill a tree in one call.
+
+#### `records.search`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `query?` | string = `""` | case-insensitive substring of the label or `body.name`; empty matches all |
+| `kind?` | string \| null = null | |
+| `under_id?` | Id \| null = null | only this record and its descendants |
+| `include_deleted?` | boolean = false | |
+| `limit?` | integer = 200 | 1..5000 |
+
+→ `{records: Record[], truncated: boolean}`. Records the principal may not read
+are silently left out. Linear scan: fine for Phase 1 project sizes.
+
+### work_versions
+
+#### `work_versions.list`
+`{handle, work_id: Id, include_deleted?: boolean = false}` → `{records: Record[]}`
+ordered by `body.number`. Errors: `WrongKind` if `work_id` is not a work.
+
+#### `work_versions.latest`
+`{handle, work_id}` → `Record | null`.
+
+#### `work_versions.open`
+`{handle, work_version_id}` → `WorkVersionLocation`:
+
+```ts
+WorkVersionLocation = { work_version_id: Id, work_id: Id, number: number,
+                        scene_path: string, abs_path: string }
+```
+
+`scene_path` is project-relative POSIX; `abs_path` is the absolute path on this
+machine. Nothing is claimed; the DCC opens the file.
+
+#### `work_versions.abandoned_claims`
+`{handle, work_id?: Id | null = null, stale_after_seconds?: number = 3600}` →
+`{claims: Claim[]}`: work version numbers claimed but never recorded (a DCC
+crashed mid-save). `work_id: null` checks every work.
+
+#### Not served: `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`
+These write scene files and need a live DCC scene handler, so they are not
+exposed to the hub in this phase (`works.create_from_file` only copies a file that
+already exists). The DCC panel runs its own in-process
+`tik.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
+Version), `Engine.save` and `Engine.publish` directly. The hub sees the results
+through `events.poll`.
+
+### publishes and publish_versions
+
+Every work has at most one publish, named after the work and created on its
+first publish. Its publish versions are numbered in the publish's stream.
+
+#### `publishes.of_work`
+`{handle, work_id}` → `Record | null`: the work's publish, null before its first
+publish.
+
+#### `publish_versions.list`
+`{handle, publish_id, include_deleted?: boolean = false}` → `{records: Record[]}` ordered by number.
+
+#### `publish_versions.resolve`
+`{handle, publish_id, pinned_number?: integer | null = null, via?: "live" | "promoted" = "live"}`
+→ `Record | null`. With `pinned_number`, that exact publish version
+(`RecordNotFound` if absent); otherwise the live publish version (`via: "live"`)
+or the promoted one (`via: "promoted"`). Null when there is none.
+
+#### `publish_versions.promote`
+`{handle, publish_version_id}` → the promoted publish version `Record`. Moves
+`promoted/<publish_id>` to it, forward or back (TM4's Promote). Needs `publish`.
+
+#### `publish_versions.consumers_of`
+`{handle, publish_version_id}` → `{records: Record[]}`: work versions and publish
+versions whose `inputs` include it.
+
+#### `publish_versions.inputs_of`
+`{handle, record_id}` → `{records: Record[]}`: publish versions a work version or
+publish version consumed. `WrongKind` for other kinds.
+
+#### `publish_versions.out_of_date`
+`{handle, record_id}` → `{items: [{input: Record, current: Record | null}]}`:
+consumed publish versions that are no longer their publish's live publish
+version.
+
+#### `publish_versions.verify`
+`{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
+every file. Can be slow for large packages; use a longer HTTP timeout.
+
+### annotations
+
+#### `annotations.set`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `target_id` | Id | the record to annotate (not an annotation) |
+| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"relay"` \| `"subproject_type"` | |
+| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only; `relay`: the relay's address (`http(s)://host:port`) or null to stop using one, the project only (see `relay.status`) |
+
+→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type`/`relay` need `configure`;
+`status`/`note`/`tag` need `review`. A submission's `ingest` state is not set here: the
+`inbox.*` methods write it (`annotations.list` reads its history).
+The engine fills `body.supersedes` (never pass it); the latest change wins, as
+`docs/schema.md` (Annotations) describes.
+
+#### `annotations.list`
+`{handle, target_id, field}` → `{records: Record[]}`: every annotation of that
+field on the target, by id. Notes are a log, so read them here. `field` is one of the
+annotation fields or `metadata.<key>`, which lists that key's history on the record
+(each set, and each unset as a null value). `tracker.<name>` lists a record's link history to that production
+tracker (see trackers below); links are written by the `tracker.*` methods, not `annotations.set`.
+
+### conflicts
+
+Latest change wins (`docs/decisions/0003-latest-change-wins.md`): when two people change
+the same field of the same record without having seen each other's change, both values
+are kept as competing *heads*, the one with the greatest record id is shown and the field
+is *conflicted*. Nothing is lost; these methods show it and let someone settle it.
+
+#### `conflicts.list`
+`{handle, record_id?: Id | null = null, subtree?: boolean = false}` →
+`{conflicts: Conflict[]}`, ordered by record id, then field. With `record_id` null, the
+whole project; else that record's conflicted fields, and with `subtree` also those of every
+record under it. Records the principal may not read are left out; deleted records are
+included (`deleted: true`), since a conflict on `deleted` itself is one of them. Fields:
+`label`, `status`, `note`, `tag`, `deleted`, `subproject_type` and `metadata.<key>`.
+
+```ts
+Conflict = {
+  target_id: Id, kind: string, label: string,   // the record whose field is conflicted (a version: "v003")
+  parent_id: Id | null,       // its parent (a work version's work, a publish version's publish)
+  path: string[],             // labels from the project down to the record
+  deleted: boolean,           // the record is deleted now
+  field: string,              // e.g. "label", "metadata.fps"
+  key: string | null,         // the metadata key for metadata.<key>
+  shown_id: Id,               // the annotation whose value is shown (values[0])
+  values: {                   // the competing values, the shown one first, then by descending id
+    annotation_id: Id, value: any,
+    by: string, host: string, // the writer's principal id and machine
+    shown: boolean,
+    text: string              // the value as it reads in a sentence: “Hero”, deleted, 25
+  }[],
+  text: string                // e.g. "Renamed to “Hero” by anil and to “Villain” by arda at the
+                              // same time; showing “Villain”."
+}
+```
+
+#### `conflicts.resolve`
+`{handle, target_id, field, annotation_id}` → the new annotation `Record`. Keeps the value
+of `annotation_id` (one of the conflict's `values`) by writing it again through the ordinary
+annotate path, editing rules and capabilities included (the same as `annotations.set` or
+`metadata.set`/`metadata.unset` for that field). The engine fills `body.supersedes` with
+every head it sees, so the field has one value again; the rule itself does not change.
+`NotConflicted` (-32007) when `annotation_id` is not a competing value any more (someone
+settled it meanwhile): refresh and look again. Writing any new value with `annotations.set`
+settles a conflict the same way.
+
+The hub's views carry the cheap part: `TreeNode`, `WorkVersionDetail` and
+`PublishVersionDetail` each have `conflicts: string[]`, the conflicted fields of that record
+(empty when none), so a client can badge them without another call.
+
+### create
+
+Each returns the new `Record`. Name clashes with a sibling on disk (compared
+case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`.
+
+| method | params |
+|---|---|
+| `create.project` | `handle`, `name: string`, `settings?: object \| null` |
+| `create.subproject` | `handle`, `parent_id: Id` (project or subproject), `name`, `subproject_type` (`asset`, `sequence`, `shot`, ... or a studio type) |
+| `create.task` | `handle`, `parent_id: Id` (subproject or project), `name`, `categories?: string[] = []` (its first categories, in order, e.g. `["Model", "Rig"]`) |
+| `create.category` | `handle`, `task_id: Id`, `name` |
+| `create.work` | `handle`, `category_id: Id`, `name` (may be empty; the record's name becomes `<task>_<category>_<name>`), `dcc` (`maya`, `houdini`, `nuke`, `blender`, ...) |
+
+There is no `create.publish`: a work's publish is created by its first publish.
+
+Names typed for a subproject, task or category must be non-empty, must not start or
+end with a space or end with a dot, and must not contain `< > : " / \ | ? *` or
+control characters (`InvalidName`). They must also be unique among the live siblings
+of the same kind by label, and a new one must not land on a folder a sibling
+subproject or task (deleted ones included) already owns on disk (`NameCollision`,
+case-insensitive). `message` says which rule refused it, in words a person can act on.
+
+### structure (editing subprojects, tasks and categories)
+
+Records are write-once, so every edit is an annotation on the record. Each method
+returns the annotation `Record`, needs `configure`, and emits a `record.created`
+event, so other hubs see the change through `events.poll`. `WrongKind` if the id is
+not a subproject, task or category.
+
+| method | params | |
+|---|---|---|
+| `structure.rename` | `handle`, `record_id: Id`, `label: string` | a `label` annotation. Only the label changes: folders on disk keep the name the record was created with. Same name rules as above, against the live siblings of the same kind (the record itself excluded, so a case-only rename is fine) |
+| `structure.delete` | `handle`, `record_id: Id` | a `deleted: true` annotation. The record and everything under it leave `project.tree` (unless `include_deleted`), `records.children` and `search.works`. No file is deleted or moved |
+| `structure.restore` | `handle`, `record_id: Id` | a `deleted: false` annotation. Refused with `ParentDeleted` (-32007) while a record above it is deleted (restore that first), and with `NameCollision` when a live sibling of the same kind now has its label |
+| `subproject.set_type` | `handle`, `subproject_id: Id`, `subproject_type: string` | a `subproject_type` annotation; `project.tree` reports the new type. Non-empty, no outer spaces |
+
+`annotations.set` with `field` `label`, `deleted` or `subproject_type` on these kinds
+applies the same rules, so no client can get around them.
+
+### works, work versions and publish versions (editing from the hub)
+
+Everything below a category, as TM4's right-click menus offer it. Every edit except
+`works.create_from_file` is one annotation (records stay write-once, nothing on disk
+moves or is deleted) and emits a `record.created` event, so other hubs see it through
+`events.poll`. `WrongKind` (-32007) when an id is not of the kind the method names.
+
+#### `works.create_from_file`
+TM4's New Work from File (`create_work_from_path`).
+
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `category_id` | Id | |
+| `name` | string | what the artist typed; may be empty. The work is named `<task>_<category>_<name>` |
+| `file_path` | string | absolute path of an existing file on this machine; it is copied, never moved |
+| `dcc?` | string \| null = null | `maya`, `houdini`, `nuke`, `blender`, `standalone`, ...; null: from the extension (`.ma .mb` Maya, `.hip .hipnc .hiplc` Houdini, `.nk .nknc` Nuke, `.blend` Blender, anything else `standalone`) |
+| `notes?` | string = `""` | the work version's notes |
+
+→ `{work: Record, work_version: Record, created: boolean}`. The file is copied to the
+generated path in TM4's layout (`<subprojects>/<task>/<category>/<dcc>/<work>/<work>_v001.<ext>`)
+through the normal save flow (claimed number, record, `latest` pointer, event). As in
+TM4, when a live work with that name and DCC already exists, the file becomes its next
+work version and `created` is false. Errors: `SourceFileError` (-32007) when the path is
+missing, a folder, unreadable or has no extension (nothing is written); `InvalidName`
+for a typed name the name rules refuse; `ParentDeleted` when the category or anything
+above it is deleted; `NameCollision` when a deleted work still owns that folder (restore
+it instead). Needs `write_work_versions`.
+
+#### `works.rename`, `works.delete`, `works.restore`
+| method | params | |
+|---|---|---|
+| `works.rename` | `handle`, `work_id`, `label` | a `label` annotation. The name rules above apply; the label must be unique among the live works **of the same DCC** in the category (works of another DCC live in another folder). The folder and files keep the constructed name |
+| `works.delete` | `handle`, `work_id` | a `deleted: true` annotation. The work, its work versions and its publish leave `project.tree` (unless `include_deleted`) and `search.works`; no file is touched |
+| `works.restore` | `handle`, `work_id` | `deleted: false`. `ParentDeleted` under a deleted category/task/subproject; `NameCollision` when a live work of the same DCC took its label |
+
+Each returns the annotation `Record` and needs `configure`.
+
+#### `work_versions.delete`, `work_versions.restore`, `publish_versions.delete`, `publish_versions.restore`
+`{handle, work_version_id}` / `{handle, publish_version_id}` → the annotation `Record`.
+A deleted work version or publish version leaves `work_versions.details`,
+`publish_versions.details` and friends unless `include_deleted`; its files stay. Restore
+is refused with `ParentDeleted` while its work (or anything above it) is deleted. A
+deleted publish version cannot be made live or promoted (`PublishError`); while the live
+one is deleted, `live` resolves to the newest one left, and while the promoted one is
+deleted nothing is promoted. Needs `configure`.
+
+#### `publish_versions.set_live`
+`{handle, publish_version_id}` → the publish version `Record`. Moves `live/<publish_id>`
+to it, forward or back (TM4's Set Live). The next publish makes the new publish version
+live again. `PublishError` when it or its publish is deleted. Needs `publish`.
+
+#### `notes.add`
+`{handle, record_id, text: string}` → the `note` annotation `Record`. Edits the notes of a
+work version or publish version (TM4 lets you edit version notes). The record keeps the
+notes it was saved with; `work_versions.details` and `publish_versions.details` report the
+current text in `notes`. Needs `review`.
+
+#### `notes.list`
+`{handle, record_id}` → `{notes: NoteEntry[]}`: the notes it was saved with first, then
+every edit (by record id: display order only, never a cross-machine order).
+
+```ts
+NoteEntry = { id: Id, text: string, author: string, at: string,   // at: display only
+              original: boolean,     // the notes the record was saved with
+              current: boolean }     // the text shown now (docs/schema.md, Annotations)
+```
+
+### metadata
+
+TM4's metadata: `fps`, `resolution`, `start_frame`, `end_frame`, `mode`, `pre_roll`, ...
+(TM4's `defaults/metadata.json`) and any studio key. The project, subprojects and tasks
+carry it; everything below inherits the nearest value (docs/schema.md, Metadata). Every
+change is one `metadata.<key>` annotation on the record (latest change wins) and emits a
+`record.created` event, so other hubs see it through `events.poll`.
+
+#### `metadata.get`
+`{handle, record_id}` → `ResolvedMetadata`. Any record: a category, work or version sees
+its task's metadata (`owner_id` names the task). Needs `read_meta`.
+
+```ts
+ResolvedMetadata = {
+  record_id: Id, owner_id: Id,
+  values: {[key: string]: any},          // what a DCC applies: {"fps": 25, "resolution": [1920, 1080]}
+  items: MetadataItem[],                 // TM4's defined keys first (its order), then custom ones by name
+  definitions: {key: string, type: string, default: any, default_text: string, enum?: string[]}[]  // keys an editor offers
+}
+MetadataItem = {
+  key: string, value: any, text: string,       // text: how to show it ("1920x1080", "25", "true")
+  type: string,                                // string, combo, boolean, integer, float, vector2Int, ...
+  source: {id: Id, kind: string, label: string},   // the record that sets it (nearest up the tree)
+  overridden: boolean,                         // source is this record
+  inherited: any | null, inherited_text: string,   // what it would be without this record's value
+  inherited_from: {id, kind, label} | null,    // null: nothing above sets the key
+  conflicted: boolean,                         // concurrent edits; the shown value won the tie-break
+  defined: boolean                             // a TM4 definition types the key
+}
+```
+
+#### `metadata.set`
+`{handle, record_id, key, value?, text?}` → the `metadata.<key>` annotation `Record`. Give
+exactly one of `value` (JSON) or `text` (what a person typed, read by the key's type:
+`25`, `23.976`, `1920x1080`, `true`, `[1, 2]`, or plain text). A key TM4 defines must match
+its type (`start_frame` a whole number, `resolution` two whole numbers, `mode` one of
+`global`, `asset`, `shot`); a custom key takes any JSON value except null. Only a project,
+subproject or task (`WrongKind` otherwise). `InvalidMetadata` (-32007) for a refused key or
+value. Needs `configure`.
+
+#### `metadata.unset`
+`{handle, record_id, key}` → the annotation `Record` (value null). The record's own value is
+dropped and it inherits again (TM4's reset). `InvalidMetadata` when the record does not set
+the key itself. Needs `configure`.
+
+### hub views
+
+Read-only calls shaped for the hub's browser, so it draws a page in one or two
+round trips. Paths in results are absolute on this machine; a relative path that
+would leave the project root is reported as `null`.
+
+#### `project.tree`
+`{handle, include_deleted?: boolean = false}` → `{nodes: TreeNode[]}`: every
+project, subproject, task, category, work and publish, oldest first (by id). Records the
+principal may not read are left out. Without `include_deleted`, a deleted node and
+everything under it are left out. With it, deleted nodes come back with
+`deleted: true` and their children with their own flag; a client showing deleted
+items dims a node when it or any node above it is deleted. A node whose parent is
+missing (not readable) should be dropped by the client together with its subtree.
+
+```ts
+TreeNode = {
+  id: Id, kind: "project" | "subproject" | "task" | "category" | "work" | "publish",
+  parent_id: Id | null,
+  name: string,          // body.name
+  label: string,         // current label (annotation or name)
+  type: string,          // current subproject_type (annotation, else body) for a subproject,
+                         // dcc for a work or publish, else ""
+  status: string | null, deleted: boolean,
+  conflicts: string[],   // fields edited concurrently (see conflicts.list), e.g. ["label"]
+  trackers: TreeTrackerLink[]  // production tracker links (see trackers below); [] for works and publishes
+}
+
+TreeTrackerLink = {
+  tracker: string,       // "kitsu"
+  label: string,         // "Kitsu", for a badge
+  entity: string,        // "project" | "root" | "asset_type" | "asset" | "episode" | "sequence"
+                         // | "shot" | "task"
+  id: string,            // the tracker's id
+  name: string           // the tracker's name when last synced (may differ from label)
+}
+```
+
+A publish's id is derived from its work's id, so it sorts within the
+millisecond its work was created, not after it.
+
+#### `work_versions.details`
+`{handle, work_id, include_deleted?: boolean = false}` → `{work_versions: WorkVersionDetail[]}`
+ordered by `body.number` (the claimed number, never a timestamp).
+
+```ts
+WorkVersionDetail = {
+  record: Record,                 // the work_version record
+  abs_path: string | null,        // absolute scene path
+  scene_exists: boolean,
+  thumbnail_path: string | null,  // absolute path, only when the image file exists
+  status: string | null, deleted: boolean,
+  published: boolean,             // a publish version was made from it (it is frozen)
+  notes: string,                  // current notes: the last edit (notes.add), else body.notes
+  notes_edited: boolean,          // notes.add was used on it
+  conflicts: string[]             // fields edited concurrently (see conflicts.list)
+}
+```
+
+Errors: `WrongKind` if `work_id` is not a work.
+
+#### `publish_versions.details`
+`{handle, work_id, include_deleted?: boolean = false}` →
+`{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null,
+publish_versions: PublishVersionDetail[]}` ordered by number: the publish
+versions of the work's publish. Before the first publish every field is null
+and the list is empty. Errors: `WrongKind` if `work_id` is not a work.
+
+```ts
+PublishVersionDetail = {
+  record: Record, is_live: boolean, is_promoted: boolean, deleted: boolean,
+  elements: {role, path, abs_path: string | null, exists: boolean,
+             size: number | null, sha256: string | null, entry: boolean}[],
+  inputs: {id: Id, number: number | null, publish_id: Id | null,
+           publish_label: string | null}[],     // null fields: input record unknown here
+  thumbnail_path: string | null,
+  notes: string, notes_edited: boolean,  // as in WorkVersionDetail
+  conflicts: string[]                    // as in WorkVersionDetail
+}
+```
+
+#### `presence.who_has_open`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `work_ids` | Id[] | at most 5000 |
+| `include_self?` | boolean = true | include this sidecar's own actor. The artist's own DCC on this machine writes as the same `<user>@<host>` actor, so the hub keeps it on |
+| `include_stale?` | boolean = false | |
+
+→ `{works: {[work_id]: OpenBy[]}}`, each list ordered by the writer's `since`, then actor.
+
+```ts
+OpenBy = {
+  actor: string, user: string, name: string, host: string, pid: number,
+  since: string, heartbeat_at: string,   // writer's clock: display only
+  beat: number,
+  state: "live" | "assumed" | "stale",
+  work_version_id: Id | null,          // the work version the writer has open, when it said
+  work_version_number: number | null,  // its number, when this sidecar knows it
+  dcc: string | null
+}
+```
+
+Liveness follows `docs/schema.md` (Presence): the sidecar's tracker watches each
+note's `beat` change on its own monotonic clock. Every call is one observation,
+so the hub polls this at least once per liveness window (180 s; the hub polls
+every 30 s). A note first seen is `assumed` until it is seen to change.
+
+#### `search.works`
+`{handle, query: string, limit?: integer = 100}` → `{hits: WorkHit[], truncated: boolean}`.
+Works whose label, category label, task label or any subproject label above
+them contains `query` (case-insensitive; blank is refused with `-32602`). The
+work is tried first, then up the tree. Works under a deleted record are left
+out.
+
+```ts
+WorkHit = {
+  work: Record, label: string, category_id: Id, task_id: Id,
+  path: {id, kind, label}[],            // project down to the category
+  matched: "work" | "category" | "task" | "subproject" | "project",
+  latest: Record | null                 // highest-numbered live work version
+}
+```
+
+#### `work_versions.context_for_path`
+`{handle, path: string}` → `WorkVersionLocation | null`: the work version whose
+scene file is `path` (absolute). Null when the file is outside the project,
+unknown or its work version is deleted.
+
+### relay
+
+A project may claim its version numbers through a relay (`docs/decisions/0004-relay.md`):
+a `relay` annotation on the project record names it, and each machine keeps the project's
+secret in its own settings file (`tik relay use`). The sidecar never returns the secret.
+
+#### `relay.status`
+`{handle}` → `RelayStatus`. Asks the relay with a signed `status` call (2 s timeout, no
+retry), outside the project's lock, so a slow relay never stalls other calls. The hub calls
+it when a project opens and every 30 s with presence.
+
+```ts
+RelayStatus = {
+  configured: boolean,     // the project names a relay
+  url: string | null,      // its address
+  state: "off"             // no relay: numbers come from claim files alone
+       | "connected"       // the relay answers and accepts this machine's secret
+       | "unreachable"     // nothing answers there: saving a new version fails
+       | "rejected"        // it answers but refuses the secret
+       | "no_secret"       // this machine has no secret for the project
+       | "offline",        // offline mode is on here: claims skip the relay
+  message: string          // a sentence for a tooltip, "" when off
+}
+```
+
+### trackers (production tracker sync)
+
+Link a project to a production tracker (`tracker`: `"kitsu"`, `"ftrack"` or `"flow"` for
+Flow Production Tracking; SyncSketch will use the same methods), pull its assets, sequences,
+shots and tasks into subprojects, tasks and categories, and post publish versions back to
+the tracker's tasks. The design is `docs/decisions/0005-production-trackers.md` and
+`docs/decisions/0008-ftrack-and-flow.md`; the records are in `docs/schema.md` (Production
+trackers).
+
+Every link is a `tracker.<name>` annotation (latest change wins): on the project it holds
+the server and tracker project, on a subproject, task or category the tracker entity it
+mirrors. **Logins never enter the project.** They come from the environment
+(`TIK_KITSU_TOKEN`, or `TIK_KITSU_LOGIN` and `TIK_KITSU_PASSWORD`; ftrack:
+`TIK_FTRACK_API_USER` and `TIK_FTRACK_API_KEY`; Flow: `TIK_FLOW_SCRIPT_NAME` and
+`TIK_FLOW_SCRIPT_KEY`, or `TIK_FLOW_LOGIN` and `TIK_FLOW_PASSWORD`) or the user's own
+`trackers.json` (`TIK_TRACKERS_CONFIG`, else `%APPDATA%\Tik\trackers.json` on Windows,
+`~/Library/Application Support/Tik/trackers.json` on macOS, `$XDG_CONFIG_HOME/tik/trackers.json`
+elsewhere), written readable by the user only. No method returns a password or token.
+
+`tracker` params default to `"kitsu"`. Calls that reach the tracker can fail with
+-32015, -32016 or -32017 (see Errors).
+
+```ts
+TrackerInfo = { name: string, label: string }         // {"name": "kitsu", "label": "Kitsu"}, ftrack/ftrack, flow/Flow
+TrackerCredentials = {
+  found: boolean, login: string,                       // "" for a Kitsu token; ftrack's API user, Flow's script name
+  kind: "password" | "token" | "",
+  source: string,                                      // "environment (TIK_KITSU_TOKEN)", "config file (<path>)"...
+  config_path: string                                  // where tracker.login saves (tracker.credentials, tracker.login)
+}
+TrackerUser = { id: string, name: string, login: string }
+TrackerProject = { id: string, name: string, status: string }   // status: "Open", "Closed"...
+ProjectLink = {
+  tracker: string, url: string, project_id: string, project_name: string,
+  push_on_publish: boolean,  // post each publish version to its category's tracker task
+  publish_status: string     // status that post sets ("" leaves the task's status)
+}
+TrackerStatus = {
+  trackers: TrackerInfo[],
+  links: (ProjectLink & {
+    label: string,
+    credentials: TrackerCredentials,          // without config_path
+    linked: { subproject: number, task: number, category: number },   // live, not counting Assets/Shots
+    pending_pushes: number                    // publish versions whose post failed and waits
+  })[]
+}
+SyncChange = {
+  op: "create" | "link" | "update",   // create a record, link an existing one found by name, or
+                                      // update a linked one (label or metadata changed on the tracker)
+  kind: "subproject" | "task" | "category",
+  entity: string, tracker_id: string, name: string,
+  path: string,                       // "Assets/Character/Hero/Modeling", the record's place in the tree
+  detail: string,                     // a sentence for people
+  record_id: Id | null,               // null for a create
+  metadata: object                    // metadata the change sets, e.g. {"start_frame": 1001}
+}
+SyncFinding = {
+  code: "missing" | "canceled" | "deleted_here" | "moved" | "taken" | "linked_elsewhere"
+      | "duplicate" | "failed",
+  path: string, message: string, tracker_id: string, record_id: Id | null
+}
+SyncResult = {
+  tracker: string, label: string, link: ProjectLink,
+  changes: SyncChange[],              // in tree order, parents first
+  findings: SyncFinding[],            // noticed and left alone; nothing is ever deleted
+  counts: { create: number, link: number, update: number },
+  pulled: { [entity: string]: number },   // how many of each the tracker sent
+  dry_run: boolean,
+  applied: number,                    // 0 on a dry run
+  failed: SyncFinding[]               // changes that failed while applying (code "failed")
+}
+PushOutcome = {
+  publish_version_id: Id, tracker: string,
+  state: "posted" | "pending" | "would_post" | "skipped",
+  message: string, task_id: string, comment_id: string
+}
+```
+
+#### `tracker.status`
+`{handle}` → `TrackerStatus`. Reads the project and this machine's login; does not
+contact the tracker.
+
+#### `tracker.credentials`
+`{tracker?, url}` → `TrackerCredentials`: whether this machine has a login for that
+server and where it comes from. Does not contact the tracker.
+
+#### `tracker.login`
+| param | type | |
+|---|---|---|
+| `tracker?` | string = `"kitsu"` | |
+| `url` | string | the server, e.g. `https://kitsu.example.com` (a trailing `/api` is accepted), `https://studio.ftrackapp.com`, `https://studio.shotgrid.autodesk.com` |
+| `login?` | string = `""` | email or login; ftrack: the API user; Flow: a login, or the script name with `token` |
+| `password?` | string = `""` | Kitsu, or a Flow person's password |
+| `token?` | string = `""` | an API token or key: a Kitsu bot's token (alone), ftrack's API key or a Flow script's key (with `login`) |
+| `remember?` | boolean = true | save to the user's `trackers.json` |
+
+→ `{user: TrackerUser, credentials: TrackerCredentials}`. Logs in first and saves only
+when the tracker accepted it. -32602 when neither a login with a password nor a token is
+given; -32016 when refused.
+
+#### `tracker.projects`
+`{tracker?, url}` → `{user: TrackerUser, projects: TrackerProject[]}`: the projects the
+saved login sees, to pick one to link.
+
+#### `tracker.link`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `tracker?` | string = `"kitsu"` | |
+| `url` | string | |
+| `project_id` | string | the tracker project's id (from `tracker.projects`) |
+| `push_on_publish?` | boolean = true | |
+| `publish_status?` | string = `""` | a status name or short name an artist may set (`"wfa"` → `"Waiting For Approval"`); `""` leaves the status |
+
+→ `{link: ProjectLink, record: Record}` (the annotation). Needs `configure`. The tracker
+project and status are checked first, so a wrong id fails with -32015 and nothing is
+written. Linking again replaces the settings.
+
+#### `tracker.unlink`
+`{handle, tracker?}` → the annotation `Record` (value null). Needs `configure`. Linked
+subprojects, tasks and categories keep their own links, so linking the same tracker
+project again finds them.
+
+#### `tracker.statuses`
+`{handle, tracker?}` → `{statuses: string[]}`: the task statuses an artist may set on
+the linked tracker, for the publish status picker.
+
+#### `tracker.sync`
+`{handle, tracker?, dry_run?: boolean = true}` → `SyncResult`. Pulls the linked tracker
+project and lays it out the way TM4's Kitsu sync does:
+
+```
+Assets (subproject, type asset)            Shots (subproject, type shot)
+  <asset type> (subproject)                  <episode> (subproject, when there are episodes)
+    <asset> (task)                             <sequence> (subproject)
+      <task type> (category)                     <sequence> (task, for sequence-level tasks)
+                                                 <shot> (task; start_frame, end_frame, fps metadata)
+                                                   <task type> (category)
+```
+
+With `dry_run` (the default) nothing is written: show `changes` and `findings` and ask
+before calling again with `dry_run: false`. A record is found by its link, then by an
+unlinked live sibling with the same label (linked, not duplicated); only then is one
+created through the normal create calls. Running it twice changes nothing the second
+time. A rename on the tracker changes the label only (folders keep their names). A
+label or metadata value changed in TM5 is kept unless the tracker's own value changed
+since the last sync. Needs `configure` (the creates and annotations each check their
+own capability).
+
+#### `tracker.push`
+`{handle, tracker?, publish_version_id?: Id | null = null, dry_run?: boolean = false}` →
+`{outcomes: PushOutcome[]}`. Posts a comment (and the link's `publish_status`) on the
+tracker task linked to the publish version's category. Null posts every pending one.
+Already-posted publish versions are `skipped`; a tracker failure is a `pending` outcome,
+not an error. Publishing already posts on its own when `push_on_publish` is set; this
+is the retry.
+
+### workflows (publish workflows)
+
+Which validators and extractors a publish runs, in what order, is a publish workflow: one
+JSON file per workflow in `<metadata root>/workflows/` (`docs/decisions/0006-publish-workflows.md`,
+format in `docs/schema.md`, Publish workflows). These methods read and check them for the
+hub; they never write and never run a workflow (that needs the DCC's scene and happens in
+the DCC panel). TDs write workflows with `tik workflow` or an editor.
+
+```ts
+WorkflowProblem = {
+  code: string,        // "duplicate_step", "unknown_step", "cycle", "invalid_condition",
+                       // "missing_input", "duplicate_role", "unknown_plugin",
+                       // "ambiguous_plugin", "wrong_dcc", "no_extractor", "invalid_json",
+                       // "name_mismatch", "not_canonical", "unknown_key", ...
+  message: string,     // a sentence for a TD
+  step: string,        // the step id, "" for the whole workflow
+  severity: "error" | "warning"   // errors stop it from running
+}
+WorkflowSummary = {
+  name: string, label: string, version: number | null, dcc: string,   // dcc "*": any
+  steps: number, hash: string | null,   // "sha256:<hex>"; null when it has errors
+  errors: number, warnings: number, path: string
+}
+WorkflowList = { directory: string, workflows: WorkflowSummary[], default_builtin: boolean }
+WorkflowDocument = {
+  name: string, builtin: boolean,        // builtin: the engine's default, made from plugins
+  path: string | null,
+  workflow: object | null,               // the file's JSON (defaults left out); null if unreadable
+  hash: string | null, layout: object | null,   // <name>.layout.json, free-form
+  problems: WorkflowProblem[]
+}
+WorkflowCheck = { ok: boolean, hash: string | null, problems: WorkflowProblem[] }
+WorkflowSelection = {
+  name: string, reason: string,          // "publish_workflow names it for Model"
+  builtin: boolean, category_id: Id, category: string
+}
+```
+
+#### `workflows.list`
+`{handle}` → `WorkflowList`. Sorted by name. `default_builtin` is true when the project has
+no `default.json`, so unselected categories publish with the built-in default (every scene
+validator, then every extractor, then every package validator).
+
+#### `workflows.get`
+`{handle, name: string}` → `WorkflowDocument`. `"default"` without a file returns
+`builtin: true` and `workflow: null`: the built-in default is made from the DCC's installed
+plugins, which the sidecar does not load. A name that is not a valid workflow name is
+-32602.
+
+#### `workflows.check`
+`{handle, name?: string | null, workflow?: object | null, dcc?: string | null}` →
+`WorkflowCheck`. Give exactly one of `name` (a saved workflow) or `workflow` (an unsaved
+document from an editor). Without `dcc` only the file is checked: graph, conditions, and
+roles required but produced by no earlier step. With `dcc` the steps' plugins are also
+looked up among the plugins installed in the sidecar's Python for that DCC, which is usually
+none: use it only where the DCC's plugins are installed as packages.
+
+#### `workflows.selected`
+`{handle, record_id: Id}` → `WorkflowSelection` for a category, or a work, work version,
+publish or publish version under one (-32007 `WrongKind` for anything else). Reads the
+`publish_workflow` metadata key as the category's task sees it. A selected workflow whose
+file is missing is -32018 `WorkflowError`, which is what a publish there would say.
+
+### inbox (external seats' submissions)
+
+External seats (freelancers working through the studio's gateway, `docs/decisions/0007-gateway-and-external-seats.md`)
+never publish: their publish arrives as a **submission**, held quarantined in the project's
+inbox (`<metadata root>/inbox/`) until a studio machine validates and accepts it. These
+methods are the hub's inbox view. Validating, accepting and rejecting need `publish` on the
+submission; they act as the sidecar's principal, and accepting goes through the normal publish
+path (publish hooks and production trackers included).
+
+```ts
+IngestState = "submitted" | "quarantined" | "validated" | "live" | "rejected"
+InboxItem = {
+  id: Id, state: IngestState, reason: string,      // reason: why rejected, or the first
+                                                   // validation problem while quarantined
+  submitted_by: Id, submitted_by_name: string,     // the external principal
+  work_id: Id | null, work_name: string,
+  work_version_id: Id, work_version_number: number | null,
+  entry: string, roles: string[], notes: string,
+  created_at: string,                              // the gateway's clock, display only
+  validated: boolean,                              // the last validation passed
+  publish_version_id: Id | null                    // once live
+}
+InboxSubmission = InboxItem & {
+  record: Record,                                  // the submission record
+  by: string,                                      // who wrote the current state
+  validation: ValidationReport | null,
+  annotation_id: Id | null
+}
+ValidationReport = {
+  ok: boolean, problems: string[], warnings: string[],
+  steps: {step, plugin, kind, target, state, message, cached, ignored, elements, items?}[],
+  workflow: object | null,                         // the provenance a publish version records
+  selection: {name, reason, builtin} | null,       // which workflow, and why
+  files: {<role>: sha256}                          // what was checked; accept refuses others
+}
+```
+
+#### `inbox.list`
+`{handle, states?: IngestState[] | null}` → `{submissions: InboxItem[]}`, oldest first.
+
+#### `inbox.get`
+`{handle, submission_id: Id}` → `InboxSubmission`.
+
+#### `inbox.validate`
+`{handle, submission_id: Id, plugin_dirs?: string[] | null}` → `{submission: InboxSubmission,
+report: ValidationReport}`. Checks the held files against their hashes, the entry role, the
+work version (still the submitter's, not deleted) and the inputs (publish versions the
+submitter could see), then runs the category's publish workflow (decision 0006) with the
+plugins installed in the sidecar's Python and those in `plugin_dirs`. Validators run;
+extractor steps are answered by the submitted element of each role they produce. The
+submission becomes `validated`, or stays `quarantined` with the report. A `live` or
+`rejected` submission is -32019 `SubmissionError`.
+
+#### `inbox.accept`
+`{handle, submission_id: Id, notes?: string | null}` → `{submission: InboxSubmission,
+publish_version: Record, messages: string[]}`. Only a `validated` submission whose files still
+match the report; anything else is -32019. The publish version records
+`body.submission = {id, submitted_by, submitted_by_name, accepted_by, validated_by}`, its
+`author` is the seat and it becomes live. `messages` are the publish hooks' lines.
+
+#### `inbox.reject`
+`{handle, submission_id: Id, reason: string}` → `InboxSubmission`. The reason (required) is
+what the seat sees. Final.
+
+### assignments (who works on a task)
+
+An **assignment** (docs/schema.md) puts a principal, usually an external seat, on a task and
+derives its grant there. The hub shows them on a task; inviting and revoking seats is the
+gateway's (`run_gateway.py invite` / `revoke`).
+
+#### `assignments.list`
+`{handle, task_id?: Id | null, include_ended?: boolean = false}` → `{assignments: Assignment[]}`,
+oldest first (by id). `task_id` that is not a task is -32602. Ended assignments (a `deleted`
+annotation, which revoking a seat writes) only with `include_ended`.
+
+```ts
+Assignment = {
+  id: Id, task_id: Id, task_path: string,        // "Shots/SH010/anim"
+  principal_id: Id, principal_name: string,
+  principal_type: string,                        // "external", "user", "service"
+  email: string,
+  capabilities: string[], inputs: Id[],          // what the assignment grants; extra inputs
+  created_by: string, created_at: string,        // who assigned; the writer's clock, display only
+  ended: boolean
+}
+```
+
+### seat (this machine as an external seat)
+
+For a freelancer's hub: the seats this user joined with `tik seat join`, kept in the user's
+`seats.json` (`tik.seats.local`; never the refresh token in an answer).
+
+#### `seat.status`
+`{seat?: string | null, check?: boolean}` → `{seats: SeatStatus[]}`. Needs no open project.
+With `check` (the default) each gateway is asked (5 s timeout).
+
+```ts
+SeatStatus = {
+  alias: string, url: string, project_id: Id, project_name: string,
+  seat_id: Id, seat_name: string, sandbox: string, cafile: string,
+  default: boolean,                      // the seat commands use without --seat
+  state: "connected" | "unreachable" | "revoked" | "unauthorized" | "forbidden"
+       | "error" | "unchecked",
+  message: string,
+  assignments?: {id, task_id, path, capabilities, inputs}[],   // when connected
+  submissions?: {id, work_version_id, entry, roles, notes, created_at, state, reason,
+                 publish_version_id}[]
+}
+```
+
+### events (live refresh)
+
+Every record written by anyone produces a `record.created` event in its writer's
+log. There is no global order: events are ordered per actor by `seq`, and the
+cursor is a per-actor map.
+
+#### `events.cursor`
+`{handle}` → `{cursor: Cursor}`: the current end of every log. Start polling from
+here to skip history.
+
+#### `events.poll`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `after?` | Cursor \| null = null | last seen seq per actor; null or `{}` means from the start |
+| `limit?` | integer = 1000 | 1..10000 |
+| `wait_ms?` | integer = 0 | 0..30000: wait up to this long for the first event (long poll) |
+
+→ `{events: Event[], cursor: Cursor, more: boolean}`. Events are sorted by actor
+then seq. Store the returned `cursor` and pass it next time. `more: true` means
+the limit cut the page: poll again at once. The index is refreshed before
+returning, so `records.get`/`records.children` see the new records.
+
+Hub loop:
+
+```
+cursor = events.cursor(handle).cursor
+loop:
+  r = events.poll(handle, after=cursor, wait_ms=25000)   # HTTP timeout > 30 s
+  for e in r.events: if e.type == "record.created": refresh tree node e.payload.parent_id
+  cursor = r.cursor
+```
+
+The long poll also keeps the idle timer from firing.
+
+## 6. Security model
+
+- Bound to `127.0.0.1` only; peers that are not loopback are refused.
+- A new 256-bit token (`secrets.token_urlsafe(32)`) per launch, stored only in the
+  owner-only discovery file, compared in constant time.
+- `Host` must be `127.0.0.1:<port>` or `localhost:<port>`: a DNS-rebinding page
+  cannot reach the port under its own host name.
+- `Origin` / `Sec-Fetch-*` present → refused: browsers always add them, the hub
+  never does, so no web page can drive the sidecar even with the token.
+- JSON-only `Content-Type`, bounded bodies, no chunked encoding.
+- Errors never carry tracebacks; internal errors carry an incident id for the log.
+- MCP clients never use this port (they use stdio).
+
+## 7. Example session (curl)
+
+```sh
+INFO=~/.tik/run/sidecar.json
+PORT=$(python -c "import json;print(json.load(open('$INFO'))['port'])")
+TOKEN=$(python -c "import json;print(json.load(open('$INFO'))['token'])")
+curl -s --noproxy '*' http://127.0.0.1:$PORT/rpc \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"project.open","params":{"project_root":"/jobs/demo"}}'
+```

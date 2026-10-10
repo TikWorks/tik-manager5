@@ -1,0 +1,40 @@
+{
+    "id": 9001,
+    "name": "messy",
+    "path": "",
+    "mode": "global",
+    "subs": [
+        {
+            "id": 10,
+            "name": "Assets",
+            "path": "Assets",
+            "mode": "asset",
+            "subs": [
+                {
+                    "id": 11,
+                    "name": "Tree",
+                    "path": "Assets/Tree",
+                    "subs": []
+                },
+                {
+                    "id": 11,
+                    "name": "Rock",
+                    "path": "Assets/Rock",
+                    "subs": []
+                },
+                {
+                    "id": 12,
+                    "name": "AUX",
+                    "path": "Assets/AUX",
+                    "subs": []
+                },
+                {
+                    "id": 13,
+                    "name": "Looooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooong",
+                    "path": "Assets/Looooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooong",
+                    "subs": []
+                }
+            ]
+        }
+    ]
+}

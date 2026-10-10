@@ -1,0 +1,1485 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Tik.Hub.ViewModels"
+        xmlns:rpc="using:Tik.Hub.Rpc"
+        xmlns:views="using:Tik.Hub.Views"
+        x:Class="Tik.Hub.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Tik Manager 5"
+        Width="1440" Height="880" MinWidth="980" MinHeight="600"
+        WindowStartupLocation="CenterScreen">
+
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- Header -->
+    <Border Grid.Row="0" Background="{DynamicResource HubSurface}" BorderBrush="{DynamicResource HubBorder}"
+            BorderThickness="0,0,0,1" Padding="16,10">
+      <StackPanel>
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Border Width="30" Height="30" CornerRadius="8" Background="{DynamicResource HubAccent}">
+            <TextBlock Text="T5" FontWeight="Bold" FontSize="12" Foreground="{DynamicResource HubOnAccent}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Tik Manager" FontWeight="SemiBold" FontSize="14" />
+            <TextBlock Classes="muted small" Text="{Binding ProjectName}" IsVisible="{Binding IsProjectOpen}" />
+            <TextBlock Classes="muted small" Text="Hub" IsVisible="{Binding ShowPicker}" />
+          </StackPanel>
+        </StackPanel>
+
+        <TextBox Grid.Column="2" Classes="search" Width="520" HorizontalAlignment="Center"
+                 IsVisible="{Binding IsProjectOpen}"
+                 Watermark="Find a work by work, category, task or sub-project name, or paste a scene path"
+                 Text="{Binding SearchText}">
+          <TextBox.InnerLeftContent>
+            <TextBlock Text="⌕" Margin="10,0,0,0" FontSize="15" VerticalAlignment="Center"
+                       Foreground="{DynamicResource HubMuted}" />
+          </TextBox.InnerLeftContent>
+          <TextBox.InnerRightContent>
+            <Button Classes="ghost" Content="✕" Padding="8,2" Command="{Binding ClearSearchCommand}"
+                    IsVisible="{Binding IsSearchActive}" />
+          </TextBox.InnerRightContent>
+        </TextBox>
+
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <!-- The studio's inbox: freelancers' submissions waiting to be validated and accepted -->
+          <Button x:Name="InboxButton" Classes="ghost" Command="{Binding OpenInboxCommand}" IsVisible="{Binding ShowInbox}"
+                  ToolTip.Tip="{Binding InboxTip}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Inbox" VerticalAlignment="Center" />
+              <Border x:Name="InboxCount" Classes="badge warning" IsVisible="{Binding HasInboxWaiting}">
+                <TextBlock Text="{Binding InboxCount}" />
+              </Border>
+            </StackPanel>
+          </Button>
+          <Button x:Name="SyncTrackerButton" Classes="ghost" Content="{Binding SyncTrackerText}" Command="{Binding SyncTrackerCommand}"
+                  IsVisible="{Binding IsTrackerLinked}" ToolTip.Tip="Preview what the production tracker changed, then apply it" />
+          <Button x:Name="ProjectSettingsButton" Classes="ghost" Content="Project Settings" Command="{Binding ProjectSettingsCommand}"
+                  IsVisible="{Binding IsProjectOpen}" ToolTip.Tip="Project settings: the production tracker link (Kitsu, ftrack, Flow) and the publish workflows" />
+          <Button Classes="ghost" Content="Refresh" Command="{Binding RefreshCommand}" IsVisible="{Binding IsProjectOpen}" />
+          <Button Classes="ghost" Content="Projects" Command="{Binding CloseProjectCommand}" IsVisible="{Binding IsProjectOpen}" />
+          <Button Classes="ghost" Content="Theme" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="System, dark or light" />
+          <Button Classes="ghost" Content="Settings" Command="{Binding Settings.ToggleCommand}" />
+        </StackPanel>
+      </Grid>
+
+      <!-- A freelancer's seat sandbox: who they work as, and the states of their submissions -->
+      <Border x:Name="SeatBanner" Classes="seatbanner" IsVisible="{Binding IsSeatSandbox}" Margin="0,10,0,0">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <StackPanel Spacing="6">
+            <TextBlock x:Name="SeatBannerText" Text="{Binding SeatBanner}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasSeatSubmissions}">
+              <TextBlock Classes="muted small" Text="Your submissions:" VerticalAlignment="Top" Margin="0,3,0,0" />
+              <ItemsControl x:Name="SeatSubmissionRows" ItemsSource="{Binding SeatSubmissions}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SeatSubmissionViewModel">
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,1">
+                      <TextBlock Text="{Binding What}" Classes="small" VerticalAlignment="Center" />
+                      <Border Classes="badge warning" IsVisible="{Binding IsQuarantined}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <Border Classes="badge accent" IsVisible="{Binding IsValidated}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <Border Classes="badge danger" IsVisible="{Binding IsRejected}"><TextBlock Text="{Binding Badge}" /></Border>
+                      <TextBlock Text="{Binding Reason}" Classes="small" IsVisible="{Binding HasReason}" VerticalAlignment="Center"
+                                 Foreground="{DynamicResource HubDanger}" TextWrapping="Wrap" MaxWidth="760" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+          <Border x:Name="SeatConnectionChip" Grid.Column="1" Classes="chip" VerticalAlignment="Top">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Ellipse Classes="dot" Classes.live="{Binding SeatConnected}" Classes.danger="{Binding SeatProblem}" />
+              <TextBlock x:Name="SeatConnectionText" Classes="small" Text="{Binding SeatConnection}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+      </StackPanel>
+    </Border>
+
+    <!-- Project picker -->
+    <Grid Grid.Row="1" IsVisible="{Binding ShowPicker}">
+      <Border Classes="card" Width="620" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="32">
+        <StackPanel Spacing="18">
+          <StackPanel Spacing="4">
+            <TextBlock Classes="h1" Text="Open a project" />
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="Pick a project folder: one made with tik init, or a TM4 project imported with tik import-tm4." />
+          </StackPanel>
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBox Text="{Binding ProjectPathInput}" Watermark="Project folder, e.g. D:\jobs\demo" />
+            <Button Grid.Column="1" Content="Browse…" Command="{Binding BrowseCommand}" />
+            <Button Grid.Column="2" Classes="primary" Content="Open" Command="{Binding OpenProjectCommand}"
+                    CommandParameter="{Binding ProjectPathInput}" IsDefault="True" />
+          </Grid>
+          <StackPanel Spacing="6" IsVisible="{Binding HasRecent}">
+            <TextBlock Classes="section" Text="RECENT PROJECTS" />
+            <ItemsControl ItemsSource="{Binding RecentProjects}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <Button Classes="link" Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenProjectCommand}"
+                          CommandParameter="{Binding}">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <TextBlock Text="▣" Foreground="{DynamicResource HubAccent}" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- Browser -->
+    <Grid Grid.Row="1" IsVisible="{Binding IsProjectOpen}" Margin="12" ColumnDefinitions="300,8,*,8,400">
+
+      <!-- Tree: subprojects, tasks and categories. Right-click a row (or the empty space for
+           the top level) for New Subproject, New Task, Edit, Delete; the same sit above it. -->
+      <Border Classes="panel" Grid.Column="0" Padding="6,10">
+        <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
+          <TextBlock Classes="section" Text="SUB-PROJECTS AND TASKS" Margin="10,0,0,6" />
+          <WrapPanel Grid.Row="1" Margin="6,0,6,6">
+            <Button x:Name="NewSubprojectButton" Classes="tool" Content="+ Subproject" Command="{Binding NewSubprojectCommand}"
+                    ToolTip.Tip="New Subproject: inside the selected subproject, or at the top level" />
+            <Button x:Name="NewTaskButton" Classes="tool" Content="+ Task" Command="{Binding NewTaskCommand}"
+                    ToolTip.Tip="New Task: inside the selected subproject, or at the top level" />
+            <Button x:Name="EditButton" Classes="tool" Content="Edit" Command="{Binding EditCommand}"
+                    ToolTip.Tip="Edit the selected subproject or task, or rename a category" />
+            <Button x:Name="DeleteButton" Classes="tool" Content="Delete" Command="{Binding DeleteCommand}"
+                    IsVisible="{Binding IsSelectedLive}" ToolTip.Tip="Delete the selected item (no files are removed)" />
+            <Button x:Name="RestoreButton" Classes="tool" Content="Restore" Command="{Binding RestoreCommand}"
+                    IsVisible="{Binding IsSelectedDeleted}" ToolTip.Tip="Bring the deleted item back" />
+          </WrapPanel>
+          <TreeView x:Name="Tree" Grid.Row="2" ItemsSource="{Binding TreeRoots}" SelectedItem="{Binding SelectedTreeItem}"
+                    Background="Transparent">
+            <TreeView.KeyBindings>
+              <KeyBinding Gesture="F2" Command="{Binding EditCommand}" />
+              <KeyBinding Gesture="Delete" Command="{Binding DeleteCommand}" />
+            </TreeView.KeyBindings>
+            <TreeView.Styles>
+              <Style Selector="TreeViewItem" x:DataType="vm:TreeItemViewModel">
+                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+              </Style>
+            </TreeView.Styles>
+            <TreeView.ItemTemplate>
+              <TreeDataTemplate DataType="vm:TreeItemViewModel" ItemsSource="{Binding Children}">
+                <StackPanel Orientation="Horizontal" Spacing="8" Classes.dimmed="{Binding IsDimmed}">
+                  <TextBlock Text="{Binding Glyph}" Foreground="{DynamicResource HubAccent}" FontSize="11"
+                             VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Label}" VerticalAlignment="Center" Classes.deleted="{Binding IsDeleted}" />
+                  <TextBlock Text="{Binding Subtitle}" Classes="muted small" VerticalAlignment="Center" />
+                  <Border x:Name="TrackerBadge" Classes="badge accent" IsVisible="{Binding HasTracker}" ToolTip.Tip="{Binding TrackerTip}"
+                          VerticalAlignment="Center"><TextBlock Text="{Binding TrackerBadge}" /></Border>
+                  <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
+                </StackPanel>
+              </TreeDataTemplate>
+            </TreeView.ItemTemplate>
+          </TreeView>
+          <StackPanel Grid.Row="2" IsVisible="{Binding IsTreeEmpty}" IsHitTestVisible="False" Spacing="6"
+                      VerticalAlignment="Center" Margin="18,0">
+            <TextBlock Classes="h2" Text="No subprojects yet" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" TextWrapping="Wrap" TextAlignment="Center"
+                       Text="Add one with + Subproject or + Task above, or right-click here." />
+          </StackPanel>
+          <CheckBox x:Name="ShowDeletedToggle" Grid.Row="3" Content="Show deleted" IsChecked="{Binding ShowDeleted}"
+                    Margin="10,6,0,0" FontSize="12" ToolTip.Tip="Show deleted items, dimmed, so they can be restored" />
+          <Button x:Name="ConflictSummaryButton" Grid.Row="4" Classes="link" Margin="4,4,4,0" Padding="6,4"
+                  IsVisible="{Binding HasConflicts}" Command="{Binding ShowNextConflictCommand}"
+                  ToolTip.Tip="{Binding ConflictSummaryTip}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Panel Classes="conflict"><Path /><TextBlock /></Panel>
+              <TextBlock Text="{Binding ConflictSummary}" FontSize="12" Foreground="{DynamicResource HubWarning}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="1" ResizeDirection="Columns" />
+
+      <!-- Category: works, work versions and publish versions -->
+      <Border Classes="panel" Grid.Column="2" Padding="16,12">
+        <Grid>
+          <StackPanel IsVisible="{Binding ShowCategoryHint}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
+            <TextBlock Classes="h2" Text="{Binding HintTitle}" HorizontalAlignment="Center" />
+            <TextBlock Classes="muted" Text="{Binding HintText}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="440" />
+            <Border x:Name="SelectionConflict" Classes="warningbox" IsVisible="{Binding SelectedTreeItem.HasConflict, FallbackValue=False}" Width="520" Margin="0,14,0,0">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedTreeItem.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="SelectionConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedTreeItem}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
+
+            <!-- Metadata the selected project, subproject or task sees (TM4's fps, range, resolution...) -->
+            <Border x:Name="SelectionMetadataCard" Classes="card" IsVisible="{Binding ShowSelectionMetadata}" Padding="16,12"
+                    Width="520" Margin="0,18,0,0">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="section" Text="{Binding SelectionMetadataTitle}" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" x:Name="EditMetadataButton" Classes="tool" Content="Edit Metadata…"
+                          Command="{Binding EditMetadataCommand}"
+                          ToolTip.Tip="Set fps, frame range, resolution or your own keys here; everything below inherits them" />
+                </Grid>
+                <TextBlock Classes="muted small" TextWrapping="Wrap" IsVisible="{Binding !HasSelectionMetadata}"
+                           Text="No metadata here or above yet. Edit Metadata sets fps, frame range, resolution or your own keys." />
+                <ItemsControl x:Name="SelectionMetadataRows" ItemsSource="{Binding SelectionMetadata}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:MetadataSummaryRow">
+                      <Grid ColumnDefinitions="130,150,*" ColumnSpacing="8" Margin="0,2">
+                        <TextBlock Text="{Binding Key}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1" Text="{Binding Text}" TextTrimming="CharacterEllipsis" Classes.muted="{Binding IsInherited}"
+                                   FontWeight="{Binding IsOverridden, Converter={x:Static views:Converters.Bold}}" />
+                        <TextBlock Grid.Column="2" Text="{Binding Origin}" Classes="muted small" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <!-- Who is assigned to the selected task: freelancers' seats (read-only; the gateway invites and revokes) -->
+            <Border x:Name="SelectionAssignmentsCard" Classes="card" IsVisible="{Binding ShowSelectionAssignments}" Padding="16,12"
+                    Width="520" Margin="0,12,0,0">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="section" Text="{Binding SelectionAssignmentsTitle}" />
+                <ItemsControl x:Name="SelectionAssignmentRows" ItemsSource="{Binding SelectionAssignments}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AssignmentRowViewModel">
+                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Margin="0,3">
+                        <Border Classes="badge accent" VerticalAlignment="Top" Margin="0,2,0,0"><TextBlock Text="seat" /></Border>
+                        <StackPanel Grid.Column="1" Spacing="1">
+                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                          <TextBlock Text="{Binding Detail}" Classes="muted small" TextWrapping="Wrap" />
+                          <TextBlock Text="{Binding Capabilities, StringFormat='Can: {0}'}" Classes="small" TextWrapping="Wrap" />
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Classes="muted small" TextWrapping="Wrap"
+                           Text="Seats are invited and revoked on the studio's gateway (run_gateway.py invite, revoke). Their publishes arrive in the Inbox, quarantined." />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <!-- Search results -->
+          <Grid RowDefinitions="Auto,*" IsVisible="{Binding IsSearchActive}">
+            <StackPanel Spacing="2" Margin="0,0,0,10">
+              <TextBlock Classes="section" Text="SEARCH" />
+              <TextBlock Classes="h2" Text="{Binding SearchSummary}" />
+            </StackPanel>
+            <ScrollViewer Grid.Row="1">
+            <ItemsControl ItemsSource="{Binding SearchResults}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:SearchHitViewModel">
+                  <Button Classes="link" Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenSearchHitCommand}"
+                          CommandParameter="{Binding}" Padding="8" Margin="0,1" HorizontalContentAlignment="Stretch">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                      <Border Classes="dcc"><TextBlock Text="{Binding Dcc, Converter={x:Static views:Converters.Initials}}" /></Border>
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Where}" Classes="muted small" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <Border Grid.Column="2" Classes="badge"><TextBlock Text="{Binding Latest}" /></Border>
+                    </Grid>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            </ScrollViewer>
+          </Grid>
+
+          <Grid RowDefinitions="Auto,Auto,*" IsVisible="{Binding ShowCategoryPanel}">
+            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+              <StackPanel Spacing="2">
+                <TextBlock Classes="muted small" Text="{Binding CategoryBreadcrumb}" />
+                <TextBlock Classes="h1" Text="{Binding CategoryTitle}" />
+              </StackPanel>
+              <Button Grid.Column="1" x:Name="NewWorkFromFileButton" Classes="tool" VerticalAlignment="Bottom"
+                      Content="+ Work from File" Command="{Binding NewWorkFromFileCommand}"
+                      ToolTip.Tip="New Work from File: copy a file in as v001 of a new work (TM4's create work from path)" />
+            </Grid>
+            <StackPanel Grid.Row="1" Spacing="6">
+              <Border x:Name="CategoryConflict" Classes="warningbox" IsVisible="{Binding CurrentCategory.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding CurrentCategory.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="CategoryConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding CurrentCategory}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
+              <Border x:Name="WorkConflict" Classes="warningbox" IsVisible="{Binding SelectedWork.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedWork.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="WorkConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedWork}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
+            </StackPanel>
+            <TabControl Grid.Row="2" SelectedIndex="{Binding SelectedTab}" Padding="0,8,0,0">
+              <TabItem Header="Works">
+                <Grid ColumnDefinitions="230,12,*">
+                  <Grid RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="WORKS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet. Use + Work from File, or right-click here." Margin="4" TextWrapping="Wrap" IsVisible="{Binding !HasWorks}" IsHitTestVisible="False" />
+                    <ListBox x:Name="WorksList" Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}"
+                             Background="Transparent">
+                      <ListBox.KeyBindings>
+                        <KeyBinding Gesture="F2" Command="{Binding RenameWorkCommand}" />
+                        <KeyBinding Gesture="Delete" Command="{Binding DeleteWorkCommand}" />
+                      </ListBox.KeyBindings>
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkViewModel">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Classes.dimmed="{Binding IsDeleted}">
+                            <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
+                                <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
+                              </StackPanel>
+                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
+                                <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasPresence}">
+                                  <Ellipse Classes="dot live" Width="7" Height="7" />
+                                  <TextBlock Text="{Binding PresenceSummary}" Classes="small"
+                                             Foreground="{DynamicResource HubLive}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                              </StackPanel>
+                            </StackPanel>
+                          </Grid>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                  <Grid Grid.Column="2" RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="VERSIONS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No work versions yet. Save one from the DCC panel." Margin="4"
+                               IsVisible="{Binding !HasWorkVersions}" />
+                    <ListBox x:Name="WorkVersionsList" Grid.Row="1" ItemsSource="{Binding WorkVersions}" SelectedItem="{Binding SelectedWorkVersion}">
+                      <ListBox.KeyBindings>
+                        <KeyBinding Gesture="Delete" Command="{Binding DeleteWorkVersionCommand}" />
+                      </ListBox.KeyBindings>
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkVersionViewModel">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" Classes.dimmed="{Binding IsDeleted}">
+                            <Border Width="112" Height="63" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource HubThumb}">
+                              <Panel>
+                                <TextBlock Text="{Binding NumberText}" Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsVisible="{Binding !HasThumbnail}" />
+                                <Image Source="{Binding ThumbnailPath, Converter={StaticResource Thumbnail}}" Stretch="UniformToFill" />
+                              </Panel>
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                              <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
+                                <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
+                                <Border Classes="badge accent" IsVisible="{Binding Published}"><TextBlock Text="published" /></Border>
+                                <Border Classes="badge" IsVisible="{Binding IsDeleted}"><TextBlock Text="deleted" Foreground="{DynamicResource HubDanger}" /></Border>
+                                <Border Classes="badge" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                  <TextBlock Text="{Binding Status}" />
+                                </Border>
+                                <Border Classes="badge" IsVisible="{Binding SceneMissing}"><TextBlock Text="file missing" Foreground="{DynamicResource HubDanger}" /></Border>
+                                <StackPanel Orientation="Horizontal" Spacing="5" IsVisible="{Binding IsOpenByOthers}">
+                                  <Ellipse Classes="dot live" Width="7" Height="7" />
+                                  <TextBlock Text="{Binding OpenBy, StringFormat='open by {0}'}" Classes="small"
+                                             Foreground="{DynamicResource HubLive}" VerticalAlignment="Center" />
+                                </StackPanel>
+                              </StackPanel>
+                              <TextBlock Text="{Binding Meta}" Classes="muted small" />
+                              <TextBlock Text="{Binding Notes}" Classes="small" TextTrimming="CharacterEllipsis" MaxLines="1"
+                                         IsVisible="{Binding HasNotes}" />
+                            </StackPanel>
+                          </Grid>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                </Grid>
+              </TabItem>
+
+              <TabItem Header="Publish">
+                <Grid ColumnDefinitions="230,12,*">
+                  <Grid RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="WORKS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="No works yet. Use + Work from File, or right-click here." Margin="4" TextWrapping="Wrap" IsVisible="{Binding !HasWorks}" IsHitTestVisible="False" />
+                    <ListBox x:Name="PublishWorksList" Grid.Row="1" ItemsSource="{Binding Works}" SelectedItem="{Binding SelectedWork}"
+                             Background="Transparent">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkViewModel">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Classes.dimmed="{Binding IsDeleted}">
+                            <Border Classes="dcc"><TextBlock Text="{Binding DccBadge}" /></Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                              <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Classes.deleted="{Binding IsDeleted}" />
+                                <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
+                              </StackPanel>
+                              <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
+                            </StackPanel>
+                          </Grid>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                  <Grid Grid.Column="2" RowDefinitions="Auto,*">
+                    <TextBlock Classes="section" Text="PUBLISH VERSIONS" Margin="4,0,0,6" />
+                    <TextBlock Grid.Row="1" Classes="muted" Text="Nothing published yet" Margin="4"
+                               IsVisible="{Binding !HasPublishVersions}" />
+                    <ListBox x:Name="PublishVersionsList" Grid.Row="1" ItemsSource="{Binding PublishVersions}" SelectedItem="{Binding SelectedPublishVersion}">
+                      <ListBox.KeyBindings>
+                        <KeyBinding Gesture="Delete" Command="{Binding DeletePublishVersionCommand}" />
+                      </ListBox.KeyBindings>
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:PublishVersionViewModel">
+                          <StackPanel Spacing="3" Classes.dimmed="{Binding IsDeleted}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <TextBlock Text="{Binding NumberText}" FontWeight="Bold" FontSize="14" />
+                              <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
+                              <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="● live" /></Border>
+                              <Border Classes="badge promoted" IsVisible="{Binding IsPromoted}"><TextBlock Text="★ promoted" /></Border>
+                              <Border Classes="badge" IsVisible="{Binding IsDeleted}"><TextBlock Text="deleted" Foreground="{DynamicResource HubDanger}" /></Border>
+                            </StackPanel>
+                            <TextBlock Text="{Binding Meta}" Classes="muted small" />
+                            <TextBlock Text="{Binding Notes}" Classes="small" IsVisible="{Binding HasNotes}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+                  </Grid>
+                </Grid>
+              </TabItem>
+            </TabControl>
+          </Grid>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="3" ResizeDirection="Columns" />
+
+      <!-- Details -->
+      <Border Classes="panel" Grid.Column="4" Padding="16">
+        <Panel>
+          <!-- Work version details -->
+          <ScrollViewer IsVisible="{Binding SelectedTab, Converter={x:Static views:Converters.IsZero}}">
+            <StackPanel Spacing="14" IsVisible="{Binding HasSelectedWorkVersion}">
+              <Border CornerRadius="10" ClipToBounds="True" Background="{DynamicResource HubThumb}" Height="206">
+                <Panel>
+                  <TextBlock Text="No thumbnail" Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  <Image Source="{Binding SelectedWorkVersion.ThumbnailPath, Converter={StaticResource Thumbnail}, FallbackValue={x:Null}}"
+                         Stretch="UniformToFill" />
+                </Panel>
+              </Border>
+              <StackPanel Spacing="2">
+                <TextBlock Classes="muted small" Text="{Binding SelectedWork.Label, FallbackValue=''}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Classes="h1" Text="{Binding SelectedWorkVersion.NumberText, FallbackValue=''}" />
+                  <Border Classes="badge accent" IsVisible="{Binding SelectedWorkVersion.Published, FallbackValue=False}">
+                    <TextBlock Text="published" />
+                  </Border>
+                </StackPanel>
+                <TextBlock Classes="muted" Text="{Binding SelectedWorkVersion.Meta, FallbackValue=''}" TextWrapping="Wrap" />
+              </StackPanel>
+<Border x:Name="WorkVersionConflict" Classes="warningbox" IsVisible="{Binding SelectedWorkVersion.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedWorkVersion.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="WorkVersionConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedWorkVersion}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
+              <Border IsVisible="{Binding IsSelectedWorkVersionDeleted}" Background="{DynamicResource HubDangerSoft}"
+                      CornerRadius="8" Padding="10,7">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="Deleted. The scene file is still on disk." Foreground="{DynamicResource HubDanger}"
+                             VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <Button Grid.Column="1" x:Name="RestoreWorkVersionButton" Classes="tool" Content="Restore"
+                          Command="{Binding RestoreWorkVersionCommand}" />
+                </Grid>
+              </Border>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Button Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding OpenInDccCommand}">
+                  <TextBlock Text="{Binding SelectedWork.DccName, StringFormat='Open in {0}', FallbackValue='Open'}" />
+                </Button>
+                <Button Grid.Column="1" Content="Open folder" Command="{Binding RevealWorkVersionCommand}" />
+              </Grid>
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="section" Text="NOTES" VerticalAlignment="Center" />
+                    <Border Classes="badge" IsVisible="{Binding SelectedWorkVersion.NotesEdited, FallbackValue=False}"><TextBlock Text="edited" /></Border>
+                  </StackPanel>
+                  <Button Grid.Column="1" x:Name="EditNotesButton" Classes="tool" Content="Edit notes"
+                          Command="{Binding EditWorkVersionNotesCommand}" />
+                </Grid>
+                <TextBlock x:Name="WorkVersionNotes" Text="{Binding SelectedWorkVersion.Notes, FallbackValue=''}" TextWrapping="Wrap"
+                           IsVisible="{Binding SelectedWorkVersion.HasNotes, FallbackValue=False}" />
+                <TextBlock Classes="muted" Text="No notes" IsVisible="{Binding !SelectedWorkVersion.HasNotes, FallbackValue=False}" />
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section" Text="WHO HAS THIS OPEN" />
+                <TextBlock Classes="muted" Text="Nobody right now" IsVisible="{Binding !SelectedWork.HasPresence, FallbackValue=True}" />
+                <ItemsControl ItemsSource="{Binding SelectedWork.Presence, FallbackValue={x:Null}}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:PresenceViewModel">
+                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Margin="0,3">
+                        <Panel Width="30" Height="30">
+                          <Ellipse Fill="{DynamicResource HubSurfaceAlt}" />
+                          <TextBlock Text="{Binding Initials}" FontSize="11" FontWeight="SemiBold"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          <Ellipse Classes="dot" Classes.live="{Binding IsLive}" Classes.assumed="{Binding IsAssumed}"
+                                   HorizontalAlignment="Right" VerticalAlignment="Bottom" Stroke="{DynamicResource HubSurface}" StrokeThickness="2"
+                                   Width="11" Height="11" />
+                        </Panel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Classes="small" />
+                          <TextBlock Text="{Binding State}" Classes="muted small" />
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="section" Text="SCENE FILE" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" x:Name="CopyScenePathButton" Classes="tool" Content="Copy path"
+                          Command="{Binding CopyWorkVersionPathCommand}" />
+                </Grid>
+                <SelectableTextBlock Classes="mono" Text="{Binding SelectedWorkVersion.AbsPath, FallbackValue=''}" TextWrapping="Wrap"
+                                     Foreground="{DynamicResource HubMuted}" />
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Publish version details -->
+          <ScrollViewer IsVisible="{Binding SelectedTab, Converter={x:Static views:Converters.IsOne}}">
+            <StackPanel Spacing="14" IsVisible="{Binding SelectedPublishVersion, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <StackPanel Spacing="2">
+                <TextBlock Classes="muted small" Text="{Binding SelectedWork.Label, FallbackValue=''}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Classes="h1" Text="{Binding SelectedPublishVersion.NumberText, FallbackValue=''}" />
+                  <Border Classes="badge live" IsVisible="{Binding SelectedPublishVersion.IsLive, FallbackValue=False}">
+                    <TextBlock Text="● live" />
+                  </Border>
+                  <Border Classes="badge promoted" IsVisible="{Binding SelectedPublishVersion.IsPromoted, FallbackValue=False}">
+                    <TextBlock Text="★ promoted" />
+                  </Border>
+                </StackPanel>
+                <TextBlock Classes="muted" Text="{Binding SelectedPublishVersion.Meta, FallbackValue=''}" />
+                <TextBlock x:Name="PublishVersionSubmission" Classes="small" Text="{Binding SelectedPublishVersion.SubmissionText, FallbackValue=''}"
+                           IsVisible="{Binding SelectedPublishVersion.HasSubmission, FallbackValue=False}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource HubAccent}" />
+              </StackPanel>
+<Border x:Name="PublishVersionConflict" Classes="warningbox" IsVisible="{Binding SelectedPublishVersion.HasConflict, FallbackValue=False}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                  <TextBlock Grid.Column="1" Classes="conflicttext" Text="{Binding SelectedPublishVersion.ConflictText, FallbackValue=''}" />
+                  <Button Grid.Column="2" x:Name="PublishVersionConflictResolve" Classes="tool" Content="Resolve…" VerticalAlignment="Center"
+                          Command="{Binding ResolveConflictCommand}" CommandParameter="{Binding SelectedPublishVersion}"
+                          ToolTip.Tip="Pick the value to keep" />
+                </Grid>
+              </Border>
+              <Border IsVisible="{Binding IsSelectedPublishVersionDeleted}" Background="{DynamicResource HubDangerSoft}"
+                      CornerRadius="8" Padding="10,7">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="Deleted. Its files are still on disk." Foreground="{DynamicResource HubDanger}"
+                             VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <Button Grid.Column="1" x:Name="RestorePublishVersionButton" Classes="tool" Content="Restore"
+                          Command="{Binding RestorePublishVersionCommand}" />
+                </Grid>
+              </Border>
+              <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="8">
+                <Button x:Name="SetLiveButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Content="Set Live" Command="{Binding SetLiveCommand}"
+                        ToolTip.Tip="Consumers that follow live get this publish version (TM4's Set Live)" />
+                <Button Grid.Column="1" x:Name="PromoteButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Content="Promote" Command="{Binding PromoteCommand}"
+                        ToolTip.Tip="Mark it as the approved one; consumers that follow promoted get it (TM4's Promote)" />
+                <Button Grid.Column="2" Content="Open folder" Command="{Binding RevealPublishVersionCommand}" />
+              </Grid>
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="section" Text="NOTES" VerticalAlignment="Center" />
+                    <Border Classes="badge" IsVisible="{Binding SelectedPublishVersion.NotesEdited, FallbackValue=False}"><TextBlock Text="edited" /></Border>
+                  </StackPanel>
+                  <Button Grid.Column="1" x:Name="EditPublishNotesButton" Classes="tool" Content="Edit notes"
+                          Command="{Binding EditPublishVersionNotesCommand}" />
+                </Grid>
+                <TextBlock Text="{Binding SelectedPublishVersion.Notes, FallbackValue=''}" TextWrapping="Wrap"
+                           IsVisible="{Binding SelectedPublishVersion.HasNotes, FallbackValue=False}" />
+                <TextBlock Classes="muted" Text="No notes" IsVisible="{Binding !SelectedPublishVersion.HasNotes, FallbackValue=False}" />
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section" Text="ELEMENTS" />
+                <ItemsControl ItemsSource="{Binding SelectedPublishVersion.Elements, FallbackValue={x:Null}}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ElementViewModel">
+                      <Button Classes="link" Padding="6"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RevealElementCommand}"
+                              CommandParameter="{Binding}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                          <Border Classes="badge" Classes.accent="{Binding Entry}"><TextBlock Text="{Binding Role}" /></Border>
+                          <TextBlock Grid.Column="1" Text="{Binding FileName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="2" Text="{Binding Size}" Classes="muted small" VerticalAlignment="Center" />
+                        </Grid>
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section" Text="INPUTS" />
+                <TextBlock Classes="muted" Text="None" IsVisible="{Binding !SelectedPublishVersion.HasInputs, FallbackValue=True}" />
+                <ItemsControl ItemsSource="{Binding SelectedPublishVersion.Inputs, FallbackValue={x:Null}}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Border Classes="chip" Margin="0,2" HorizontalAlignment="Left"><TextBlock Text="{Binding}" Classes="small" /></Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+              <StackPanel x:Name="PublishWorkflow" Spacing="6">
+                <TextBlock Classes="section" Text="MADE BY WORKFLOW" />
+                <TextBlock Classes="muted small" TextWrapping="Wrap" IsVisible="{Binding !SelectedPublishVersion.HasWorkflow, FallbackValue=True}"
+                           Text="No workflow recorded: published before workflows, or without the plugin runner." />
+                <StackPanel Spacing="6" IsVisible="{Binding SelectedPublishVersion.HasWorkflow, FallbackValue=False}">
+                  <StackPanel Spacing="1">
+                    <TextBlock x:Name="PublishWorkflowName" Text="{Binding SelectedPublishVersion.Workflow.Title, FallbackValue=''}" FontWeight="SemiBold" />
+                    <TextBlock x:Name="PublishWorkflowMeta" Classes="muted small" Text="{Binding SelectedPublishVersion.Workflow.Subtitle, FallbackValue=''}"
+                               ToolTip.Tip="{Binding SelectedPublishVersion.Workflow.Hash, FallbackValue=''}" />
+                  </StackPanel>
+                  <ItemsControl x:Name="PublishWorkflowSteps" ItemsSource="{Binding SelectedPublishVersion.Workflow.Steps, FallbackValue={x:Null}}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ProvenanceStepViewModel">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,2" ToolTip.Tip="{Binding Tip}" Classes.dimmed="{Binding IsSkipped}">
+                          <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding Id}" Classes="small" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Kind}" Classes="muted small" VerticalAlignment="Center" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="1" Text="{Binding PluginText}" Classes="mono" VerticalAlignment="Center" />
+                          <Border Grid.Column="2" Classes="badge" Classes.warning="{Binding IsWarning}" MinWidth="58">
+                            <TextBlock Text="{Binding StateText}" HorizontalAlignment="Center" />
+                          </Border>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </Panel>
+      </Border>
+    </Grid>
+
+    <!-- Settings -->
+    <Border Grid.Row="1" Classes="card" IsVisible="{Binding Settings.IsOpen}" Width="480"
+            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,16,0" Padding="22">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="h2" Text="Settings" />
+        <TextBlock Classes="muted small" TextWrapping="Wrap" Text="{Binding Settings.FilePath, StringFormat='Saved to {0}'}" />
+        <TextBlock Classes="section" Text="ENGINE" Margin="0,6,0,0" />
+        <TextBox Text="{Binding Settings.Python}" Watermark="Python with tik installed (default: python3, or TIK_PYTHON)" />
+        <TextBox Text="{Binding Settings.EnginePath}" Watermark="Engine source folder for PYTHONPATH (optional)" />
+        <TextBlock Classes="section" Text="APPLICATIONS" Margin="0,6,0,0" />
+        <TextBox Text="{Binding Settings.Maya}" Watermark="Maya executable (found automatically when empty)" />
+        <TextBox Text="{Binding Settings.Houdini}" Watermark="Houdini executable" />
+        <TextBox Text="{Binding Settings.Nuke}" Watermark="Nuke executable" />
+        <TextBox Text="{Binding Settings.Blender}" Watermark="Blender executable" />
+        <TextBlock Classes="section" Text="INBOX PLUGIN FOLDERS" Margin="0,6,0,0" />
+        <TextBox x:Name="SettingsPluginDirs" Text="{Binding Settings.PluginDirs}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48"
+                 Watermark="Folders of studio plugin .py files, one per line: Validate runs them over freelancers' submissions" />
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,6,0,0">
+          <Button Content="Cancel" Command="{Binding Settings.ToggleCommand}" />
+          <Button Classes="primary" Content="Save" Command="{Binding Settings.SaveCommand}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- Dialogs (New Subproject, New Task, Edit, Rename, Delete), modal over the window -->
+    <Grid Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding HasDialog}" Background="{DynamicResource HubScrim}">
+      <Border x:Name="DialogCard" Classes="card" Width="{Binding Dialog.DialogWidth, FallbackValue=560}" MaxHeight="800" HorizontalAlignment="Center"
+              VerticalAlignment="Center" Padding="24,20">
+        <Grid RowDefinitions="Auto,*,Auto,Auto">
+          <TextBlock x:Name="DialogTitle" Classes="h1" Text="{Binding Dialog.Title, FallbackValue=''}" Margin="0,0,0,12" />
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <ContentControl Content="{Binding Dialog}">
+              <ContentControl.DataTemplates>
+
+                <DataTemplate DataType="vm:SubprojectDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. Assets, Hero, SEQ010, SH0010" />
+                      <TextBlock Classes="muted small" IsVisible="{Binding IsEdit}" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; folders on disk keep their names." />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="TYPE" />
+                      <TextBox x:Name="DialogType" Text="{Binding Type}" Watermark="asset, shot, ... or a studio type" />
+                      <ItemsControl ItemsSource="{Binding Types}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Content="{Binding}" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:SubprojectDialogViewModel)DataContext).PickTypeCommand}"
+                                    CommandParameter="{Binding}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <StackPanel Spacing="5" IsVisible="{Binding HasMetadata}">
+                      <TextBlock Classes="section" Text="METADATA" />
+                      <ContentControl Content="{Binding Metadata}" />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <!-- The metadata editor: Edit Metadata, Project Metadata and inside Edit Subproject -->
+                <DataTemplate DataType="vm:MetadataEditorViewModel">
+                  <StackPanel Spacing="8">
+                    <TextBlock Classes="muted small" Text="{Binding Explanation}" TextWrapping="Wrap" />
+                    <TextBlock Classes="muted" Text="Nothing is set here or above yet. Add a key below."
+                               IsVisible="{Binding !HasRows}" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="MetadataRows" ItemsSource="{Binding Rows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:MetadataRowViewModel">
+                          <Grid ColumnDefinitions="120,*,78" RowDefinitions="Auto,Auto" ColumnSpacing="8" Margin="0,3">
+                            <TextBlock Text="{Binding Key}" FontWeight="SemiBold" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding TypeHint}" />
+                            <TextBox Grid.Column="1" x:Name="MetadataValue" Text="{Binding Text}" IsEnabled="{Binding IsOverridden}"
+                                     Watermark="{Binding TypeHint}" Classes.inherited="{Binding IsInherited}" />
+                            <Button Grid.Column="2" x:Name="MetadataOverride" Classes="tool" Content="Override"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                    IsVisible="{Binding CanOverride}" Command="{Binding OverrideCommand}"
+                                    ToolTip.Tip="Give this record its own value" />
+                            <Button Grid.Column="2" x:Name="MetadataReset" Classes="tool" Content="{Binding ResetText}"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" IsVisible="{Binding CanReset}"
+                                    Command="{Binding $parent[ItemsControl].((vm:MetadataEditorViewModel)DataContext).ResetCommand}"
+                                    CommandParameter="{Binding}" ToolTip.Tip="Go back to the inherited value" />
+                            <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8" Margin="2,2,0,0">
+                              <TextBlock x:Name="MetadataOrigin" Classes="muted small" Text="{Binding Origin}" />
+                              <TextBlock Classes="small" Text="{Binding State}" IsVisible="{Binding HasState}"
+                                         Foreground="{DynamicResource HubAccent}" />
+                            </StackPanel>
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <StackPanel Spacing="5" Margin="0,4,0,0">
+                      <TextBlock Classes="section" Text="ADD A KEY" />
+                      <Grid ColumnDefinitions="120,*,78" ColumnSpacing="8">
+                        <TextBox x:Name="NewMetadataKey" Text="{Binding NewKey}" Watermark="e.g. look" />
+                        <TextBox Grid.Column="1" x:Name="NewMetadataValue" Text="{Binding NewValue}" Watermark="value, e.g. night">
+                          <TextBox.KeyBindings>
+                            <KeyBinding Gesture="Enter" Command="{Binding AddKeyCommand}" />
+                          </TextBox.KeyBindings>
+                        </TextBox>
+                        <Button Grid.Column="2" x:Name="AddMetadataButton" Content="Add" HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Center" Command="{Binding AddKeyCommand}" />
+                      </Grid>
+                      <ItemsControl ItemsSource="{Binding Presets}" IsVisible="{Binding HasPresets}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:MetadataEditorViewModel)DataContext).AddKeyCommand}"
+                                    CommandParameter="{Binding}">
+                              <!-- A TextBlock, not string content: keys have underscores and a string would read them as access keys. -->
+                              <TextBlock Text="{Binding StringFormat='+ {0}'}" />
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:MetadataDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <ContentControl Content="{Binding Editor}" />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:TaskDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. model, anim, lighting" />
+                      <TextBlock Classes="muted small" IsVisible="{Binding IsEdit}" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; folders on disk keep their names." />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="CATEGORIES" />
+                      <ItemsControl x:Name="CategoryRows" ItemsSource="{Binding Categories}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:CategoryRowViewModel">
+                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,2" Classes.dimmed="{Binding IsDeleted}">
+                              <TextBox x:Name="CategoryName" Text="{Binding Name}" IsEnabled="{Binding IsLive}" />
+                              <TextBlock Grid.Column="1" Text="{Binding State}" Classes="muted small" VerticalAlignment="Center"
+                                         IsVisible="{Binding HasState}" />
+                              <Button Grid.Column="2" x:Name="CategoryDelete" Classes="tool" Content="{Binding RemoveText}" IsVisible="{Binding IsLive}"
+                                      Command="{Binding $parent[ItemsControl].((vm:TaskDialogViewModel)DataContext).RemoveCategoryCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Grid.Column="2" x:Name="CategoryRestore" Classes="tool" Content="Restore" IsVisible="{Binding IsDeleted}"
+                                      Command="{Binding $parent[ItemsControl].((vm:TaskDialogViewModel)DataContext).RestoreCategoryCommand}"
+                                      CommandParameter="{Binding}" />
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,4,0,0">
+                        <TextBox x:Name="NewCategoryName" Text="{Binding NewCategoryName}" Watermark="Add a category, e.g. LookDev">
+                          <TextBox.KeyBindings>
+                            <KeyBinding Gesture="Enter" Command="{Binding AddCategoryCommand}" />
+                          </TextBox.KeyBindings>
+                        </TextBox>
+                        <Button Grid.Column="1" x:Name="AddCategoryButton" Content="Add" Command="{Binding AddCategoryCommand}" />
+                      </Grid>
+                      <ItemsControl ItemsSource="{Binding Presets}" IsVisible="{Binding HasPresets}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Content="{Binding StringFormat='+ {0}'}" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:TaskDialogViewModel)DataContext).AddCategoryCommand}"
+                                    CommandParameter="{Binding}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:RenameDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" />
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; folders on disk keep their names." />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:DeleteDialogViewModel">
+                  <StackPanel Spacing="10">
+                    <TextBlock x:Name="DeleteQuestion" Text="{Binding Question}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Consequence}" TextWrapping="Wrap" />
+                    <TextBlock Classes="muted" Text="{Binding Reassurance}" TextWrapping="Wrap" />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:WorkFromFileDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="FILE" />
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBox x:Name="DialogFile" Text="{Binding FilePath}" Watermark="A scene, image or any file, e.g. D:\incoming\layout.ma" />
+                        <Button Grid.Column="1" x:Name="DialogBrowseFile" Content="Browse…" Command="{Binding BrowseCommand}" />
+                      </Grid>
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="Optional, e.g. main, layout, blocking" />
+                      <Button Classes="chip" HorizontalAlignment="Left" IsVisible="{Binding HasSuggestedName}"
+                              x:Name="UseSuggestedName" Command="{Binding UseSuggestedNameCommand}">
+                        <!-- A TextBlock, not string content: names have underscores and a string would read them as access keys. -->
+                        <TextBlock Text="{Binding SuggestedName, StringFormat='Use “{0}”'}" />
+                      </Button>
+                      <TextBlock Classes="muted small" Text="{Binding WorkName, StringFormat='The work is named {0}, as TM4 names works.'}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="DCC" />
+                      <TextBox x:Name="DialogDcc" Text="{Binding Dcc}" Watermark="From the file's extension" />
+                      <ItemsControl ItemsSource="{Binding Dccs}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Content="{Binding}" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:WorkFromFileDialogViewModel)DataContext).PickDccCommand}"
+                                    CommandParameter="{Binding}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NOTES" />
+                      <TextBox x:Name="DialogNotes" Text="{Binding Notes}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56"
+                               Watermark="What this file is (optional)" />
+                    </StackPanel>
+                    <Border Classes="chip" Padding="10,7" CornerRadius="8">
+                      <TextBlock x:Name="DialogOutcome" Text="{Binding Outcome}" TextWrapping="Wrap" Classes="small" />
+                    </Border>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:RenameWorkDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding Where, StringFormat='In {0}'}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" />
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="Renaming changes the label only; the work's folder and files keep their names." />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:NotesDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" Text="{Binding What}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NOTES" />
+                      <TextBox x:Name="DialogNotes" Text="{Binding Notes}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="90" />
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="Saving keeps the earlier notes in the history below; the version itself never changes." />
+                    </StackPanel>
+                    <StackPanel Spacing="5" IsVisible="{Binding HasHistory}">
+                      <TextBlock Classes="section" Text="HISTORY" />
+                      <ItemsControl x:Name="NotesHistory" ItemsSource="{Binding Log}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:NoteEntryViewModel">
+                            <StackPanel Margin="0,3" Spacing="1">
+                              <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontWeight="{Binding IsCurrent, Converter={x:Static views:Converters.Bold}}" />
+                              <TextBlock Text="{Binding Meta}" Classes="muted small" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+<DataTemplate DataType="vm:ResolveConflictDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock x:Name="ConflictExplanation" Classes="muted" Text="{Binding Explanation}" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="ConflictChoices" ItemsSource="{Binding Choices}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ConflictChoiceViewModel">
+                          <StackPanel Spacing="6" Margin="0,0,0,12">
+                            <TextBlock Classes="section" Text="{Binding Heading}" />
+                            <Border Classes="warningbox">
+                              <TextBlock Classes="conflicttext small" Text="{Binding Text}" />
+                            </Border>
+                            <ItemsControl ItemsSource="{Binding Options}">
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ConflictOptionViewModel">
+                                  <RadioButton x:Name="ConflictOption" GroupName="{Binding Group}" IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="0,2">
+                                    <!-- TextBlocks, not string content: values may have underscores (access keys). -->
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                      <TextBlock Text="{Binding Text}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                      <TextBlock Text="{Binding By}" Classes="muted" VerticalAlignment="Center" />
+                                      <Border Classes="badge" IsVisible="{Binding IsShown}"><TextBlock Text="shown now" /></Border>
+                                    </StackPanel>
+                                  </RadioButton>
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                          </StackPanel>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="Keeping a value is an ordinary edit made with both changes in view, so it settles the conflict for everyone." />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:ProjectSettingsDialogViewModel">
+                  <StackPanel Spacing="12" Margin="0,0,0,4">
+                    <TextBlock Classes="muted small" Text="{Binding ProjectName}" TextWrapping="Wrap" />
+                    <TextBlock Classes="section" Text="PRODUCTION TRACKER" />
+                    <StackPanel x:Name="TrackerKind" Orientation="Horizontal" Spacing="16" IsEnabled="{Binding CanChooseTracker}"
+                                ToolTip.Tip="Which production tracker this project links to (Unlink first to switch)">
+                      <RadioButton x:Name="TrackerKindKitsu" GroupName="TrackerKind" Content="Kitsu" IsChecked="{Binding IsKitsu, Mode=TwoWay}" />
+                      <RadioButton x:Name="TrackerKindFtrack" GroupName="TrackerKind" Content="ftrack" IsChecked="{Binding IsFtrack, Mode=TwoWay}" />
+                      <RadioButton x:Name="TrackerKindFlow" GroupName="TrackerKind" Content="Flow Production Tracking" IsChecked="{Binding IsFlow, Mode=TwoWay}" />
+                    </StackPanel>
+                    <TextBlock x:Name="TrackerIntro" Classes="muted small" TextWrapping="Wrap" Text="{Binding Intro}" />
+                    <StackPanel Spacing="5">
+                      <TextBlock x:Name="TrackerAddressHeader" Classes="section" Text="{Binding AddressHeader}" />
+                      <TextBox x:Name="TrackerUrl" Text="{Binding Url}" Watermark="{Binding AddressWatermark}" />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="LOGIN" />
+                      <TextBlock x:Name="TrackerLoginState" Classes="small" Text="{Binding LoginState}" TextWrapping="Wrap" />
+                      <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowLoginFields}">
+                        <TextBox x:Name="TrackerEmail" Text="{Binding Email}" Watermark="{Binding LoginWatermark}" />
+                        <TextBox Grid.Column="1" x:Name="TrackerPassword" Text="{Binding Password}" PasswordChar="●" Watermark="{Binding SecretWatermark}" />
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="TrackerConnect" Classes="tool" Content="Connect" Command="{Binding ConnectCommand}"
+                                VerticalAlignment="Center" ToolTip.Tip="{Binding ConnectTip}" />
+                        <Button Classes="link" Content="Use another login" Command="{Binding UseOtherLoginCommand}"
+                                VerticalAlignment="Center" Padding="6,4" FontSize="12" Foreground="{DynamicResource HubAccent}" IsVisible="{Binding !ShowLoginFields}" />
+                      </StackPanel>
+                      <TextBlock x:Name="TrackerLoginHelp" Classes="muted small" TextWrapping="Wrap" Text="{Binding LoginHelp}" />
+                    </StackPanel>
+                    <StackPanel Spacing="5" IsVisible="{Binding HasProjects}">
+                      <TextBlock Classes="section" Text="{Binding ProjectHeader}" />
+                      <ComboBox x:Name="TrackerProject" ItemsSource="{Binding Projects}" SelectedItem="{Binding SelectedProject}" HorizontalAlignment="Stretch">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate x:DataType="rpc:TrackerProject">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <TextBlock Text="{Binding Name}" />
+                              <TextBlock Text="{Binding Status}" Classes="muted small" VerticalAlignment="Center" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="ON PUBLISH" />
+                      <CheckBox x:Name="TrackerPushOnPublish" IsChecked="{Binding PushOnPublish}"
+                                Content="{Binding PushText}" />
+                      <TextBox x:Name="TrackerPublishStatus" Text="{Binding PublishStatus}" IsEnabled="{Binding PushOnPublish}"
+                               Watermark="{Binding StatusWatermark}" />
+                      <ItemsControl ItemsSource="{Binding Statuses}" IsVisible="{Binding HasStatuses}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:ProjectSettingsDialogViewModel)DataContext).PickStatusCommand}"
+                                    CommandParameter="{Binding}">
+                              <TextBlock Text="{Binding}" />
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <Border Classes="card" Padding="12,8">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock x:Name="TrackerLinkSummary" Classes="small" Text="{Binding LinkSummary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" x:Name="TrackerUnlink" Classes="tool" Content="Unlink" Command="{Binding UnlinkCommand}"
+                                IsVisible="{Binding CanUnlink}" ToolTip.Tip="Remove the link; nothing in the project is deleted" />
+                      </Grid>
+                    </Border>
+                    <TextBlock Classes="section" Text="PUBLISH WORKFLOWS" Margin="0,6,0,0" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <TextBlock Classes="muted small" TextWrapping="Wrap" VerticalAlignment="Center"
+                                 Text="Which validators and extractors a publish runs, and in what order. See the project's workflows and pick one for the project, a subproject, a task or a category." />
+                      <Button Grid.Column="1" x:Name="ShowWorkflowsButton" Classes="tool" Content="Publish Workflows…"
+                              Command="{Binding ShowWorkflowsCommand}" VerticalAlignment="Center" />
+                    </Grid>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:PublishWorkflowsDialogViewModel">
+                  <StackPanel Spacing="14" Margin="0,0,6,4">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <TextBlock x:Name="WorkflowsSummary" Classes="small" Text="{Binding Summary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button x:Name="WorkflowsCheckAgain" Classes="tool" Content="Check again" Command="{Binding CheckAgainCommand}"
+                                ToolTip.Tip="Read and check the workflow files again (after a TD changed one)" />
+                        <Button x:Name="WorkflowsRevealFolder" Classes="tool" Content="Open folder" Command="{Binding RevealFolderCommand}"
+                                ToolTip.Tip="Open the workflows folder; TDs edit the JSON files there" />
+                      </StackPanel>
+                    </Grid>
+
+                    <!-- Which workflow the selected item uses, and changing it -->
+                    <Border x:Name="WorkflowSelectionCard" Classes="selectionbox">
+                      <StackPanel Spacing="8">
+                        <TextBlock Classes="section" Text="{Binding SelectionTitle}" />
+                        <TextBlock Classes="muted small" Text="{Binding Where}" TextWrapping="Wrap"
+                                   IsVisible="{Binding Where, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        <TextBlock x:Name="WorkflowUses" Text="{Binding UsesText}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                        <TextBlock x:Name="WorkflowReason" Classes="muted small" Text="{Binding ReasonText}" TextWrapping="Wrap" />
+                        <Border x:Name="WorkflowSelectionProblem" Classes="warningbox" IsVisible="{Binding HasSelectionProblem}">
+                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Panel Classes="conflict" VerticalAlignment="Top" Margin="0,2,0,0"><Path /><TextBlock /></Panel>
+                            <TextBlock Grid.Column="1" Classes="conflicttext small" Text="{Binding SelectionProblem}" />
+                          </Grid>
+                        </Border>
+                        <ItemsControl x:Name="WorkflowCategoryRows" ItemsSource="{Binding CategoryRows}" IsVisible="{Binding HasCategoryRows}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:CategoryWorkflowRow">
+                              <Grid ColumnDefinitions="140,*" Margin="0,1">
+                                <TextBlock Text="{Binding Category}" Classes="small" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="1" Text="{Binding Workflow}" Classes="small" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource HubAccent}" />
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Classes="small" Text="{Binding ChooseText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                        <ItemsControl x:Name="WorkflowChoices" ItemsSource="{Binding Choices}">
+                          <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                          </ItemsControl.ItemsPanel>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:WorkflowChoiceViewModel">
+                              <Button Classes="chip" Classes.selected="{Binding IsSelected}" Margin="0,2,6,2"
+                                      Command="{Binding $parent[ItemsControl].((vm:PublishWorkflowsDialogViewModel)DataContext).ChooseCommand}"
+                                      CommandParameter="{Binding}">
+                                <TextBlock Text="{Binding Text}" />
+                              </Button>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                          <Button x:Name="WorkflowReset" Classes="tool" Content="Reset to inherited" Command="{Binding ResetToInheritedCommand}"
+                                  VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Classes="muted small" Text="{Binding ResetHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock x:Name="WorkflowPending" Classes="small" Text="{Binding PendingText}" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource HubAccent}" IsVisible="{Binding HasPendingChange}" />
+                      </StackPanel>
+                    </Border>
+
+                    <!-- The workflows, each a list of steps in plain words -->
+                    <StackPanel Spacing="4">
+                      <TextBlock Classes="section" Text="WORKFLOWS" />
+                      <TextBlock x:Name="WorkflowsChecked" Classes="muted small" Text="{Binding CheckedText}" TextWrapping="Wrap"
+                                 IsVisible="{Binding CheckedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    </StackPanel>
+                    <ItemsControl x:Name="WorkflowCards" ItemsSource="{Binding Workflows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:WorkflowCardViewModel">
+                          <Border Classes="workflow" Margin="0,0,0,10">
+                            <StackPanel Spacing="8">
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                <StackPanel Spacing="1">
+                                  <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Name}" Classes="mono" Foreground="{DynamicResource HubMuted}" VerticalAlignment="Center"
+                                               IsVisible="{Binding !IsBuiltin}" />
+                                    <Border Classes="badge live" IsVisible="{Binding IsReady}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge warning" IsVisible="{Binding HasWarnings}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge danger" IsVisible="{Binding HasErrors}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge" IsVisible="{Binding IsBuiltin}"><TextBlock Text="{Binding StatusText}" /></Border>
+                                    <Border Classes="badge accent" IsVisible="{Binding Usage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                      <TextBlock Text="{Binding Usage}" />
+                                    </Border>
+                                  </StackPanel>
+                                  <TextBlock Text="{Binding Subtitle}" Classes="muted small" />
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="WorkflowRevealFile" Classes="tool" Content="Show file" VerticalAlignment="Top"
+                                        IsVisible="{Binding HasFile}" ToolTip.Tip="{Binding Path}"
+                                        Command="{Binding $parent[ItemsControl].((vm:PublishWorkflowsDialogViewModel)DataContext).RevealFileCommand}"
+                                        CommandParameter="{Binding}" />
+                              </Grid>
+                              <TextBlock Text="{Binding Description}" Classes="small" TextWrapping="Wrap" IsVisible="{Binding HasDescription}" />
+                              <ItemsControl ItemsSource="{Binding Problems}" IsVisible="{Binding HasProblems}">
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate x:DataType="vm:WorkflowProblemViewModel">
+                                    <Border x:Name="WorkflowProblem" Classes="warningbox" Classes.error="{Binding IsError}" Margin="0,0,0,4" Padding="10,6">
+                                      <TextBlock Classes="small" Text="{Binding Text}" TextWrapping="Wrap" />
+                                    </Border>
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                              <ItemsControl x:Name="WorkflowSteps" ItemsSource="{Binding Steps}" IsVisible="{Binding HasSteps}">
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate x:DataType="vm:WorkflowStepViewModel">
+                                    <Grid ColumnDefinitions="26,*" Margin="0,3">
+                                      <Border Classes="stepnumber" VerticalAlignment="Top"><TextBlock Text="{Binding Number}" /></Border>
+                                      <StackPanel Grid.Column="1" Spacing="1">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                          <TextBlock Text="{Binding Id}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                          <Border Classes="badge accent" IsVisible="{Binding IsExplicitKind}"><TextBlock Text="{Binding Kind}" /></Border>
+                                          <TextBlock Text="{Binding PluginText}" Classes="muted small" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock Classes="small" Classes.branch="{Binding IsBranch}" Text="{Binding Order}" TextWrapping="Wrap" />
+                                        <TextBlock Classes="small" Text="{Binding Condition}" TextWrapping="Wrap" IsVisible="{Binding HasCondition}"
+                                                   Foreground="{DynamicResource HubPromoted}" />
+                                        <TextBlock Classes="muted small" Text="{Binding Roles}" TextWrapping="Wrap" IsVisible="{Binding HasRoles}" />
+                                        <TextBlock Classes="mono" Text="{Binding Settings}" TextWrapping="Wrap" IsVisible="{Binding HasSettings}"
+                                                   Foreground="{DynamicResource HubMuted}" />
+                                        <ItemsControl ItemsSource="{Binding Problems}" IsVisible="{Binding HasProblems}">
+                                          <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:WorkflowProblemViewModel">
+                                              <Border x:Name="WorkflowProblem" Classes="warningbox" Classes.error="{Binding IsError}" Margin="0,3,0,0" Padding="10,6">
+                                                <TextBlock Classes="small" Text="{Binding Text}" TextWrapping="Wrap" />
+                                              </Border>
+                                            </DataTemplate>
+                                          </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                      </StackPanel>
+                                    </Grid>
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                            </StackPanel>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="Workflows are JSON files TDs edit (or write with tik workflow). Artists never see them: a publish runs the steps of the workflow its category uses, and records it." />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:TrackerSyncDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock x:Name="SyncSummary" Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                    <TextBlock Classes="muted small" Text="{Binding Pulled}" TextWrapping="Wrap"
+                               IsVisible="{Binding Pulled, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    <Border Classes="warningbox" IsVisible="{Binding HasPending}">
+                      <TextBlock Classes="small" Text="{Binding PendingText}" TextWrapping="Wrap" />
+                    </Border>
+                    <StackPanel Spacing="4" IsVisible="{Binding HasRows}">
+                      <TextBlock Classes="section" Text="CHANGES" />
+                      <ItemsControl x:Name="SyncRows" ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:SyncRowViewModel">
+                            <Grid ColumnDefinitions="18,56,*" Margin="0,2" ToolTip.Tip="{Binding Detail}">
+                              <TextBlock Text="{Binding Marker}" Foreground="{DynamicResource HubAccent}" FontWeight="Bold" VerticalAlignment="Top" />
+                              <TextBlock Grid.Column="1" Text="{Binding OpText}" Classes="muted small" VerticalAlignment="Top" Margin="0,2,0,0" />
+                              <StackPanel Grid.Column="2">
+                                <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Detail}" Classes="muted small" TextWrapping="Wrap" />
+                              </StackPanel>
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <StackPanel Spacing="4" IsVisible="{Binding HasFindings}">
+                      <TextBlock Classes="section" Text="LEFT ALONE" />
+                      <ItemsControl x:Name="SyncFindings" ItemsSource="{Binding Findings}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:SyncFindingViewModel">
+                            <StackPanel Margin="0,2">
+                              <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding Message}" Classes="muted small" TextWrapping="Wrap" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <TextBlock Classes="muted small" TextWrapping="Wrap" Text="{Binding Reassurance}" />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:InboxDialogViewModel">
+                  <Grid RowDefinitions="Auto,*" RowSpacing="12" Height="610">
+                    <StackPanel Spacing="2">
+                      <TextBlock x:Name="InboxSummary" Text="{Binding Summary}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                      <TextBlock Classes="muted small" Text="{Binding PluginsText}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Grid Grid.Row="1" ColumnDefinitions="390,14,*">
+                      <ListBox x:Name="InboxList" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}" Background="Transparent">
+                        <ListBox.ItemTemplate>
+                          <DataTemplate x:DataType="vm:InboxRowViewModel">
+                            <StackPanel Spacing="2" Margin="0,3">
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBlock Text="{Binding What}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <Panel Grid.Column="1">
+                                  <Border Classes="badge warning" IsVisible="{Binding IsQuarantined}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge accent" IsVisible="{Binding IsValidated}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge danger" IsVisible="{Binding IsRejected}"><TextBlock Text="{Binding Badge}" /></Border>
+                                </Panel>
+                              </Grid>
+                              <TextBlock Text="{Binding Where}" Classes="muted small" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding Subtitle}" Classes="small" />
+                              <TextBlock Text="{Binding Reason}" Classes="small" Foreground="{DynamicResource HubDanger}" IsVisible="{Binding HasReason}"
+                                         TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ListBox.ItemTemplate>
+                      </ListBox>
+                      <TextBlock Classes="muted" IsVisible="{Binding IsEmpty}" TextWrapping="Wrap" Margin="6" IsHitTestVisible="False"
+                                 Text="Nothing here yet. Invite a freelancer with run_gateway.py invite; what they submit lands here." />
+
+                      <Border Grid.Column="2" Classes="workflow" IsVisible="{Binding HasSelection}">
+                        <Grid RowDefinitions="*,Auto" RowSpacing="10">
+                          <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Spacing="12" Margin="0,0,10,0">
+                              <StackPanel Spacing="3">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                  <TextBlock x:Name="InboxDetailTitle" Text="{Binding DetailTitle}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
+                                  <Border Classes="badge warning" IsVisible="{Binding IsQuarantined}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge accent" IsVisible="{Binding IsValidated}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge live" IsVisible="{Binding IsLive}"><TextBlock Text="{Binding Badge}" /></Border>
+                                  <Border Classes="badge danger" IsVisible="{Binding IsRejected}"><TextBlock Text="{Binding Badge}" /></Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding DetailWhere}" Classes="muted small" TextWrapping="Wrap" />
+                                <TextBlock x:Name="InboxDetailBy" Text="{Binding DetailBy}" Classes="small" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding DetailNotes, StringFormat='“{0}”'}" Classes="small" FontStyle="Italic" TextWrapping="Wrap"
+                                           IsVisible="{Binding HasDetailNotes}" />
+                              </StackPanel>
+                              <TextBlock x:Name="InboxStateLine" Text="{Binding StateLine}" TextWrapping="Wrap" />
+                              <Border x:Name="InboxLive" Classes="selectionbox" IsVisible="{Binding HasLiveText}">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                  <TextBlock x:Name="InboxLiveText" Text="{Binding LiveText}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                             Foreground="{DynamicResource HubLive}" FontWeight="SemiBold" />
+                                  <Button Grid.Column="1" x:Name="InboxShowPublishVersion" Classes="tool" Content="Show publish version"
+                                          Command="{Binding ShowPublishVersionCommand}" VerticalAlignment="Center"
+                                          ToolTip.Tip="Close the inbox and select it beside the work's other publish versions" />
+                                </Grid>
+                              </Border>
+
+                              <StackPanel Spacing="4">
+                                <TextBlock Classes="section" Text="FILES" />
+                                <ItemsControl x:Name="InboxFiles" ItemsSource="{Binding Files}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SubmissionFileViewModel">
+                                      <Grid ColumnDefinitions="120,*,70,110" ColumnSpacing="8" Margin="0,2" ToolTip.Tip="{Binding Sha256, StringFormat='sha256 {0}'}">
+                                        <TextBlock Text="{Binding RoleText}" Foreground="{DynamicResource HubAccent}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Size}" Classes="muted small" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="3" Text="{Binding ShortHash}" Classes="mono" Foreground="{DynamicResource HubMuted}" VerticalAlignment="Center" />
+                                      </Grid>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                              </StackPanel>
+
+                              <StackPanel Spacing="6">
+                                <TextBlock Classes="section" Text="VALIDATION" />
+                                <TextBlock Classes="muted small" Text="Not validated yet on a studio machine." IsVisible="{Binding !HasReport}" />
+                                <TextBlock x:Name="InboxReportTitle" Text="{Binding ReportTitle}" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           IsVisible="{Binding HasReport}" Classes.ok="{Binding ReportOk}" Classes.failed="{Binding !ReportOk}" />
+                                <TextBlock Text="{Binding ReportWorkflow}" Classes="muted small" TextWrapping="Wrap"
+                                           IsVisible="{Binding ReportWorkflow, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                <ItemsControl x:Name="InboxProblems" ItemsSource="{Binding Problems}" IsVisible="{Binding HasProblems}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="x:String">
+                                      <Border x:Name="InboxProblem" Classes="warningbox error" Margin="0,0,0,4" Padding="10,6">
+                                        <TextBlock Classes="small" Text="{Binding}" TextWrapping="Wrap" />
+                                      </Border>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <ItemsControl ItemsSource="{Binding Warnings}" IsVisible="{Binding HasWarnings}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="x:String">
+                                      <Border Classes="warningbox" Margin="0,0,0,4" Padding="10,6">
+                                        <TextBlock Classes="small" Text="{Binding}" TextWrapping="Wrap" />
+                                      </Border>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <ItemsControl x:Name="InboxSteps" ItemsSource="{Binding Steps}" IsVisible="{Binding HasSteps}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ValidationStepViewModel">
+                                      <Grid ColumnDefinitions="18,*" Margin="0,2">
+                                        <Ellipse Classes="dot" Classes.live="{Binding IsOk}" Classes.assumed="{Binding IsWarning}" Classes.danger="{Binding IsFailed}"
+                                                 VerticalAlignment="Top" Margin="0,5,0,0" />
+                                        <StackPanel Grid.Column="1" Spacing="1">
+                                          <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="{Binding Step}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding StateText}" Classes="small" VerticalAlignment="Center" Classes.failedtext="{Binding IsFailed}" />
+                                            <TextBlock Text="{Binding PluginText}" Classes="muted small" VerticalAlignment="Center" />
+                                          </StackPanel>
+                                          <TextBlock Text="{Binding Message}" Classes="muted small" TextWrapping="Wrap" IsVisible="{Binding HasMessage}" />
+                                        </StackPanel>
+                                      </Grid>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                              </StackPanel>
+                            </StackPanel>
+                          </ScrollViewer>
+                          <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock x:Name="InboxActionHint" Classes="muted small" Text="{Binding ActionHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                              <Button x:Name="InboxValidate" Classes="tool" Content="Validate" Command="{Binding ValidateSubmissionCommand}"
+                                      ToolTip.Tip="Run the category's publish workflow over the submitted files" />
+                              <Button x:Name="InboxReject" Classes="tool" Content="Reject…" Command="{Binding RejectCommand}"
+                                      ToolTip.Tip="Turn it down with a reason the freelancer sees" />
+                              <Button x:Name="InboxAccept" Classes="primary" Content="Accept" Command="{Binding AcceptCommand}"
+                                      ToolTip.Tip="Publish it: it becomes the live publish version (validated submissions only)" />
+                            </StackPanel>
+                          </Grid>
+                          <ProgressBar Grid.Row="1" IsIndeterminate="True" IsVisible="{Binding IsWorking}" VerticalAlignment="Top" Margin="0,-8,0,0" Height="3" />
+                        </Grid>
+                      </Border>
+                    </Grid>
+                  </Grid>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:RejectSubmissionDialogViewModel">
+                  <StackPanel Spacing="10">
+                    <TextBlock x:Name="RejectQuestion" Text="{Binding Question}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Consequence}" TextWrapping="Wrap" />
+                    <TextBlock Classes="section" Text="REASON (REQUIRED)" Margin="0,4,0,0" />
+                    <TextBox x:Name="RejectReason" Text="{Binding Reason}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80"
+                             Watermark="What to fix, e.g. the hand pops at frame 1040; smooth it before you submit again" />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:ConfirmDialogViewModel">
+                  <StackPanel Spacing="10">
+                    <TextBlock x:Name="DeleteQuestion" Text="{Binding Question}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Consequence}" TextWrapping="Wrap" />
+                    <TextBlock Classes="muted" Text="{Binding Reassurance}" TextWrapping="Wrap" />
+                  </StackPanel>
+                </DataTemplate>
+
+              </ContentControl.DataTemplates>
+            </ContentControl>
+          </ScrollViewer>
+          <Border Grid.Row="2" IsVisible="{Binding Dialog.HasError, FallbackValue=False}" Background="{DynamicResource HubDangerSoft}"
+                  CornerRadius="8" Padding="10,7" Margin="0,12,0,0">
+            <TextBlock x:Name="DialogError" Text="{Binding Dialog.Error, FallbackValue=''}" Foreground="{DynamicResource HubDanger}"
+                       TextWrapping="Wrap" />
+          </Border>
+          <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0">
+            <Button x:Name="DialogCancel" Content="Cancel" Command="{Binding Dialog.CancelCommand, FallbackValue={x:Null}}"
+                    IsCancel="True" />
+            <Button x:Name="DialogSubmit" Classes="primary" Classes.danger="{Binding Dialog.IsDanger, FallbackValue=False}"
+                    Content="{Binding Dialog.SubmitText, FallbackValue='OK'}"
+                    Command="{Binding Dialog.SubmitCommand, FallbackValue={x:Null}}" IsDefault="True" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- Status bar -->
+    <Border Grid.Row="2" Background="{DynamicResource HubSurface}" BorderBrush="{DynamicResource HubBorder}"
+            BorderThickness="0,1,0,0" Padding="16,6">
+      <Grid ColumnDefinitions="*,Auto,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Ellipse Classes="dot live" IsVisible="{Binding Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          <TextBlock Classes="muted small" Text="{Binding Status}" VerticalAlignment="Center" />
+          <TextBlock Classes="muted small" Text="{Binding Settings.Message}" VerticalAlignment="Center" />
+        </StackPanel>
+        <!-- Relay: where this project's version numbers come from, and whether it answers -->
+        <Border x:Name="RelayIndicator" Grid.Column="1" Classes="chip" Margin="8,0,0,0" VerticalAlignment="Center"
+                IsVisible="{Binding ShowRelay}" ToolTip.Tip="{Binding RelayTip}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Ellipse x:Name="RelayDot" Classes="dot" Classes.live="{Binding RelayConnected}"
+                     Classes.assumed="{Binding RelayWarning}" Classes.danger="{Binding RelayProblem}" />
+            <TextBlock x:Name="RelayText" Classes="small" Text="{Binding RelayText}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+        <Border Grid.Column="2" Margin="8,0,0,0" IsVisible="{Binding HasError}" Background="{DynamicResource HubDangerSoft}"
+                CornerRadius="6" Padding="10,3">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <TextBlock Text="{Binding Error}" Foreground="{DynamicResource HubDanger}" MaxWidth="900"
+                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <Button Classes="ghost" Content="✕" Padding="4,0" Command="{Binding DismissErrorCommand}" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

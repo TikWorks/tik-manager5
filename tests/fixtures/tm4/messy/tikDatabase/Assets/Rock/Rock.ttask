@@ -1,0 +1,14 @@
+{
+    "name": "Rock",
+    "nice_name": "Rock",
+    "creator": "Admin",
+    "task_id": 21,
+    "subproject_id": 11,
+    "categories": [
+        "Model"
+    ],
+    "path": "Assets/Rock",
+    "file_name": "Rock.ttask",
+    "metadata_overrides": {},
+    "state": "active"
+}

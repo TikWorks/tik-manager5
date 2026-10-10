@@ -1,0 +1,262 @@
+"""Work versions: new work version (TM4's Increment Version), plain save, open.
+
+The save flow:
+
+1. claim the next number in the work's stream (exclusive create, loop on collision);
+2. the DCC saves the scene to the path the engine generated;
+3. the work version record is written, then the claim is promoted;
+4. ``latest/<work_id>`` moves forward (never backward, never failing the save);
+5. a ``record.created`` event is appended.
+
+If the DCC save fails, the claim stays ``claiming`` and becomes abandoned; its
+number is never reused.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import socket
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+from tik.core.dcc import SceneHandler
+from tik.core.errors import IncrementVersionRequired, TikError
+from tik.core.ids import new_id
+from tik.core.records import Record
+from tik.engine import naming, streams
+from tik.engine.auth import Principal
+from tik.engine.context import EngineContext
+from tik.engine.errors import DccMismatch
+from tik.store.port import Claim
+
+__all__ = [
+    "SceneHandler",
+    "OpenContext",
+    "WorkVersions",
+    "DEFAULT_THUMBNAIL_SIZE",
+    "latest_pointer",
+]
+
+LOG = logging.getLogger(__name__)
+
+DEFAULT_THUMBNAIL_SIZE = (220, 124)
+
+
+def latest_pointer(work_id: str) -> str:
+    return f"latest/{work_id}"
+
+
+@dataclass(frozen=True)
+class OpenContext:
+    """What ``open_work_version`` returns. Pass it as ``derived_from`` to the next one."""
+
+    work_version_id: str
+    work_id: str
+    number: int
+    scene_path: str
+    abs_path: Path
+
+
+class WorkVersions:
+    def __init__(
+        self, ctx: EngineContext, thumbnail_size: tuple[int, int] = DEFAULT_THUMBNAIL_SIZE
+    ):
+        self.ctx = ctx
+        self.thumbnail_size = thumbnail_size
+
+    def _number_of(self, record_id: str) -> int | None:
+        record = self.ctx.index.find(record_id)
+        if record is None:
+            return None
+        try:
+            return int(record.body["number"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def new_work_version(
+        self,
+        work_id: str,
+        principal: Principal,
+        handler: SceneHandler,
+        notes: str = "",
+        derived_from: str | OpenContext | None = None,
+        *,
+        file_format: str | None = None,
+    ) -> Record:
+        """Save the open scene as the next work version of ``work_id`` and return its record."""
+        self.ctx.authorize(principal, "new_work_version", work_id)
+        work = self.ctx.get(work_id, "work")
+        if isinstance(derived_from, OpenContext):
+            derived_from = derived_from.work_version_id
+        if derived_from is not None:
+            self.ctx.get(derived_from, "work_version")
+        work_dcc = work.body.get("dcc", "")
+        if naming.collision_key(handler.name) != naming.collision_key(work_dcc):
+            raise DccMismatch(f"work {work.body.get('name')!r} is {work_dcc}, not {handler.name}")
+        formats = list(handler.formats)
+        ext = naming.normalize_extension(file_format or (formats[0] if formats else ""))
+        if formats and ext not in {naming.normalize_extension(f) for f in formats}:
+            raise ValueError(f"{handler.name} cannot save {ext}; it saves {formats}")
+
+        subprojects, task_name, category_name, dcc, work_name = self.ctx.work_path_names(work)
+        names = (subprojects, task_name, category_name, dcc, work_name)
+
+        # Validate names before claiming so a bad name does not burn a number.
+        naming.work_file_path(*names, 1, ext)
+
+        token = new_id()
+        claim = self.ctx.claim_next(work_id, token, principal.id)
+        number = claim.number
+
+        rel = naming.work_file_path(*names, number, ext)
+        target = self.ctx.abs_path(rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # A failure here leaves the claim as is: it becomes abandoned, never reused.
+        written = handler.save_as(str(target))
+        try:
+            scene_path = self.ctx.rel_path(written or target)
+        except ValueError:
+            raise TikError(
+                f"{handler.name} wrote {written}, outside the project root "
+                f"{self.ctx.project_root}; v{number:03d} is left abandoned"
+            ) from None
+        actual_format = Path(scene_path).suffix or ext
+
+        thumbnail = self._thumbnail(handler, names, number)
+        inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
+
+        body = {
+            "number": number,
+            "author": principal.id,
+            "derived_from": derived_from,
+            "scene_path": scene_path,
+            "file_format": actual_format,
+            "dcc_version": str(handler.version() or ""),
+            "thumbnail": thumbnail,
+            "notes": notes,
+            "inputs": inputs,
+            "workstation": socket.gethostname(),
+        }
+        record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
+        self.ctx.store.promote_claim(work_id, number, token, record.id)
+        streams.advance_pointer(
+            self.ctx.store, latest_pointer(work_id), record.id, number, self._number_of
+        )
+        return record
+
+    def _thumbnail(self, handler, names, number) -> str | None:
+        rel = naming.thumbnail_path(*names, number)
+        path = self.ctx.abs_path(rel)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            ok = handler.thumbnail(str(path), *self.thumbnail_size)
+        except Exception as exc:  # a thumbnail never fails a save
+            LOG.warning("thumbnail capture failed: %s", exc)
+            return None
+        return rel if ok and path.is_file() else None
+
+    def save(self, work_version_id: str, principal: Principal, handler: SceneHandler) -> Record:
+        """Overwrite the scene of an existing work version. Never creates one.
+
+        Allowed only for the work version's author and only while no publish
+        version references it. Otherwise raises ``IncrementVersionRequired``.
+        """
+        self.ctx.authorize(principal, "save", work_version_id)
+        work_version = self.ctx.get(work_version_id, "work_version")
+        self.ctx.index.refresh()  # another machine may have published it meanwhile
+        number = int(work_version.body.get("number", 0))
+        author = work_version.body.get("author")
+        if author != principal.id:
+            raise IncrementVersionRequired(
+                f"v{number:03d} was saved by {author}; increment the version to keep your changes"
+            )
+        published = self.ctx.index.publish_versions_of_work_version(work_version_id)
+        if published:
+            raise IncrementVersionRequired(
+                f"v{number:03d} is published ({len(published)} publish version(s) reference it) "
+                "and is frozen; increment the version to keep your changes"
+            )
+        handler.save(str(self.ctx.abs_path(work_version.body["scene_path"])))
+        return work_version
+
+    def is_frozen(self, work_version_id: str, principal: Principal | None = None) -> bool:
+        """True once any publish version (deleted ones too) was made from the work version."""
+        if principal is not None:
+            self.ctx.authorize(principal, "read", work_version_id)
+        return bool(self.ctx.index.publish_versions_of_work_version(work_version_id))
+
+    def open_work_version(self, work_version_id: str, principal: Principal) -> OpenContext:
+        """Where the scene is. Claims nothing; the DCC opens the file itself."""
+        self.ctx.authorize(principal, "open_work_version", work_version_id)
+        return self.open_context(self.ctx.get(work_version_id, "work_version"))
+
+    def open_context(self, work_version: Record) -> OpenContext:
+        scene_path = work_version.body["scene_path"]
+        return OpenContext(
+            work_version_id=work_version.id,
+            work_id=work_version.parent_id or "",
+            number=int(work_version.body.get("number", 0)),
+            scene_path=scene_path,
+            abs_path=self.ctx.abs_path(scene_path),
+        )
+
+    def context_for_path(
+        self, abs_path: str | os.PathLike[str], principal: Principal
+    ) -> OpenContext | None:
+        """The work version whose scene is ``abs_path``, or None (outside the project,
+        unknown, or deleted). An indexed lookup; the index catches up once on a miss."""
+        try:
+            rel = self.ctx.rel_path(abs_path)
+        except ValueError:
+            return None
+        work_version = self.ctx.index.work_version_by_scene_path(rel)
+        if work_version is None:
+            self.ctx.index.refresh()  # another machine may have just saved it
+            work_version = self.ctx.index.work_version_by_scene_path(rel)
+        if work_version is None:
+            return None
+        self.ctx.authorize(principal, "read", work_version.id)
+        return self.open_context(work_version)
+
+    def latest(self, work_id: str, principal: Principal) -> Record | None:
+        """The latest work version: the pointer if it is sound, otherwise recomputed."""
+        self.ctx.authorize(principal, "read", work_id)
+        self.ctx.index.refresh()
+        from_records = self.ctx.index.latest_work_version(work_id)
+        pointer = self.ctx.store.read_pointer(latest_pointer(work_id))
+        if pointer is not None:
+            record = self.ctx.index.find(pointer.value)
+            if (
+                record is not None
+                and record.kind == "work_version"
+                and record.parent_id == work_id
+                and not self.ctx.index.is_deleted(record.id)
+                and (from_records is None or record.body["number"] >= from_records.body["number"])
+            ):
+                return record
+        return from_records
+
+    def abandoned_claims(
+        self,
+        principal: Principal,
+        work_id: str | None = None,
+        *,
+        stale_after: timedelta = timedelta(hours=1),
+    ) -> list[Claim]:
+        """Claims that never became work versions, for the hub. All works when ``work_id``
+        is None."""
+        self.ctx.authorize(principal, "read", work_id)
+        self.ctx.index.refresh()
+        works = [work_id] if work_id else [w.id for w in self.ctx.index.records("work")]
+        out: list[Claim] = []
+        for wid in works:
+            recorded = {
+                int(v.body.get("number", 0))
+                for v in self.ctx.index.work_versions(wid, include_deleted=True)
+            }
+            out.extend(
+                streams.abandoned_claims(self.ctx.store, wid, recorded, stale_after=stale_after)
+            )
+        return out

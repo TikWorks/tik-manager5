@@ -1,0 +1,323 @@
+"""Houdini handler, ported from TM4's ``dcc/houdini/main.py``, ``utils.py`` and ``ingest/``.
+
+``hou`` is imported inside each method, so this module imports outside Houdini
+(tests inject a fake ``hou``).
+
+File formats follow the license, as TM4's ``resolve_extension``: Apprentice and
+Education save ``.hipnc``, Indie saves ``.hiplc`` (or ``.hipnc``), Commercial
+saves any of the three. ``formats`` lists the license's preferred format
+first, and ``save_as`` rewrites a requested extension the license cannot write
+to the one it can, returning the path actually written (the engine records it).
+
+Input stamps are two locked spare string parameters, ``tik_publish_version_id`` and
+``tik_publish_version_number``, on the node that loads the publish: the Alembic or File
+SOP, the LOP ``reference``/``sublayer`` node, or the top nodes a merged ``.hip``
+brought in. Houdini has no references, so a merged scene's own stamped loaders
+are real inputs of this scene too and are reported; only nodes inside locked
+HDAs are skipped (those belong to the asset definition).
+
+Python 3.9 syntax: this file runs inside Houdini.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import List, Optional
+
+from tik_bridge.handlers.base import DccHandler, FrameRanges
+
+__all__ = [
+    "HoudiniHandler",
+    "HIP_FORMATS",
+    "STAMP_ID_PARM",
+    "STAMP_NUMBER_PARM",
+    "license_formats",
+]
+
+HIP_FORMATS = [".hip", ".hiplc", ".hipnc"]
+
+#: Spare parameter names of an input stamp.
+STAMP_ID_PARM = "tik_publish_version_id"
+STAMP_NUMBER_PARM = "tik_publish_version_number"
+
+#: Network roots a merged ``.hip`` can add nodes to.
+MERGE_ROOTS = ("/obj", "/stage", "/out", "/mat", "/ch", "/shop", "/img", "/tasks")
+
+ALEMBIC_EXTENSIONS = (".abc",)
+USD_EXTENSIONS = (".usd", ".usda", ".usdc", ".usdz", ".usdnc", ".usdlc")
+#: Loaded with a File SOP (TM4's STL ingest, generalised).
+FILE_SOP_EXTENSIONS = (
+    ".bgeo",
+    ".bgeo.sc",
+    ".bgeo.gz",
+    ".geo",
+    ".obj",
+    ".stl",
+    ".ply",
+    ".vdb",
+)
+
+
+def _hou():
+    import hou
+
+    return hou
+
+
+def license_formats() -> List[str]:
+    """Extensions the running Houdini license can save, preferred first."""
+    hou = _hou()
+    category = hou.licenseCategory()
+    kinds = hou.licenseCategoryType
+    non_commercial = [getattr(kinds, n, None) for n in ("Apprentice", "ApprenticeHD", "Education")]
+    if hou.isApprentice() or category in [k for k in non_commercial if k is not None]:
+        return [".hipnc"]
+    if category == getattr(kinds, "Indie", object()):
+        return [".hiplc", ".hipnc"]
+    return list(HIP_FORMATS)
+
+
+def _split_ext(path: str):
+    lower = str(path).lower()
+    for ext in (".bgeo.sc", ".bgeo.gz"):
+        if lower.endswith(ext):
+            return str(path)[: -len(ext)], ext
+    stem, ext = os.path.splitext(str(path))
+    return stem, ext.lower()
+
+
+def node_name_for(path: str) -> str:
+    """A valid Houdini node name from a file name."""
+    stem = os.path.basename(_split_ext(path)[0])
+    name = re.sub(r"[^A-Za-z0-9_]", "_", stem) or "tik_input"
+    return "_" + name if name[0].isdigit() else name
+
+
+def job_relative(path: str) -> str:
+    """``$JOB/...`` when ``path`` sits under ``$JOB``, as TM4's ingests; else the path."""
+    path = str(path).replace("\\", "/")
+    job = _hou().getenv("JOB")
+    if job:
+        job = job.replace("\\", "/").rstrip("/")
+        if os.path.normcase(path).startswith(os.path.normcase(job + "/")):
+            return "$JOB" + path[len(job) :]
+    return path
+
+
+class HoudiniHandler(DccHandler):
+    name = "houdini"
+    thumbnails_enabled = True
+
+    @property
+    def formats(self) -> List[str]:  # type: ignore[override]
+        try:
+            preferred = license_formats()
+        except ImportError:  # outside Houdini: every format, commercial order
+            return list(HIP_FORMATS)
+        return preferred + [f for f in HIP_FORMATS if f not in preferred]
+
+    def get_dcc_version(self) -> str:
+        return ".".join(str(v) for v in _hou().applicationVersion()[:2])
+
+    # -- save / open -------------------------------------------------------------------
+
+    def licensed_path(self, abs_path: str) -> str:
+        """``abs_path`` with an extension the license can write (TM4's ``resolve_extension``)."""
+        stem, ext = os.path.splitext(str(abs_path))
+        allowed = license_formats()
+        return abs_path if ext.lower() in allowed else stem + allowed[0]
+
+    def _save_as(self, abs_path: str) -> str:
+        target = self.licensed_path(abs_path)
+        _hou().hipFile.save(file_name=target)
+        return target
+
+    def _save(self, abs_path: str) -> None:
+        _hou().hipFile.save()
+
+    def open(self, abs_path: str, force: bool = True) -> None:
+        _hou().hipFile.load(str(abs_path), suppress_save_prompt=force, ignore_load_warnings=False)
+
+    def is_modified(self) -> bool:
+        return bool(_hou().hipFile.hasUnsavedChanges())
+
+    def current_scene(self) -> Optional[str]:
+        hip = _hou().hipFile
+        path = hip.path()
+        # TM4: an untitled scene is ``untitled.hip`` in the working folder.
+        if not path or hip.isNewFile() or os.path.splitext(os.path.basename(path))[0] == "untitled":
+            return None
+        return os.path.abspath(path)
+
+    # -- thumbnail --------------------------------------------------------------------------
+
+    def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
+        """Flipbook the current frame of the Scene Viewer to a file, as TM4."""
+        hou = _hou()
+        if not hou.isUIAvailable():
+            return False  # hython: no viewport
+        viewer = hou.ui.curDesktop().paneTabOfType(hou.paneTabType.SceneViewer)
+        if viewer is None:
+            return False
+        frame = hou.frame()
+        options = viewer.flipbookSettings().stash()
+        options.frameRange((frame, frame))
+        options.outputToMPlay(False)
+        options.output(abs_path.replace("\\", "/"))
+        options.useResolution(True)
+        options.resolution((width, height))
+        viewer.flipbook(viewer.curViewport(), options)
+        return True
+
+    # -- timeline ------------------------------------------------------------------------------
+
+    def get_ranges(self) -> Optional[FrameRanges]:
+        playbar = _hou().playbar
+        start, end = playbar.frameRange()[:2]
+        lo, hi = playbar.playbackRange()[:2]
+        return FrameRanges(float(start), float(lo), float(hi), float(end))
+
+    def set_ranges(self, ranges) -> None:
+        if not isinstance(ranges, FrameRanges):
+            ranges = FrameRanges.from_list(ranges)
+        playbar = _hou().playbar
+        playbar.setFrameRange(ranges.start, ranges.end)
+        playbar.setPlaybackRange(ranges.min, ranges.max)
+
+    def get_fps(self) -> Optional[float]:
+        return float(_hou().fps())
+
+    def set_fps(self, fps: float) -> None:
+        # TM4: changing the fps rescales the playbar; put the frame ranges back.
+        ranges = self.get_ranges()
+        _hou().setFps(fps)
+        if ranges is not None:
+            self.set_ranges(ranges)
+
+    def get_current_frame(self) -> Optional[float]:
+        return float(_hou().frame())
+
+    def main_window(self):
+        return _hou().qt.mainWindow()
+
+    # -- input stamps -----------------------------------------------------------------------------
+
+    def _set_locked_string(self, node, name: str, label: str, value: str) -> None:
+        hou = _hou()
+        if node.parm(name) is None:
+            template = hou.StringParmTemplate(name, label, 1)
+            group = node.parmTemplateGroup()
+            group.append(template)
+            node.setParmTemplateGroup(group)
+        parm = node.parm(name)
+        parm.lock(False)
+        parm.set(value)
+        parm.lock(True)
+
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+        if isinstance(node, str):
+            node = _hou().node(node)
+        self._set_locked_string(
+            node, STAMP_ID_PARM, "Tik Publish Version Id", str(publish_version_id)
+        )
+        self._set_locked_string(
+            node, STAMP_NUMBER_PARM, "Tik Publish Version Number", str(int(number))
+        )
+
+    def iter_input_stamps(self):
+        root = _hou().node("/")
+        for node in root.allSubChildren(recurse_in_locked_nodes=False):
+            parm = node.parm(STAMP_ID_PARM)
+            if parm is None:
+                continue
+            publish_version_id = parm.eval() or ""
+            number = 0
+            number_parm = node.parm(STAMP_NUMBER_PARM)
+            if number_parm is not None:
+                try:
+                    number = int(number_parm.eval() or 0)
+                except (TypeError, ValueError):
+                    number = 0
+            yield publish_version_id, number, node.path()
+
+    # -- ingest (TM4's ingest/source.py, alembic.py, stl.py, usd.py) -------------------------------
+
+    def _geo_container(self, name: str):
+        """A fresh ``geo`` object under ``/obj``, emptied of any default nodes (TM4)."""
+        geo = _hou().node("/obj").createNode("geo", node_name=name)
+        for child in list(geo.children()):
+            child.destroy()
+        geo.moveToGoodPosition()
+        return geo
+
+    def import_alembic(self, abs_path: str):
+        """An Alembic SOP inside a new ``geo`` object. Returns the SOP."""
+        name = node_name_for(abs_path)
+        sop = self._geo_container(name).createNode("alembic", node_name=name)
+        sop.parm("fileName").set(job_relative(abs_path))
+        sop.moveToGoodPosition()
+        return sop
+
+    def import_file(self, abs_path: str):
+        """A File SOP inside a new ``geo`` object (TM4's STL ingest). Returns the SOP."""
+        name = node_name_for(abs_path)
+        sop = self._geo_container(name).createNode("file", node_name=name)
+        sop.parm("file").set(job_relative(abs_path))
+        sop.moveToGoodPosition()
+        return sop
+
+    def load_usd(self, abs_path: str, mode: str = "reference"):
+        """A LOP ``reference`` (or ``sublayer``) node in ``/stage``, as TM4's USD ingest."""
+        hou = _hou()
+        stage = hou.node("/stage") or hou.node("/").createNode("lopnet", "stage")
+        lop = stage.createNode("sublayer" if mode == "sublayer" else "reference")
+        try:
+            lop.setName(node_name_for(abs_path), unique_name=True)
+        except TypeError:
+            lop.setName(node_name_for(abs_path))
+        lop.parm("filepath1").set(job_relative(abs_path))
+        lop.moveToGoodPosition()
+        return lop
+
+    def merge_scene(self, abs_path: str) -> list:
+        """Merge a ``.hip`` into this scene (Houdini has no references). Returns the new nodes."""
+        hou = _hou()
+
+        def top_nodes():
+            found = {}
+            for root_path in MERGE_ROOTS:
+                root = hou.node(root_path)
+                for child in root.children() if root is not None else ():
+                    found[child.path()] = child
+            return found
+
+        before = top_nodes()
+        hou.hipFile.merge(
+            str(abs_path), node_pattern="*", overwrite_on_conflict=False, ignore_load_warnings=False
+        )
+        return [node for path, node in top_nodes().items() if path not in before]
+
+    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "reference"):
+        """Bring a published file in and stamp the node(s) that load it. Returns node paths.
+
+        ``.hip*`` merges (both modes, as TM4); ``.abc`` makes an Alembic SOP; USD
+        makes a LOP reference (``mode="reference"``) or sublayer (``"sublayer"``
+        or ``"import"``); other geometry makes a File SOP.
+        """
+        if mode not in ("reference", "import", "sublayer"):
+            raise ValueError("mode must be 'reference', 'import' or 'sublayer', not %r" % mode)
+        _stem, ext = _split_ext(abs_path)
+        if ext in HIP_FORMATS:
+            nodes = self.merge_scene(abs_path)
+        elif ext in ALEMBIC_EXTENSIONS:
+            nodes = [self.import_alembic(abs_path)]
+        elif ext in USD_EXTENSIONS:
+            nodes = [self.load_usd(abs_path, "reference" if mode == "reference" else "sublayer")]
+        elif ext in FILE_SOP_EXTENSIONS:
+            nodes = [self.import_file(abs_path)]
+        else:
+            raise ValueError("Houdini cannot ingest %r files" % ext)
+        for node in nodes:
+            self.write_input_stamp(node, publish_version_id, number)
+        return [node.path() for node in nodes]

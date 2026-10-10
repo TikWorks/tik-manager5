@@ -1,0 +1,63 @@
+{
+    "id": 1001,
+    "name": "clean",
+    "path": "",
+    "mode": "global",
+    "resolution": [
+        1920,
+        1080
+    ],
+    "fps": 25,
+    "subs": [
+        {
+            "id": 1002,
+            "name": "Assets",
+            "path": "Assets",
+            "subs": [
+                {
+                    "id": 1003,
+                    "name": "Characters",
+                    "path": "Assets/Characters",
+                    "subs": [
+                        {
+                            "id": 1004,
+                            "name": "Bob",
+                            "path": "Assets/Characters/Bob",
+                            "subs": []
+                        }
+                    ]
+                },
+                {
+                    "id": 1005,
+                    "name": "Props",
+                    "path": "Assets/Props",
+                    "subs": [],
+                    "deleted": true
+                }
+            ],
+            "mode": "asset"
+        },
+        {
+            "id": 1006,
+            "name": "Shots",
+            "path": "Shots",
+            "subs": [
+                {
+                    "id": 1007,
+                    "name": "SQ010",
+                    "path": "Shots/SQ010",
+                    "subs": [
+                        {
+                            "id": 1008,
+                            "name": "SH0010",
+                            "path": "Shots/SQ010/SH0010",
+                            "subs": [],
+                            "fps": 24
+                        }
+                    ]
+                }
+            ],
+            "mode": "shot"
+        }
+    ]
+}

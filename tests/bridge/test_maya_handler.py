@@ -1,0 +1,344 @@
+"""MayaHandler against a fake ``maya.cmds`` injected into ``sys.modules``."""
+
+from __future__ import annotations
+
+import fnmatch
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from tik_bridge.handlers import handler_for
+from tik_bridge.handlers.maya import DEFAULT_DAG_NODES, MayaHandler
+from tik_bridge.session import Session
+
+
+class FakeCmds:
+    def __init__(self):
+        self.calls: list[tuple[str, tuple, dict]] = []
+        self.scene = ""
+        self.modified = False
+        self.batch = False
+        self.dag = list(DEFAULT_DAG_NODES)
+        self.render_globals = {
+            "defaultRenderGlobals.imageFormat": 32,
+            "defaultResolution.width": 960,
+            "defaultResolution.height": 540,
+            "defaultResolution.deviceAspectRatio": 960 / 540,
+        }
+        # node -> {"type": str, "referenced": bool, "attrs": {name: [value, locked]}}
+        self.nodes: dict[str, dict] = {}
+        self.ranges = {
+            "animationStartTime": 1.0,
+            "minTime": 1001.0,
+            "maxTime": 1100.0,
+            "animationEndTime": 1120.0,
+        }
+
+    def _log(self, name, args, kwargs):
+        self.calls.append((name, args, kwargs))
+
+    def add_node(self, name, node_type="transform", referenced=False):
+        self.nodes[name] = {"type": node_type, "referenced": referenced, "attrs": {}}
+
+    # -- file --------------------------------------------------------------
+    def file(self, *args, **kwargs):
+        self._log("file", args, kwargs)
+        if kwargs.get("query"):
+            if kwargs.get("sceneName"):
+                return self.scene
+            if kwargs.get("modified"):
+                return self.modified
+        if "rename" in kwargs:
+            self.scene = kwargs["rename"]
+            return self.scene
+        if kwargs.get("save"):
+            Path(self.scene).write_text("//Maya " + kwargs.get("type", ""))
+            self.modified = False
+            return self.scene
+        if kwargs.get("open"):
+            self.scene = args[0]
+            return self.scene
+        if kwargs.get("reference"):
+            ns = kwargs["namespace"]
+            self.add_node(ns + "RN", "reference")
+            self.add_node(ns + ":geo", referenced=True)
+            return [ns + ":geo"]
+        if kwargs.get("i"):
+            self.add_node("|imported_grp")
+            self.add_node("|imported_grp|child")
+            return ["|imported_grp", "|imported_grp|child"]
+        raise AssertionError(f"unexpected file call {args} {kwargs}")
+
+    def referenceQuery(self, target, **kwargs):  # noqa: N802
+        if kwargs.get("referenceNode"):
+            return target.split(":")[0] + "RN"
+        if kwargs.get("isNodeReferenced"):
+            return self.nodes[target]["referenced"]
+        raise AssertionError(kwargs)
+
+    def about(self, **kwargs):
+        if kwargs.get("batch"):
+            return self.batch
+        if kwargs.get("majorVersion"):
+            return 2025
+        raise AssertionError(kwargs)
+
+    def currentTime(self, **kwargs):  # noqa: N802
+        return 1042.0
+
+    def playbackOptions(self, **kwargs):  # noqa: N802
+        if kwargs.pop("query", False):
+            (key,) = kwargs
+            return self.ranges[key]
+        self.ranges.update(kwargs)
+
+    # -- attributes ----------------------------------------------------------
+    def getAttr(self, plug):  # noqa: N802
+        if plug in self.render_globals:
+            return self.render_globals[plug]
+        node, attr = plug.split(".")
+        return self.nodes[node]["attrs"][attr][0]
+
+    def setAttr(self, plug, *value, **kwargs):  # noqa: N802
+        self._log("setAttr", (plug, *value), kwargs)
+        if plug in self.render_globals:
+            self.render_globals[plug] = value[0]
+            return
+        node, attr = plug.split(".")
+        slot = self.nodes[node]["attrs"][attr]
+        if "lock" in kwargs:
+            slot[1] = kwargs["lock"]
+            return
+        if slot[1]:
+            raise RuntimeError(f"{plug} is locked")
+        assert kwargs.get("type") == "string"
+        slot[0] = value[0]
+
+    def addAttr(self, node, longName, dataType):  # noqa: N802, N803
+        assert dataType == "string"
+        self.nodes[node]["attrs"][longName] = [None, False]
+
+    def attributeQuery(self, attr, node, exists):  # noqa: N802
+        return attr in self.nodes[node]["attrs"]
+
+    def nodeType(self, node):  # noqa: N802
+        return self.nodes[node]["type"]
+
+    def ls(self, *args, **kwargs):
+        if kwargs.get("dag"):
+            return list(self.dag)
+        if kwargs.get("assemblies"):
+            return [n for n in self.nodes if n.count("|") == 1]
+        if args and isinstance(args[0], list):
+            return [n for n in args[0] if n in self.nodes]
+        if args and "." in args[0]:
+            pattern, attr = args[0].split(".")
+            return [
+                n
+                for n, data in self.nodes.items()
+                if attr in data["attrs"] and fnmatch.fnmatch(n.split(":")[-1], pattern)
+            ]
+        raise AssertionError((args, kwargs))
+
+    def playblast(self, **kwargs):
+        self._log("playblast", (), kwargs)
+        assert self.render_globals["defaultRenderGlobals.imageFormat"] == 8
+        Path(kwargs["completeFilename"]).write_bytes(b"jpg")
+        return kwargs["completeFilename"]
+
+
+class FakeMel:
+    def __init__(self):
+        self.evals: list[str] = []
+        self.fps = 25.0
+
+    def eval(self, text):
+        self.evals.append(text)
+        if text == "currentTimeUnitToFPS":
+            return self.fps
+        if text.startswith("currentUnit -time "):
+            value = text.split()[-1].rstrip(";").replace("fps", "")
+            if value == "13":
+                raise RuntimeError("bad unit")
+            self.fps = float(value)
+            return None
+        raise AssertionError(text)
+
+
+@pytest.fixture
+def maya(monkeypatch):
+    cmds, mel = FakeCmds(), FakeMel()
+    package = types.ModuleType("maya")
+    package.cmds = cmds
+    package.mel = mel
+    monkeypatch.setitem(sys.modules, "maya", package)
+    monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
+    monkeypatch.setitem(sys.modules, "maya.mel", mel)
+    return cmds, mel
+
+
+def test_module_imports_without_maya():
+    handler = handler_for("Maya")
+    assert isinstance(handler, MayaHandler)
+    assert handler.file_formats == [".ma", ".mb"]
+
+
+@pytest.mark.parametrize(("ext", "maya_type"), [(".ma", "mayaAscii"), (".mb", "mayaBinary")])
+def test_save_as_uses_file_type(maya, tmp_path, ext, maya_type):
+    cmds, _ = maya
+    target = tmp_path / "shot" / ("main_v001" + ext)
+    written = MayaHandler().save_as(str(target))
+    assert written == str(target)
+    assert ("file", (), {"rename": str(target)}) in cmds.calls
+    assert ("file", (), {"save": True, "type": maya_type}) in cmds.calls
+    assert target.read_text() == "//Maya " + maya_type
+
+
+def test_save_as_rejects_other_formats(maya, tmp_path):
+    with pytest.raises(ValueError, match=r"\.obj"):
+        MayaHandler().save_as(str(tmp_path / "x.obj"))
+
+
+def test_plain_save_renames_only_when_needed(maya, tmp_path):
+    cmds, _ = maya
+    handler = MayaHandler()
+    target = tmp_path / "a.ma"
+    handler.save_as(str(target))
+    cmds.calls.clear()
+    handler.save(str(target))
+    assert [c for c in cmds.calls if "rename" in c[2]] == []
+    other = tmp_path / "b.mb"
+    handler.save(str(other))
+    assert ("file", (), {"rename": str(other)}) in cmds.calls
+
+
+def test_thumbnail_playblasts_current_frame(maya, tmp_path):
+    cmds, _ = maya
+    path = tmp_path / "thumbs" / "main_v001.jpg"
+    assert MayaHandler().capture_thumbnail(str(path), 220, 124)
+    (call,) = [c for c in cmds.calls if c[0] == "playblast"]
+    kwargs = call[2]
+    assert kwargs["completeFilename"] == str(path)
+    assert kwargs["frame"] == [1042.0]
+    assert (kwargs["width"], kwargs["height"]) == (220, 124)
+    assert kwargs["format"] == "image"
+    assert kwargs["viewer"] is False and kwargs["showOrnaments"] is False
+    # The render globals image format is put back.
+    assert cmds.render_globals["defaultRenderGlobals.imageFormat"] == 32
+
+
+def test_thumbnail_skipped_in_batch(maya, tmp_path):
+    cmds, _ = maya
+    cmds.batch = True
+    assert MayaHandler().capture_thumbnail(str(tmp_path / "t.jpg"), 10, 10) is False
+
+
+def test_stamps_round_trip(maya, tmp_path):
+    cmds, _ = maya
+    handler = MayaHandler()
+    (ref_node,) = handler.ingest(str(tmp_path / "rig.ma"), "pub-rig", 4, mode="reference")
+    assert ref_node == "rigRN"
+    tops = handler.ingest(str(tmp_path / "set.ma"), "pub-set", 2, mode="import")
+    assert tops == ["|imported_grp"]
+    # A stamp inside a referenced file belongs to the upstream publish: ignored.
+    cmds.add_node("rig:upstream", referenced=True)
+    cmds.nodes["rig:upstream"]["attrs"]["tikPublishVersionId"] = ["pub-model", True]
+
+    assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionId"] == ["pub-rig", True]
+    assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["4", True]
+    assert handler.read_input_stamps() == ["pub-rig", "pub-set"]
+    assert sorted(handler.iter_input_stamps()) == [
+        ("pub-rig", 4, "rigRN"),
+        ("pub-set", 2, "|imported_grp"),
+    ]
+
+    # Re-stamping a locked attribute unlocks, sets and locks again.
+    handler.write_input_stamp("rigRN", "pub-rig", 5)
+    assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["5", True]
+
+
+def test_modified_scene_detection(maya):
+    cmds, _ = maya
+    handler = MayaHandler()
+    cmds.modified = True
+    assert handler.is_modified() is False  # untitled and empty, as TM4
+    cmds.dag.append("pCube1")
+    assert handler.is_modified() is True
+    assert handler.current_scene() is None
+
+
+def test_ranges_and_fps(maya):
+    cmds, mel = maya
+    handler = MayaHandler()
+    ranges = handler.get_ranges()
+    assert ranges.to_list() == [1.0, 1001.0, 1100.0, 1120.0]
+    handler.set_ranges([0, 1, 50, 60])
+    assert cmds.ranges["maxTime"] == 50
+    assert handler.get_fps() == 25.0
+    handler.set_fps(24.0)
+    assert mel.evals[-1] == "currentUnit -time 24fps;"
+    handler.set_fps(29.97)
+    assert mel.evals[-1] == "currentUnit -time 29.97fps;"
+    with pytest.raises(ValueError):
+        handler.set_fps(13)
+    assert handler.dcc_version == "2025"
+    assert handler.version() == "2025"
+
+
+def test_session_over_maya_handler(maya, project):
+    cmds, _ = maya
+    handler = MayaHandler()
+    session = Session(project["engine"], handler)
+    result = session.new_work(project["category"].id, "main", "from maya")
+    assert result.ok, result.message
+    work_version = result.work_version
+    assert work_version.body["dcc_version"] == "2025"
+    assert work_version.body["thumbnail"]
+    assert Path(cmds.scene).name == "anim_Animation_main_v001.ma"
+    assert session.context().label == "anim / Animation / v001, yours"
+
+
+def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
+    """TM4's metadata on a Maya scene: Save New Work applies the fps, frame range and
+    resolution the task inherits; Increment Version only reports what differs."""
+    cmds, mel = maya
+    engine = project["engine"]
+    proj = engine.index.records("project")[0]
+    engine.set_metadata(proj.id, "fps", 24)
+    engine.set_metadata(proj.id, "resolution", [2048, 858])
+    engine.set_metadata(proj.id, "start_frame", 1001)
+    engine.set_metadata(proj.id, "end_frame", 1100)
+    engine.set_metadata(project["shot"].id, "end_frame", 1050)  # the shot is shorter
+    session = Session(engine, MayaHandler())
+
+    result = session.new_work(project["category"].id, "main", "from maya")
+    assert result.ok, result.message
+    assert result.details == ["Set fps 24", "Set frame range 1001-1050", "Set resolution 2048x858"]
+    assert mel.fps == 24.0 and "currentUnit -time 24fps;" in mel.evals
+    assert cmds.ranges == {
+        "animationStartTime": 1001.0,
+        "minTime": 1001.0,
+        "maxTime": 1050.0,
+        "animationEndTime": 1050.0,
+    }
+    assert (
+        cmds.render_globals["defaultResolution.width"],
+        cmds.render_globals["defaultResolution.height"],
+    ) == (2048, 858)
+
+    # The artist changes the scene; the next version warns, as TM4's pre-check does.
+    mel.fps = 30.0
+    cmds.ranges["animationEndTime"] = 1080.0
+    result = session.increment_version("longer")
+    assert result.ok, result.message
+    assert result.details == [
+        "The scene runs at 30 fps; the project says 24 fps.",
+        "The scene's frame range is 1001-1080; the project says 1001-1050.",
+    ]
+    assert mel.fps == 30.0  # nothing was changed behind the artist's back
+
+    # Opting out leaves the scene as it is.
+    result = session.new_work(project["category"].id, "keep", apply_metadata=False)
+    assert result.ok and result.details == [] and mel.fps == 30.0

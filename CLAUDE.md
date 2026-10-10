@@ -1,0 +1,12 @@
+# Working in tik-manager5
+
+- The roadmap: docs/decisions/0001-stage-0-defaults.md and the product documents it cites.
+- `src/tik` is the engine. Python 3.11+, standard library only, never imports Qt or any DCC module.
+- `bridge/tik_bridge` runs inside DCCs. It must stay Python 3.9 syntax (no `match`, no `X | Y` types
+  at runtime, no `dict[str, int]` in runtime annotations without `from __future__ import annotations`).
+- Records are write-once. Never add an `update` to the store port. Change goes in annotation records.
+- Never order by wall clock across machines. Order versions by claimed number, events by (actor, seq).
+- Every store implementation must pass `tests/store_contract.py`.
+- Run `ruff check .`, `ruff format --check .` and `pytest -q` before committing.
+- Use Tik Manager 4's terms exactly: project, subproject, task, category, work, work version, publish, publish version (see docs/schema.md).
+- tik_manager4 is a read-only reference. Port ideas, not code wholesale, and never write to that repo.

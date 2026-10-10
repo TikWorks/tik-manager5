@@ -1,0 +1,26 @@
+{
+    "publish_id": 4001,
+    "name": "Bob_Model_main",
+    "path": "Assets/Characters/Bob/Bob/Model/maya/publish",
+    "version_number": 1,
+    "elements": [
+        {
+            "name": "Source",
+            "type": "source",
+            "suffix": ".ma",
+            "path": "Bob_Model_main/SOURCE_Bob_Model_main_v001.ma",
+            "bundled": false,
+            "bundle_info": {},
+            "bundle_match_id": 0
+        },
+        {
+            "name": "Alembic",
+            "type": "alembic",
+            "suffix": ".abc",
+            "path": "Bob_Model_main/ALEMBIC_Bob_Model_main_v001.abc",
+            "bundled": false,
+            "bundle_info": {},
+            "bundle_match_id": 0
+        }
+    ]
+}

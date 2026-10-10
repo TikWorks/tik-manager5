@@ -1,0 +1,14 @@
+{
+    "name": "Tree",
+    "nice_name": "Tree",
+    "creator": "Admin",
+    "task_id": 20,
+    "subproject_id": 11,
+    "categories": [
+        "Model"
+    ],
+    "path": "Assets/Tree",
+    "file_name": "Tree.ttask",
+    "metadata_overrides": {},
+    "state": "active"
+}

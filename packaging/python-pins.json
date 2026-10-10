@@ -1,0 +1,23 @@
+{
+  "comment": "The Python bundled into the installers: python-build-standalone 'install_only_stripped' builds. URLs and SHA-256 are copied from uv 0.13.0's crates/uv-python-managed/download-metadata.json (uv-0.13.0.tar.gz on PyPI, sha256 9a38bd3406b2106288a38888df785f12c5ddc6db22871aacfe0a0ee766f9f6c0). packaging/build.py refuses an archive whose hash differs. Change all four together.",
+  "python": "3.13.14",
+  "release": "20260805",
+  "targets": {
+    "win-x64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260805/cpython-3.13.14%2B20260805-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "e0df6dea5aa2a7f6fab10ee187abcf1da554e1ebd0aafe4e404ff4a647f92081"
+    },
+    "osx-arm64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260805/cpython-3.13.14%2B20260805-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "f0e634654e1d6b55cf81419eb629caf78f50234d01ede318f78e5091bada6085"
+    },
+    "osx-x64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260805/cpython-3.13.14%2B20260805-x86_64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "ffcd382b54efff287c0b9ae34b3bb6e956b3cb05899f89caa36d83ca11c02f5f"
+    },
+    "linux-x64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260805/cpython-3.13.14%2B20260805-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "39e82d05926bdcd206732026bcd878d9f00e288cd227d91c1fabf379b6ea4fa5"
+    }
+  }
+}

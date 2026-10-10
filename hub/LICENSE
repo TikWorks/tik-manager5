@@ -1,0 +1,11 @@
+Tik Manager 5 Hub
+
+Copyright (c) 2026 Arda Kutlu. All rights reserved.
+
+The contents of this folder (hub/) are proprietary. They are not part of the
+LGPL-3.0-or-later distribution of the Tik Manager 5 engine and DCC bridge, and
+no license to use, copy, modify or distribute them is granted by that license
+or by their presence in this repository.
+
+The hub talks to the LGPL engine only over the sidecar's JSON-RPC protocol
+(docs/sidecar-protocol.md), as a separate process.
