@@ -10,6 +10,7 @@ one principal; the operation classes underneath (``Projects``, ``WorkVersions``,
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 from collections.abc import Callable, Iterable, Mapping
@@ -46,8 +47,27 @@ from tik.store.port import Claim, Presence, StorePort
 #: The metadata folder inside a project root (docs/decisions/0001, decision 2).
 METADATA_DIR = ".tik"
 
+_log = logging.getLogger(__name__)
+
+PublishHook = Callable[["Engine", Record], "str | None"]
+
+
+def default_publish_hooks() -> list[PublishHook]:
+    """The hooks every engine starts with: production trackers post publishes
+    (``tik.trackers.push.after_publish``; it does nothing for an unlinked project)."""
+
+    def tracker_push(engine: Engine, record: Record) -> str | None:
+        from tik.trackers.push import after_publish
+
+        return after_publish(engine, record)
+
+    return [tracker_push]
+
+
 __all__ = [
     "METADATA_DIR",
+    "PublishHook",
+    "default_publish_hooks",
     "Engine",
     "Principal",
     "Policy",
@@ -128,6 +148,12 @@ class Engine:
         self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
         # work id -> the note this engine keeps writing while the work is open
         self._presence_notes: dict[str, dict[str, Any]] = {}
+        #: Called as ``hook(engine, publish_version)`` after every committed publish; each
+        #: returns a line for the artist or None. Production trackers post here
+        #: (``tik.trackers.push.after_publish``). A hook never fails a publish.
+        self.publish_hooks: list[PublishHook] = default_publish_hooks()
+        #: What the hooks said about the last publish (the DCC panel shows it).
+        self.publish_messages: list[str] = []
 
     @classmethod
     def open(
@@ -399,9 +425,11 @@ class Engine:
         inputs: Iterable[str] | None = None,
         notes: str = "",
     ) -> Record:
-        return self.publishing.commit_publish(
+        record = self.publishing.commit_publish(
             ticket, self.principal, elements, entry_role, inputs, notes
         )
+        self._after_publish(record)
+        return record
 
     def publish(
         self,
@@ -412,9 +440,22 @@ class Engine:
         notes: str = "",
     ) -> Record:
         """Publish a work version into its work's publish; returns the publish version."""
-        return self.publishing.publish(
+        record = self.publishing.publish(
             work_version_id, self.principal, elements, entry_role, inputs, notes
         )
+        self._after_publish(record)
+        return record
+
+    def _after_publish(self, record: Record) -> None:
+        self.publish_messages = []
+        for hook in list(self.publish_hooks):
+            try:
+                line = hook(self, record)
+            except Exception as exc:  # noqa: BLE001 - the publish is committed; say so, go on
+                _log.warning("publish hook %r failed: %s", hook, exc, exc_info=True)
+                line = f"{getattr(hook, '__name__', 'a publish hook')} failed: {exc}"
+            if line:
+                self.publish_messages.append(str(line))
 
     def abandon_publish(self, ticket: PublishTicket, reason: str = "") -> Claim:
         """Release a prepared publish whose extraction failed. Its number is never reused."""

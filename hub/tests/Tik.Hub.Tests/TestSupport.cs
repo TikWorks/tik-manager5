@@ -510,6 +510,109 @@ public sealed class FakeHubApi : IHubApi
 
     public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) => Task.FromResult(false);
 
+    // A pretend Kitsu: one server, a saved login or not, projects, a canned sync preview.
+    public string KitsuPassword { get; set; } = "secret";
+    public string? KitsuLogin { get; set; }
+    public List<TrackerProject> KitsuProjects { get; } = [new("kp-1", "Sintel Shorts", "Open"), new("kp-2", "Archive 2024", "Closed")];
+    public ProjectLink? KitsuLink { get; set; }
+    public int PendingPushes { get; set; }
+    public List<SyncChange> SyncChanges { get; } = [];
+    public List<SyncFinding> SyncFindings { get; } = [];
+
+    /// <summary>Thrown by every call that would reach Kitsu (server down, bad login...).</summary>
+    public SidecarRpcException? KitsuFailure { get; set; }
+
+    private TrackerCredentials KitsuCredentials() =>
+        KitsuLogin is null ? new(false, "", "", "", "/home/arda/.config/tik/trackers.json")
+            : new(true, KitsuLogin, "password", "config file (/home/arda/.config/tik/trackers.json)", "/home/arda/.config/tik/trackers.json");
+
+    private void ReachKitsu()
+    {
+        if (KitsuFailure is not null)
+            throw KitsuFailure;
+        if (KitsuLogin is null)
+            throw new SidecarRpcException(-32016, "no Kitsu login on this computer", "TrackerAuthError", null);
+    }
+
+    public Task<TrackerStatus> TrackerStatusAsync(CancellationToken ct = default)
+    {
+        var links = KitsuLink is { } l
+            ? new List<TrackerLinkStatus> { new(l.Tracker, l.Url, l.ProjectId, l.ProjectName, l.PushOnPublish, l.PublishStatus, "Kitsu", KitsuCredentials(), new() { ["subproject"] = 5, ["task"] = 8, ["category"] = 12 }, PendingPushes) }
+            : [];
+        return Task.FromResult(new TrackerStatus([new("kitsu", "Kitsu")], links));
+    }
+
+    public Task<TrackerCredentials> TrackerCredentialsAsync(string url, string tracker = "kitsu", CancellationToken ct = default) =>
+        Task.FromResult(KitsuCredentials());
+
+    public Task<TrackerLoginResult> TrackerLoginAsync(string url, string login, string password, string token = "", bool remember = true, string tracker = "kitsu", CancellationToken ct = default)
+    {
+        Calls.Add($"tracker.login {url} {login}");
+        if (KitsuFailure is not null)
+            throw KitsuFailure;
+        if (password != KitsuPassword)
+            throw new SidecarRpcException(-32016, "Kitsu refused the login for " + login + ": wrong login or password?", "TrackerAuthError", null);
+        KitsuLogin = login;
+        return Task.FromResult(new TrackerLoginResult(new TrackerUser("u-1", "Arda Kutlu", login), KitsuCredentials()));
+    }
+
+    public Task<TrackerProjectsResult> TrackerProjectsAsync(string url, string tracker = "kitsu", CancellationToken ct = default)
+    {
+        ReachKitsu();
+        return Task.FromResult(new TrackerProjectsResult(new TrackerUser("u-1", "Arda Kutlu", KitsuLogin!), KitsuProjects.ToList()));
+    }
+
+    public Task<TrackerLinkResult> TrackerLinkAsync(string url, string projectId, bool pushOnPublish, string publishStatus, string tracker = "kitsu", CancellationToken ct = default)
+    {
+        ReachKitsu();
+        Calls.Add($"tracker.link {projectId} push={pushOnPublish} status={publishStatus}");
+        var project = KitsuProjects.First(p => p.Id == projectId);
+        KitsuLink = new ProjectLink("kitsu", url, projectId, project.Name, pushOnPublish, publishStatus);
+        SetProjectTrackers([new("kitsu", "Kitsu", "project", projectId, project.Name)]);
+        return Task.FromResult(new TrackerLinkResult(KitsuLink, Make.Record("annotation", null, new { field = "tracker.kitsu" })));
+    }
+
+    public Task<RecordDto> TrackerUnlinkAsync(string tracker = "kitsu", CancellationToken ct = default)
+    {
+        Calls.Add("tracker.unlink");
+        KitsuLink = null;
+        SetProjectTrackers(null);
+        return Task.FromResult(Make.Record("annotation", null, new { field = "tracker.kitsu" }));
+    }
+
+    private void SetProjectTrackers(List<TrackerRef>? trackers)
+    {
+        var i = Nodes.FindIndex(n => n.Kind == "project");
+        if (i >= 0)
+            Nodes[i] = Nodes[i] with { Trackers = trackers };
+    }
+
+    public Task<IReadOnlyList<string>> TrackerStatusesAsync(string tracker = "kitsu", CancellationToken ct = default)
+    {
+        ReachKitsu();
+        return Task.FromResult<IReadOnlyList<string>>(["Todo", "Work In Progress", "Waiting For Approval", "Retake"]);
+    }
+
+    public Task<SyncResult> TrackerSyncAsync(bool dryRun, string tracker = "kitsu", CancellationToken ct = default)
+    {
+        ReachKitsu();
+        Calls.Add($"tracker.sync dry_run={dryRun}");
+        var counts = SyncChanges.GroupBy(c => c.Op).ToDictionary(g => g.Key, g => g.Count());
+        var result = new SyncResult("kitsu", "Kitsu", KitsuLink!, SyncChanges.ToList(), SyncFindings.ToList(), counts,
+            new() { ["asset"] = 5, ["shot"] = 3 }, dryRun, dryRun ? 0 : SyncChanges.Count, []);
+        if (!dryRun)
+            SyncChanges.Clear();
+        return Task.FromResult(result);
+    }
+
+    public Task<IReadOnlyList<PushOutcome>> TrackerPushAsync(string? publishVersionId = null, bool dryRun = false, string tracker = "kitsu", CancellationToken ct = default)
+    {
+        Calls.Add("tracker.push");
+        var outcomes = Enumerable.Range(0, PendingPushes).Select(i => new PushOutcome(Make.Id(), "kitsu", "posted", "Posted", "t-1", $"c-{i}")).ToList();
+        PendingPushes = 0;
+        return Task.FromResult<IReadOnlyList<PushOutcome>>(outcomes);
+    }
+
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 

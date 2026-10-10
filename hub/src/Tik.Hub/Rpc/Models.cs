@@ -65,7 +65,11 @@ public sealed record TreeNode(
     string Type,
     string? Status,
     bool Deleted,
-    List<string>? Conflicts = null);
+    List<string>? Conflicts = null,
+    List<TrackerRef>? Trackers = null);
+
+/// <summary>A tree node's link to a production tracker entity (the badge): Kitsu asset “Hero”...</summary>
+public sealed record TrackerRef(string Tracker, string Label, string Entity, string Id, string Name);
 
 public sealed record TreeResult(List<TreeNode> Nodes);
 
@@ -212,3 +216,64 @@ public sealed record Conflict(
     string Text);
 
 public sealed record ConflictsResult(List<Conflict> Conflicts);
+
+
+// Production trackers (docs/sidecar-protocol.md, trackers). Logins live on the user's machine,
+// never in the project; no shape here carries a password or token.
+
+public sealed record TrackerInfo(string Name, string Label);
+
+/// <summary>Whether this machine has a login for a tracker server, and where it comes from.</summary>
+public sealed record TrackerCredentials(bool Found, string Login, string Kind, string Source, string? ConfigPath = null);
+
+public sealed record TrackerUser(string Id, string Name, string Login);
+
+public sealed record TrackerProject(string Id, string Name, string Status);
+
+/// <summary>The project's link: server, tracker project and what a publish posts.</summary>
+public sealed record ProjectLink(string Tracker, string Url, string ProjectId, string ProjectName, bool PushOnPublish, string PublishStatus);
+
+public sealed record TrackerLinkStatus(
+    string Tracker,
+    string Url,
+    string ProjectId,
+    string ProjectName,
+    bool PushOnPublish,
+    string PublishStatus,
+    string Label,
+    TrackerCredentials Credentials,
+    Dictionary<string, int> Linked,
+    int PendingPushes);
+
+public sealed record TrackerStatus(List<TrackerInfo> Trackers, List<TrackerLinkStatus> Links);
+
+public sealed record TrackerLoginResult(TrackerUser User, TrackerCredentials Credentials);
+
+public sealed record TrackerProjectsResult(TrackerUser User, List<TrackerProject> Projects);
+
+public sealed record TrackerLinkResult(ProjectLink Link, RecordDto Record);
+
+public sealed record TrackerStatusesResult(List<string> Statuses);
+
+/// <summary>One thing sync creates (create), links to an existing record (link) or updates (update).</summary>
+public sealed record SyncChange(string Op, string Kind, string Entity, string TrackerId, string Name, string Path, string Detail, string? RecordId);
+
+/// <summary>Something sync noticed and left alone (gone or cancelled on the tracker, deleted here...).</summary>
+public sealed record SyncFinding(string Code, string Path, string Message, string TrackerId, string? RecordId);
+
+public sealed record SyncResult(
+    string Tracker,
+    string Label,
+    ProjectLink Link,
+    List<SyncChange> Changes,
+    List<SyncFinding> Findings,
+    Dictionary<string, int> Counts,
+    Dictionary<string, int> Pulled,
+    bool DryRun,
+    int Applied,
+    List<SyncFinding> Failed);
+
+/// <summary>What happened to one publish version's post: posted, pending, would_post or skipped.</summary>
+public sealed record PushOutcome(string PublishVersionId, string Tracker, string State, string Message, string TaskId, string CommentId);
+
+public sealed record PushResult(List<PushOutcome> Outcomes);

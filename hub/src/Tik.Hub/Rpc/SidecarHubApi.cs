@@ -221,6 +221,47 @@ public sealed class SidecarHubApi : IHubApi
             await c.CallAsync<WorkVersionLocation>("work_versions.open", new { handle = h, workVersionId }, ct).ConfigureAwait(false)
             ?? throw new SidecarException("work_versions.open returned nothing"), ct);
 
+    public Task<TrackerStatus> TrackerStatusAsync(CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<TrackerStatus>("tracker.status", new { handle = h }, ct).ConfigureAwait(false)
+            ?? new TrackerStatus([], []), ct);
+
+    public Task<TrackerCredentials> TrackerCredentialsAsync(string url, string tracker = "kitsu", CancellationToken ct = default) =>
+        RunAsync(async (c, _) =>
+            await c.CallAsync<TrackerCredentials>("tracker.credentials", new { tracker, url }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("tracker.credentials returned nothing"), ct);
+
+    public Task<TrackerLoginResult> TrackerLoginAsync(string url, string login, string password, string token = "", bool remember = true, string tracker = "kitsu", CancellationToken ct = default) =>
+        RunAsync(async (c, _) =>
+            await c.CallAsync<TrackerLoginResult>("tracker.login", new { tracker, url, login, password, token, remember }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("tracker.login returned nothing"), ct);
+
+    public Task<TrackerProjectsResult> TrackerProjectsAsync(string url, string tracker = "kitsu", CancellationToken ct = default) =>
+        RunAsync(async (c, _) =>
+            await c.CallAsync<TrackerProjectsResult>("tracker.projects", new { tracker, url }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("tracker.projects returned nothing"), ct);
+
+    public Task<TrackerLinkResult> TrackerLinkAsync(string url, string projectId, bool pushOnPublish, string publishStatus, string tracker = "kitsu", CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<TrackerLinkResult>("tracker.link", new { handle = h, tracker, url, projectId, pushOnPublish, publishStatus }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("tracker.link returned nothing"), ct);
+
+    public Task<RecordDto> TrackerUnlinkAsync(string tracker = "kitsu", CancellationToken ct = default) =>
+        WriteAsync("tracker.unlink", h => new { handle = h, tracker }, ct);
+
+    public Task<IReadOnlyList<string>> TrackerStatusesAsync(string tracker = "kitsu", CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<string>>(async (c, h) =>
+            (await c.CallAsync<TrackerStatusesResult>("tracker.statuses", new { handle = h, tracker }, ct).ConfigureAwait(false))?.Statuses ?? [], ct);
+
+    public Task<SyncResult> TrackerSyncAsync(bool dryRun, string tracker = "kitsu", CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<SyncResult>("tracker.sync", new { handle = h, tracker, dryRun }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("tracker.sync returned nothing"), ct);
+
+    public Task<IReadOnlyList<PushOutcome>> TrackerPushAsync(string? publishVersionId = null, bool dryRun = false, string tracker = "kitsu", CancellationToken ct = default) =>
+        RunAsync<IReadOnlyList<PushOutcome>>(async (c, h) =>
+            (await c.CallAsync<PushResult>("tracker.push", new { handle = h, tracker, publishVersionId, dryRun }, ct).ConfigureAwait(false))?.Outcomes ?? [], ct);
+
     public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>
         {

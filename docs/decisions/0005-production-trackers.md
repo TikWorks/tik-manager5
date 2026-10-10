@@ -1,0 +1,131 @@
+# 0005: Production trackers: a port, links as annotations, Kitsu first
+
+Status: accepted on 2026-10-10.
+
+## Context
+
+Phase 2 of the roadmap asks for Kitsu, Flow (ShotGrid), ftrack and SyncSketch sync. Tik
+Manager 4 already has a Kitsu sync (`tik_manager4/management/kitsu/main.py`, on top of
+`management_core.ManagementCore`). Studios moving from TM4 expect TM5 to do the same:
+
+- Link a project.
+- Pull asset types, assets, sequences and shots into subprojects and tasks, with Kitsu task
+  types as categories.
+- Post a comment and a status when a publish is made.
+
+TM5 adds three constraints TM4 did not have:
+
+- Records are write-once.
+- Many machines write to the same project without a server.
+- Nothing may be ordered by wall clock.
+
+## Decision
+
+**A tracker port.** `tik.trackers.port.TrackerPort` is everything sync and push need from a
+tracker:
+
+- `connect` and `projects` (TM4's `authenticate` and `get_projects`).
+- `project` and `pull`: one snapshot of asset types, assets, episodes, sequences, shots and
+  tasks, which replaces TM4's per-entity `get_*` calls.
+- `statuses`.
+- `post_publish` (TM4's `request_review`).
+
+`tik.trackers.kitsu.KitsuTracker` implements it on `urllib` (no gazu, standard library only).
+Flow, ftrack and SyncSketch each add one adapter and one line in `tik.trackers.TRACKERS`. The
+CLI, sidecar, hub, sync and push code stays the same: every call takes a `tracker` name,
+`"kitsu"` by default.
+
+**Links are annotations.** A `tracker.<name>` annotation holds every link (`docs/schema.md`,
+Production trackers):
+
+- On the project: the server and the tracker project.
+- On a subproject, task or category: the entity it mirrors, with its name and metadata at
+  the last sync.
+- On a publish version: what was posted, or that the post is pending.
+
+TM4 writes a Kitsu id into each entity's own settings. TM5 cannot: records are write-once, and
+existing records (made by hand, or imported from TM4) must be linkable. Annotations follow
+"latest change wins" (decision 0003), show in `annotations.list` and conflicts like any
+field, and need `configure` (`publish` on a publish version).
+
+**Credentials never enter the project.** Each user's login lives in one of two places:
+
+- The environment: `TIK_KITSU_TOKEN`, or `TIK_KITSU_LOGIN` and `TIK_KITSU_PASSWORD`.
+- Their own `trackers.json` (`%APPDATA%\Tik`, `~/Library/Application Support/Tik`,
+  `$XDG_CONFIG_HOME/tik`), written readable by the user only.
+
+TM4's "remember me" also stores the password in the user's settings. TM5 keeps that, and
+recommends a Kitsu bot token for shared machines and render nodes. No CLI output, sidecar
+result or hub screen shows a secret.
+
+**Sync follows TM4's layout and calls.**
+
+- `Assets` (type asset) holds a subproject per asset type, a task per asset and a category per
+  Kitsu task.
+- `Shots` (type shot) holds episodes, then a subproject per sequence, with a task per shot.
+- Sequence-level tasks go on a task named like the sequence.
+- Shots carry `start_frame`, `end_frame` and `fps` (TM4's `metadata_pairing`).
+- Records are made through the normal create calls, so naming rules, collisions,
+  permissions and events all apply.
+
+A record is found first by its link, then by an unlinked live sibling with the same label.
+It is linked, not duplicated, so a project imported from TM4, or built by hand, adopts its
+existing structure. Sync runs a dry run by default in the hub (the preview) and on request in
+the CLI (`--dry-run`).
+
+**Sync never deletes, and reports instead.** Where TM4 would act on its own, TM5 leaves the
+record alone and lists the case as a finding:
+
+- An entity that is gone or cancelled on the tracker.
+- A record deleted in TM5 that is still live on the tracker. TM4 revives these; TM5 does
+  not, because a deletion in TM5 is someone's decision.
+- A name taken by another record.
+- An entity that moved to another parent.
+
+Cancelled entities are not created, as in TM4.
+
+**Renames follow the tracker only when the tracker changed.** A link remembers the
+tracker's name (and metadata) at the last sync. A new label annotation is written only when
+the tracker's value differs from that memory, so a label changed in TM5 is kept until the
+tracker itself changes again. A rename never moves a folder: labels are annotations, and
+`body.name` stays.
+
+**Push is a publish hook.** As in TM4, a publish posts its comment ("Published <work> v003
+from Tik Manager (<author>).", plus the notes) and the link's status to the Kitsu task of the
+category. It runs as an engine publish hook (`Engine.publish_hooks`), after the publish
+version is recorded, with a short timeout. A tracker failure never fails a publish. The
+publish version gets a `pending` link, and two things retry it: `tik tracker push`, and
+Apply in the hub's Sync dialog. The DCC panel shows the outcome as a line of the publish
+result.
+
+## Consequences
+
+**Where to do it:**
+
+- CLI: `tik tracker login|projects|link|unlink|sync|status|push`.
+- Sidecar: the `tracker.*` methods.
+- Hub:
+  - Project Settings, with a Production tracker section.
+  - Sync with Kitsu, a dry-run preview with Apply.
+  - A Kitsu badge on linked rows.
+
+**Choices that differ from TM4:**
+
+- The sequence task is created only when the sequence has Kitsu tasks (TM4 always creates
+  it).
+- Deleted records are not revived.
+- Cancelled entities that were already linked are reported, not hidden.
+
+**Tested against a local fake only.**
+
+- `tests/trackers/fake_kitsu.py` is a standard-library HTTP server with recorded-looking
+  fixtures. The tests and the hub's headless UI test run against it.
+- The routes are Kitsu's documented REST API. However, the project-wide task listing
+  (`data/tasks?project_id=`) and the comment route (`actions/tasks/<id>/comment`) are checked
+  only against the fake. Try a real server before relying on them.
+
+**What can follow on the same seam:**
+
+- Flow, ftrack and SyncSketch adapters.
+- Pushing previews (TM4 uploads a preview with the comment).
+- A two-way status view.

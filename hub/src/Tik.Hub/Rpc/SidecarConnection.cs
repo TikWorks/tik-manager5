@@ -24,6 +24,9 @@ public sealed record SidecarOptions
 
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>Extra environment variables for a launched sidecar (tests point TIK_TRACKERS_CONFIG at a temp file).</summary>
+    public IReadOnlyDictionary<string, string>? ExtraEnvironment { get; init; }
+
     /// <summary><c>TIK_PYTHON</c>, then the Python an installer put beside the hub, then PATH.</summary>
     public static string DefaultPython() =>
         Environment.GetEnvironmentVariable("TIK_PYTHON") is { Length: > 0 } fromEnv
@@ -188,6 +191,8 @@ public sealed class SidecarConnection : IAsyncDisposable
             start.ArgumentList.Add(arg);
         start.Environment["PYTHONUNBUFFERED"] = "1";
         start.Environment["PYTHONIOENCODING"] = "utf-8";
+        foreach (var (name, value) in options.ExtraEnvironment ?? new Dictionary<string, string>())
+            start.Environment[name] = value;
         if (!string.IsNullOrEmpty(options.EnginePath))
         {
             var existing = Environment.GetEnvironmentVariable("PYTHONPATH");

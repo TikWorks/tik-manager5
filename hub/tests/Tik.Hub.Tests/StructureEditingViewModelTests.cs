@@ -45,7 +45,7 @@ public sealed class StructureEditingViewModelTests
     public async Task Menus_follow_tm4_per_kind()
     {
         var (_, vm, project) = await Open(p => Make.Node("subproject", p.Id, "Assets", "asset"));
-        Assert.Equal(["New Subproject", "New Task", "-", "Project Metadata…", "Show Deleted"], vm.MenuFor(null).Select(e => e.Header));
+        Assert.Equal(["New Subproject", "New Task", "-", "Project Metadata…", "Project Settings…", "Show Deleted"], vm.MenuFor(null).Select(e => e.Header));
         var assets = Item(vm, "Assets");
         Assert.Equal(["New Subproject", "New Task", "-", "Edit Subproject…", "Edit Metadata…", "Delete Subproject…"], vm.MenuFor(assets).Select(e => e.Header));
 

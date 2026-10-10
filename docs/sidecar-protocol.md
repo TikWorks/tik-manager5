@@ -162,6 +162,9 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32012 | `SchemaTooNew` | the project was written by a newer TM5 |
 | -32013 | `PublishError` | malformed publish version package, or the work's publish is deleted |
 | -32014 | `DccMismatch` | |
+| -32015 | `TrackerError`, `TrackerNotFound`, `TrackerNotLinked` | a production tracker answered something unusable (not a Kitsu server, an unknown tracker project or status), or the project is not linked to that tracker |
+| -32016 | `TrackerAuthError` | the tracker refused the login, or this machine has none: log in again (`tracker.login`) |
+| -32017 | `TrackerUnavailable` | the tracker could not be reached (down, wrong address, timeout, 5xx); `data.retryable = true` |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
 `PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
@@ -420,7 +423,8 @@ The engine fills `body.supersedes` (never pass it); the latest change wins, as
 `{handle, target_id, field}` → `{records: Record[]}`: every annotation of that
 field on the target, by id. Notes are a log, so read them here. `field` is one of the
 annotation fields or `metadata.<key>`, which lists that key's history on the record
-(each set, and each unset as a null value).
+(each set, and each unset as a null value). `tracker.<name>` lists a record's link history to that production
+tracker (see trackers below); links are written by the `tracker.*` methods, not `annotations.set`.
 
 ### conflicts
 
@@ -647,7 +651,17 @@ TreeNode = {
   type: string,          // current subproject_type (annotation, else body) for a subproject,
                          // dcc for a work or publish, else ""
   status: string | null, deleted: boolean,
-  conflicts: string[]    // fields edited concurrently (see conflicts.list), e.g. ["label"]
+  conflicts: string[],   // fields edited concurrently (see conflicts.list), e.g. ["label"]
+  trackers: TreeTrackerLink[]  // production tracker links (see trackers below); [] for works and publishes
+}
+
+TreeTrackerLink = {
+  tracker: string,       // "kitsu"
+  label: string,         // "Kitsu", for a badge
+  entity: string,        // "project" | "root" | "asset_type" | "asset" | "episode" | "sequence"
+                         // | "shot" | "task"
+  id: string,            // the tracker's id
+  name: string           // the tracker's name when last synced (may differ from label)
 }
 ```
 
@@ -741,6 +755,160 @@ WorkHit = {
 `{handle, path: string}` → `WorkVersionLocation | null`: the work version whose
 scene file is `path` (absolute). Null when the file is outside the project,
 unknown or its work version is deleted.
+
+### trackers (production tracker sync)
+
+Link a project to a production tracker (Kitsu today; Flow, ftrack and SyncSketch use the
+same methods with another `tracker` value), pull its assets, sequences, shots and tasks
+into subprojects, tasks and categories, and post publish versions back to the tracker's
+tasks. The design is `docs/decisions/0005-production-trackers.md`; the records are in
+`docs/schema.md` (Production trackers).
+
+Every link is a `tracker.<name>` annotation (latest change wins): on the project it holds
+the server and tracker project, on a subproject, task or category the tracker entity it
+mirrors. **Logins never enter the project.** They come from the environment
+(`TIK_KITSU_TOKEN`, or `TIK_KITSU_LOGIN` and `TIK_KITSU_PASSWORD`) or the user's own
+`trackers.json` (`TIK_TRACKERS_CONFIG`, else `%APPDATA%\Tik\trackers.json` on Windows,
+`~/Library/Application Support/Tik/trackers.json` on macOS, `$XDG_CONFIG_HOME/tik/trackers.json`
+elsewhere), written readable by the user only. No method returns a password or token.
+
+`tracker` params default to `"kitsu"`. Calls that reach the tracker can fail with
+-32015, -32016 or -32017 (see Errors).
+
+```ts
+TrackerInfo = { name: string, label: string }         // {"name": "kitsu", "label": "Kitsu"}
+TrackerCredentials = {
+  found: boolean, login: string,                       // login is "" for a token
+  kind: "password" | "token" | "",
+  source: string,                                      // "environment (TIK_KITSU_TOKEN)", "config file (<path>)"...
+  config_path: string                                  // where tracker.login saves (tracker.credentials, tracker.login)
+}
+TrackerUser = { id: string, name: string, login: string }
+TrackerProject = { id: string, name: string, status: string }   // status: "Open", "Closed"...
+ProjectLink = {
+  tracker: string, url: string, project_id: string, project_name: string,
+  push_on_publish: boolean,  // post each publish version to its category's tracker task
+  publish_status: string     // status that post sets ("" leaves the task's status)
+}
+TrackerStatus = {
+  trackers: TrackerInfo[],
+  links: (ProjectLink & {
+    label: string,
+    credentials: TrackerCredentials,          // without config_path
+    linked: { subproject: number, task: number, category: number },   // live, not counting Assets/Shots
+    pending_pushes: number                    // publish versions whose post failed and waits
+  })[]
+}
+SyncChange = {
+  op: "create" | "link" | "update",   // create a record, link an existing one found by name, or
+                                      // update a linked one (label or metadata changed on the tracker)
+  kind: "subproject" | "task" | "category",
+  entity: string, tracker_id: string, name: string,
+  path: string,                       // "Assets/Character/Hero/Modeling", the record's place in the tree
+  detail: string,                     // a sentence for people
+  record_id: Id | null,               // null for a create
+  metadata: object                    // metadata the change sets, e.g. {"start_frame": 1001}
+}
+SyncFinding = {
+  code: "missing" | "canceled" | "deleted_here" | "moved" | "taken" | "linked_elsewhere"
+      | "duplicate" | "failed",
+  path: string, message: string, tracker_id: string, record_id: Id | null
+}
+SyncResult = {
+  tracker: string, label: string, link: ProjectLink,
+  changes: SyncChange[],              // in tree order, parents first
+  findings: SyncFinding[],            // noticed and left alone; nothing is ever deleted
+  counts: { create: number, link: number, update: number },
+  pulled: { [entity: string]: number },   // how many of each the tracker sent
+  dry_run: boolean,
+  applied: number,                    // 0 on a dry run
+  failed: SyncFinding[]               // changes that failed while applying (code "failed")
+}
+PushOutcome = {
+  publish_version_id: Id, tracker: string,
+  state: "posted" | "pending" | "would_post" | "skipped",
+  message: string, task_id: string, comment_id: string
+}
+```
+
+#### `tracker.status`
+`{handle}` → `TrackerStatus`. Reads the project and this machine's login; does not
+contact the tracker.
+
+#### `tracker.credentials`
+`{tracker?, url}` → `TrackerCredentials`: whether this machine has a login for that
+server and where it comes from. Does not contact the tracker.
+
+#### `tracker.login`
+| param | type | |
+|---|---|---|
+| `tracker?` | string = `"kitsu"` | |
+| `url` | string | the server, e.g. `https://kitsu.example.com` (a trailing `/api` is accepted) |
+| `login?` | string = `""` | email or login |
+| `password?` | string = `""` | |
+| `token?` | string = `""` | an API token (a Kitsu bot's), used instead of login and password |
+| `remember?` | boolean = true | save to the user's `trackers.json` |
+
+→ `{user: TrackerUser, credentials: TrackerCredentials}`. Logs in first and saves only
+when the tracker accepted it. -32602 when neither a login with a password nor a token is
+given; -32016 when refused.
+
+#### `tracker.projects`
+`{tracker?, url}` → `{user: TrackerUser, projects: TrackerProject[]}`: the projects the
+saved login sees, to pick one to link.
+
+#### `tracker.link`
+| param | type | |
+|---|---|---|
+| `handle` | string | |
+| `tracker?` | string = `"kitsu"` | |
+| `url` | string | |
+| `project_id` | string | the tracker project's id (from `tracker.projects`) |
+| `push_on_publish?` | boolean = true | |
+| `publish_status?` | string = `""` | a status name or short name an artist may set (`"wfa"` → `"Waiting For Approval"`); `""` leaves the status |
+
+→ `{link: ProjectLink, record: Record}` (the annotation). Needs `configure`. The tracker
+project and status are checked first, so a wrong id fails with -32015 and nothing is
+written. Linking again replaces the settings.
+
+#### `tracker.unlink`
+`{handle, tracker?}` → the annotation `Record` (value null). Needs `configure`. Linked
+subprojects, tasks and categories keep their own links, so linking the same tracker
+project again finds them.
+
+#### `tracker.statuses`
+`{handle, tracker?}` → `{statuses: string[]}`: the task statuses an artist may set on
+the linked tracker, for the publish status picker.
+
+#### `tracker.sync`
+`{handle, tracker?, dry_run?: boolean = true}` → `SyncResult`. Pulls the linked tracker
+project and lays it out the way TM4's Kitsu sync does:
+
+```
+Assets (subproject, type asset)            Shots (subproject, type shot)
+  <asset type> (subproject)                  <episode> (subproject, when there are episodes)
+    <asset> (task)                             <sequence> (subproject)
+      <task type> (category)                     <sequence> (task, for sequence-level tasks)
+                                                 <shot> (task; start_frame, end_frame, fps metadata)
+                                                   <task type> (category)
+```
+
+With `dry_run` (the default) nothing is written: show `changes` and `findings` and ask
+before calling again with `dry_run: false`. A record is found by its link, then by an
+unlinked live sibling with the same label (linked, not duplicated); only then is one
+created through the normal create calls. Running it twice changes nothing the second
+time. A rename on the tracker changes the label only (folders keep their names). A
+label or metadata value changed in TM5 is kept unless the tracker's own value changed
+since the last sync. Needs `configure` (the creates and annotations each check their
+own capability).
+
+#### `tracker.push`
+`{handle, tracker?, publish_version_id?: Id | null = null, dry_run?: boolean = false}` →
+`{outcomes: PushOutcome[]}`. Posts a comment (and the link's `publish_status`) on the
+tracker task linked to the publish version's category. Null posts every pending one.
+Already-posted publish versions are `skipped`; a tracker failure is a `pending` outcome,
+not an error. Publishing already posts on its own when `push_on_publish` is set; this
+is the retry.
 
 ### events (live refresh)
 

@@ -69,7 +69,7 @@ public sealed class MetadataUiTests
         // 1. Right-click the tree's empty space > Project Metadata…: nothing set yet; add fps,
         //    start_frame and end_frame from TM4's chips and type the project's values.
         Ui.OpenContextMenu(window, Ui.Named<TreeView>(window, "Tree"));
-        Assert.Equal(["New Subproject", "New Task", "-", "Project Metadata…", "Show Deleted"], Ui.MenuHeaders(window));
+        Assert.Equal(["New Subproject", "New Task", "-", "Project Metadata…", "Project Settings…", "Show Deleted"], Ui.MenuHeaders(window));
         Ui.ClickMenu(window, "Project Metadata…");
         var dialog = Assert.IsType<MetadataDialogViewModel>(vm.Dialog);
         await dialog.Loading;

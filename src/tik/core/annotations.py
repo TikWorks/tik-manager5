@@ -27,6 +27,7 @@ writes both notions are the same string.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,16 +44,49 @@ __all__ = [
     "pick_annotation",
     "resolve_annotations",
     "supersedes_of",
+    "TRACKER_FIELD_PREFIX",
+    "is_tracker_field",
+    "tracker_of",
+    "tracker_field",
 ]
 
 #: The fields an annotation sets; ``metadata.<key>`` (one metadata value) is one too.
 ANNOTATION_FIELDS = frozenset({"label", "status", "note", "tag", "deleted", "subproject_type"})
 
+#: ``tracker.<name>`` links a record to a production tracker (``tracker.kitsu``): on the
+#: project the link settings, on a subproject, task or category the tracker entity it
+#: mirrors, on a publish version what was posted to the tracker (docs/schema.md, Production
+#: trackers). Its value is a JSON object, or null to unlink.
+TRACKER_FIELD_PREFIX = "tracker."
+
+_TRACKER_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+def tracker_of(field: object) -> str | None:
+    """The tracker name of a ``tracker.<name>`` field, else None."""
+    if isinstance(field, str) and field.startswith(TRACKER_FIELD_PREFIX):
+        name = field[len(TRACKER_FIELD_PREFIX) :]
+        if _TRACKER_NAME.match(name):
+            return name
+    return None
+
+
+def is_tracker_field(field: object) -> bool:
+    return tracker_of(field) is not None
+
+
+def tracker_field(name: str) -> str:
+    """The annotation field of a tracker: ``tracker.<name>``."""
+    field = TRACKER_FIELD_PREFIX + str(name)
+    if tracker_of(field) is None:
+        raise ValueError(f"tracker name {name!r} must be lower-case letters, digits or _")
+    return field
+
 
 def is_annotation_field(field: object) -> bool:
-    """One of ``ANNOTATION_FIELDS``, or ``metadata.<key>`` (one metadata value; see
-    ``tik.core.metadata``)."""
-    return field in ANNOTATION_FIELDS or is_metadata_field(field)
+    """One of ``ANNOTATION_FIELDS``, ``metadata.<key>`` (one metadata value; see
+    ``tik.core.metadata``) or ``tracker.<name>`` (a production tracker link)."""
+    return field in ANNOTATION_FIELDS or is_metadata_field(field) or is_tracker_field(field)
 
 
 @dataclass(frozen=True)

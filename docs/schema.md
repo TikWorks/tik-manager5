@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version` |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, or `metadata.<key>`), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `metadata.<key>`, or `tracker.<name>`), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
 
@@ -184,6 +184,38 @@ TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
 - **TM4 import.** The values on TM4's project root and subprojects
   (`project_structure.json`) and a task's `metadata_overrides` become these annotations
   on the same records.
+
+### Production trackers
+
+A project can be linked to a production tracker (Kitsu now; Flow, ftrack and SyncSketch
+later) and its structure pulled from it (`tik.trackers`, decision 0005). Every link is an
+annotation with `field` `tracker.<name>` (`tracker.kitsu`; a name is lowercase letters,
+digits and `_`), so existing records can be linked and the latest change wins as above.
+The value is a JSON object, or null to unlink:
+
+| on | value |
+|---|---|
+| project | `{url, project_id, project_name, push_on_publish, publish_status}`: the server, the tracker project, whether a publish posts to the tracker and which status it sets |
+| subproject, task, category | `{entity, id, name, data}`: the tracker entity it mirrors (`root` for the Assets and Shots subprojects, `asset_type`, `asset`, `episode`, `sequence`, `shot`; a category mirrors one tracker `task`, the asset's or shot's task of that task type), its name and its metadata (`start_frame`, `end_frame`, `fps`) at the last sync |
+| publish version | `{state, task_id, comment_id, status}` once posted, or `{state: "pending", task_id, error}` while the tracker could not be reached |
+
+- **No credentials in the project.** Logins come from the environment or the user's
+  `trackers.json` (`docs/sidecar-protocol.md`, trackers). A link names a server, never a
+  login.
+- **Sync** creates subprojects, tasks and categories through the normal create calls
+  (TM4's layout: `Assets/<asset type>/<asset>/<task type>`,
+  `Shots/[<episode>/]<sequence>/<shot>/<task type>`), then annotates each with its link. A
+  record is found by its link first, then by an unlinked live sibling with the same label,
+  so a re-sync never duplicates. It never deletes: entities gone or cancelled on the
+  tracker, and records deleted in TM5, are reported. A rename on the tracker becomes a
+  `label` annotation (the folder keeps its name), and only when the tracker's name changed
+  since the last sync, so a label changed in TM5 stays. Metadata follows the same rule.
+- **Capabilities.** Linking (`tracker.<name>` on the project, subprojects, tasks and
+  categories) needs `configure`; recording a post on a publish version needs `publish`.
+- **Publishing** posts a comment ("Published <work> v003 from Tik Manager (<author>).")
+  and the link's status to the tracker task linked to the publish version's category, as
+  TM4 does. A tracker failure never fails the publish: the publish version is marked
+  `pending` and `tik tracker push` (or the hub's Sync) posts it later.
 
 ## Streams, claims and pointers
 
