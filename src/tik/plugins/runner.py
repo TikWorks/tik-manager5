@@ -44,6 +44,7 @@ __all__ = [
     "ExtractionOutcome",
     "PublishRunResult",
     "PublishRunner",
+    "extract_with",
     "run_ingest",
 ]
 
@@ -286,39 +287,45 @@ class PublishRunner:
     def _extract_one(
         self, plugin: Extractor, output_dir: Path, context: PluginContext
     ) -> ExtractionOutcome:
-        try:
-            elements = list(plugin.extract(output_dir, context) or [])
-        except PluginSkipped as exc:
-            return ExtractionOutcome(plugin.name, "skipped", message=exc.message, detail=exc.detail)
-        except PluginFailure as exc:
-            return ExtractionOutcome(plugin.name, "failed", message=exc.message, detail=exc.detail)
-        except Exception as exc:
+        return extract_with(plugin, output_dir, context)
+
+
+def extract_with(plugin: Extractor, output_dir: Path, context: PluginContext) -> ExtractionOutcome:
+    """Run one extractor into ``output_dir`` and check what it says it wrote.
+
+    A crash, a :class:`PluginFailure` or a path that does not exist or lies outside
+    ``output_dir`` is a failed outcome; :class:`PluginSkipped` or writing nothing is
+    a skipped one. Never raises for the plugin's sake.
+    """
+    try:
+        elements = list(plugin.extract(output_dir, context) or [])
+    except PluginSkipped as exc:
+        return ExtractionOutcome(plugin.name, "skipped", message=exc.message, detail=exc.detail)
+    except PluginFailure as exc:
+        return ExtractionOutcome(plugin.name, "failed", message=exc.message, detail=exc.detail)
+    except Exception as exc:
+        return ExtractionOutcome(
+            plugin.name,
+            "failed",
+            message=f"{plugin.label} extraction failed: {exc}",
+            detail=traceback.format_exc(),
+        )
+    if not elements:
+        return ExtractionOutcome(plugin.name, "skipped", message=f"{plugin.label} wrote nothing")
+    root = Path(output_dir).resolve()
+    for element in elements:
+        path = Path(element.path).resolve()
+        if not path.exists():
+            return ExtractionOutcome(
+                plugin.name, "failed", message=f"{plugin.label} did not write {element.path}"
+            )
+        if path != root and root not in path.parents:
             return ExtractionOutcome(
                 plugin.name,
                 "failed",
-                message=f"{plugin.label} extraction failed: {exc}",
-                detail=traceback.format_exc(),
+                message=f"{plugin.label} wrote {element.path} outside the publish version folder",
             )
-        if not elements:
-            return ExtractionOutcome(
-                plugin.name, "skipped", message=f"{plugin.label} wrote nothing"
-            )
-        root = output_dir.resolve()
-        for element in elements:
-            path = Path(element.path).resolve()
-            if not path.exists():
-                return ExtractionOutcome(
-                    plugin.name, "failed", message=f"{plugin.label} did not write {element.path}"
-                )
-            if path != root and root not in path.parents:
-                return ExtractionOutcome(
-                    plugin.name,
-                    "failed",
-                    message=(
-                        f"{plugin.label} wrote {element.path} outside the publish version folder"
-                    ),
-                )
-        return ExtractionOutcome(plugin.name, "ok", elements)
+    return ExtractionOutcome(plugin.name, "ok", elements)
 
 
 def run_ingest(

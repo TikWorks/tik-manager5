@@ -1,0 +1,440 @@
+"""WorkflowRunner: binding, the default's parity with PublishRunner, gating, resume."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tik.plugins import (
+    Extractor,
+    PluginFailure,
+    PluginRegistry,
+    PluginSkipped,
+    PublishRunner,
+    ValidationResult,
+    Validator,
+)
+from tik.workflows import (
+    Condition,
+    RunDir,
+    Step,
+    Workflow,
+    WorkflowError,
+    WorkflowRunner,
+    bind_workflow,
+    check_workflow,
+    default_workflow,
+)
+
+CALLS: list[str] = []
+STATE: dict[str, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _reset():
+    CALLS.clear()
+    STATE.clear()
+    yield
+    CALLS.clear()
+    STATE.clear()
+
+
+class Ngons(Validator):
+    dcc = "maya"
+
+    def check(self, context):
+        CALLS.append("ngons")
+        if STATE.get("ngons_fail"):
+            return ValidationResult.failed("Two meshes have ngons.", items=["a", "b"])
+        return ValidationResult.ok()
+
+    def select(self, context, result):
+        CALLS.append("select")
+
+
+class Strict(Validator):
+    ignorable = False
+
+    def check(self, context):
+        CALLS.append("strict")
+        if STATE.get("strict_fail"):
+            return ValidationResult.failed("Strict says no.")
+        return ValidationResult.warning("Scene units are cm.")
+
+
+class Disabled(Validator):
+    enabled_by_default = False
+
+    def check(self, context):
+        CALLS.append("disabled")
+        return ValidationResult.ok()
+
+
+class Source(Extractor):
+    role = "source"
+    uses_publish_version = False
+
+    def extract(self, output_dir, context):
+        CALLS.append("source")
+        path = Path(output_dir) / f"{context.name or 'scene'}.ma"
+        path.write_text("scene " + str(context.settings.get("tag", "")))
+        return [self.element(path)]
+
+    settings = {"tag": "x"}
+
+
+class Alembic(Extractor):
+    role = "alembic"
+
+    def extract(self, output_dir, context):
+        CALLS.append("alembic")
+        if STATE.get("alembic_fail"):
+            raise PluginFailure("Alembic export failed.", "trace")
+        if STATE.get("alembic_skip"):
+            raise PluginSkipped("No AbcExport here.")
+        path = Path(output_dir) / f"cache_v{context.publish_version or 0:03d}.abc"
+        path.write_text("abc")
+        return [self.element(path)]
+
+
+class AbcCheck(Validator):
+    target = "package"
+    requires = ("alembic",)
+
+    def check(self, context):
+        CALLS.append("abc_check:" + ",".join(sorted(e.role for e in context.elements)))
+        return ValidationResult.ok()
+
+
+class PackageCount(Validator):
+    target = "package"
+
+    def check(self, context):
+        CALLS.append(f"count:{len(context.elements)}")
+        if STATE.get("package_fail"):
+            return ValidationResult.failed("Package is wrong.")
+        return ValidationResult.ok()
+
+
+class NeedsSource(Extractor):
+    role = "usd"
+    requires = ("source",)
+
+    def extract(self, output_dir, context):
+        CALLS.append("usd:" + ",".join(e.role for e in context.elements))
+        path = Path(output_dir) / "scene.usd"
+        path.write_text("usd")
+        return [self.element(path)]
+
+
+def registry(*plugins):
+    reg = PluginRegistry()
+    for plugin in plugins or (Ngons, Strict, Disabled, Source, Alembic, PackageCount):
+        reg.register(plugin)
+    return reg
+
+
+def workflow(*steps, **kwargs):
+    return Workflow(name=kwargs.pop("name", "test"), steps=tuple(steps), **kwargs)
+
+
+# Binding ----------------------------------------------------------------------------
+
+
+def test_default_workflow_is_todays_order():
+    reg = registry(PackageCount, Source, Ngons, Disabled, Alembic, Strict)
+    default = default_workflow(reg, "maya")
+    assert default.builtin and default.name == "default"
+    assert [(s.id, s.kind) for s in default.steps] == [
+        ("ngons", "validator"),
+        ("strict", "validator"),
+        ("source", "extractor"),
+        ("alembic", "extractor"),
+        ("packagecount", "validator"),
+    ]
+    # Houdini sees no Ngons (maya only).
+    assert "ngons" not in [s.id for s in default_workflow(reg, "houdini").steps]
+
+
+def test_unknown_ambiguous_and_wrong_dcc_plugins():
+    class Alembic2(Validator):
+        name = "alembic"
+
+        def check(self, context):
+            return ValidationResult.ok()
+
+    reg = registry(Ngons, Alembic, Alembic2)
+    wf = workflow(Step("a", "alembic"), Step("b", "nope"), Step("c", "ngons"))
+    problems = check_workflow(wf, reg, "houdini")
+    assert [(p.code, p.step) for p in problems if p.is_error] == [
+        ("ambiguous_plugin", "a"),
+        ("unknown_plugin", "b"),
+        ("unknown_plugin", "c"),
+    ]
+    assert "for houdini" in problems[2].message
+    with pytest.raises(WorkflowError, match="no validator or extractor named 'nope'"):
+        bind_workflow(wf, reg, "maya")
+    wrong = workflow(Step("c", "ngons"), dcc="houdini")
+    assert [p.code for p in check_workflow(wrong, reg, "maya")] == ["wrong_dcc", "no_extractor"]
+
+
+def test_wiring_uses_what_plugins_declare():
+    reg = registry(Source, Alembic, AbcCheck, NeedsSource)
+    ok = workflow(Step("abc", "alembic"), Step("check", "abccheck"))
+    assert check_workflow(ok, reg, "maya") == []
+    broken = workflow(Step("check", "abccheck"), Step("abc", "alembic"))
+    (problem,) = check_workflow(broken, reg, "maya")
+    assert problem.code == "missing_input" and problem.step == "check"
+    assert "'abc' produces it" in problem.message
+    # A step can add a requirement of its own.
+    extra = workflow(Step("abc", "alembic"), Step("usd", "needssource", requires=("alembic",)))
+    assert [p.step for p in check_workflow(extra, reg, "maya")] == ["usd"]
+
+
+# Parity with PublishRunner ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{}, {"ngons_fail": True}, {"alembic_fail": True}, {"package_fail": True}, {"alembic_skip": 1}],
+)
+def test_default_workflow_matches_publish_runner(tmp_path, state):
+    reg = registry()
+    STATE.update(state)
+    old = PublishRunner(reg, "maya").run(tmp_path / "old", PublishRunner(reg, "maya").context())
+    old_calls = list(CALLS)
+    CALLS.clear()
+    runner = WorkflowRunner(reg, "maya")
+    new = runner.run_workflow(None, runner.context(), output_dir=tmp_path / "new")
+    assert CALLS == old_calls
+    assert new.report.to_dict() == old.report.to_dict()
+    assert new.package_report.to_dict() == old.package_report.to_dict()
+    assert [(x.plugin, x.state, x.message) for x in new.extractions] == [
+        (x.plugin, x.state, x.message) for x in old.extractions
+    ]
+    assert [(r, p.name) for r, p in new.elements] == [(r, p.name) for r, p in old.elements]
+    assert new.ok == old.ok
+
+
+def test_ignored_and_stop_on_failed_match_publish_runner(tmp_path):
+    reg = registry()
+    STATE.update(ngons_fail=True, strict_fail=True)
+    old = PublishRunner(reg, "maya").run(tmp_path / "old", stop_on_failed=True, ignore=["ngons"])
+    old_calls = list(CALLS)
+    CALLS.clear()
+    new = WorkflowRunner(reg, "maya").run_workflow(
+        output_dir=tmp_path / "new", stop_on_failed=True, ignore=["ngons"]
+    )
+    # Stopped at ngons (strict never ran); its failure was ignored, so extraction went on.
+    assert CALLS == old_calls == ["ngons", "source", "alembic", "count:2"]
+    assert new.report.to_dict() == old.report.to_dict()
+    assert new.ok == old.ok is True
+
+    CALLS.clear()
+    STATE.update(strict_fail=False)
+    new = WorkflowRunner(reg, "maya").run_workflow(output_dir=tmp_path / "n2", ignore=["ngons"])
+    assert new.ok and new.result("ngons").ignored
+    assert CALLS == ["ngons", "strict", "source", "alembic", "count:2"]
+
+
+# Gating ------------------------------------------------------------------------------
+
+
+def test_a_blocking_failure_stops_extraction_and_claims_nothing(tmp_path):
+    STATE.update(ngons_fail=True)
+    prepared = []
+    runner = WorkflowRunner(registry(), "maya")
+    result = runner.run_workflow(prepare=lambda: prepared.append(1) or tmp_path)
+    assert prepared == []
+    assert [(r.step, r.state) for r in result.steps] == [
+        ("ngons", "failed"),
+        ("strict", "warning"),  # validators of the same target still run
+        ("source", "blocked"),
+        ("alembic", "blocked"),
+        ("packagecount", "blocked"),
+    ]
+    assert result.result("source").message == "Not run: ngons failed."
+    assert not result.ok and result.output_dir is None
+    # Artists get the plugin's message and its select action; the step id is metadata.
+    failed = result.report.blocking[0]
+    assert failed.message == "Two meshes have ngons." and failed.can_select
+    failed.select()
+    assert CALLS[-1] == "select"
+
+
+def test_prepare_claims_once_when_the_first_writer_runs(tmp_path):
+    runner = WorkflowRunner(registry(), "maya")
+    calls = []
+
+    def prepare():
+        calls.append(list(CALLS))
+        return tmp_path / "v007", 7
+
+    result = runner.run_workflow(context=runner.context(name="hero"), prepare=prepare)
+    assert calls == [["ngons", "strict"]]
+    assert result.ok and result.publish_version == 7
+    assert (tmp_path / "v007" / "cache_v007.abc").is_file()
+
+
+def test_fan_out_branch_runs_beside_a_failure(tmp_path):
+    STATE.update(ngons_fail=True)
+    wf = workflow(
+        Step("ngons", "ngons"),
+        Step("abc", "alembic"),
+        Step("source", "source", after=()),
+    )
+    result = WorkflowRunner(registry(), "maya").run_workflow(wf, output_dir=tmp_path)
+    assert [(r.step, r.state) for r in result.steps] == [
+        ("ngons", "failed"),
+        ("abc", "blocked"),
+        ("source", "ok"),
+    ]
+    assert not result.ok
+
+
+def test_conditions_skip_steps(tmp_path):
+    wf = workflow(
+        Step("source", "source", when=Condition("setting", "tag", "equals", "x")),
+        Step("abc", "alembic", when=Condition("context", "category", "equals", "Animation")),
+        Step("strict", "strict", when=Condition("metadata", "mode", "not_equals", "fast")),
+    )
+    runner = WorkflowRunner(registry(), "maya")
+    result = runner.run_workflow(
+        wf, runner.context(category="Model", metadata={"mode": "fast"}), output_dir=tmp_path
+    )
+    assert [(r.step, r.state) for r in result.steps] == [
+        ("source", "ok"),
+        ("abc", "skipped"),
+        ("strict", "skipped"),
+    ]
+    assert result.result("abc").message == 'Skipped: context category is "Model".'
+    assert result.ok
+    plan = runner.plan(wf, runner.context(category="Animation"))
+    assert [(p.step, p.will_run) for p in plan] == [
+        ("source", True),
+        ("abc", True),
+        ("strict", True),
+    ]
+    assert plan[1].condition == 'context.category == "Animation"'
+
+
+def test_step_settings_go_on_top_of_studio_settings(tmp_path):
+    wf = workflow(Step("source", "source", settings={"tag": "step"}))
+    runner = WorkflowRunner(registry(), "maya", studio_settings={"source": {"tag": "studio"}})
+    runner.run_workflow(wf, output_dir=tmp_path)
+    assert (tmp_path / "scene.ma").read_text() == "scene step"
+
+
+def test_inputs_flow_only_where_required(tmp_path):
+    reg = registry(Source, Alembic, AbcCheck, NeedsSource, PackageCount)
+    wf = workflow(
+        Step("source", "source"),
+        Step("abc", "alembic"),
+        Step("usd", "needssource"),
+        Step("abc_check", "abccheck"),
+        Step("count", "packagecount"),
+    )
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.ok
+    # Extractors see only what they require; package validators see every element.
+    assert CALLS == ["source", "alembic", "usd:source", "abc_check:alembic,source,usd", "count:3"]
+
+
+def test_a_missing_input_at_run_time_fails_the_step(tmp_path):
+    STATE.update(alembic_skip=True)
+    reg = registry(Source, Alembic, AbcCheck)
+    wf = workflow(Step("source", "source"), Step("abc", "alembic"), Step("check", "abccheck"))
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert [(r.step, r.state) for r in result.steps] == [
+        ("source", "ok"),
+        ("abc", "skipped"),
+        ("check", "failed"),
+    ]
+    assert "needs 'alembic'" in result.result("check").message
+    assert not result.package_report.passed and not result.ok
+
+
+def test_writers_need_an_output_folder():
+    with pytest.raises(WorkflowError, match="give an output folder"):
+        WorkflowRunner(registry(), "maya").run_workflow()
+
+
+def test_provenance_pins_every_plugin(tmp_path):
+    runner = WorkflowRunner(registry(), "maya")
+    result = runner.run_workflow(output_dir=tmp_path)
+    record = result.provenance()
+    assert record["name"] == "default" and record["builtin"] is True
+    assert record["hash"] == runner.default_workflow().hash
+    first = record["steps"][0]
+    assert first["id"] == "ngons" and first["plugin"] == "ngons" and first["version"] == "1"
+    assert len(first["sha256"]) == 64 and first["state"] == "ok"
+    assert [s["state"] for s in record["steps"]] == ["ok", "warning", "ok", "ok", "ok"]
+
+
+# Resume -------------------------------------------------------------------------------
+
+
+def test_resume_skips_unchanged_steps_and_reruns_the_failed_one(tmp_path):
+    reg = registry(Ngons, Source, Alembic, PackageCount)
+    runner = WorkflowRunner(reg, "maya")
+    run = RunDir(tmp_path / "run")
+    STATE.update(alembic_fail=True)
+    first = runner.run_workflow(
+        output_dir=tmp_path / "v001", run_dir=run, scene_hash="sha256:a", context=None
+    )
+    assert not first.ok
+    assert run.read_manifest()["attempt"] == 1
+    assert run.read_step("alembic")["state"] == "failed"
+
+    CALLS.clear()
+    STATE.clear()
+    second = runner.run_workflow(output_dir=tmp_path / "v002", run_dir=run, scene_hash="sha256:a")
+    assert second.ok
+    assert CALLS == ["alembic", "count:2"]  # ngons and source were reused
+    assert [r.cached for r in second.steps] == [True, True, False, False]
+    assert (tmp_path / "v002" / "scene.ma").read_text() == "scene x"
+    assert run.read_manifest()["attempt"] == 2
+    assert second.provenance()["steps"][1]["cached"] is True
+
+    # A new scene runs everything that reads it again; the package check sees the
+    # same files as last time, so it is reused.
+    CALLS.clear()
+    runner.run_workflow(output_dir=tmp_path / "v003", run_dir=run, scene_hash="sha256:b")
+    assert CALLS == ["ngons", "source", "alembic"]
+
+
+def test_resume_reruns_when_reused_files_changed_or_inputs_differ(tmp_path):
+    reg = registry(Source, PackageCount)
+    runner = WorkflowRunner(reg, "maya")
+    run = RunDir(tmp_path / "run")
+    runner.run_workflow(output_dir=tmp_path / "a", run_dir=run, scene_hash="s")
+    (tmp_path / "a" / "scene.ma").write_text("tampered")
+    CALLS.clear()
+    runner.run_workflow(output_dir=tmp_path / "b", run_dir=run, scene_hash="s")
+    assert CALLS == ["source"]  # rewritten as before, so the package check is reused
+    # Same inputs, same files: nothing reruns but the package check (its inputs match too).
+    CALLS.clear()
+    runner.run_workflow(output_dir=tmp_path / "c", run_dir=run, scene_hash="s")
+    assert CALLS == []
+    # Other settings are other inputs.
+    CALLS.clear()
+    other = WorkflowRunner(reg, "maya", studio_settings={"source": {"tag": "y"}})
+    other.run_workflow(output_dir=tmp_path / "d", run_dir=run, scene_hash="s")
+    assert CALLS == ["source", "count:1"]
+
+
+def test_no_scene_hash_or_publish_version_change_means_no_reuse(tmp_path):
+    runner = WorkflowRunner(registry(Source, Alembic), "maya")
+    run = tmp_path / "run"
+    runner.run_workflow(output_dir=tmp_path / "a", run_dir=run)
+    CALLS.clear()
+    runner.run_workflow(output_dir=tmp_path / "b", run_dir=run)
+    assert CALLS == ["source", "alembic"]
+    # Alembic names files after the publish version, so a new number reruns it;
+    # Source does not (uses_publish_version = False), so it is reused.
+    runner.run_workflow(prepare=lambda: (tmp_path / "v1", 1), run_dir=run, scene_hash="s")
+    CALLS.clear()
+    result = runner.run_workflow(prepare=lambda: (tmp_path / "v2", 2), run_dir=run, scene_hash="s")
+    assert CALLS == ["alembic"]
+    assert sorted(p.name for _r, p in result.elements) == ["cache_v002.abc", "scene.ma"]

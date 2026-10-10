@@ -14,9 +14,11 @@ Manager 4 names them, are:
 - ``new_work`` (TM4's Save New Work): create (or reuse) a work in a category,
   set the scene's fps, frame range and resolution from the project's metadata
   (inherited down to the category's task), then save its first work version.
-- ``publish`` (TM4's Publish Scene): validators and extractors through
-  ``tik.plugins`` when it is installed, otherwise a copy of the scene, into a
-  two-phase engine publish that adds a publish version to the work's publish.
+- ``publish`` (TM4's Publish Scene): the category's publish workflow (validators
+  and extractors through ``tik.workflows``, decision 0006) when plugins are
+  installed, otherwise a copy of the scene, into a two-phase engine publish that
+  adds a publish version to the work's publish. The publish version records the
+  workflow's name, version, content hash and every step's plugin version.
 - ``open_hub``: launch the hub, if one is configured.
 
 Every action returns an ``ActionResult`` instead of raising, so the UI only
@@ -239,10 +241,11 @@ def _increment_version_required():
 class Session:
     """The five panel actions for one DCC handler over one engine.
 
-    ``runner`` is a ``tik.plugins.PublishRunner`` (or anything with its
-    ``context``/``validate``/``extract`` methods). When omitted, one is built
-    from the installed plugins if ``tik.plugins`` imports; with no extractors
-    for this DCC the publish falls back to copying the scene file.
+    ``runner`` is a ``tik.workflows.WorkflowRunner``, a ``tik.plugins.PublishRunner``
+    (run as a workflow runner), or anything with ``context``/``validate``/``extract``
+    (published without workflows). When omitted, a ``WorkflowRunner`` is built from
+    the installed plugins if ``tik.plugins`` imports; with no extractors for this
+    DCC the publish falls back to copying the scene file.
     """
 
     def __init__(
@@ -592,7 +595,10 @@ class Session:
                 return ActionResult("publish", False, "The saved scene could not be found again.")
         runner = self._plugin_runner()
         try:
-            if runner is not None:
+            workflow_runner = _as_workflow_runner(runner)
+            if workflow_runner is not None:
+                result = self._publish_with_workflow(workflow_runner, ctx, notes, ignore, details)
+            elif runner is not None:
                 result = self._publish_with_runner(runner, ctx, notes, ignore, details)
             else:
                 result = self._publish_scene_copy(ctx, notes)
@@ -610,7 +616,8 @@ class Session:
             return self._runner
         self._runner_checked = True
         try:
-            from tik.plugins import PluginRegistry, PublishRunner
+            from tik.plugins import PluginRegistry
+            from tik.workflows import WorkflowRunner
         except ImportError:
             return None
         registry = PluginRegistry()
@@ -620,7 +627,7 @@ class Session:
             LOG.warning("could not load publish plugins: %s", exc)
         if not registry.plugins("extractor", self.handler.name):
             return None
-        self._runner = PublishRunner(registry, self.handler.name, dcc_handler=self.handler)
+        self._runner = WorkflowRunner(registry, self.handler.name, dcc_handler=self.handler)
         return self._runner
 
     def _publish_scene_copy(self, ctx, notes):
@@ -639,6 +646,92 @@ class Session:
             % (ctx.work_name, record.body["number"], ctx.number),
             publish_version=record,
         )
+
+    def _publish_with_workflow(self, runner, ctx, notes, ignore, out):
+        """Publish through the category's workflow (``publish_workflow`` metadata, else the
+        default). The publish version number is claimed only when the first step that
+        writes files runs, so a failed scene check burns no number. A failed run keeps
+        its run directory, so the next publish of this work version resumes."""
+        from tik.workflows import RunDir, library_for
+
+        context = runner.context(
+            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+        )
+        library = library_for(self.engine)
+        selection = library.select(context.metadata, ctx.category)
+        workflow = None if selection.builtin else library.load(selection.name)
+        tickets = []
+
+        def prepare():
+            ticket = self.engine.prepare_publish(ctx.work_version_id)
+            tickets.append(ticket)
+            return ticket.directory, ticket.number
+
+        run_dir = RunDir.for_key(ctx.work_version_id)
+        try:
+            result = runner.run_workflow(
+                workflow,
+                context,
+                prepare=prepare,
+                ignore=ignore,
+                run_dir=run_dir,
+                scene_hash=self._scene_hash(ctx),
+            )
+        except BaseException as exc:
+            for ticket in tickets:
+                self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
+            raise
+        for step in result.steps:
+            if step.kind == "validator" and step.validation is not None:
+                if step.target == "scene" or step.state == "failed":
+                    out.append("%s: %s" % (step.plugin, step.message))
+            elif step.kind == "extractor" and step.state not in ("ok", "blocked"):
+                out.append("%s %s: %s" % (step.plugin, step.state, step.message))
+        if not tickets:
+            if result.blocking:
+                return ActionResult("publish", False, "Validation failed; nothing was published.")
+            return ActionResult(
+                "publish", False, "Nothing to publish: no step of the workflow wrote files."
+            )
+        ticket = tickets[0]
+        if not result.ok:
+            if any(x.state == "failed" for x in result.extractions) or not result.elements:
+                failure = "Extraction failed"
+            elif not result.package_report.passed:
+                failure = "The published files failed validation"
+            else:
+                failure = "Validation failed"
+            self._abandon(ticket, failure)
+            return ActionResult(
+                "publish",
+                False,
+                "%s; publish version v%03d of %s was released unpublished."
+                % (failure, ticket.number, ctx.work_name),
+            )
+        elements = [(role, path) for role, path in result.elements]
+        roles = [role for role, _path in elements]
+        entry = "scene" if "scene" in roles else roles[0]
+        record = self.engine.commit_publish(
+            ticket, elements, entry, notes=notes, workflow=result.provenance()
+        )
+        run_dir.remove()
+        return ActionResult(
+            "publish",
+            True,
+            "Published %s v%03d from work version v%03d."
+            % (ctx.work_name, record.body["number"], ctx.number),
+            publish_version=record,
+        )
+
+    def _scene_hash(self, ctx) -> Optional[str]:
+        """The saved scene's content hash, so unchanged steps can be reused; None if unread."""
+        from tik.workflows.runs import hash_path
+
+        path = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        try:
+            return "sha256:" + hash_path(path)[0]
+        except OSError:
+            return None
 
     def _publish_with_runner(self, runner, ctx, notes, ignore, out):
         context = runner.context(
@@ -738,6 +831,24 @@ class Session:
             return _failed("open", exc)
         self._track(opened.work_id, opened.work_version_id)
         return ActionResult("open", True, "Opened v%03d." % opened.number)
+
+
+def _as_workflow_runner(runner):
+    """``runner`` as a ``tik.workflows.WorkflowRunner``: itself, one made from a
+    ``PublishRunner``, or None for anything else (a duck-typed runner keeps the
+    validate / extract flow)."""
+    if runner is None:
+        return None
+    if callable(getattr(runner, "run_workflow", None)):
+        return runner
+    try:
+        from tik.plugins import PublishRunner
+        from tik.workflows import WorkflowRunner
+    except ImportError:
+        return None
+    if isinstance(runner, PublishRunner):
+        return WorkflowRunner.from_runner(runner)
+    return None
 
 
 def _clock(when) -> str:

@@ -253,6 +253,10 @@ def test_real_plugin_runner_when_installed(project, handler):
     start(session, project)
     result = session.publish()
     assert result.ok, (result.message, result.details)
+    # A PublishRunner runs as the built-in default workflow, recorded on the publish version.
+    workflow = result.publish_version.body["workflow"]
+    assert (workflow["name"], workflow["builtin"]) == ("default", True)
+    assert [s["plugin"] for s in workflow["steps"]] == ["scene_copy_test"]
 
 
 def test_open_hub(session, project):
@@ -543,3 +547,126 @@ def test_metadata_never_blocks_an_action(project, handler):
     assert result.details == []  # FakeHandler has no fps, range or resolution to set
     assert session.metadata(project["category"].id) == {"fps": 25}
     assert session.metadata("not-an-id") == {}
+
+
+# Publish workflows -------------------------------------------------------------------------
+
+WF_CALLS: list = []
+WF_STATE: dict = {}
+
+
+def _workflow_plugins():
+    from tik import plugins
+
+    class Ngons(plugins.Validator):
+        name = "ngons_wf"
+
+        def check(self, context):
+            WF_CALLS.append("ngons")
+            if WF_STATE.get("ngons_fail"):
+                return plugins.ValidationResult.failed("Two meshes have ngons.", items=["a"])
+            return plugins.ValidationResult.ok("No ngons.")
+
+    class Scene(plugins.Extractor):
+        name = "scene_wf"
+        role = "scene"
+        uses_publish_version = False
+
+        def extract(self, output_dir, context):
+            WF_CALLS.append("scene")
+            path = Path(output_dir) / "scene.ma"
+            path.write_text(Path(context.dcc.current_scene()).read_text())
+            return [self.element(path)]
+
+    class Cache(plugins.Extractor):
+        name = "cache_wf"
+        role = "alembic"
+
+        def extract(self, output_dir, context):
+            WF_CALLS.append("cache")
+            if WF_STATE.get("cache_fail"):
+                raise plugins.PluginFailure("Alembic export failed.")
+            path = Path(output_dir) / f"cache_v{context.publish_version:03d}.abc"
+            path.write_text("abc")
+            return [self.element(path)]
+
+    registry = plugins.PluginRegistry()
+    for plugin in (Ngons, Scene, Cache):
+        registry.register(plugin)
+    return registry
+
+
+@pytest.fixture
+def wf_session(project, handler):
+    from tik.workflows import WorkflowRunner
+
+    WF_CALLS.clear()
+    WF_STATE.clear()
+    runner = WorkflowRunner(_workflow_plugins(), "maya", dcc_handler=handler)
+    session = Session(project["engine"], handler, runner=runner)
+    start(session, project)
+    return session
+
+
+def test_publish_uses_the_selected_workflow(wf_session, project):
+    from tik.workflows import Step, Workflow, library_for
+
+    engine = project["engine"]
+    library = library_for(engine)
+    assert library.directory == project["root"] / ".tik" / "workflows"
+    library.write(
+        Workflow(
+            name="anim",
+            version=4,
+            steps=(Step("scene", "scene_wf"), Step("check", "ngons_wf", after=())),
+        )
+    )
+    engine.set_metadata(project["shot"].id, "publish_workflow", {"Animation": "anim"})
+    result = wf_session.publish()
+    assert result.ok, (result.message, result.details)
+    assert WF_CALLS == ["scene", "ngons"]  # the workflow's order; cache_wf is not in it
+    workflow = result.publish_version.body["workflow"]
+    assert (workflow["name"], workflow["version"]) == ("anim", 4)
+    assert workflow["hash"] == library.load("anim").hash
+    assert [(s["id"], s["state"]) for s in workflow["steps"]] == [
+        ("scene", "ok"),
+        ("check", "ok"),
+    ]
+    assert [e["role"] for e in result.publish_version.body["elements"]] == ["scene"]
+
+
+def test_publish_with_a_missing_workflow_says_so(wf_session, project):
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", "nope")
+    result = wf_session.publish()
+    assert not result.ok
+    assert "'nope' is selected" in result.message
+    assert not project["engine"].index.records("publish")
+
+
+def test_failed_scene_check_claims_nothing_and_shows_the_plugin_message(wf_session, project):
+    WF_STATE["ngons_fail"] = True
+    result = wf_session.publish()
+    assert not result.ok and result.message == "Validation failed; nothing was published."
+    assert "ngons_wf: Two meshes have ngons." in result.details
+    assert not project["engine"].index.records("publish")
+
+
+def test_failed_extraction_resumes_on_the_next_publish(wf_session, project):
+    WF_STATE["cache_fail"] = True
+    result = wf_session.publish()
+    assert not result.ok
+    assert result.message.startswith("Extraction failed; publish version v001")
+    assert "cache_wf failed: Alembic export failed." in result.details
+
+    WF_CALLS.clear()
+    WF_STATE.clear()
+    result = wf_session.publish()
+    assert result.ok, (result.message, result.details)
+    # The scene check and the scene extractor were reused; the failed step ran again.
+    assert WF_CALLS == ["cache"]
+    body = result.publish_version.body
+    assert body["number"] == 2
+    assert sorted(Path(e["path"]).name for e in body["elements"]) == ["cache_v002.abc", "scene.ma"]
+    states = {s["id"]: s.get("cached", False) for s in body["workflow"]["steps"]}
+    assert states == {"ngons_wf": True, "scene_wf": True, "cache_wf": False}
+    assert project["engine"].verify_publish_version(result.publish_version.id) == []

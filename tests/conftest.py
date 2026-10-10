@@ -12,3 +12,9 @@ def _private_relay_settings(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("TIK_RELAY_CONFIG", str(path))
     monkeypatch.delenv("TIK_RELAY_SECRET", raising=False)
     monkeypatch.delenv("TIK_RELAY_OFFLINE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _private_workflow_runs(tmp_path_factory, monkeypatch):
+    """Publish workflow run directories go to a temporary folder, not the user's cache."""
+    monkeypatch.setenv("TIK_RUNS_DIR", str(tmp_path_factory.mktemp("workflow-runs")))

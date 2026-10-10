@@ -12,6 +12,7 @@ from typing import Any
 from tik.core import errors as core
 from tik.engine import errors as engine_errors
 from tik.trackers import port as trackers
+from tik.workflows.model import WorkflowError
 
 __all__ = [
     "PARSE_ERROR",
@@ -38,6 +39,7 @@ __all__ = [
     "TRACKER_ERROR",
     "TRACKER_AUTH",
     "TRACKER_UNAVAILABLE",
+    "WORKFLOW_ERROR",
     "RpcError",
     "InvalidParams",
     "MethodNotFound",
@@ -76,6 +78,7 @@ UNKNOWN_HANDLE = -32020
 TRACKER_ERROR = -32015  # a production tracker refused (unknown project, not linked...)
 TRACKER_AUTH = -32016  # no tracker login on this machine, or the tracker refused it
 TRACKER_UNAVAILABLE = -32017  # the tracker could not be reached; retryable
+WORKFLOW_ERROR = -32018  # a publish workflow cannot be read or would not run; data.problems
 
 
 class RpcError(Exception):
@@ -132,6 +135,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     trackers.TrackerAuthError: TRACKER_AUTH,
     trackers.TrackerUnavailable: TRACKER_UNAVAILABLE,
     trackers.TrackerError: TRACKER_ERROR,
+    WorkflowError: WORKFLOW_ERROR,
     core.TikError: TIK_ERROR,
     # Engine validation (bad field name, bad annotation value) raises ValueError.
     ValueError: INVALID_PARAMS,
@@ -154,6 +158,8 @@ def error_for(exc: BaseException) -> dict[str, Any] | None:
             value = getattr(exc, attr, None)
             if isinstance(value, (str, int)) and not isinstance(value, bool):
                 data[attr] = value
+        if isinstance(exc, WorkflowError):
+            data["problems"] = [p.to_dict() for p in exc.problems]
         if isinstance(exc, core.PointerConflict):
             data["actual"] = exc.actual
         if isinstance(exc, (core.StoreBusy, trackers.TrackerUnavailable)):

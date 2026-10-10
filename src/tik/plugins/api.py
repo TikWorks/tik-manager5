@@ -193,6 +193,13 @@ class Plugin:
     the human name, ``dcc`` the DCC it runs in (``"*"`` for any), ``version``
     the plugin's own version string, ``settings`` its declared settings and
     their defaults (a plain value or a :class:`Setting`; a plain dict is a group).
+
+    For publish workflows (``tik.workflows``, decision 0006): ``requires`` names the
+    element roles a step needs from earlier steps, ``produces`` the roles it writes
+    (an extractor produces its ``role`` when this is empty). ``uses_publish_version``
+    says whether the plugin's output depends on the publish version number (TM4
+    extractors put ``v003`` in file names); when false, a re-run may reuse its output
+    under a new number.
     """
 
     kind: ClassVar[str] = ""
@@ -202,6 +209,9 @@ class Plugin:
     version: ClassVar[str] = "1"
     api_version: ClassVar[int] = PLUGIN_API_VERSION
     settings: ClassVar[Mapping[str, Setting | Any]] = {}
+    requires: ClassVar[tuple[str, ...]] = ()
+    produces: ClassVar[tuple[str, ...]] = ()
+    uses_publish_version: ClassVar[bool] = True
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

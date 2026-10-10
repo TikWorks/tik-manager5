@@ -459,9 +459,12 @@ class Engine:
         entry_role: str,
         inputs: Iterable[str] | None = None,
         notes: str = "",
+        workflow: Mapping[str, Any] | None = None,
     ) -> Record:
+        """Commit a prepared publish. ``workflow`` is the publish workflow's provenance
+        (``tik.workflows.WorkflowRunResult.provenance()``), recorded on the publish version."""
         record = self.publishing.commit_publish(
-            ticket, self.principal, elements, entry_role, inputs, notes
+            ticket, self.principal, elements, entry_role, inputs, notes, workflow=workflow
         )
         self._after_publish(record)
         return record
@@ -473,10 +476,11 @@ class Engine:
         entry_role: str,
         inputs: Iterable[str] | None = None,
         notes: str = "",
+        workflow: Mapping[str, Any] | None = None,
     ) -> Record:
         """Publish a work version into its work's publish; returns the publish version."""
         record = self.publishing.publish(
-            work_version_id, self.principal, elements, entry_role, inputs, notes
+            work_version_id, self.principal, elements, entry_role, inputs, notes, workflow=workflow
         )
         self._after_publish(record)
         return record
