@@ -15,7 +15,7 @@ from tik.core.ids import new_id
 from tik.relay import protocol
 from tik.relay.client import RelayClient, check_url
 from tik.relay.errors import RelayRefused, RelayRejected, RelayUnreachable
-from tik.relay.server import RelayDb
+from tik_relay.server import RelayDb
 
 from .conftest import start_relay
 

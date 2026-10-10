@@ -105,10 +105,12 @@ another sync folder. On a sync folder, two people can save at the same moment an
 place. It never sees or stores your files, only numbers.
 
 **1. Start it** on a computer that stays on and that everyone can reach (a NAS, a small
-server, or one always-on workstation):
+server, or one always-on workstation). The relay is a separate program in the `relay`
+folder of the Tik Manager 5 source code; it needs Tik Manager 5 installed on that computer
+too. From the source folder:
 
 ```
-tik relay serve --db D:\relay\relay.sqlite3 --host 0.0.0.0 --port 8765
+python relay\run_relay.py serve --db D:\relay\relay.sqlite3 --host 0.0.0.0 --port 8765
 ```
 
 Leave it running. Without `--host` it only answers on that computer itself, which is
@@ -119,7 +121,7 @@ is reachable over the internet, put it behind HTTPS (any reverse proxy can do th
 `tik info`):
 
 ```
-tik relay add-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
+python relay\run_relay.py add-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
 ```
 
 It prints the project's **secret**, a long password. Send it to your team privately (not

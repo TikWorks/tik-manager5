@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from tik.relay.client import RelayClient
-from tik.relay.server import RelayServer, make_server
+from tik_relay.server import RelayServer, make_server
 
 
 @dataclass

@@ -17,7 +17,7 @@ stores your files."
 
 ## Decision
 
-**What it is.** `tik relay serve` runs a small HTTP service (`tik.relay.server`, standard
+**What it is.** `python relay/run_relay.py serve` runs a small HTTP service (`tik_relay.server`, standard
 library only: `http.server` and `sqlite3`). For each project and each stream (a work's work
 versions, a publish's publish versions) it keeps the last number it handed out and gives the
 next one to whoever asks first. Its state is one SQLite file; every change runs in
@@ -60,7 +60,7 @@ status counts; a relay that is down changes nothing there.
 
 ## Security model
 
-- **Per-project shared secret.** `tik relay add-project` creates a 256-bit secret for a
+- **Per-project shared secret.** `run_relay.py add-project` creates a 256-bit secret for a
   project on the relay. Every request carries `X-Tik-Project` and
   `X-Tik-Signature: sha256=<HMAC-SHA256(secret, body)>`; the relay compares in constant time
   (`hmac.compare_digest`). An unknown project and a bad signature get the same 401, so ids
@@ -72,7 +72,7 @@ status counts; a relay that is down changes nothing there.
   folder; a secret there could never be rotated or taken back. Each machine keeps it in a
   file only its user can read (`%APPDATA%\Tik\relay.json`, `~/.config/tik/relay.json`;
   `TIK_RELAY_CONFIG` moves it, `TIK_RELAY_SECRET` supplies it on farms). Rotating is
-  `tik relay add-project` again, then `tik relay use --secret` on each machine.
+  `run_relay.py add-project` again, then `tik relay use --secret` on each machine.
 - **Binding.** It listens on `127.0.0.1` unless `--host` says otherwise, and prints a warning
   when it does. HMAC proves who sent a request but does not hide it: across the internet,
   put HTTPS in front (any reverse proxy). Bodies are capped at 16 KiB.
@@ -87,12 +87,13 @@ it. Stream and project ids are UUIDs that mean nothing without the project folde
 
 ## Where it lives
 
-Decision 0001 put "the hub, server, relay and hosted gateway" outside the LGPL distribution.
-This first relay is in `src/tik/relay` (it was asked for there, and the engine's client and
-the `tik relay` command need the protocol module anyway), so for now it ships under the
-engine's LGPL-3.0-or-later. If the service should be proprietary, `tik/relay/server.py` and
-`tik relay serve` move out; the client, `protocol.py` and `local.py` stay with the engine.
-Arda to decide.
+Decision 0001 put "the hub, server, relay and hosted gateway" outside the LGPL distribution,
+so the service is in the top-level `relay/` folder (package `tik_relay`, proprietary, see
+`relay/LICENSE`), like `hub/`. It is run with `python relay/run_relay.py`. What every
+project machine needs stays in the LGPL engine: the client (`tik.relay.client`), the wire
+format (`tik.relay.protocol`), this machine's secrets (`tik.relay.local`), the numbering in
+`tik.engine.numbering` and the `tik relay use|status|offline|disable` commands. The relay is
+not in the installers; studios run it from the source folder for now.
 
 ## Consequences
 

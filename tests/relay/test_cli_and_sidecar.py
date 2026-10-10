@@ -35,7 +35,10 @@ def test_cli_add_use_status_offline_disable(tmp_path, capsys, relay):
     assert _run(capsys, "init", root, "--name", "Show")[0] == 0
     db = relay.db_path
 
-    code, out, _ = _run(capsys, "relay", "add-project", root, "--db", db, "--name", "Show")
+    from tik_relay.cli import main as relay_main
+
+    code = relay_main(["add-project", str(root), "--db", str(db), "--name", "Show"])
+    out, _ = capsys.readouterr()
     assert code == 0
     secret = out.splitlines()[1].strip()
     project_id = _project_id(root)
@@ -82,14 +85,13 @@ def test_cli_status_reports_an_unreachable_relay(tmp_path, capsys):
     assert _run(capsys, "relay", "status", root)[0] == 1
 
 
-def test_tik_relay_serve_runs_a_relay(tmp_path):
+def test_run_relay_serve_runs_a_relay(tmp_path):
     db = tmp_path / "relay.sqlite3"
+    run_relay = Path(__file__).resolve().parents[2] / "relay" / "run_relay.py"
     proc = subprocess.Popen(
         [
             sys.executable,
-            "-m",
-            "tik.cli",
-            "relay",
+            str(run_relay),
             "serve",
             "--db",
             str(db),
@@ -105,7 +107,7 @@ def test_tik_relay_serve_runs_a_relay(tmp_path):
         first = proc.stdout.readline().strip()
         assert first.startswith("Tik relay listening on http://127.0.0.1:"), first
         url = first.rsplit(" ", 1)[-1]
-        from tik.relay.server import RelayDb
+        from tik_relay.server import RelayDb
 
         secret = RelayDb(db).add_project("p")
         client = RelayClient(url, "p", secret)

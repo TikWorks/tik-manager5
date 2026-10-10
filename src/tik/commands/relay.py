@@ -1,9 +1,7 @@
-"""``tik relay``: run a relay, and point a project at one.
+"""``tik relay``: point a project at a relay.
 
-On the machine that runs the relay::
-
-    tik relay serve --db relay.sqlite3 --host 0.0.0.0 --port 8765
-    tik relay add-project PROJECT_ID_OR_FOLDER --db relay.sqlite3   # prints the secret
+The relay itself is a separate, proprietary program in the repository's ``relay/`` folder
+(``python relay/run_relay.py serve``); see docs/decisions/0001 and 0004.
 
 On each artist's machine::
 
@@ -19,11 +17,8 @@ See docs/decisions/0004-relay.md and docs/installing.md, "Running a relay".
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import json
-import logging
 import socket
-import sys
 from pathlib import Path
 
 from tik.commands._common import (
@@ -34,12 +29,9 @@ from tik.commands._common import (
 )
 from tik.core.errors import TikError
 from tik.core.records import Record
-from tik.engine import METADATA_DIR, Engine
-from tik.relay import protocol
+from tik.engine import Engine
 from tik.relay.client import check_url
 from tik.relay.local import LocalRelaySettings
-
-DEFAULT_DB = "tik-relay.sqlite3"
 
 
 def register(subparsers) -> None:
@@ -53,32 +45,11 @@ def register(subparsers) -> None:
     )
     actions = parser.add_subparsers(dest="action", metavar="<action>", required=True)
 
-    serve = actions.add_parser("serve", help="run a relay")
-    serve.add_argument("--db", default=DEFAULT_DB, help=f"its database file (default {DEFAULT_DB})")
-    serve.add_argument(
-        "--host",
-        default=protocol.DEFAULT_HOST,
-        help=f"address to listen on (default {protocol.DEFAULT_HOST}: this machine only)",
-    )
-    serve.add_argument(
-        "--port", type=int, default=protocol.DEFAULT_PORT, help="port (default %(default)s)"
-    )
-    serve.add_argument("--quiet", action="store_true", help="do not log each request")
-    serve.set_defaults(func=run_serve)
-
-    add = actions.add_parser("add-project", help="let a project use this relay; prints its secret")
-    add.add_argument("project", help="the project id, or the project folder")
-    add.add_argument(
-        "--db", default=DEFAULT_DB, help=f"the relay's database (default {DEFAULT_DB})"
-    )
-    add.add_argument("--name", default="", help="a name to recognise it by")
-    add.set_defaults(func=run_add_project)
-
     use = actions.add_parser("use", help="claim this project's numbers through a relay")
     add_project_arguments(use)
     use.add_argument("--url", help="the relay's address, e.g. http://relay.example:8765")
     secret = use.add_mutually_exclusive_group()
-    secret.add_argument("--secret", help="the project's secret (from `tik relay add-project`)")
+    secret.add_argument("--secret", help="the project's secret (from `run_relay.py add-project`)")
     secret.add_argument("--secret-file", metavar="PATH", help="read the secret from a file")
     use.add_argument("--user", help="principal id to write as (default: $TIK_USER or login)")
     use.set_defaults(func=run_use)
@@ -99,80 +70,6 @@ def register(subparsers) -> None:
     add_project_arguments(offline)
     offline.add_argument("mode", choices=("on", "off"))
     offline.set_defaults(func=run_offline)
-
-
-# The relay side ---------------------------------------------------------------------
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def run_serve(args: argparse.Namespace) -> int:
-    from tik.relay.server import make_server
-
-    logging.basicConfig(
-        level=logging.WARNING if args.quiet else logging.INFO,
-        format="%(asctime)s %(message)s",
-        stream=sys.stderr,
-    )
-    try:
-        server = make_server(args.db, args.host, args.port)
-    except OSError as exc:
-        raise CommandError(f"cannot listen on {args.host}:{args.port}: {exc}") from None
-    projects = server.db.projects()
-    print(f"Tik relay listening on {server.url}", flush=True)
-    print(f"Database: {Path(args.db).resolve()} ({len(projects)} projects)", flush=True)
-    if not projects:
-        print("No projects yet: add one with `tik relay add-project`.", flush=True)
-    if not _is_loopback(args.host):
-        print(
-            "Reachable from other machines. Requests need a project's secret, but the "
-            "traffic is not encrypted: put HTTPS in front of it before it crosses the internet.",
-            flush=True,
-        )
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-        server.db.close()
-    return 0
-
-
-def _project_id(value: str) -> str:
-    """A project id, read from a project folder when ``value`` is one."""
-    folder = Path(value)
-    if (folder / METADATA_DIR).is_dir():
-        engine = Engine.open(folder, cli_principal(), host=socket.gethostname())
-        projects = engine.index.records("project")
-        if not projects:
-            raise CommandError(f"{folder} holds no project")
-        return projects[0].id
-    if folder.exists():
-        raise CommandError(f"{folder} is not a tik project folder")
-    return value
-
-
-def run_add_project(args: argparse.Namespace) -> int:
-    from tik.relay.server import RelayDb
-
-    project_id = _project_id(args.project)
-    db = RelayDb(args.db)
-    try:
-        secret = db.add_project(project_id, args.name)
-    except ValueError as exc:
-        raise CommandError(str(exc)) from None
-    finally:
-        db.close()
-    print(f"Project {project_id} can use this relay. Its secret:")
-    print(secret)
-    print("Give it to the team privately; each machine runs `tik relay use <folder> --secret ...`.")
-    return 0
 
 
 # The project side -------------------------------------------------------------------
