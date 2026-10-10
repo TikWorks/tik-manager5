@@ -38,6 +38,8 @@ KINDS = frozenset(
         "annotation",  # per-actor mutable facts about a target: label, status, note, deleted
         "principal",  # user, service account or external seat
         "grant",  # principal + subtree + capabilities
+        "assignment",  # a principal assigned to a task; derives its grant (external seats)
+        "submission",  # an external seat's publish, held in the studio's inbox until accepted
     }
 )
 

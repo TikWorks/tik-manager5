@@ -93,6 +93,15 @@ def _workflow_provenance(workflow: Mapping[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _submission_provenance(submission: Mapping[str, Any]) -> dict[str, Any]:
+    """A JSON copy of an accepted submission's provenance: it names the submission and
+    the principal that submitted it."""
+    data = canonical.loads(canonical.dumps(dict(submission)))
+    if not isinstance(data.get("id"), str) or not isinstance(data.get("submitted_by"), str):
+        raise PublishError("submission provenance needs an id and submitted_by")
+    return data
+
+
 def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
     """(sha256 hex, size in bytes), read in 1 MiB chunks."""
     digest = hashlib.sha256()
@@ -195,6 +204,7 @@ class Publishing:
         inputs: Iterable[str] | None = None,
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
+        submission: Mapping[str, Any] | None = None,
     ) -> Record:
         """Hash the package, write its manifest and publish version record, move ``live``.
 
@@ -204,6 +214,11 @@ class Publishing:
         provenance of the publish workflow that made the package
         (``WorkflowRunResult.provenance()``: name, version, content hash and every
         step's plugin version); it goes in the record and manifest as given.
+
+        ``submission`` is set when an external seat's submission is accepted from the
+        studio's inbox (``tik.inbox``): ``{id, submitted_by, ...}``. It is recorded as
+        ``body.submission`` and the publish version's ``author`` is the seat that made it;
+        ``created_by`` stays whoever accepted it.
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
         publish = self.ctx.get(ticket.publish_id, "publish")
@@ -218,10 +233,11 @@ class Publishing:
             inputs = work_version.body.get("inputs", [])
         inputs = list(dict.fromkeys(inputs))
 
+        provenance = _submission_provenance(submission) if submission is not None else None
         publish_version_id = new_id()
         body = {
             "number": ticket.number,
-            "author": principal.id,
+            "author": provenance["submitted_by"] if provenance else principal.id,
             "work_version_id": work_version.id,
             "entry": entry_role,
             "elements": entries,
@@ -232,6 +248,8 @@ class Publishing:
         }
         if workflow is not None:
             body["workflow"] = _workflow_provenance(workflow)
+        if provenance is not None:
+            body["submission"] = provenance
         manifest = {
             "schema_version": 1,
             "publish_version_id": publish_version_id,
@@ -259,6 +277,7 @@ class Publishing:
         inputs: Iterable[str] | None = None,
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
+        submission: Mapping[str, Any] | None = None,
     ) -> Record:
         """``prepare_publish`` then ``commit_publish``; returns the publish version.
 
@@ -269,7 +288,14 @@ class Publishing:
         try:
             spec = elements(ticket.directory) if callable(elements) else elements
             return self.commit_publish(
-                ticket, principal, spec, entry_role, inputs, notes, workflow=workflow
+                ticket,
+                principal,
+                spec,
+                entry_role,
+                inputs,
+                notes,
+                workflow=workflow,
+                submission=submission,
             )
         except BaseException as exc:
             if not self._has_record(ticket):

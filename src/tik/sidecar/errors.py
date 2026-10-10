@@ -11,6 +11,8 @@ from typing import Any
 
 from tik.core import errors as core
 from tik.engine import errors as engine_errors
+from tik.inbox.submissions import SubmissionError
+from tik.seats import errors as seats
 from tik.trackers import port as trackers
 from tik.workflows.model import WorkflowError
 
@@ -40,6 +42,8 @@ __all__ = [
     "TRACKER_AUTH",
     "TRACKER_UNAVAILABLE",
     "WORKFLOW_ERROR",
+    "INBOX_ERROR",
+    "SEAT_ERROR",
     "RpcError",
     "InvalidParams",
     "MethodNotFound",
@@ -79,6 +83,8 @@ TRACKER_ERROR = -32015  # a production tracker refused (unknown project, not lin
 TRACKER_AUTH = -32016  # no tracker login on this machine, or the tracker refused it
 TRACKER_UNAVAILABLE = -32017  # the tracker could not be reached; retryable
 WORKFLOW_ERROR = -32018  # a publish workflow cannot be read or would not run; data.problems
+INBOX_ERROR = -32019  # a submission cannot be validated, accepted or rejected (state, files)
+SEAT_ERROR = -32021  # an external seat's gateway refused or could not be reached
 
 
 class RpcError(Exception):
@@ -136,12 +142,22 @@ ERROR_CODES: dict[type[BaseException], int] = {
     trackers.TrackerUnavailable: TRACKER_UNAVAILABLE,
     trackers.TrackerError: TRACKER_ERROR,
     WorkflowError: WORKFLOW_ERROR,
+    SubmissionError: INBOX_ERROR,
+    seats.SeatError: SEAT_ERROR,
     core.TikError: TIK_ERROR,
     # Engine validation (bad field name, bad annotation value) raises ValueError.
     ValueError: INVALID_PARAMS,
 }
 
-_EXTRA_ATTRS = ("reason", "stream_id", "number", "name", "existing", "existing_id", "expected")
+_EXTRA_ATTRS = (
+    "reason",
+    "stream_id",
+    "number",
+    "name",
+    "existing",
+    "existing_id",
+    "expected",
+)
 
 
 def error_for(exc: BaseException) -> dict[str, Any] | None:
@@ -158,6 +174,8 @@ def error_for(exc: BaseException) -> dict[str, Any] | None:
             value = getattr(exc, attr, None)
             if isinstance(value, (str, int)) and not isinstance(value, bool):
                 data[attr] = value
+        if isinstance(exc, seats.SeatError) and exc.code:
+            data["code"] = exc.code
         if isinstance(exc, WorkflowError):
             data["problems"] = [p.to_dict() for p in exc.problems]
         if isinstance(exc, core.PointerConflict):

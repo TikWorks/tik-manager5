@@ -48,10 +48,12 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work` | category | `name` (TM4's constructed name `<task>_<category>_<name>`, or `<task>_<category>` when the typed name is empty), `dcc` |
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
-| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, and `workflow` when a publish workflow made it (see Publish workflows) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `metadata.<key>`, or `tracker.<name>`), `value`, `supersedes` |
+| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `metadata.<key>`, or `tracker.<name>`), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
-| `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `review`, `configure`) |
+| `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
+| `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
+| `submission` | work version | `principal_id`, `work_version_id`, `work_id`, `entry`, `elements` (list of `{role, name, path, sha256, size}`, `path` relative to `<metadata root>/inbox/<submission id>/`), `inputs`, `notes`, `dcc`, `dcc_version`. An external seat's publish, held in the inbox |
 
 A deleted publish (a `deleted` annotation on it) refuses new publish versions:
 the work's publish is never re-created, so revive it to publish again.
@@ -267,6 +269,55 @@ hash matched). Publish versions made before workflows, or without the plugin run
 
 Run directories (what each step did, for resuming) are per machine and outside the project
 (`TIK_RUNS_DIR` or the user's cache folder); see decision 0006.
+
+## External seats and the inbox
+
+A freelancer (an **external seat**) works on a studio's project through the studio's gateway
+and never mounts the share (decision 0007). What makes that work is in the records:
+
+- **Principal.** Each seat is a `principal` record with `principal_type: external`. External
+  principals get nothing by default.
+- **Assignment.** An `assignment` record under a task names the principal. It derives its
+  grant: the listed capabilities on the task and everything below it. `inputs` adds
+  publishes or publish versions outside the task the seat may read. Ending it is a `deleted`
+  annotation on the assignment (the latest change wins); a new task is a new assignment.
+  `GrantPolicy` honours assignments for every principal type.
+- **The seat's view** (`tik.engine.seats`, served by `SeatPolicy`, the gateway's policy): the
+  assigned tasks with their categories, works, publishes and publish versions; of the work
+  versions and submissions there only the seat's own; the names of the records above each
+  task; the inputs the tasks depend on (every publish version listed in the `inputs` of a
+  work version or publish version under the task, those the assignment names, and the newest
+  and the live publish version of each of their publishes); and the annotations of all of
+  these except `tracker.<name>` links and `relay`. Reading needs the record in the view,
+  `read_files` a work version or publish version in it; writing (`write_work_versions`,
+  `submit`) needs a record under an assigned task whose assignment lists the capability.
+- **Capability `submit`.** A seat never has `publish`; its publish is a submission
+  (`create_submission` needs `submit` on the work version, which must be the seat's own).
+
+**Submissions.** A `submission` record under the work version holds what the seat sent; the
+files are held outside the project tree, in the inbox:
+
+```
+<metadata root>/inbox/<submission id>/package/<role>/<file name>
+```
+
+Its state is the `ingest` annotation on it, an object `{state, by, reason?, validation?,
+publish_version_id?}`; the latest change wins as for every annotation. Only `tik.inbox` writes
+it (`annotations.set` refuses the field). States:
+
+| state | meaning |
+|---|---|
+| `submitted` | the record exists and nothing has written a state yet |
+| `quarantined` | the gateway checked the files against the seat's hashes and holds them (the default on arrival); also after a failed validation, with its report |
+| `validated` | the category's publish workflow ran over it on a studio machine and passed; `validation.files` pins the hashes it checked |
+| `live` | accepted: a publish version made through the normal publish path records it (`body.submission`); a publish version naming the submission makes it live even before its `ingest` says so. Final |
+| `rejected` | turned down with a `reason` the seat sees. Final |
+
+Validating, accepting and rejecting need `publish` on the submission (`annotate.ingest`). An
+accepted publish version keeps the seat as its `author` and records
+`body.submission = {id, submitted_by, submitted_by_name, accepted_by, validated_by}`; its
+`created_by` is whoever accepted it. Tokens, sessions and the gateway's audit log are the
+gateway's own state, never records (decision 0007).
 
 ## Streams, claims and pointers
 

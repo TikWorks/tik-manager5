@@ -1,0 +1,246 @@
+"""The gateway over HTTP: sessions, refusals, uploads, inputs; every request audited."""
+
+from __future__ import annotations
+
+import http.client
+import json
+from urllib.parse import urlsplit
+
+import pytest
+
+from tik.seats import (
+    GatewayClient,
+    SeatForbidden,
+    SeatRefused,
+    SeatUnauthorized,
+    decode_invitation,
+    encode_invitation,
+)
+from tik_gateway.service import Settings
+
+from .conftest import start_gateway
+
+
+def _raw(url: str, method: str, path: str, body: bytes = b"", headers=None):
+    parts = urlsplit(url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        response = conn.getresponse()
+        return response.status, json.loads(response.read() or b"{}")
+    finally:
+        conn.close()
+
+
+def test_health_needs_no_token_and_everything_else_does(gateway):
+    status, doc = _raw(gateway.url, "GET", "/v1/health")
+    assert status == 200 and doc["service"] == "tik-gateway"
+    status, doc = _raw(gateway.url, "GET", "/v1/view")
+    assert status == 401 and doc["error"] == "unauthorized"
+    status, doc = _raw(gateway.url, "GET", "/v1/view", headers={"Authorization": "Bearer x.y.z"})
+    assert status == 401
+    rows = gateway.db.audit_rows()
+    assert [r["status"] for r in rows] == [200, 401, 401]
+    assert rows[0]["action"] == "health"
+
+
+def test_a_bad_or_reused_invitation_is_refused(invite):
+    _seat, invitation = invite("Shots/SH010/anim")
+    url, token = decode_invitation(invitation)
+    GatewayClient(url).join(token)
+    with pytest.raises(SeatUnauthorized):
+        GatewayClient(url).join(token)
+    with pytest.raises(SeatUnauthorized):
+        GatewayClient(url).join("not-a-token")
+
+
+def test_the_invitation_string_round_trips():
+    text = encode_invitation("https://gw.example.com/", "abc")
+    assert decode_invitation(text) == ("https://gw.example.com", "abc")
+    for bad in ("hello", "tik-invite:!!!", "tik-invite:e30"):
+        with pytest.raises(ValueError):
+            decode_invitation(bad)
+
+
+def test_a_seat_sees_its_task_and_inputs_only(joined, served):
+    seat_id, client = joined
+    studio, _gateway = served
+    status = client.seat()
+    assert [a["path"] for a in status["assignments"]] == ["Shots/SH010/anim"]
+    assert studio.rig_pv.id in status["inputs"]
+    ids = {r["id"] for r in client.view()["records"]}
+    assert studio.anim.id in ids and studio.rig_pv.id in ids
+    assert studio.lighting.id not in ids and studio.other_pv.id not in ids
+    # Jane's assignment (another seat on the same task) is not Bob's to see
+    assert studio.assignment.id not in ids
+    assert client.record(studio.shot.id)["id"] == studio.shot.id  # names above the task
+    with pytest.raises(SeatForbidden):
+        client.record(studio.other_pv.id)
+    with pytest.raises(SeatForbidden):
+        client.record("not-an-id")
+    with pytest.raises(SeatForbidden):
+        client.record("01900000-0000-7000-8000-000000000000")  # unknown answers like hidden
+
+
+def test_uploads_are_checked_and_bound_to_their_target(joined, served, tmp_path):
+    _seat_id, client = joined
+    studio, gateway = served
+    category = studio.category(studio.anim)
+    work = client.create_work(category.id, "bob", "blender")
+    scene = tmp_path / "a.blend"
+    scene.write_text("scene")
+    # an upload for another task's work is refused before a byte is stored
+    other_work = studio.engine.children(studio.category(studio.lighting, "Lighting").id, "work")[0]
+    with pytest.raises(SeatForbidden):
+        client.upload(scene, other_work.id, "scene")
+    # damaged bytes are refused
+    parts = urlsplit(gateway.url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    conn.request(
+        "POST",
+        f"/v1/uploads?target={work['id']}&purpose=scene&name=a.blend",
+        body=b"scene",
+        headers={"Authorization": f"Bearer {client.access_token}", "X-Tik-Sha256": "0" * 64},
+    )
+    response = conn.getresponse()
+    assert response.status == 400 and json.loads(response.read())["error"] == "damaged"
+    conn.close()
+    # an upload made for one work cannot be used for another
+    other = client.create_work(category.id, "bob2", "blender")
+    upload = client.upload(scene, work["id"], "scene")
+    with pytest.raises(SeatRefused):
+        client._call(
+            "POST", "/v1/work_versions", {"work_id": other["id"], "upload_id": upload["upload_id"]}
+        )
+    # a work version using an input the seat may not see is refused
+    with pytest.raises(SeatForbidden):
+        client.save_work_version(work["id"], scene, inputs=[studio.other_pv.id])
+    record = client.save_work_version(work["id"], scene, inputs=[studio.rig_pv.id])
+    assert record["body"]["number"] == 1
+    # and a submission with such an input
+    cache = tmp_path / "a.abc"
+    cache.write_text("cache")
+    with pytest.raises(SeatForbidden):
+        client.submit(record["id"], [("cache", cache)], "cache", inputs=[studio.other_pv.id])
+    answer = client.submit(record["id"], [("cache", cache)], "cache")
+    assert answer["state"] == "quarantined"
+    assert [s["id"] for s in client.submissions()] == [answer["id"]]
+
+
+def test_a_seat_cannot_submit_someone_elses_work_version(joined, served, tmp_path):
+    _seat_id, client = joined
+    studio, _gateway = served
+    theirs = next(
+        r for r in studio.engine.index.records("work_version") if r.body["author"] == "arda"
+    )
+    cache = tmp_path / "a.abc"
+    cache.write_text("cache")
+    with pytest.raises(SeatForbidden):
+        client.submit(theirs.id, [("cache", cache)], "cache")
+
+
+def test_access_tokens_run_out_and_are_refreshed(served, invite, tmp_path):
+    studio, gateway = served
+    gateway.server.service.settings = Settings(access_lifetime=1)
+    _seat, invitation = invite("Shots/SH010/anim")
+    url, token = decode_invitation(invitation)
+    client = GatewayClient(url)
+    answer = client.join(token)
+    assert answer["expires_in"] == 1
+    import time
+
+    time.sleep(1.1)
+    assert client.seat()["seat"]["id"] == answer["seat"]["id"]  # refreshed transparently
+    rows = gateway.db.audit_rows(seat_id=answer["seat"]["id"])
+    assert "refresh" in {r["action"] for r in rows}
+
+
+def test_an_ended_assignment_ends_the_session(joined, served):
+    seat_id, client = joined
+    studio, _gateway = served
+    studio.engine.refresh()
+    for assignment in studio.engine.index.records("assignment"):
+        if assignment.body["principal_id"] == seat_id:
+            studio.engine.end_assignment(assignment.id)
+    with pytest.raises(SeatForbidden):
+        client.view()  # the token still verifies, but the seat sees nothing now
+    client.access_token = None
+    with pytest.raises(SeatUnauthorized) as err:
+        client.view()  # and no new token is issued
+    assert err.value.code == "revoked"
+
+
+def test_unknown_paths_and_bad_bodies(joined):
+    _seat_id, client = joined
+    with pytest.raises(Exception):  # noqa: B017 - 404 without a code reads as "not a gateway"
+        client._call("GET", "/v1/nothing")
+    with pytest.raises(SeatRefused):
+        client._call("POST", "/v1/work_versions", {"work_id": "x"})
+
+
+def test_list_seats_and_restart(served, invite, capsys, tmp_path):
+    from .conftest import run_gateway_cli
+
+    studio, gateway = served
+    seat_id, _inv = invite("Shots/SH010/anim", "Assets/hero")
+    code, out, _err = run_gateway_cli(capsys, "list-seats", "--db", gateway.db_path, "--json")
+    seats = json.loads(out)["seats"]
+    assert code == 0 and seats[0]["seat_id"] == seat_id
+    assert sorted(seats[0]["tasks"]) == ["Assets/hero", "Shots/SH010/anim"]
+    code, out, _err = run_gateway_cli(capsys, "list-seats", studio.root, "--db", gateway.db_path)
+    assert "active" in out
+    # a second gateway process on the same database serves the same seats
+    second = start_gateway(gateway.db_path)
+    try:
+        assert GatewayClient(second.url).health()["ok"]
+    finally:
+        second.stop()
+    code, _out, err = run_gateway_cli(
+        capsys, "invite", studio.root, "--db", gateway.db_path, "--name", "X", "--task", "Nope"
+    )
+    assert code == 1 and "nothing named" in err
+
+
+def _self_signed(folder):
+    import shutil
+    import subprocess
+
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("openssl is not installed")
+    cert, key = folder / "cert.pem", folder / "key.pem"
+    subprocess.run(
+        [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"]
+        + ["-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"]
+        + ["-keyout", str(key), "-out", str(cert)],
+        check=True,
+        capture_output=True,
+    )
+    return cert, key
+
+
+def test_tls_serves_https_and_a_stalled_handshake_does_not_block_others(tmp_path):
+    import socket
+    import threading
+
+    from tik_gateway.server import make_server, tls_context
+
+    cert, key = _self_signed(tmp_path)
+    server = make_server(tmp_path / "g.sqlite3", "127.0.0.1", 0, tls=tls_context(cert, key))
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+    thread.daemon = True
+    thread.start()
+    try:
+        assert server.url.startswith("https://")
+        host, port = server.server_address[:2]
+        stalled = socket.create_connection((host, port))  # connects, never says hello
+        try:
+            client = GatewayClient(server.url, cafile=str(cert), timeout=5)
+            assert client.health()["ok"] is True
+        finally:
+            stalled.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+        server.db.close()

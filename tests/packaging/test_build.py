@@ -114,6 +114,11 @@ def test_stage_layout(staged):
     ):
         assert (staged / rel).exists(), rel
     assert (staged / "VERSION").read_text().strip() == tik.__version__
+    # The proprietary services are never part of the LGPL distribution (decision 0001).
+    for folder in ("relay", "gateway"):
+        assert not (staged / folder).exists(), folder
+    for package in ("tik_relay", "tik_gateway"):
+        assert not list(staged.rglob(package)), package
     pth = next(staged.glob("python/lib/python3.*/site-packages/tik.pth"))
     assert (pth.parent / pth.read_text().strip()).resolve() == (staged / "src").resolve()
     assert next(staged.glob("wheels/tik_engine-*.whl"))
@@ -302,3 +307,19 @@ def test_workflow_is_valid_yaml():
     triggers = package[True]  # YAML 1.1 reads the "on" key as True
     assert {"workflow_dispatch", "pull_request", "push"} <= set(triggers)
     assert set(package["jobs"]) == {"windows", "macos", "linux", "release"}
+
+
+def test_the_lgpl_engine_never_imports_the_proprietary_services():
+    """The wheel is src/tik alone, and nothing in it reaches for relay/ or gateway/."""
+    text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'packages = ["src/tik"]' in text
+    pattern = re.compile(r"^\s*(from|import)\s+tik_(relay|gateway)\b", re.M)
+    offenders = [
+        str(path.relative_to(REPO))
+        for root in ("src", "bridge")
+        for path in (REPO / root).rglob("*.py")
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
+    for folder in ("relay", "gateway"):
+        assert "proprietary" in (REPO / folder / "LICENSE").read_text(encoding="utf-8")

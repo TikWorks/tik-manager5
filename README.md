@@ -29,6 +29,9 @@ Each package carries its own Python and .NET, makes no network calls and works o
 
 Teams sharing a project through Dropbox or another sync folder can run a small relay so two
 machines never save the same version number (`docs/installing.md`, "Running a relay").
+Studios working with freelancers can run a gateway: each freelancer sees only the tasks
+assigned to them, and their publishes wait in the studio's inbox until accepted
+(`docs/installing.md`, "Running a gateway").
 
 ## Layout
 
@@ -37,6 +40,8 @@ machines never save the same version number (`docs/installing.md`, "Running a re
 | `src/tik/` | The engine: records, the file store, save and publish rules. Python 3.11+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
 | `hub/` | The desktop hub (C#, Avalonia): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Talks to the engine through the sidecar. | Proprietary, see `hub/LICENSE` |
+| `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | Proprietary, see `relay/LICENSE` |
+| `gateway/` | The gateway: serves a project to external seats (freelancers), every request authorized and audited, their publishes into the studio's inbox (decision 0007). | Proprietary, see `gateway/LICENSE` |
 | `packaging/` | Builds the Windows installer, the macOS dmg and the Linux tarball (`.github/workflows/package.yml`), and smoke-tests an installed copy. | |
 | `tests/` | Unit, contract and concurrency tests. | |
 | `docs/decisions/` | Architecture decisions. | |

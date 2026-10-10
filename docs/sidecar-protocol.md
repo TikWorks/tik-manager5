@@ -166,6 +166,8 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32016 | `TrackerAuthError` | the tracker refused the login, or this machine has none: log in again (`tracker.login`) |
 | -32017 | `TrackerUnavailable` | the tracker could not be reached (down, wrong address, timeout, 5xx); `data.retryable = true` |
 | -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s |
+| -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
+| -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
 `PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
@@ -416,7 +418,8 @@ every file. Can be slow for large packages; use a longer HTTP timeout.
 | `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only; `relay`: the relay's address (`http(s)://host:port`) or null to stop using one, the project only (see `relay.status`) |
 
 → the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type`/`relay` need `configure`;
-`status`/`note`/`tag` need `review`.
+`status`/`note`/`tag` need `review`. A submission's `ingest` state is not set here: the
+`inbox.*` methods write it (`annotations.list` reads its history).
 The engine fills `body.supersedes` (never pass it); the latest change wins, as
 `docs/schema.md` (Annotations) describes.
 
@@ -998,6 +1001,93 @@ none: use it only where the DCC's plugins are installed as packages.
 publish or publish version under one (-32007 `WrongKind` for anything else). Reads the
 `publish_workflow` metadata key as the category's task sees it. A selected workflow whose
 file is missing is -32018 `WorkflowError`, which is what a publish there would say.
+
+### inbox (external seats' submissions)
+
+External seats (freelancers working through the studio's gateway, `docs/decisions/0007-gateway-and-external-seats.md`)
+never publish: their publish arrives as a **submission**, held quarantined in the project's
+inbox (`<metadata root>/inbox/`) until a studio machine validates and accepts it. These
+methods are the hub's inbox view. Validating, accepting and rejecting need `publish` on the
+submission; they act as the sidecar's principal, and accepting goes through the normal publish
+path (publish hooks and production trackers included).
+
+```ts
+IngestState = "submitted" | "quarantined" | "validated" | "live" | "rejected"
+InboxItem = {
+  id: Id, state: IngestState, reason: string,      // reason: why rejected, or the first
+                                                   // validation problem while quarantined
+  submitted_by: Id, submitted_by_name: string,     // the external principal
+  work_id: Id | null, work_name: string,
+  work_version_id: Id, work_version_number: number | null,
+  entry: string, roles: string[], notes: string,
+  created_at: string,                              // the gateway's clock, display only
+  validated: boolean,                              // the last validation passed
+  publish_version_id: Id | null                    // once live
+}
+InboxSubmission = InboxItem & {
+  record: Record,                                  // the submission record
+  by: string,                                      // who wrote the current state
+  validation: ValidationReport | null,
+  annotation_id: Id | null
+}
+ValidationReport = {
+  ok: boolean, problems: string[], warnings: string[],
+  steps: {step, plugin, kind, target, state, message, cached, ignored, elements, items?}[],
+  workflow: object | null,                         // the provenance a publish version records
+  selection: {name, reason, builtin} | null,       // which workflow, and why
+  files: {<role>: sha256}                          // what was checked; accept refuses others
+}
+```
+
+#### `inbox.list`
+`{handle, states?: IngestState[] | null}` → `{submissions: InboxItem[]}`, oldest first.
+
+#### `inbox.get`
+`{handle, submission_id: Id}` → `InboxSubmission`.
+
+#### `inbox.validate`
+`{handle, submission_id: Id, plugin_dirs?: string[] | null}` → `{submission: InboxSubmission,
+report: ValidationReport}`. Checks the held files against their hashes, the entry role, the
+work version (still the submitter's, not deleted) and the inputs (publish versions the
+submitter could see), then runs the category's publish workflow (decision 0006) with the
+plugins installed in the sidecar's Python and those in `plugin_dirs`. Validators run;
+extractor steps are answered by the submitted element of each role they produce. The
+submission becomes `validated`, or stays `quarantined` with the report. A `live` or
+`rejected` submission is -32019 `SubmissionError`.
+
+#### `inbox.accept`
+`{handle, submission_id: Id, notes?: string | null}` → `{submission: InboxSubmission,
+publish_version: Record, messages: string[]}`. Only a `validated` submission whose files still
+match the report; anything else is -32019. The publish version records
+`body.submission = {id, submitted_by, submitted_by_name, accepted_by, validated_by}`, its
+`author` is the seat and it becomes live. `messages` are the publish hooks' lines.
+
+#### `inbox.reject`
+`{handle, submission_id: Id, reason: string}` → `InboxSubmission`. The reason (required) is
+what the seat sees. Final.
+
+### seat (this machine as an external seat)
+
+For a freelancer's hub: the seats this user joined with `tik seat join`, kept in the user's
+`seats.json` (`tik.seats.local`; never the refresh token in an answer).
+
+#### `seat.status`
+`{seat?: string | null, check?: boolean}` → `{seats: SeatStatus[]}`. Needs no open project.
+With `check` (the default) each gateway is asked (5 s timeout).
+
+```ts
+SeatStatus = {
+  alias: string, url: string, project_id: Id, project_name: string,
+  seat_id: Id, seat_name: string, sandbox: string, cafile: string,
+  default: boolean,                      // the seat commands use without --seat
+  state: "connected" | "unreachable" | "revoked" | "unauthorized" | "forbidden"
+       | "error" | "unchecked",
+  message: string,
+  assignments?: {id, task_id, path, capabilities, inputs}[],   // when connected
+  submissions?: {id, work_version_id, entry, roles, notes, created_at, state, reason,
+                 publish_version_id}[]
+}
+```
 
 ### events (live refresh)
 
