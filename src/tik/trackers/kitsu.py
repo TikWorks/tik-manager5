@@ -299,7 +299,17 @@ class KitsuTracker:
                 return str(status["id"])
         raise TrackerError(f"Kitsu has no task status {name!r}")
 
-    def post_publish(self, task_id: str, text: str, status: str | None = None) -> PostedComment:
+    def post_publish(
+        self,
+        task_id: str,
+        text: str,
+        status: str | None = None,
+        *,
+        work: str = "",
+        version: int | None = None,
+    ) -> PostedComment:
+        """A comment on the task (Kitsu has no version to make for it): ``work`` and
+        ``version`` are already in ``text``."""
         task = self._request("GET", f"data/tasks/{_part(task_id)}")
         if not isinstance(task, dict) or not task.get("id"):
             raise TrackerNotFound(f"Kitsu has no task {task_id}")

@@ -6,17 +6,21 @@ using Tik.Hub.Rpc;
 namespace Tik.Hub.ViewModels;
 
 /// <summary>
-/// Project Settings, its Production tracker section: the Kitsu address, logging in (the login
-/// is saved on this machine, in the user's trackers.json, never in the project), the Kitsu
-/// project to link, and what a publish posts back. Save links the project; Unlink removes the
-/// link (subprojects and tasks keep theirs, so linking again finds them).
+/// Project Settings, its Production tracker section: which tracker (Kitsu, ftrack or Flow
+/// Production Tracking), its address, logging in (the login is saved on this machine, in the
+/// user's trackers.json, never in the project), the tracker project to link, and what a
+/// publish posts back. Save links the project; Unlink removes the link (subprojects and tasks
+/// keep theirs, so linking again finds them).
 /// </summary>
 public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
 {
-    public const string Tracker = "kitsu";
+    /// <summary>The trackers a project can link to: (sidecar name, the name people read).</summary>
+    public static readonly IReadOnlyList<(string Name, string Label)> Trackers =
+        [("kitsu", "Kitsu"), ("ftrack", "ftrack"), ("flow", "Flow")];
 
     private ProjectLink? _link;
     private string? _savedTo;
+    private bool _loading;
 
     public ProjectSettingsDialogViewModel(IHubApi api, string projectName) : base(api)
     {
@@ -42,7 +46,98 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
     /// <summary>The last Connect, so tests can await it.</summary>
     public Task LastConnect { get; private set; } = Task.CompletedTask;
 
-    public string TrackerLabel => "Kitsu";
+    /// <summary>The chosen tracker's sidecar name: "kitsu", "ftrack" or "flow".</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TrackerLabel), nameof(IsKitsu), nameof(IsFtrack), nameof(IsFlow), nameof(AddressHeader),
+        nameof(AddressWatermark), nameof(LoginWatermark), nameof(SecretWatermark), nameof(Intro), nameof(LoginHelp),
+        nameof(ProjectHeader), nameof(PushText), nameof(ConnectTip), nameof(StatusWatermark))]
+    private string _tracker = "kitsu";
+
+    public string TrackerLabel => Trackers.FirstOrDefault(t => t.Name == Tracker).Label ?? Tracker;
+
+    public bool IsKitsu { get => Tracker == "kitsu"; set { if (value) Tracker = "kitsu"; } }
+
+    public bool IsFtrack { get => Tracker == "ftrack"; set { if (value) Tracker = "ftrack"; } }
+
+    public bool IsFlow { get => Tracker == "flow"; set { if (value) Tracker = "flow"; } }
+
+    /// <summary>The tracker is chosen until the project is linked; Unlink to switch.</summary>
+    public bool CanChooseTracker => !IsLinked;
+
+    /// <summary>Kitsu logs in with a password; ftrack and Flow with a key (an API key, a script key).</summary>
+    private bool UsesKey => Tracker != "kitsu";
+
+    public string AddressHeader => Tracker switch { "ftrack" => "FTRACK SERVER", "flow" => "FLOW SITE", _ => "KITSU ADDRESS" };
+
+    public string AddressWatermark => Tracker switch
+    {
+        "ftrack" => "e.g. https://mystudio.ftrackapp.com",
+        "flow" => "e.g. https://mystudio.shotgrid.autodesk.com",
+        _ => "e.g. https://kitsu.mystudio.com",
+    };
+
+    private string AddressNoun => Tracker switch { "ftrack" => "ftrack server address", "flow" => "Flow site address", _ => "Kitsu address" };
+
+    private string LoginNoun => Tracker switch { "ftrack" => "ftrack API user", "flow" => "script name", _ => "Kitsu email" };
+
+    private string SecretNoun => Tracker switch { "ftrack" => "API key", "flow" => "script key", _ => "password" };
+
+    public string LoginWatermark => Tracker switch { "ftrack" => "API user (your ftrack user name)", "flow" => "Script name", _ => "Kitsu email" };
+
+    public string SecretWatermark => Tracker switch { "ftrack" => "API key", "flow" => "Script key", _ => "Password" };
+
+    public string Intro => Tracker switch
+    {
+        "ftrack" => "Link this project to an ftrack project. Sync then brings its asset builds, episodes, sequences, shots and tasks in as subprojects, tasks and categories, and each publish posts a version and a note to its ftrack task.",
+        "flow" => "Link this project to a Flow Production Tracking (ShotGrid) project. Sync then brings its assets, episodes, sequences, shots and tasks in as subprojects, tasks and categories, and each publish posts a Version and a Note to its Flow task.",
+        _ => "Link this project to a Kitsu project. Sync then brings its asset types, assets, sequences, shots and tasks in as subprojects, tasks and categories, and each publish posts a comment to its Kitsu task.",
+    };
+
+    public string LoginHelp => Tracker switch
+    {
+        "ftrack" => "The login stays on this computer (your user's trackers.json, or TIK_FTRACK_API_USER / TIK_FTRACK_API_KEY). It is never written into the project. Your API key is under My Account > Security settings in ftrack.",
+        "flow" => "The login stays on this computer (your user's trackers.json, or TIK_FLOW_SCRIPT_NAME / TIK_FLOW_SCRIPT_KEY). It is never written into the project. A Flow admin makes the script and its key (Admin > Scripts).",
+        _ => "The login stays on this computer (your user's trackers.json, or TIK_KITSU_LOGIN / TIK_KITSU_PASSWORD / TIK_KITSU_TOKEN). It is never written into the project.",
+    };
+
+    public string ProjectHeader => $"{TrackerLabel.ToUpperInvariant()} PROJECT";
+
+    public string PushText => UsesKey
+        ? $"Post a version and a note to the category's {TrackerLabel} task"
+        : $"Post a comment to the category's {TrackerLabel} task";
+
+    public string StatusWatermark => Tracker switch
+    {
+        "ftrack" => "Status to set, e.g. Pending Review (empty keeps the task's status)",
+        "flow" => "Status to set, e.g. Pending Review or rev (empty keeps the task's status)",
+        _ => "Status to set, e.g. Waiting For Approval (empty keeps the task's status)",
+    };
+
+    public string ConnectTip => $"Log in (or use the saved login) and list the {TrackerLabel} projects";
+
+    private string NotConnected =>
+        $"Not connected. Enter the {AddressNoun} and your {LoginNoun} and {SecretNoun}, then Connect. A login already saved on this computer is used when they are left empty.";
+
+    /// <summary>Another tracker: what was typed and listed for the last one no longer applies.</summary>
+    partial void OnTrackerChanged(string value)
+    {
+        if (_loading)
+            return;
+        Projects.Clear();
+        OnPropertyChanged(nameof(HasProjects));
+        SelectedProject = null;
+        Statuses.Clear();
+        OnPropertyChanged(nameof(HasStatuses));
+        Email = "";
+        Password = "";
+        HasLogin = false;
+        WantsOtherLogin = false;
+        PublishStatus = "";
+        _savedTo = null;
+        Error = "";
+        LoginState = NotConnected;
+        LinkSummary = $"Not linked. Connect, pick a {TrackerLabel} project and Save.";
+    }
 
     [ObservableProperty]
     private string _url = "";
@@ -87,7 +182,7 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
     public bool HasStatuses => Statuses.Count > 0;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanUnlink))]
+    [NotifyPropertyChangedFor(nameof(CanUnlink), nameof(CanChooseTracker))]
     private bool _isLinked;
 
     public bool CanUnlink => IsLinked;
@@ -104,9 +199,12 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
         try
         {
             var status = await Api.TrackerStatusAsync();
-            var link = status.Links.FirstOrDefault(l => l.Tracker == Tracker);
+            var link = status.Links.FirstOrDefault(l => Trackers.Any(t => t.Name == l.Tracker));
             if (link is not null)
             {
+                _loading = true;
+                Tracker = link.Tracker;
+                _loading = false;
                 _link = new ProjectLink(link.Tracker, link.Url, link.ProjectId, link.ProjectName, link.PushOnPublish, link.PublishStatus);
                 Url = link.Url;
                 PushOnPublish = link.PushOnPublish;
@@ -142,13 +240,13 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
         WantsOtherLogin = false;
         LoginState = credentials.Found
             ? $"This computer logs in as {(credentials.Login.Length > 0 ? credentials.Login : $"a {credentials.Kind}")}, from the {credentials.Source}."
-            : "This computer has no Kitsu login yet. Enter your Kitsu email and password, then Connect.";
+            : $"This computer has no {TrackerLabel} login yet. Enter your {LoginNoun} and {SecretNoun}, then Connect.";
     }
 
     [RelayCommand]
     private void UseOtherLogin() => WantsOtherLogin = true;
 
-    /// <summary>Log in with the typed email and password (saved for next time), or the saved login, then list projects.</summary>
+    /// <summary>Log in with the typed login and password or key (saved for next time), or the saved login, then list projects.</summary>
     [RelayCommand]
     private Task Connect() => LastConnect = ConnectAsync();
 
@@ -158,7 +256,7 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
         var url = Url.Trim();
         if (url.Length == 0)
         {
-            Error = "Enter your Kitsu address, e.g. https://kitsu.mystudio.com";
+            Error = $"Enter your {AddressNoun}, {AddressWatermark}";
             return;
         }
         IsBusy = true;
@@ -168,10 +266,12 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
             {
                 if (Email.Trim().Length == 0 || Password.Length == 0)
                 {
-                    Error = "Enter both your Kitsu email and password.";
+                    Error = $"Enter both your {LoginNoun} and {SecretNoun}.";
                     return;
                 }
-                var logged = await Api.TrackerLoginAsync(url, Email.Trim(), Password, tracker: Tracker);
+                var logged = UsesKey
+                    ? await Api.TrackerLoginAsync(url, Email.Trim(), "", token: Password, tracker: Tracker)
+                    : await Api.TrackerLoginAsync(url, Email.Trim(), Password, tracker: Tracker);
                 Password = "";
                 ShowCredentials(logged.Credentials);
                 _savedTo = logged.Credentials.ConfigPath;
@@ -259,7 +359,7 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
         if (Url.Trim().Length == 0 && !IsLinked)
             return null; // nothing to save
         if (SelectedProject is null)
-            return "Connect, then pick the Kitsu project to link.";
+            return $"Connect, then pick the {TrackerLabel} project to link.";
         return null;
     }
 
@@ -290,22 +390,28 @@ public sealed record SyncRowViewModel(string Op, string Path, string Detail)
 public sealed record SyncFindingViewModel(string Code, string Path, string Message);
 
 /// <summary>
-/// Sync with Kitsu: opens with a dry run (nothing written) listing what would be created,
+/// Sync with the linked tracker (Kitsu, ftrack, Flow): opens with a dry run (nothing written) listing what would be created,
 /// linked and updated, and what is left alone; Apply writes it, then posts any publishes that
 /// wait. Nothing is ever deleted.
 /// </summary>
 public sealed partial class TrackerSyncDialogViewModel : DialogViewModel
 {
     private readonly string _label;
+    private readonly string _tracker;
     private SyncResult? _preview;
     private int _pending;
     private bool _failed;
 
-    public TrackerSyncDialogViewModel(IHubApi api, string label) : base(api)
+    public TrackerSyncDialogViewModel(IHubApi api, string label, string tracker = "kitsu") : base(api)
     {
         _label = label;
+        _tracker = tracker;
+        _summary = $"Asking {label} what changed…";
         Loading = PreviewAsync();
     }
+
+    /// <summary>The promise under the preview.</summary>
+    public string Reassurance => $"Sync only adds and links. Nothing is deleted, here or on {_label}; a rename on {_label} changes the label only, folders keep their names.";
 
     public override string Title => $"Sync with {_label}";
 
@@ -329,7 +435,7 @@ public sealed partial class TrackerSyncDialogViewModel : DialogViewModel
     private bool _isLoaded;
 
     [ObservableProperty]
-    private string _summary = "Asking Kitsu what changed…";
+    private string _summary;
 
     [ObservableProperty]
     private string _pulled = "";
@@ -343,7 +449,7 @@ public sealed partial class TrackerSyncDialogViewModel : DialogViewModel
     {
         try
         {
-            var preview = await Api.TrackerSyncAsync(dryRun: true);
+            var preview = await Api.TrackerSyncAsync(dryRun: true, tracker: _tracker);
             _preview = preview;
             foreach (var change in preview.Changes)
                 Rows.Add(new SyncRowViewModel(change.Op, change.Path, change.Detail));
@@ -376,7 +482,7 @@ public sealed partial class TrackerSyncDialogViewModel : DialogViewModel
         }
     }
 
-    protected override string? Validate() => IsLoaded ? null : "Still asking Kitsu what changed…";
+    protected override string? Validate() => IsLoaded ? null : $"Still asking {_label} what changed…";
 
     protected override async Task ApplyAsync()
     {
@@ -388,14 +494,14 @@ public sealed partial class TrackerSyncDialogViewModel : DialogViewModel
         var parts = new List<string>();
         if (Rows.Count > 0)
         {
-            var applied = await Api.TrackerSyncAsync(dryRun: false);
+            var applied = await Api.TrackerSyncAsync(dryRun: false, tracker: _tracker);
             parts.Add($"{MainLabel(applied.Applied, "change")} applied");
             if (applied.Failed.Count > 0)
                 parts.Add($"{applied.Failed.Count} failed: {applied.Failed[0].Message}");
         }
         if (_pending > 0)
         {
-            var outcomes = await Api.TrackerPushAsync();
+            var outcomes = await Api.TrackerPushAsync(tracker: _tracker);
             var posted = outcomes.Count(o => o.State == "posted");
             parts.Add($"{ProjectSettingsDialogViewModel.Plural(posted, "publish", "publishes")} posted");
             var still = outcomes.Count(o => o.State == "pending");

@@ -429,6 +429,15 @@ window open while you try this; close it to stop the server. Its login is
 The same works in a Command Prompt: `tik tracker status C:\TikTest\MyShow`, then
 `tik tracker sync C:\TikTest\MyShow --dry-run`.
 
+**ftrack or Flow Production Tracking instead?** Pick **ftrack** or **Flow Production
+Tracking** at the top of **PRODUCTION TRACKER**. The boxes change: ftrack asks for the
+server address, your ftrack user name and your API key; Flow asks for the site address, a
+script name and the script's key. Everything else above is the same, and the badge and the
+button say **ftrack** or **Flow**. A publish makes a version and a note on the tracker task.
+Practice servers for both are in the source code:
+`python tests\trackers\fake_trackers.py --tracker ftrack` (user `arda`, API key
+`ftrack-key-3c1d9e`) or `--tracker flow` (script `tik_pipeline`, key `flow-key-9d2e41`).
+
 ## Step 12: See and pick publish workflows (optional)
 
 A publish workflow says which checks and exports a publish runs, in what order. TDs write them

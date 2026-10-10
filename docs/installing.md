@@ -155,6 +155,33 @@ tik relay offline D:\Dropbox\MyShow off
 While offline mode is on, two people can get the same number again; `tik verify` lists any
 duplicate. To stop using the relay for the whole team: `tik relay disable <folder>`.
 
+## Linking a production tracker
+
+Kitsu, ftrack and Flow Production Tracking (formerly ShotGrid) need nothing installed: Tik
+Manager talks to them over the web. In the hub, open **Project Settings**, pick the tracker
+under **PRODUCTION TRACKER**, and log in:
+
+| tracker | address | login | secret |
+|---|---|---|---|
+| Kitsu | `https://kitsu.mystudio.com` | your Kitsu email | your password (or a bot token from the CLI) |
+| ftrack | `https://mystudio.ftrackapp.com` | your ftrack user name | your API key (ftrack: My Account > Security settings) |
+| Flow | `https://mystudio.shotgrid.autodesk.com` | a script name | that script's key (a Flow admin makes it under Admin > Scripts) |
+
+The login is saved for you only, in `trackers.json` in your user's settings folder, never in
+the project. Render farms and launchers can set environment variables instead:
+`TIK_KITSU_LOGIN`/`TIK_KITSU_PASSWORD` (or `TIK_KITSU_TOKEN`),
+`TIK_FTRACK_API_USER`/`TIK_FTRACK_API_KEY`, `TIK_FLOW_SCRIPT_NAME`/`TIK_FLOW_SCRIPT_KEY`.
+The same works from a terminal, for example:
+
+```
+tik tracker login --tracker ftrack --url https://mystudio.ftrackapp.com --login arda
+tik tracker link D:\Projects\MyShow --tracker ftrack --url https://mystudio.ftrackapp.com --project "My Show"
+tik tracker sync D:\Projects\MyShow --dry-run
+```
+
+The ftrack and Flow connections have been tested against stand-in servers only so far; try
+them on a test project first (`docs/decisions/0008-ftrack-and-flow.md`).
+
 ## Check a project after a restore
 
 ```

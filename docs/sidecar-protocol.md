@@ -784,16 +784,19 @@ RelayStatus = {
 
 ### trackers (production tracker sync)
 
-Link a project to a production tracker (Kitsu today; Flow, ftrack and SyncSketch use the
-same methods with another `tracker` value), pull its assets, sequences, shots and tasks
-into subprojects, tasks and categories, and post publish versions back to the tracker's
-tasks. The design is `docs/decisions/0005-production-trackers.md`; the records are in
-`docs/schema.md` (Production trackers).
+Link a project to a production tracker (`tracker`: `"kitsu"`, `"ftrack"` or `"flow"` for
+Flow Production Tracking; SyncSketch will use the same methods), pull its assets, sequences,
+shots and tasks into subprojects, tasks and categories, and post publish versions back to
+the tracker's tasks. The design is `docs/decisions/0005-production-trackers.md` and
+`docs/decisions/0008-ftrack-and-flow.md`; the records are in `docs/schema.md` (Production
+trackers).
 
 Every link is a `tracker.<name>` annotation (latest change wins): on the project it holds
 the server and tracker project, on a subproject, task or category the tracker entity it
 mirrors. **Logins never enter the project.** They come from the environment
-(`TIK_KITSU_TOKEN`, or `TIK_KITSU_LOGIN` and `TIK_KITSU_PASSWORD`) or the user's own
+(`TIK_KITSU_TOKEN`, or `TIK_KITSU_LOGIN` and `TIK_KITSU_PASSWORD`; ftrack:
+`TIK_FTRACK_API_USER` and `TIK_FTRACK_API_KEY`; Flow: `TIK_FLOW_SCRIPT_NAME` and
+`TIK_FLOW_SCRIPT_KEY`, or `TIK_FLOW_LOGIN` and `TIK_FLOW_PASSWORD`) or the user's own
 `trackers.json` (`TIK_TRACKERS_CONFIG`, else `%APPDATA%\Tik\trackers.json` on Windows,
 `~/Library/Application Support/Tik/trackers.json` on macOS, `$XDG_CONFIG_HOME/tik/trackers.json`
 elsewhere), written readable by the user only. No method returns a password or token.
@@ -802,9 +805,9 @@ elsewhere), written readable by the user only. No method returns a password or t
 -32015, -32016 or -32017 (see Errors).
 
 ```ts
-TrackerInfo = { name: string, label: string }         // {"name": "kitsu", "label": "Kitsu"}
+TrackerInfo = { name: string, label: string }         // {"name": "kitsu", "label": "Kitsu"}, ftrack/ftrack, flow/Flow
 TrackerCredentials = {
-  found: boolean, login: string,                       // login is "" for a token
+  found: boolean, login: string,                       // "" for a Kitsu token; ftrack's API user, Flow's script name
   kind: "password" | "token" | "",
   source: string,                                      // "environment (TIK_KITSU_TOKEN)", "config file (<path>)"...
   config_path: string                                  // where tracker.login saves (tracker.credentials, tracker.login)
@@ -869,10 +872,10 @@ server and where it comes from. Does not contact the tracker.
 | param | type | |
 |---|---|---|
 | `tracker?` | string = `"kitsu"` | |
-| `url` | string | the server, e.g. `https://kitsu.example.com` (a trailing `/api` is accepted) |
-| `login?` | string = `""` | email or login |
-| `password?` | string = `""` | |
-| `token?` | string = `""` | an API token (a Kitsu bot's), used instead of login and password |
+| `url` | string | the server, e.g. `https://kitsu.example.com` (a trailing `/api` is accepted), `https://studio.ftrackapp.com`, `https://studio.shotgrid.autodesk.com` |
+| `login?` | string = `""` | email or login; ftrack: the API user; Flow: a login, or the script name with `token` |
+| `password?` | string = `""` | Kitsu, or a Flow person's password |
+| `token?` | string = `""` | an API token or key: a Kitsu bot's token (alone), ftrack's API key or a Flow script's key (with `login`) |
 | `remember?` | boolean = true | save to the user's `trackers.json` |
 
 → `{user: TrackerUser, credentials: TrackerCredentials}`. Logs in first and saves only

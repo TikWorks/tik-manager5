@@ -50,7 +50,7 @@ def test_the_whole_journey(tmp_path, capsys, monkeypatch, fake, tracker_config):
     assert code == 0 and "Sintel Shorts  (Open)" in out
 
     code, out, _ = _run(capsys, "tracker", "status", root)
-    assert out.startswith("Not linked to a production tracker (Kitsu).")
+    assert out.startswith("Not linked to a production tracker (Kitsu, ftrack, Flow).")
 
     code, out, err = _run(
         capsys,

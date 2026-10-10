@@ -150,17 +150,28 @@ def push_publish_version(
     make = factory or (lambda lk: _default_factory(lk, timeout))
     try:
         port = make(link)
-        posted = port.post_publish(task_id, text, status)
+        number = record.body.get("number")
+        posted = port.post_publish(
+            task_id,
+            text,
+            status,
+            work=work_label,
+            version=number if isinstance(number, int) else None,
+        )
     except TrackerError as exc:
         engine.annotate(
             record.id, field, {"state": "pending", "task_id": task_id, "error": str(exc)}
         )
         return PushOutcome(record.id, tracker, "pending", str(exc), task_id)
-    engine.annotate(
-        record.id,
-        field,
-        {"state": "posted", "task_id": task_id, "comment_id": posted.id, "status": posted.status},
-    )
+    value = {
+        "state": "posted",
+        "task_id": task_id,
+        "comment_id": posted.id,
+        "status": posted.status,
+    }
+    if posted.version_id:
+        value["version_id"] = posted.version_id
+    engine.annotate(record.id, field, value)
     shown = f" ({posted.status})" if posted.status else ""
     label = getattr(port, "label", tracker)
     return PushOutcome(

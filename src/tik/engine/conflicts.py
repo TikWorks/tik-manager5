@@ -137,7 +137,7 @@ def _phrase(field: str, value: Any) -> tuple[str, str]:
         return f"{key} set", f"to {value_text(field, value)}"
     tracker = tracker_of(field)
     if tracker is not None:
-        where = tracker.capitalize()
+        where = {"ftrack": "ftrack"}.get(tracker, tracker.capitalize())  # its own spelling
         if value is None:
             return f"unlinked from {where}", ""
         return f"linked to {where}", f"as {value_text(field, value)}"

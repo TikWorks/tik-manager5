@@ -30,7 +30,14 @@ def _error(rpc, method, params):
 
 def test_hub_journey(rpc, handle, fake, tracker_config):
     status = rpc.call("tracker.status", {"handle": handle})
-    assert status == {"trackers": [{"name": "kitsu", "label": "Kitsu"}], "links": []}
+    assert status == {
+        "trackers": [
+            {"name": "kitsu", "label": "Kitsu"},
+            {"name": "ftrack", "label": "ftrack"},
+            {"name": "flow", "label": "Flow"},
+        ],
+        "links": [],
+    }
     found = rpc.call("tracker.credentials", {"url": fake.url})
     assert found["found"] is False and found["config_path"] == str(tracker_config)
 

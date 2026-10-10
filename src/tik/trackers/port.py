@@ -135,11 +135,14 @@ class TrackerSnapshot:
 
 @dataclass(frozen=True)
 class PostedComment:
-    """What ``post_publish`` left on the tracker."""
+    """What ``post_publish`` left on the tracker: the comment (a Kitsu comment, an ftrack or
+    Flow note) and, where the tracker has them, the version it made (an ftrack AssetVersion,
+    a Flow Version)."""
 
     id: str
     task_id: str
     status: str = ""
+    version_id: str = ""
 
 
 @runtime_checkable
@@ -169,7 +172,16 @@ class TrackerPort(Protocol):
         """Task status names an artist may set (TM4's ``get_available_status_lists``)."""
         ...
 
-    def post_publish(self, task_id: str, text: str, status: str | None = None) -> PostedComment:
+    def post_publish(
+        self,
+        task_id: str,
+        text: str,
+        status: str | None = None,
+        *,
+        work: str = "",
+        version: int | None = None,
+    ) -> PostedComment:
         """Comment on a task for a new publish version, moving it to ``status`` when given
-        (TM4's ``publish_version``)."""
+        (TM4's ``publish_version``). ``work`` (the work's label) and ``version`` (the publish
+        version's number) name what trackers with versions of their own create."""
         ...

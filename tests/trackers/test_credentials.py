@@ -77,3 +77,34 @@ def test_default_config_path(monkeypatch, tmp_path, platform):
         assert path.parts[-3:] == ("Application Support", "Tik", "trackers.json")
     else:
         assert path == expected[platform]
+
+
+def test_a_key_is_saved_with_whose_key_it_is(tracker_config):
+    """ftrack's API key belongs to an API user, Flow's script key to a script name."""
+    save_credentials("ftrack", "https://studio.ftrackapp.com", login="arda", token="key")
+    found = load_credentials("ftrack", "https://studio.ftrackapp.com/")
+    assert (found.login, found.token, found.password) == ("arda", "key", "")
+    data = json.loads(tracker_config.read_text(encoding="utf-8"))
+    assert data["ftrack"] == {"https://studio.ftrackapp.com": {"login": "arda", "token": "key"}}
+    # A file written by hand may use the trackers' own words.
+    data["flow"] = {
+        "https://studio.shotgrid.autodesk.com": {"script_name": "tik", "script_key": "sk"}
+    }
+    tracker_config.write_text(json.dumps(data), encoding="utf-8")
+    found = load_credentials("flow", "https://studio.shotgrid.autodesk.com")
+    assert (found.login, found.token) == ("tik", "sk")
+
+
+def test_tracker_environment_aliases(tracker_config, monkeypatch):
+    monkeypatch.setenv("TIK_FTRACK_API_USER", "arda")
+    monkeypatch.setenv("TIK_FTRACK_API_KEY", "key")
+    found = load_credentials("ftrack", "https://x.ftrackapp.com")
+    assert (found.login, found.token, found.source) == (
+        "arda",
+        "key",
+        "environment (TIK_FTRACK_API_KEY)",
+    )
+    monkeypatch.setenv("TIK_FTRACK_TOKEN", "primary")  # the generic name wins
+    assert load_credentials("ftrack", "https://x.ftrackapp.com").token == "primary"
+    # Aliases belong to their tracker only.
+    assert not load_credentials("kitsu", "https://k.example.com").usable
