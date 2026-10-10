@@ -143,6 +143,9 @@ public sealed class SidecarHubApi : IHubApi
     public Task<RecordDto> SetMetadataAsync(string recordId, string key, string text, CancellationToken ct = default) =>
         WriteAsync("metadata.set", h => new { handle = h, recordId, key, text }, ct);
 
+    public Task<RecordDto> SetMetadataValueAsync(string recordId, string key, object value, CancellationToken ct = default) =>
+        WriteAsync("metadata.set", h => new { handle = h, recordId, key, value }, ct);
+
     public Task<RecordDto> UnsetMetadataAsync(string recordId, string key, CancellationToken ct = default) =>
         WriteAsync("metadata.unset", h => new { handle = h, recordId, key }, ct);
 
@@ -265,6 +268,26 @@ public sealed class SidecarHubApi : IHubApi
     public Task<IReadOnlyList<PushOutcome>> TrackerPushAsync(string? publishVersionId = null, bool dryRun = false, string tracker = "kitsu", CancellationToken ct = default) =>
         RunAsync<IReadOnlyList<PushOutcome>>(async (c, h) =>
             (await c.CallAsync<PushResult>("tracker.push", new { handle = h, tracker, publishVersionId, dryRun }, ct).ConfigureAwait(false))?.Outcomes ?? [], ct);
+
+    public Task<WorkflowList> WorkflowsAsync(CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<WorkflowList>("workflows.list", new { handle = h }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("workflows.list returned nothing"), ct);
+
+    public Task<WorkflowDocument> WorkflowAsync(string name, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<WorkflowDocument>("workflows.get", new { handle = h, name }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("workflows.get returned nothing"), ct);
+
+    public Task<WorkflowCheck> CheckWorkflowAsync(string name, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<WorkflowCheck>("workflows.check", new { handle = h, name }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("workflows.check returned nothing"), ct);
+
+    public Task<WorkflowSelection> SelectedWorkflowAsync(string recordId, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<WorkflowSelection>("workflows.selected", new { handle = h, recordId }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("workflows.selected returned nothing"), ct);
 
     public Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default) =>
         RunAsync(async (c, h) =>

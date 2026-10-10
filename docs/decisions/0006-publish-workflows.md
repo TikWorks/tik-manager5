@@ -278,8 +278,12 @@ claims a new number and reuses what still matches.
   holds the scene.
 - Bridge: `Session.publish` runs the selected workflow. A `PublishRunner` passed in is
   run as a workflow runner. A duck-typed runner keeps the old validate/extract flow.
-- Hub: nothing yet. The sidecar methods and the layout file are there for a graph view
-  later.
+- Hub: a read-only Publish Workflows view (Project Settings, and **Publish Workflow…** on
+  every tree row): each workflow's steps in plain words with `workflows.check`'s problems,
+  which workflow an item's publishes use (`workflows.selected`), and changing or resetting
+  that choice through `metadata.set` / `metadata.unset` (a category's choice is written into
+  its task's `publish_workflow` object, keeping the other categories'). A publish version
+  shows the workflow it recorded. The layout file is there for a graph view later.
 
 **Choices made where the spec forks:**
 

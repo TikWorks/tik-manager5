@@ -92,6 +92,10 @@ public static class Engine
 
     public static void Heartbeat(string root) => Run(SampleScript, "heartbeat", root);
 
+    /// <summary>Workflow files, a selection and a publish version the anim workflow made (sample_project.py workflows).</summary>
+    public static JsonElement SampleWorkflows(string root) =>
+        JsonDocument.Parse(Run(SampleScript, "workflows", root).Trim()).RootElement.Clone();
+
     /// <summary>Another artist's DCC increments the work and publishes twice (sample_project.py dcc).</summary>
     public static JsonElement DccSession(string root, string workId) =>
         JsonDocument.Parse(Run(SampleScript, "dcc", root, workId).Trim()).RootElement.Clone();
@@ -351,10 +355,22 @@ public sealed class FakeHubApi : IHubApi
             var above = overridden ? list.Skip(1).FirstOrDefault() : list[0];
             var source = new MetadataSource(holder.Id, holder.Kind, holder.Label);
             MetadataSource? from = above.Holder is null ? null : new(above.Holder.Id, above.Holder.Kind, above.Holder.Label);
-            items.Add(new MetadataItem(key, JsonSerializer.SerializeToElement(text), text, "string", source, overridden,
-                JsonSerializer.SerializeToElement(above.Text), above.Text ?? "", from, false, MetadataDefinitions.Any(d => d.Key == key)));
+            items.Add(new MetadataItem(key, Element(text), text, "string", source, overridden,
+                Element(above.Text), above.Text ?? "", from, false, MetadataDefinitions.Any(d => d.Key == key)));
         }
         return Task.FromResult(new ResolvedMetadata(recordId, owner.Id, items, MetadataDefinitions));
+    }
+
+    /// <summary>A stored text as its JSON value: an object stays an object, anything else is a string.</summary>
+    private static JsonElement Element(string? text) =>
+        text is not null && text.StartsWith('{') ? JsonDocument.Parse(text).RootElement.Clone() : JsonSerializer.SerializeToElement(text);
+
+    public Task<RecordDto> SetMetadataValueAsync(string recordId, string key, object value, CancellationToken ct = default)
+    {
+        var text = value is string s ? s : JsonSerializer.Serialize(value);
+        Calls.Add($"metadata.set {key}={text}");
+        (Metadata.TryGetValue(recordId, out var m) ? m : Metadata[recordId] = [])[key] = text;
+        return Task.FromResult(Write("annotation", recordId, new { field = "metadata." + key, value }));
     }
 
     public Task<RecordDto> SetMetadataAsync(string recordId, string key, string text, CancellationToken ct = default)
@@ -618,6 +634,60 @@ public sealed class FakeHubApi : IHubApi
         var outcomes = Enumerable.Range(0, PendingPushes).Select(i => new PushOutcome(Make.Id(), "kitsu", "posted", "Posted", "t-1", $"c-{i}")).ToList();
         PendingPushes = 0;
         return Task.FromResult<IReadOnlyList<PushOutcome>>(outcomes);
+    }
+
+    // Publish workflows: files in memory, selection from publish_workflow as the engine picks.
+    public string WorkflowsDirectory { get; set; } = "/jobs/demo/.tik/workflows";
+    public Dictionary<string, (WorkflowDocument Document, WorkflowCheck Check)> WorkflowFiles { get; } = [];
+
+    public Task<WorkflowList> WorkflowsAsync(CancellationToken ct = default)
+    {
+        Calls.Add("workflows.list");
+        var summaries = WorkflowFiles.OrderBy(w => w.Key, StringComparer.Ordinal).Select(w =>
+        {
+            var doc = w.Value.Document;
+            var errors = w.Value.Check.Problems.Count(p => p.IsError);
+            var steps = doc.Workflow.ValueKind == JsonValueKind.Object && doc.Workflow.TryGetProperty("steps", out var s) ? s.GetArrayLength() : 0;
+            return new WorkflowSummary(w.Key, "", 1, "*", steps, w.Value.Check.Hash, errors, w.Value.Check.Problems.Count - errors, doc.Path ?? "");
+        }).ToList();
+        return Task.FromResult(new WorkflowList(WorkflowsDirectory, summaries, !WorkflowFiles.ContainsKey("default")));
+    }
+
+    public Task<WorkflowDocument> WorkflowAsync(string name, CancellationToken ct = default)
+    {
+        Calls.Add($"workflows.get {name}");
+        return Task.FromResult(WorkflowFiles[name].Document);
+    }
+
+    public Task<WorkflowCheck> CheckWorkflowAsync(string name, CancellationToken ct = default)
+    {
+        Calls.Add($"workflows.check {name}");
+        return Task.FromResult(WorkflowFiles[name].Check);
+    }
+
+    public async Task<WorkflowSelection> SelectedWorkflowAsync(string recordId, CancellationToken ct = default)
+    {
+        Calls.Add($"workflows.selected {recordId}");
+        var category = Nodes.Single(n => n.Id == recordId);
+        var resolved = await MetadataAsync(category.ParentId!, ct);
+        var value = resolved.Items.FirstOrDefault(i => i.Key == "publish_workflow")?.Value ?? default;
+        string name = "default", reason = "publish_workflow is not set";
+        if (value.ValueKind == JsonValueKind.String)
+            (name, reason) = (value.GetString()!, $"publish_workflow is '{value.GetString()}'");
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            var hit = value.EnumerateObject().FirstOrDefault(p => p.Name == category.Label);
+            if (hit.Value.ValueKind == JsonValueKind.Undefined)
+                hit = value.EnumerateObject().FirstOrDefault(p => p.Name == "*");
+            (name, reason) = hit.Value.ValueKind == JsonValueKind.String
+                ? (hit.Value.GetString()!, $"publish_workflow names it for {category.Label}")
+                : ("default", $"publish_workflow names no workflow for {category.Label}");
+        }
+        if (name == "default" && !WorkflowFiles.ContainsKey("default"))
+            return new WorkflowSelection(name, reason, true, category.Id, category.Label);
+        if (!WorkflowFiles.ContainsKey(name))
+            throw new SidecarRpcException(-32018, $"workflow '{name}' is selected ({reason}) but {WorkflowsDirectory}/{name}.json does not exist", "WorkflowError", null);
+        return new WorkflowSelection(name, reason, false, category.Id, category.Label);
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

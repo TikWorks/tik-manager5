@@ -286,3 +286,41 @@ public sealed record SyncResult(
 public sealed record PushOutcome(string PublishVersionId, string Tracker, string State, string Message, string TaskId, string CommentId);
 
 public sealed record PushResult(List<PushOutcome> Outcomes);
+
+// Publish workflows (docs/sidecar-protocol.md, workflows; docs/decisions/0006). Read-only here:
+// TDs edit the files; the hub lists them, checks them and shows which one a category uses.
+
+/// <summary>Something wrong with a workflow: an error stops it from running, a warning does not.</summary>
+public sealed record WorkflowProblem(string Code, string Message, string Step, string Severity)
+{
+    public bool IsError => Severity == "error";
+}
+
+/// <summary>One workflow file, as <c>workflows.list</c> sums it up.</summary>
+public sealed record WorkflowSummary(
+    string Name,
+    string Label,
+    int? Version,
+    string Dcc,
+    int Steps,
+    string? Hash,
+    int Errors,
+    int Warnings,
+    string Path);
+
+public sealed record WorkflowList(string Directory, List<WorkflowSummary> Workflows, bool DefaultBuiltin);
+
+/// <summary><c>workflows.get</c>: the file's JSON (<c>Workflow</c>, null when unreadable) and what reading it found.</summary>
+public sealed record WorkflowDocument(
+    string Name,
+    bool Builtin,
+    string? Path,
+    JsonElement Workflow,
+    string? Hash,
+    JsonElement Layout,
+    List<WorkflowProblem> Problems);
+
+public sealed record WorkflowCheck(bool Ok, string? Hash, List<WorkflowProblem> Problems);
+
+/// <summary><c>workflows.selected</c>: which workflow a category's publishes use, and why.</summary>
+public sealed record WorkflowSelection(string Name, string Reason, bool Builtin, string CategoryId, string Category);

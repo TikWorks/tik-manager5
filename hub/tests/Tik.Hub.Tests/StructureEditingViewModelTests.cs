@@ -45,9 +45,9 @@ public sealed class StructureEditingViewModelTests
     public async Task Menus_follow_tm4_per_kind()
     {
         var (_, vm, project) = await Open(p => Make.Node("subproject", p.Id, "Assets", "asset"));
-        Assert.Equal(["New Subproject", "New Task", "-", "Project Metadata…", "Project Settings…", "Show Deleted"], vm.MenuFor(null).Select(e => e.Header));
+        Assert.Equal(["New Subproject", "New Task", "-", "Project Metadata…", "Project Settings…", "Publish Workflows…", "Show Deleted"], vm.MenuFor(null).Select(e => e.Header));
         var assets = Item(vm, "Assets");
-        Assert.Equal(["New Subproject", "New Task", "-", "Edit Subproject…", "Edit Metadata…", "Delete Subproject…"], vm.MenuFor(assets).Select(e => e.Header));
+        Assert.Equal(["New Subproject", "New Task", "-", "Edit Subproject…", "Edit Metadata…", "Publish Workflow…", "Delete Subproject…"], vm.MenuFor(assets).Select(e => e.Header));
 
         vm.NewTaskCommand.Execute(assets);
         var task = Assert.IsType<TaskDialogViewModel>(vm.Dialog);
@@ -59,8 +59,8 @@ public sealed class StructureEditingViewModelTests
         await Submit(task);
         Assert.Null(vm.Dialog);
         Assert.Equal("model", vm.SelectedTreeItem?.Label);
-        Assert.Equal(["Edit Task…", "Edit Metadata…", "-", "Delete Task…"], vm.MenuFor(Item(vm, "model")).Select(e => e.Header));
-        Assert.Equal(["Rename Category…", "Delete Category…"], vm.MenuFor(Item(vm, "Rig")).Select(e => e.Header));
+        Assert.Equal(["Edit Task…", "Edit Metadata…", "Publish Workflow…", "-", "Delete Task…"], vm.MenuFor(Item(vm, "model")).Select(e => e.Header));
+        Assert.Equal(["Rename Category…", "Publish Workflow…", "Delete Category…"], vm.MenuFor(Item(vm, "Rig")).Select(e => e.Header));
         Assert.Equal(project.Id, vm.ProjectItem?.Id);
     }
 

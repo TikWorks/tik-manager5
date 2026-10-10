@@ -205,6 +205,64 @@
     <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
   </Style>
 
+  <Style Selector="Button.chip.selected">
+    <Setter Property="Background" Value="{DynamicResource HubAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubOnAccent}" />
+  </Style>
+  <Style Selector="Button.chip.selected:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubAccent}" />
+    <Setter Property="Foreground" Value="{DynamicResource HubOnAccent}" />
+  </Style>
+
+  <!-- Publish workflows -->
+  <Style Selector="Border.workflow">
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="14,12" />
+  </Style>
+  <Style Selector="Border.selectionbox">
+    <Setter Property="BorderBrush" Value="{DynamicResource HubAccent}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="14,12" />
+  </Style>
+  <Style Selector="TextBlock.branch">
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+  </Style>
+  <Style Selector="Border.stepnumber">
+    <Setter Property="Width" Value="20" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Margin" Value="0,1,0,0" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />
+  </Style>
+  <Style Selector="Border.stepnumber > TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource HubAccent}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.warningbox.error">
+    <Setter Property="Background" Value="{DynamicResource HubDangerSoft}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubDanger}" />
+  </Style>
+  <Style Selector="Border.badge.warning">
+    <Setter Property="Background" Value="{DynamicResource HubWarningSoft}" />
+  </Style>
+  <Style Selector="Border.badge.warning > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubWarning}" />
+  </Style>
+  <Style Selector="Border.badge.danger">
+    <Setter Property="Background" Value="{DynamicResource HubDangerSoft}" />
+  </Style>
+  <Style Selector="Border.badge.danger > TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource HubDanger}" />
+  </Style>
+
   <!-- Deleted items, shown with Show deleted -->
   <Style Selector=":is(Panel).dimmed">
     <Setter Property="Opacity" Value="0.45" />

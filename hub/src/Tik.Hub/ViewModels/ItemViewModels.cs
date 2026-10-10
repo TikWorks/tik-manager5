@@ -254,6 +254,11 @@ public sealed partial class PublishVersionViewModel(PublishVersionDetail detail)
     public bool HasInputs => Inputs.Count > 0;
     public string InputsText => string.Join(", ", Inputs);
 
+    /// <summary>The publish workflow that made it, with each step's plugin version; null before workflows.</summary>
+    public PublishProvenanceViewModel? Workflow { get; } = PublishProvenanceViewModel.From(detail.Record);
+
+    public bool HasWorkflow => Workflow is not null;
+
     /// <summary>The entry element (inside the publish version's own directory), for Reveal.</summary>
     public string? Folder => Elements.FirstOrDefault(e => e.Entry)?.AbsPath ?? Elements.FirstOrDefault()?.AbsPath;
 }

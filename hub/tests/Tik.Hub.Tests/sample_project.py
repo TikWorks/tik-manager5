@@ -5,6 +5,8 @@
     python sample_project.py dcc ROOT WORK_ID  # Anil's DCC: Increment Version, two publishes
     python sample_project.py conflict ROOT RECORD_ID FIELD ARDA_JSON ANIL_JSON
         # Arda and Anil change one field at the same time, on machines not synced yet
+    python sample_project.py workflows ROOT  # publish workflow files, a selection, and a
+        # publish version made by the anim workflow (after build)
 
 Work versions and publish versions are written in-process, as the DCC panel does: the
 sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
@@ -21,6 +23,7 @@ import zlib
 from pathlib import Path
 
 from tik.engine import Engine, Principal
+from tik.plugins import Extractor, ValidationResult, Validator
 
 ARDA = Principal("arda", "Arda Kutlu", "user")
 ANIL = Principal("anil", "Anil Demir", "user")
@@ -243,8 +246,211 @@ def conflict(root: Path, record_id: str, field: str, arda_value, anil_value) -> 
     return {"arda": a.id, "anil": b.id, "shown": max(a.id, b.id)}
 
 
+# Publish workflows (docs/decisions/0006) ---------------------------------------------------
+# Small stand-ins for a studio's Maya plugins, so a real WorkflowRunner run records real
+# provenance (each plugin pinned by version and by the SHA-256 of this file).
+
+
+class Ngons(Validator):
+    dcc = "maya"
+    version = "2"
+
+    def check(self, context):
+        return ValidationResult.ok()
+
+
+class FrameRange(Validator):
+    name = "frame_range"
+    version = "1.4"
+
+    def check(self, context):
+        return ValidationResult.warning("Playback range ends at 1100, the shot at 1096.")
+
+
+class Source(Extractor):
+    role = "source"
+    version = "3"
+    uses_publish_version = False
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / f"{context.name or 'scene'}.ma"
+        path.write_text("maya scene\n")
+        return [self.element(path)]
+
+
+class Alembic(Extractor):
+    role = "cache"
+    version = "2"
+    settings = {"sub_steps": 1}
+
+    def extract(self, output_dir, context):
+        path = (
+            Path(output_dir) / f"{context.name or 'scene'}_v{context.publish_version or 0:03d}.abc"
+        )
+        path.write_bytes(b"alembic" * 1500)
+        return [self.element(path)]
+
+
+class AbcCheck(Validator):
+    name = "abc_check"
+    target = "package"
+    requires = ("cache",)
+
+    def check(self, context):
+        return ValidationResult.ok()
+
+
+class Turntable(Extractor):
+    role = "turntable"
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / "turntable.mov"
+        path.write_bytes(b"mov" * 100)
+        return [self.element(path)]
+
+
+class Playblast(Extractor):
+    role = "preview"
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / f"{context.name or 'scene'}_preview.mov"
+        path.write_bytes(b"mov" * 3000)
+        return [self.element(path)]
+
+
+ANIM_WORKFLOW = {
+    "schema_version": 1,
+    "name": "anim",
+    "label": "Animation publish",
+    "description": "Shots: checks, the Maya scene, an Alembic cache and a playblast.",
+    "version": 3,
+    "dcc": "maya",
+    "steps": [
+        {"id": "ngons", "kind": "validator", "plugin": "ngons"},
+        {"id": "frame_range", "plugin": "frame_range"},
+        {"id": "source", "kind": "extractor", "plugin": "source"},
+        {
+            "id": "alembic",
+            "kind": "extractor",
+            "plugin": "alembic",
+            "settings": {"sub_steps": 2},
+            "when": {"context": "category", "equals": "Animation"},
+        },
+        {
+            "id": "abc_check",
+            "plugin": "abc_check",
+            "requires": ["cache"],
+            "when": {"context": "category", "equals": "Animation"},
+        },
+        {
+            "id": "turntable",
+            "plugin": "turntable",
+            "when": {"metadata": "mode", "equals": "turntable"},
+        },
+        {"id": "playblast", "plugin": "playblast", "after": ["frame_range"]},
+    ],
+}
+
+# Hand-written, not in the canonical layout `tik workflow format` writes: a warning.
+MODEL_WORKFLOW_TEXT = """{
+  "schema_version": 1, "name": "model", "label": "Model publish", "version": 2,
+  "steps": [
+    {"id": "ngons", "plugin": "ngons"},
+    {"id": "source", "plugin": "source", "kind": "extractor"},
+    {"id": "fbx", "plugin": "fbx", "produces": ["fbx"],
+     "when": {"metadata": "export_fbx", "not_equals": false}}
+  ]
+}
+"""
+
+# A step needing a role no earlier step writes: an error, so it cannot be used yet.
+LOOKDEV_WORKFLOW = {
+    "schema_version": 1,
+    "name": "lookdev",
+    "label": "Look development",
+    "version": 1,
+    "steps": [
+        {"id": "texture_check", "plugin": "texture_check", "requires": ["textures"]},
+        {"id": "source", "kind": "extractor", "plugin": "source"},
+    ],
+}
+
+
+def workflows(root: Path) -> dict:
+    """Three workflow files (one clean, one with a warning, one with an error), the shot
+    SH0010 selecting ``anim``, Hero's model task picking ``model`` for Model, and a second
+    publish of SH0010's animation made by running ``anim`` for real."""
+    from tik.plugins import PluginRegistry
+    from tik.workflows import Workflow, WorkflowRunner, library_for, parse_workflow
+
+    engine = Engine.open(root, ARDA, host="ws-arda")
+    library = library_for(engine)
+    anim, problems = parse_workflow(ANIM_WORKFLOW)
+    assert anim is not None and not problems, problems
+    library.write(anim, overwrite=True)
+    lookdev, _ = parse_workflow(LOOKDEV_WORKFLOW)
+    assert isinstance(lookdev, Workflow)
+    library.directory.mkdir(parents=True, exist_ok=True)
+    (library.directory / "lookdev.json").write_text(lookdev.dumps(), encoding="utf-8")
+    (library.directory / "model.json").write_text(MODEL_WORKFLOW_TEXT, encoding="utf-8")
+
+    def find(kind: str, label: str, parent_id: str | None = None):
+        for record in engine.index.records(kind):
+            if engine.label(record.id) == label and parent_id in (None, record.parent_id):
+                return record
+        raise LookupError(f"no {kind} {label}")
+
+    sh10 = find("subproject", "SH0010")
+    hero = find("subproject", "Hero")
+    hero_model = find("task", "model", hero.id)
+    engine.set_metadata(sh10.id, "publish_workflow", "anim")
+    engine.set_metadata(hero_model.id, "publish_workflow", {"Model": "model"})
+
+    anim_task = find("task", "anim", sh10.id)
+    animation = find("category", "Animation", anim_task.id)
+    work = next(
+        w for w in engine.children(animation.id, "work") if w.body["name"].endswith("_main")
+    )
+    latest = engine.latest_work_version(work.id)
+
+    registry = PluginRegistry()
+    for plugin in (Ngons, FrameRange, Source, Alembic, AbcCheck, Turntable, Playblast):
+        registry.register(plugin)
+    runner = WorkflowRunner(registry, "maya")
+    (publish,) = engine.children(work.id, "publish")
+    number = len(engine.children(publish.id, "publish_version")) + 1
+    context = runner.context(
+        category="Animation",
+        name=work.body["name"],
+        metadata={"mode": "anim"},
+        publish_version=number,
+    )
+    provenance: dict = {}
+
+    def extract(directory: Path):
+        result = runner.run_workflow(anim, context, output_dir=directory)
+        assert result.ok, result.to_dict()
+        provenance.update(result.provenance())
+        return result.elements
+
+    published = engine.publish(
+        latest.id,
+        extract,
+        "cache",
+        notes="Polish pass, made by the anim workflow",
+        workflow=provenance,
+    )
+    return {
+        "publish_version_id": published.id,
+        "number": published.body["number"],
+        "hash": anim.hash,
+        "anim_category_id": animation.id,
+        "sh10_id": sh10.id,
+    }
+
+
 def main(argv: list[str]) -> int:
-    commands = {"build": 2, "heartbeat": 2, "dcc": 3, "conflict": 6}
+    commands = {"build": 2, "heartbeat": 2, "dcc": 3, "conflict": 6, "workflows": 2}
     if not argv or commands.get(argv[0]) != len(argv):
         print(__doc__, file=sys.stderr)
         return 2
@@ -253,6 +459,8 @@ def main(argv: list[str]) -> int:
         print(json.dumps(build(root)))
     elif argv[0] == "dcc":
         print(json.dumps(dcc_session(root, argv[2])))
+    elif argv[0] == "workflows":
+        print(json.dumps(workflows(root)))
     elif argv[0] == "conflict":
         values = (json.loads(argv[4]), json.loads(argv[5]))
         print(json.dumps(conflict(root, argv[2], argv[3], *values)))

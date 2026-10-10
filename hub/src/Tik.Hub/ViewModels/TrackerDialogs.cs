@@ -28,6 +28,12 @@ public sealed partial class ProjectSettingsDialogViewModel : DialogViewModel
 
     public override string Title => "Project Settings";
 
+    /// <summary>Set by the host: shows the Publish Workflows view in place of this dialog.</summary>
+    public Action? OpenWorkflows { get; set; }
+
+    [RelayCommand]
+    private void ShowWorkflows() => OpenWorkflows?.Invoke();
+
     public override string SubmitText => "Save";
 
     /// <summary>The first load, so tests (and the host) can await it.</summary>
