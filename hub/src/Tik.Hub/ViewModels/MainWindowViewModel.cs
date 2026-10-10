@@ -1050,7 +1050,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     }
 
     [RelayCommand]
-    private async Task Refresh()
+    private Task Refresh() => ReloadAllAsync(announce: true);
+
+    /// <summary>
+    /// Reload the tree and what is selected. Only the Refresh button says "Up to date": a live
+    /// reload (another hub, a DCC, the CLI) keeps the status of what this user just did.
+    /// </summary>
+    private async Task ReloadAllAsync(bool announce)
     {
         if (!IsProjectOpen)
             return;
@@ -1074,7 +1080,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 LoadSelectionMetadata(SelectedTreeItem);
                 await LastMetadataLoad;
             }
-            Status = "Up to date";
+            if (announce)
+                Status = "Up to date";
         }
         catch (SidecarException ex)
         {
@@ -1123,7 +1130,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             try
             {
                 if (IsProjectOpen && await _api.WaitForChangesAsync(EventWaitMs, ct))
-                    await onUi(Refresh);
+                    await onUi(() => ReloadAllAsync(announce: false));
                 else if (!IsProjectOpen)
                     await Task.Delay(1000, ct);
             }
