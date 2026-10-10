@@ -319,26 +319,80 @@ project (`already_project`: a non-empty `.tik`), a TM4 project (`tm4_project`:
 `tikDatabase/project_structure.json`; use `tm4.preview`) or holds anything else
 (`not_empty`) is refused. The parent folder must exist and be an absolute path.
 
+#### `project.templates`
+Params: none. Needs no open project and writes nothing. The project structure templates
+New Project offers (decision 0009; docs/schema.md, Project templates): TM4's five built-in
+ones, then the studio's (`TIK_TEMPLATES_PATH`) and the user's own; a later one with the
+same `id` replaces an earlier one in place.
+
+```ts
+{
+  templates: Template[],
+  default: "empty",             // TM4's default choice (Empty Project)
+  problems: {source: string, message: string}[],   // files that could not be read
+  user_folder: string,          // where project.save_template writes
+  studio_folders: string[]
+}
+Template = {
+  id: string,                   // "asset_shot"; a file's name without .json
+  name: string,                 // "Asset-Shot Project"
+  description: string,
+  origin: "builtin" | "studio" | "user",
+  source: string | null,        // the file it was read from
+  metadata: {[key]: string},    // project metadata as text: {"fps": "25", "resolution": "1920x1080", "mode": "global"}
+  main_task: {name, categories: string[]} | null,  // TM4's automatic main task
+  counts: {subproject: number, task: number, category: number},
+  summary: string,              // "6 subprojects, 1 task, 11 categories"
+  preview: PreviewRow[]         // the tree it makes, in tree order
+}
+PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {[key]: string}}
+           | {depth: number, kind: "task", name, categories: string[]}
+```
+
 #### `project.create`
 | param | type | |
 |---|---|---|
 | `parent_folder` | string | absolute path of the folder the project goes in |
 | `name` | string | the project's name |
-| `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts are skipped |
+| `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts set nothing |
+| `template?` | string \| null | a template `id` or `name` from `project.templates`. Null or absent: no structure |
 | `principal?` | string \| Principal \| null = sidecar default | who creates it |
 
 Needs no open project. Runs `project.check_new`, reads every metadata text by TM4's
-definitions, and only then makes the folder, the project record and one
-`metadata.<key>` annotation per value (so it is inherited down the tree like any
-project metadata). No subproject or task is made: TM4's structure templates are not
-part of TM5.
+definitions and finds and checks the template, and only then makes the folder and the
+project record (`settings.template = {id, name}` when made from one). With a template it
+then writes, through the normal create calls: one `metadata.<key>` annotation per project
+value (the template's, each replaced by a typed text for that key; a key typed empty drops
+the template's value), the subprojects breadth first with their metadata and tasks, and
+TM4's `main` task under the project with every category. Without one it writes one
+`metadata.<key>` annotation per typed value and nothing else. Project metadata is inherited
+down the tree like any other.
 
 Result: `{project_root: string, metadata_root: string | null, project: Record,
-metadata: Record[]}`. Open it with `project.open` (`project_root`).
+metadata: Record[], template: Template (without preview) | null, structure: Record[]}`:
+`metadata` the project's metadata annotations, `structure` every other record the template
+wrote. Open it with `project.open` (`project_root`).
 
 Errors: `-32007 ProjectNotCreated` with `data.code` (the check's code) and the check's
 sentence as `message`; `-32007 InvalidMetadata` naming the key for a value that does
-not read (`fps: expected a number…`). Nothing is written in either case.
+not read (`fps: expected a number…`); `-32007 InvalidTemplate` for an unknown template
+(the message lists the ids) or a template file that does not read. Nothing is written in
+any of these cases.
+
+#### `project.save_template`
+| param | type | |
+|---|---|---|
+| `handle` | string | the open project |
+| `name` | string | the template's name; its id (and file name) is the name in lowercase with `_` |
+| `description?` | string = "" | one line for New Project |
+| `overwrite?` | boolean = false | replace a template of that id |
+
+TM4's Set Project as A Structure Template: writes `<user_folder>/<id>.json` with the
+project's own metadata and its live subprojects (labels, types and the metadata set on
+each). Tasks are not kept, as in TM4; a project made from it gets the `main` task.
+Result: `{path: string, template: Template}`. Errors: `-32007 InvalidTemplate` when a
+template of that id exists (a user file, or a built-in one) and `overwrite` is false, or
+the name is empty.
 
 ### tm4 (importing a Tik Manager 4 project)
 

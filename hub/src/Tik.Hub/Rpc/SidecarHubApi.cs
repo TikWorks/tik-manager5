@@ -139,8 +139,16 @@ public sealed class SidecarHubApi : IHubApi
     public Task<NewProjectCheck> CheckNewProjectAsync(string parentFolder, string name, CancellationToken ct = default) =>
         NoProjectAsync<NewProjectCheck>("project.check_new", new { parentFolder, name }, ct);
 
-    public Task<CreatedProject> CreateProjectAsync(string parentFolder, string name, IReadOnlyDictionary<string, string> metadata, CancellationToken ct = default) =>
-        NoProjectAsync<CreatedProject>("project.create", new { parentFolder, name, metadata }, ct);
+    public Task<TemplateList> ProjectTemplatesAsync(CancellationToken ct = default) =>
+        NoProjectAsync<TemplateList>("project.templates", new { }, ct);
+
+    public Task<CreatedProject> CreateProjectAsync(string parentFolder, string name, IReadOnlyDictionary<string, string> metadata, string? template = null, CancellationToken ct = default) =>
+        NoProjectAsync<CreatedProject>("project.create", new { parentFolder, name, metadata, template }, ct);
+
+    public Task<SavedTemplate> SaveTemplateAsync(string name, string description = "", bool overwrite = false, CancellationToken ct = default) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<SavedTemplate>("project.save_template", new { handle = h, name, description, overwrite }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("project.save_template returned nothing"), ct);
 
     public Task<Tm4Preview> PreviewTm4Async(string tm4Path, CancellationToken ct = default) =>
         NoProjectAsync<Tm4Preview>("tm4.preview", new { tm4Path }, ct);

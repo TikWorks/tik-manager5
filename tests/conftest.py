@@ -28,3 +28,10 @@ def _private_seat_settings(tmp_path_factory, monkeypatch):
     """Never read or write this user's real seats file (gateway refresh tokens)."""
     path = tmp_path_factory.mktemp("seat-settings") / "seats.json"
     monkeypatch.setenv("TIK_SEATS_CONFIG", str(path))
+
+
+@pytest.fixture(autouse=True)
+def _private_templates(tmp_path_factory, monkeypatch):
+    """Project templates: an empty user folder of our own and no studio folders."""
+    monkeypatch.setenv("TIK_USER_TEMPLATES", str(tmp_path_factory.mktemp("user-templates")))
+    monkeypatch.delenv("TIK_TEMPLATES_PATH", raising=False)

@@ -236,3 +236,145 @@ def test_progress_reaches_the_total(tm4):
     seen = []
     TM4Importer(tm4).apply(MemoryStore("x"), "arda", lambda d, t: seen.append((d, t)))
     assert seen[-1][0] == seen[-1][1] and seen == sorted(seen)
+
+
+# project.templates / project.create with a template / project.save_template --------
+def test_templates_lists_tm4s_with_a_preview_and_the_default(rpc, tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / "broken.json").write_text("{")
+    monkeypatch.setenv("TIK_USER_TEMPLATES", str(user))
+    out = rpc.call("project.templates")
+    assert out["default"] == "empty"
+    assert [t["name"] for t in out["templates"]] == [
+        "Empty Project",
+        "Simple Project",
+        "Asset Project",
+        "Asset-Shot Project",
+        "Asset-Sequence Project",
+    ]
+    shot = out["templates"][3]
+    assert shot["id"] == "asset_shot" and shot["origin"] == "builtin" and shot["source"] is None
+    assert shot["description"] == "Assets (Characters, Props, Environment, Vehicles) and Shots."
+    assert shot["metadata"] == {"resolution": "1920x1080", "fps": "25", "mode": "global"}
+    assert shot["summary"] == "6 subprojects, 1 task, 11 categories"
+    assert shot["counts"] == {"subproject": 6, "task": 1, "category": 11}
+    assert [(r["depth"], r["kind"], r["name"]) for r in shot["preview"]] == [
+        (0, "subproject", "Assets"),
+        (1, "subproject", "Characters"),
+        (1, "subproject", "Props"),
+        (1, "subproject", "Environment"),
+        (1, "subproject", "Vehicles"),
+        (0, "subproject", "Shots"),
+        (0, "task", "main"),
+    ]
+    assert shot["preview"][5]["type"] == "shot" and shot["preview"][5]["metadata"] == {
+        "mode": "shot"
+    }
+    assert shot["main_task"]["categories"][:4] == ["Model", "Assembly", "LookDev", "Rig"]
+    assert out["problems"] == [
+        {"source": str(user / "broken.json"), "message": f"{user / 'broken.json'}: is not valid JSON (line 1, column 2: Expecting property name enclosed in double quotes)"}  # noqa: E501
+    ]  # fmt: skip
+    assert out["user_folder"] == str(user) and out["studio_folders"] == []
+
+
+def test_create_from_a_template_opens_with_its_tree(rpc, tmp_path):
+    out = rpc.call(
+        "project.create",
+        {
+            "parent_folder": str(tmp_path),
+            "name": "Spring",
+            "template": "asset_shot",
+            "metadata": {"fps": "24", "resolution": "", "end_frame": "1100"},
+        },
+    )
+    assert out["template"]["id"] == "asset_shot"
+    assert out["project"]["body"]["settings"] == {
+        "template": {"id": "asset_shot", "name": "Asset-Shot Project"}
+    }
+    # Project metadata: the template's, with the typed fps, resolution dropped, end_frame added.
+    assert [(r["body"]["field"], r["body"]["value"]) for r in out["metadata"]] == [
+        ("metadata.fps", 24.0),
+        ("metadata.mode", "global"),
+        ("metadata.end_frame", 1100),
+    ]
+    kinds = [r["kind"] for r in out["structure"]]
+    assert (
+        kinds.count("subproject") == 6
+        and kinds.count("task") == 1
+        and kinds.count("category") == 11
+    )
+    opened = rpc.call("project.open", {"project_root": out["project_root"]})
+    nodes = rpc.call("project.tree", {"handle": opened["handle"]})["nodes"]
+    by_id = {n["id"]: n for n in nodes}
+    paths = sorted(
+        "/".join(
+            [by_id[a]["label"] for a in _ancestors(by_id, n) if by_id[a]["kind"] != "project"]
+            + [n["label"]]
+        )
+        for n in nodes
+        if n["kind"] in ("subproject", "task")
+    )
+    assert paths == [
+        "Assets",
+        "Assets/Characters",
+        "Assets/Environment",
+        "Assets/Props",
+        "Assets/Vehicles",
+        "Shots",
+        "main",
+    ]
+    main = next(n for n in nodes if n["label"] == "main")
+    assert [n["label"] for n in nodes if n.get("parent_id") == main["id"]] == [
+        "Model", "Assembly", "LookDev", "Rig", "Animation", "Layout", "Lighting", "Fx", "Comp",
+        "Temp", "Garbage",
+    ]  # fmt: skip
+
+
+def _ancestors(by_id, node):
+    out = []
+    parent = node.get("parent_id")
+    while parent:
+        out.insert(0, parent)
+        parent = by_id[parent].get("parent_id")
+    return out
+
+
+def test_create_with_an_unknown_template_writes_nothing(rpc, tmp_path):
+    error = error_of(
+        rpc, "project.create", {"parent_folder": str(tmp_path), "name": "X", "template": "nope"}
+    )
+    assert error["data"]["type"] == "InvalidTemplate"
+    assert error["message"].startswith("There is no template “nope”. The templates are: empty,")
+    assert not (tmp_path / "X").exists()
+
+
+def test_save_template_from_an_open_project(rpc, tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    monkeypatch.setenv("TIK_USER_TEMPLATES", str(user))
+    out = rpc.call(
+        "project.create", {"parent_folder": str(tmp_path), "name": "A", "template": "asset_only"}
+    )
+    opened = rpc.call("project.open", {"project_root": out["project_root"]})
+    saved = rpc.call("project.save_template", {"handle": opened["handle"], "name": "Our Assets"})
+    assert saved["path"] == str(user / "our_assets.json")
+    assert saved["template"]["origin"] == "user" and saved["template"]["summary"].startswith(
+        "5 subprojects, 1 task"
+    )
+    names = [t["id"] for t in rpc.call("project.templates")["templates"]]
+    assert names[-1] == "our_assets"
+    error = error_of(
+        rpc, "project.save_template", {"handle": opened["handle"], "name": "Our Assets"}
+    )
+    assert error["data"]["type"] == "InvalidTemplate" and "already exists" in error["message"]
+    again = rpc.call(
+        "project.save_template",
+        {"handle": opened["handle"], "name": "Our Assets", "overwrite": True},
+    )
+    assert again["path"] == saved["path"]
+    made = rpc.call(
+        "project.create", {"parent_folder": str(tmp_path), "name": "B", "template": "Our Assets"}
+    )
+    assert [r["body"]["name"] for r in made["structure"] if r["kind"] == "subproject"] == [
+        "Assets", "Characters", "Props", "Environment", "Vehicles",
+    ]  # fmt: skip

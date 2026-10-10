@@ -82,8 +82,9 @@ public sealed class ProjectDialogsViewModelTests
         dialog.Resolution = "1920x1080";
         await dialog.SubmitCommand.ExecuteAsync(null);
         Assert.Equal("", dialog.Error);
-        var (root, name, metadata) = Assert.Single(_api.CreatedProjects);
+        var (root, name, metadata, template) = Assert.Single(_api.CreatedProjects);
         Assert.Equal(("/jobs/My Show", "My Show"), (root, name));
+        Assert.Equal("empty", template); // TM4's default choice
         Assert.Equal(new Dictionary<string, string> { ["resolution"] = "1920x1080", ["fps"] = "25" }, metadata);
         Assert.Null(vm.Dialog);
         Assert.True(vm.IsProjectOpen);
@@ -92,11 +93,128 @@ public sealed class ProjectDialogsViewModelTests
         Assert.Equal("Created project My Show in /jobs/My Show", vm.Status);
     }
 
+    // Structure templates (TM4's New Project "Template") ----------------------------------
+
+    [Fact]
+    public async Task The_structure_lists_tm4s_templates_with_empty_chosen_and_previews_each()
+    {
+        var dialog = NewProject();
+        await dialog.TemplatesLoading;
+        Assert.Equal(["Empty Project", "Simple Project", "Asset Project", "Asset-Shot Project", "Asset-Sequence Project"], dialog.Templates.Select(t => t.Name));
+        Assert.Equal("empty", dialog.SelectedTemplate?.Id);
+        Assert.Equal("No project settings", dialog.SelectedTemplate!.SettingsText);
+        var main = Assert.Single(dialog.SelectedTemplate.Rows);
+        Assert.Equal(("main", "task", "11 categories: Model, Assembly, LookDev, Rig, Animation, Layout, Lighting, Fx, Comp, Temp, Garbage"), (main.Name, main.Badge, main.Detail));
+        Assert.Equal(("", ""), (dialog.Fps, dialog.Resolution));
+
+        dialog.SelectedTemplate = dialog.Templates.Single(t => t.Id == "asset_shot");
+        var rows = dialog.SelectedTemplate.Rows;
+        Assert.Equal(
+            [(0, "Assets", "global", "mode asset"), (1, "Characters", "asset", ""), (1, "Props", "asset", ""), (1, "Environment", "asset", ""),
+             (1, "Vehicles", "asset", ""), (0, "Shots", "shot", "mode shot"), (0, "main", "task", rows[^1].Detail)],
+            rows.Select(r => (r.Depth, r.Name, r.Badge, r.Detail)));
+        Assert.Equal(new Avalonia.Thickness(18, 0, 0, 0), rows[1].Indent);
+        Assert.Equal("1920x1080 · 25 fps · mode global", dialog.SelectedTemplate.SettingsText);
+        Assert.Equal("6 subprojects, 1 task, 11 categories", dialog.SelectedTemplate.Summary);
+        // TM4 fills its root properties from the template; so does the dialog.
+        Assert.Equal(("25", "1920x1080", "", ""), (dialog.Fps, dialog.Resolution, dialog.StartFrame, dialog.EndFrame));
+    }
+
+    [Fact]
+    public async Task Picking_another_template_replaces_what_the_last_one_filled_but_not_what_was_typed()
+    {
+        var dialog = NewProject();
+        await dialog.TemplatesLoading;
+        dialog.StartFrame = "1001";
+        dialog.SelectedTemplate = dialog.Templates.Single(t => t.Id == "simple");
+        Assert.Equal(("25", "1920x1080", "1001"), (dialog.Fps, dialog.Resolution, dialog.StartFrame));
+        dialog.Fps = "24"; // the user's now
+        dialog.SelectedTemplate = dialog.Templates.Single(t => t.Id == "empty");
+        Assert.Equal(("24", "", "1001"), (dialog.Fps, dialog.Resolution, dialog.StartFrame));
+        Assert.Equal(new Dictionary<string, string> { ["fps"] = "24", ["start_frame"] = "1001" }, dialog.MetadataTexts());
+
+        // A setting the template sets, emptied, goes as "" so the engine drops it.
+        dialog.SelectedTemplate = dialog.Templates.Single(t => t.Id == "asset_only");
+        Assert.Equal("1920x1080", dialog.Resolution);
+        dialog.Resolution = "";
+        Assert.Equal(new Dictionary<string, string> { ["resolution"] = "", ["fps"] = "24", ["start_frame"] = "1001" }, dialog.MetadataTexts());
+    }
+
+    [Fact]
+    public async Task Creating_from_a_template_sends_it_and_opens_the_project_with_its_tree()
+    {
+        var vm = Vm();
+        vm.NewProjectCommand.Execute(null);
+        var dialog = Assert.IsType<NewProjectDialogViewModel>(vm.Dialog);
+        dialog.CheckDelay = TimeSpan.Zero;
+        await dialog.TemplatesLoading;
+        dialog.Name = "Spring";
+        dialog.ParentFolder = "/jobs";
+        dialog.SelectedTemplate = dialog.Templates.Single(t => t.Name == "Asset-Shot Project");
+        dialog.Fps = "24";
+        await dialog.SubmitCommand.ExecuteAsync(null);
+        Assert.Equal("", dialog.Error);
+        var (root, _, metadata, template) = Assert.Single(_api.CreatedProjects);
+        Assert.Equal(("/jobs/Spring", "asset_shot"), (root, template));
+        Assert.Equal(new Dictionary<string, string> { ["resolution"] = "1920x1080", ["fps"] = "24" }, metadata);
+        Assert.Contains("create /jobs/Spring from asset_shot", _api.Calls);
+        Assert.True(vm.IsProjectOpen);
+        await vm.LastLoad;
+        Assert.Equal(["Assets", "Shots", "main"], vm.TreeRoots.Select(i => i.Label));
+        var assets = vm.TreeRoots[0];
+        Assert.True(assets.IsExpanded); // the template's structure shows
+        Assert.Equal(["Characters", "Environment", "Props", "Vehicles"], assets.Children.Select(c => c.Label)); // the tree sorts by name
+    }
+
+    [Fact]
+    public async Task Templates_that_cannot_be_listed_or_read_are_said_in_plain_words()
+    {
+        _api.TemplatesFail = new SidecarRpcException(-32603, "the sidecar stopped", "InternalError", null);
+        var dialog = NewProject();
+        await dialog.TemplatesLoading;
+        Assert.Empty(dialog.Templates);
+        Assert.Null(dialog.SelectedTemplate);
+        Assert.StartsWith("The structure templates could not be listed (", dialog.TemplatesNote);
+        Assert.EndsWith("), so the project will start empty.", dialog.TemplatesNote);
+        dialog.Name = "Bare";
+        await dialog.SubmitCommand.ExecuteAsync(null);
+        Assert.Null(Assert.Single(_api.CreatedProjects).Template);
+
+        _api.TemplatesFail = null;
+        _api.Templates = _api.Templates with { Problems = [new("/studio/broken.json", "/studio/broken.json: is not valid JSON (line 1, column 2: Expecting property name)")] };
+        var again = NewProject();
+        await again.TemplatesLoading;
+        Assert.Equal("A template file could not be read: /studio/broken.json: is not valid JSON (line 1, column 2: Expecting property name)", again.TemplatesNote);
+        Assert.Equal(5, again.Templates.Count);
+    }
+
+    [Fact]
+    public async Task Save_as_template_from_the_projects_menu()
+    {
+        var vm = Vm();
+        Assert.True(await vm.OpenProjectAsync("/jobs/demo"));
+        vm.ProjectsMenu().Single(e => e.Header == "Save as Template…").Command!.Execute(null);
+        var dialog = Assert.IsType<SaveTemplateDialogViewModel>(vm.Dialog);
+        Assert.Equal(("Save as Template", "Save Template"), (dialog.Title, dialog.SubmitText));
+        await dialog.SubmitCommand.ExecuteAsync(null);
+        Assert.Equal("Enter a name for the template.", dialog.Error);
+        dialog.Name = "Asset Only";
+        await dialog.SubmitCommand.ExecuteAsync(null);
+        Assert.Equal("A template named “Asset Only” already exists (/home/arda/.config/tik/templates/asset_only.json). Pick another name, or replace it.", dialog.Error);
+        dialog.Replace = true;
+        dialog.Description = "Ours";
+        await dialog.SubmitCommand.ExecuteAsync(null);
+        Assert.Null(vm.Dialog);
+        Assert.Equal(("Asset Only", "Ours", true), Assert.Single(_api.SavedTemplates));
+        Assert.StartsWith("Saved template Asset Only (", vm.Status);
+        Assert.EndsWith("). New Project offers it from now on.", vm.Status);
+    }
+
     [Fact]
     public void The_projects_menu_offers_new_and_import()
     {
         var vm = Vm();
-        Assert.Equal(["Open Another Project…", "-", "New Project…", "Import TM4 Project…"], vm.ProjectsMenu().Select(e => e.Header));
+        Assert.Equal(["Open Another Project…", "-", "New Project…", "Import TM4 Project…", "-", "Save as Template…"], vm.ProjectsMenu().Select(e => e.Header));
     }
 
     [Fact]

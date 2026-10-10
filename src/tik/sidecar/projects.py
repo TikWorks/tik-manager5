@@ -1,9 +1,10 @@
 """Making a project before one is open: the hub's New Project and Import TM4 Project.
 
-None of these methods takes a handle. ``project.create`` writes the project and returns
-where it is; the caller opens it with ``project.open`` like any other project. A TM4
-import can take a while, so ``tm4.import`` starts a job and returns at once; the caller
-polls ``tm4.import_status`` for progress and the outcome.
+Except ``project.save_template``, none of these methods takes a handle.
+``project.create`` writes the project and returns where it is; the caller opens it with
+``project.open`` like any other project. A TM4 import can take a while, so ``tm4.import``
+starts a job and returns at once; the caller polls ``tm4.import_status`` for progress and
+the outcome.
 """
 
 from __future__ import annotations
@@ -17,7 +18,16 @@ from typing import Any
 
 from tik.engine import AllowAllPolicy, Engine
 from tik.engine.new_project import check_new_project, is_tm4_project, parse_project_metadata
-from tik.sidecar.api import Param, SidecarApi, method, parse_principal
+from tik.engine.templates import (
+    DEFAULT_TEMPLATE,
+    apply_template,
+    find_templates,
+    save_template,
+    studio_templates_dirs,
+    template_from_project,
+    user_templates_dir,
+)
+from tik.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, parse_principal
 from tik.sidecar.errors import INVALID_VALUE, InvalidParams, RpcError, error_for
 
 __all__ = ["ProjectNotCreated", "NotATM4Project", "ImportJob"]
@@ -90,12 +100,36 @@ def _project_check_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 @method(
+    "project.templates",
+    "The project structure templates New Project offers (TM4's Empty, Simple, Asset, "
+    "Asset-Shot and Asset-Sequence, then the studio's and the user's own), each with a "
+    "short description, its project metadata, a summary and a preview of the tree it "
+    "makes; default is TM4's default choice. Template files that cannot be read are listed "
+    "in problems. Needs no open project.",
+    (),
+    result="{templates: Template[], default: string, problems: [], user_folder, studio_folders}",
+)
+def _project_templates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    found = find_templates()
+    return {
+        "templates": [t.to_dict() for t in found.templates],
+        "default": DEFAULT_TEMPLATE,
+        "problems": [x.to_dict() for x in found.problems],
+        "user_folder": str(user_templates_dir()),
+        "studio_folders": [str(x) for x in studio_templates_dirs()],
+    }
+
+
+@method(
     "project.create",
     "Make a new project: the folder <parent_folder>/<name made safe>, its .tik metadata "
-    "and the project record, then one metadata.<key> annotation per metadata entry (TM4's "
-    "project settings: fps, resolution, start_frame, end_frame... as typed text). Refused "
-    "(ProjectNotCreated, data.code from project.check_new) before anything is written. "
-    "Needs no open project; open the result with project.open.",
+    "and the project record; with template, the template's structure (project metadata, "
+    "subprojects, tasks and TM4's main task with every category) through the normal create "
+    "calls; then one metadata.<key> annotation per metadata entry (TM4's project settings: "
+    "fps, resolution, start_frame, end_frame... as typed text), which replaces the "
+    "template's value of that key (an empty text drops it). Refused (ProjectNotCreated, "
+    "data.code from project.check_new; InvalidTemplate; InvalidMetadata) before anything is "
+    "written. Needs no open project; open the result with project.open.",
     (
         PARENT,
         NAME,
@@ -104,11 +138,21 @@ def _project_check_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             "object",
             required=False,
             nullable=True,
-            description='key -> typed text ("25", "1920x1080"); empty texts are skipped.',
+            description='key -> typed text ("25", "1920x1080"); an empty text sets nothing '
+            "(and drops the template's value of that key).",
+        ),
+        Param(
+            "template",
+            "string",
+            required=False,
+            nullable=True,
+            description="A template id or name from project.templates; null or absent: "
+            "no structure (the project starts empty).",
         ),
         PRINCIPAL,
     ),
-    result="{project_root, metadata_root, project: Record, metadata: Record[]}",
+    result="{project_root, metadata_root, project: Record, metadata: Record[], "
+    "template: Template | null, structure: Record[]}",
 )
 def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     check = check_new_project(p["parent_folder"], p["name"])
@@ -116,22 +160,64 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         raise ProjectNotCreated(
             check.problem or "cannot create the project", data={"code": check.code}
         )
-    values = parse_project_metadata(p["metadata"])  # refuses a bad value before any write
+    texts = dict(p["metadata"] or {})
+    values = parse_project_metadata(texts)  # refuses a bad value before any write
+    template = None
+    if p["template"] is not None and p["template"].strip():
+        template = find_templates().get(p["template"])  # InvalidTemplate before any write
     principal = parse_principal(p["principal"]) or api.principal
     root = Path(check.project_root or "")
     root.mkdir(exist_ok=True)
     actor = f"{principal.id}@{api.host}"
     store = api.store_factory(root, actor)
     engine = Engine(store, root, principal, AllowAllPolicy())
-    project = engine.create_project(check.name)
-    written = [engine.set_metadata(project.id, key, value) for key, value in values.items()]
+    settings = {} if template is None else {"template": {"id": template.id, "name": template.name}}
+    project = engine.create_project(check.name, settings)
+    structure = []
+    if template is not None:
+        # The typed settings replace the template's; a key typed empty drops its value.
+        dropped = {k: None for k in texts if k in template.metadata and k not in values}
+        structure = apply_template(engine, project.id, template, {**dropped, **values})
+        written = [r for r in structure if r.kind == "annotation" and r.parent_id == project.id]
+        structure = [r for r in structure if r not in written]
+    else:
+        written = [engine.set_metadata(project.id, key, value) for key, value in values.items()]
     store_root = getattr(store, "root", None)
     return {
         "project_root": str(root),
         "metadata_root": None if store_root is None else str(store_root),
         "project": project.to_dict(),
         "metadata": [r.to_dict() for r in written],
+        "template": None if template is None else template.to_dict(preview=False),
+        "structure": [r.to_dict() for r in structure],
     }
+
+
+@method(
+    "project.save_template",
+    "TM4's Set Project as A Structure Template: save the open project's live subprojects "
+    "(names, types and the metadata set on each) and its own metadata as a template file in "
+    "the user's templates folder, offered by New Project from then on. Tasks are not kept, as "
+    "in TM4; a project made from it gets the main task. Refused (InvalidTemplate) when a "
+    "template of that name exists, unless overwrite.",
+    (
+        HANDLE,
+        Param("name", "string", description="The template's name, e.g. Studio Show."),
+        Param("description", "string", required=False, default="", description="One line."),
+        Param("overwrite", "boolean", required=False, default=False),
+    ),
+    result="{path: string, template: Template}",
+)
+def _project_save_template(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        roots = engine.index.records("project")
+        if not roots:
+            raise ProjectNotCreated("This folder holds no project.")
+        template = template_from_project(engine, roots[0].id, p["name"], p["description"])
+    path = save_template(template, overwrite=p["overwrite"])
+    return {"path": str(path), "template": template.to_dict()}
 
 
 # tm4.preview ------------------------------------------------------------------------

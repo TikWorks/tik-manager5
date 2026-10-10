@@ -175,19 +175,30 @@ does:
    folder after the project too).
 3. Try a name with a character a folder cannot hold, such as `MyShow: Pilot`. The box says
    the folder becomes `MyShow_ Pilot` while the project keeps its name. Put `MyShow` back.
-4. Optional, TM4's project settings: Frame rate `25`, Resolution `1920x1080`, Start frame
+4. **Structure** lists Tik Manager 4's templates: Empty Project (chosen, as in TM4), Simple,
+   Asset, Asset-Shot and Asset-Sequence Project. Click each: the box beside the list shows
+   the tree it makes (Asset-Shot: `Assets` with `Characters`, `Props`, `Environment`,
+   `Vehicles`, then `Shots`, and the `main` task with TM4's eleven categories) and its
+   settings, which fill the boxes below. Click **Empty Project** again for this walk-through:
+   the steps below build the asset and the shot by hand.
+5. Optional, TM4's project settings: Frame rate `25`, Resolution `1920x1080`, Start frame
    `1001`, End frame `1100`. Try End frame `900` first: Create Project says the end frame
    comes before the start frame. Leave a box empty to set nothing.
-5. Click **Create Project**. The project opens at once, showing "MyShow", with an empty tree
-   on the left that says "No subprojects yet". Right-click that empty tree, choose **Project
-   Metadata…**: the values you typed are there, "Set here".
-6. Click **Projects ▾** at the top, then **New Project…** again, and type `MyShow` once more:
+6. Click **Create Project**. The project opens at once, showing "MyShow", with TM4's `main`
+   task in the tree (Model, Assembly, LookDev, Rig, Animation, Layout, Lighting, Fx, Comp,
+   Temp, Garbage). Right-click the empty space below it, choose **Project Metadata…**: the
+   values you typed are there, "Set here".
+7. Click **Projects ▾** at the top, then **New Project…** again, and type `MyShow` once more:
    the dialog says `C:\TikTest\MyShow` is already a Tik Manager project. Click **Cancel**.
    A folder that has other files in it is refused the same way.
 
 The next time, open it from **Recent projects** on the start screen, or pass the folder:
 `dotnet run --project hub\src\Tik.Hub -- C:\TikTest\MyShow --python ...`. The command line
-still does the same (`tik init C:\TikTest\MyShow --name "My Show"`).
+still does the same (`tik init C:\TikTest\MyShow --name "My Show" --template empty`;
+`tik templates list` shows the templates). **Projects ▾ > Save as Template…** saves an open
+project's subprojects and settings as a template of your own, which New Project lists from
+then on (marked "yours"); a studio shares templates by putting `.json` files in a folder named
+by `TIK_TEMPLATES_PATH` (docs/schema.md, Project templates).
 
 Now build an asset and a shot, the way you would in Tik Manager 4. Every action is in the
 right-click menu of the tree and in the buttons above it (**+ Subproject**, **+ Task**,

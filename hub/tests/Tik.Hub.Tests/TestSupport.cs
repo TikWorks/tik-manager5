@@ -216,6 +216,37 @@ public static class Make
         new(Record("work_version", workId, new { number, author = "arda", notes = $"note {number}", scenePath = $"a/main_v{number:000}.ma", fileFormat = ".ma", dccVersion = "2025" }, createdAt: createdAt),
             absPath ?? $"/jobs/demo/a/main_v{number:000}.ma", true, thumb, null, false, false);
 
+    /// <summary>TM4's five structure templates as project.templates gives them.</summary>
+    public static List<ProjectTemplate> Tm4Templates()
+    {
+        string[] categories = ["Model", "Assembly", "LookDev", "Rig", "Animation", "Layout", "Lighting", "Fx", "Comp", "Temp", "Garbage"];
+        Dictionary<string, string> Settings(string mode) => new() { ["resolution"] = "1920x1080", ["fps"] = "25", ["mode"] = mode };
+        TemplatePreviewRow Main() => new(0, "task", "main", Categories: [.. categories]);
+        List<TemplatePreviewRow> Assets(string? mode) =>
+        [
+            new(0, "subproject", "Assets", "global", mode is null ? [] : new() { ["mode"] = mode }),
+            .. new[] { "Characters", "Props", "Environment", "Vehicles" }.Select(n => new TemplatePreviewRow(1, "subproject", n, "asset", [])),
+        ];
+        ProjectTemplate T(string id, string name, string description, Dictionary<string, string> metadata, List<TemplatePreviewRow> rows)
+        {
+            rows.Add(Main());
+            var subs = rows.Count(r => r.Kind == "subproject");
+            return new(id, name, description, "builtin", null, metadata, new TemplateTask("main", [.. categories]),
+                new() { ["subproject"] = subs, ["task"] = 1, ["category"] = 11 },
+                $"{subs} subproject{(subs == 1 ? "" : "s")}, 1 task, 11 categories", rows);
+        }
+        return
+        [
+            T("empty", "Empty Project", "No subprojects and no project settings: the main task alone.", [], []),
+            T("simple", "Simple Project", "No subprojects; 1920x1080 at 25 fps, mode global.", Settings("global"), []),
+            T("asset_only", "Asset Project", "Assets with Characters, Props, Environment and Vehicles; mode asset.", Settings("asset"), Assets(null)),
+            T("asset_shot", "Asset-Shot Project", "Assets (Characters, Props, Environment, Vehicles) and Shots.", Settings("global"),
+                [.. Assets("asset"), new(0, "subproject", "Shots", "shot", new() { ["mode"] = "shot" })]),
+            T("asset_sequence", "Asset-Sequence Project", "Assets (Characters, Props, Environment, Vehicles) and Sequences.", Settings("global"),
+                [.. Assets("asset"), new(0, "subproject", "Sequences", "shot", new() { ["mode"] = "shot" })]),
+        ];
+    }
+
     public static OpenBy Presence(string name, string state, string dcc = "maya", string since = "2026-09-26T10:02:00Z", int? number = null) =>
         new($"{name.ToLowerInvariant()}@ws", name.ToLowerInvariant(), name, "ws-" + name.ToLowerInvariant(), 42, since, since, 1, state,
             number is null ? null : Id(), number, dcc);
@@ -254,7 +285,7 @@ public sealed class FakeHubApi : IHubApi
 
     // New Project and Import TM4 Project: folders that exist and are not empty refuse a project.
     public HashSet<string> BusyFolders { get; } = new(StringComparer.Ordinal);
-    public List<(string Root, string Name, IReadOnlyDictionary<string, string> Metadata)> CreatedProjects { get; } = [];
+    public List<(string Root, string Name, IReadOnlyDictionary<string, string> Metadata, string? Template)> CreatedProjects { get; } = [];
 
     public Task<NewProjectCheck> CheckNewProjectAsync(string parentFolder, string name, CancellationToken ct = default)
     {
@@ -270,16 +301,62 @@ public sealed class FakeHubApi : IHubApi
         return Task.FromResult(new NewProjectCheck(true, name, folder, root, folder != name, null, null));
     }
 
-    public async Task<CreatedProject> CreateProjectAsync(string parentFolder, string name, IReadOnlyDictionary<string, string> metadata, CancellationToken ct = default)
+    /// <summary>project.templates: TM4's five, as the engine describes them.</summary>
+    public TemplateList Templates { get; set; } = new(Make.Tm4Templates(), "empty", [], "/home/arda/.config/tik/templates", []);
+
+    public Exception? TemplatesFail { get; set; }
+
+    public Task<TemplateList> ProjectTemplatesAsync(CancellationToken ct = default)
+    {
+        Calls.Add("project.templates");
+        return TemplatesFail is null ? Task.FromResult(Templates) : Task.FromException<TemplateList>(TemplatesFail);
+    }
+
+    public async Task<CreatedProject> CreateProjectAsync(string parentFolder, string name, IReadOnlyDictionary<string, string> metadata, string? template = null, CancellationToken ct = default)
     {
         var check = await CheckNewProjectAsync(parentFolder, name, ct);
         if (!check.Ok)
             throw new SidecarRpcException(-32007, check.Problem!, "ProjectNotCreated", null);
-        Calls.Add($"create {check.ProjectRoot}");
-        CreatedProjects.Add((check.ProjectRoot!, check.Name, metadata));
+        var chosen = template is null ? null : Templates.Templates.FirstOrDefault(t => t.Id == template || t.Name == template)
+            ?? throw new SidecarRpcException(-32007, $"There is no template “{template}”.", "InvalidTemplate", null);
+        Calls.Add(chosen is null ? $"create {check.ProjectRoot}" : $"create {check.ProjectRoot} from {chosen.Id}");
+        CreatedProjects.Add((check.ProjectRoot!, check.Name, metadata, chosen?.Id));
         BusyFolders.Add(check.ProjectRoot!);
         var project = Make.Record("project", null, new { name = check.Name });
-        return new CreatedProject(check.ProjectRoot!, check.ProjectRoot + "/.tik", project, []);
+        // The template's tree becomes the fake project's, so opening it shows it.
+        if (chosen is not null)
+        {
+            Nodes.Clear();
+            var root = Make.Node("project", null, check.Name, id: project.Id);
+            Nodes.Add(root);
+            var parents = new Dictionary<int, string> { [-1] = root.Id };
+            foreach (var row in chosen.Preview ?? [])
+            {
+                var parent = row.Kind == "task" && row.Depth == 0 ? root.Id : parents[row.Depth - 1];
+                var node = Make.Node(row.Kind, parent, row.Name, row.Type ?? "");
+                Nodes.Add(node);
+                if (row.Kind == "subproject")
+                    parents[row.Depth] = node.Id;
+                foreach (var category in row.Categories ?? [])
+                    Nodes.Add(Make.Node("category", node.Id, category));
+            }
+        }
+        return new CreatedProject(check.ProjectRoot!, check.ProjectRoot + "/.tik", project, [], chosen, []);
+    }
+
+    public List<(string Name, string Description, bool Overwrite)> SavedTemplates { get; } = [];
+
+    public Task<SavedTemplate> SaveTemplateAsync(string name, string description = "", bool overwrite = false, CancellationToken ct = default)
+    {
+        var id = name.Trim().ToLowerInvariant().Replace(' ', '_');
+        Calls.Add($"save_template {name}");
+        if (!overwrite && (SavedTemplates.Any(t => t.Name == name) || Templates.Templates.Any(t => t.Id == id)))
+            throw new SidecarRpcException(-32007, $"A template named “{name}” already exists ({Templates.UserFolder}/{id}.json). Pick another name, or replace it.", "InvalidTemplate", null);
+        SavedTemplates.Add((name, description, overwrite));
+        var template = new ProjectTemplate(id, name, description, "user", $"{Templates.UserFolder}/{id}.json", [], null,
+            new() { ["subproject"] = Nodes.Count(n => n.Kind == "subproject"), ["task"] = 1, ["category"] = 11 },
+            $"{Nodes.Count(n => n.Kind == "subproject")} subprojects, 1 task, 11 categories");
+        return Task.FromResult(new SavedTemplate(template.Source!, template));
     }
 
     public Tm4Preview? Tm4Preview { get; set; }

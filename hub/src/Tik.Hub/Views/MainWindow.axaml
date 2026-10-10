@@ -730,7 +730,7 @@
                 <DataTemplate DataType="vm:NewProjectDialogViewModel">
                   <StackPanel Spacing="12">
                     <TextBlock Classes="muted small" TextWrapping="Wrap"
-                               Text="A project is a folder named after it. It starts empty: add subprojects and tasks once it is open." />
+                               Text="A project is a folder named after it. Pick the structure it starts with: TM4's templates, or your studio's." />
                     <StackPanel Spacing="5">
                       <TextBlock Classes="section" Text="PROJECT NAME" />
                       <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. Sintel Shorts" />
@@ -754,9 +754,58 @@
                       <TextBlock x:Name="DialogFolderProblem" Classes="small" Text="{Binding Problem}" TextWrapping="Wrap" />
                     </Border>
                     <StackPanel Spacing="6">
+                      <TextBlock Classes="section" Text="STRUCTURE" />
+                      <Border Classes="warningbox" IsVisible="{Binding HasTemplatesNote}">
+                        <TextBlock x:Name="DialogTemplatesNote" Classes="small" Text="{Binding TemplatesNote}" TextWrapping="Wrap" />
+                      </Border>
+                      <Grid ColumnDefinitions="250,*" ColumnSpacing="12">
+                        <ListBox x:Name="DialogTemplates" ItemsSource="{Binding Templates}" SelectedItem="{Binding SelectedTemplate}"
+                                 Background="Transparent" MaxHeight="300">
+                          <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TemplateOptionViewModel">
+                              <StackPanel Spacing="1">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                  <Border Classes="badge accent" IsVisible="{Binding HasOriginBadge}"><TextBlock Text="{Binding OriginBadge}" /></Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Summary}" Classes="muted small" TextTrimming="CharacterEllipsis" />
+                              </StackPanel>
+                            </DataTemplate>
+                          </ListBox.ItemTemplate>
+                        </ListBox>
+                        <Border Grid.Column="1" x:Name="DialogTemplatePreview" Classes="chip" Padding="12,10" CornerRadius="8"
+                                VerticalAlignment="Top" IsVisible="{Binding HasSelectedTemplate}">
+                          <StackPanel Spacing="6">
+                            <TextBlock Text="{Binding SelectedTemplate.Name, FallbackValue=''}" FontWeight="SemiBold" />
+                            <TextBlock x:Name="DialogTemplateDescription" Classes="muted small" TextWrapping="Wrap"
+                                       Text="{Binding SelectedTemplate.Description, FallbackValue=''}"
+                                       IsVisible="{Binding SelectedTemplate.HasDescription, FallbackValue=False}" />
+                            <TextBlock x:Name="DialogTemplateSettings" Classes="small" TextWrapping="Wrap"
+                                       Text="{Binding SelectedTemplate.SettingsText, FallbackValue=''}" />
+                            <TextBlock Classes="muted small" Text="CREATES" Margin="0,4,0,0" />
+                            <ItemsControl x:Name="DialogTemplateTree" ItemsSource="{Binding SelectedTemplate.Rows, FallbackValue={x:Null}}">
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:TemplateRowViewModel">
+                                  <Grid ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="6" Margin="{Binding Indent}" MinHeight="22">
+                                    <TextBlock Text="{Binding Glyph}" Classes="muted small" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    <Border Grid.Column="2" Classes="badge" IsVisible="{Binding HasBadge}" VerticalAlignment="Center">
+                                      <TextBlock Text="{Binding Badge}" />
+                                    </Border>
+                                    <TextBlock Grid.Column="3" Text="{Binding Detail}" Classes="muted small" VerticalAlignment="Center"
+                                               TextWrapping="Wrap" IsVisible="{Binding HasDetail}" />
+                                  </Grid>
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                          </StackPanel>
+                        </Border>
+                      </Grid>
+                    </StackPanel>
+                    <StackPanel Spacing="6">
                       <TextBlock Classes="section" Text="PROJECT SETTINGS (OPTIONAL)" />
                       <TextBlock Classes="muted small" TextWrapping="Wrap"
-                                 Text="TM4's project settings, set as project metadata: every subproject and task inherits them. Leave a box empty to set nothing; Project Metadata changes them later." />
+                                 Text="TM4's project settings, set as project metadata: every subproject and task inherits them. The structure fills in its own; leave a box empty to set nothing. Project Metadata changes them later." />
                       <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="4">
                         <TextBlock Classes="muted small" Text="Frame rate" />
                         <TextBlock Grid.Column="1" Classes="muted small" Text="Resolution" />
@@ -771,6 +820,21 @@
                   </StackPanel>
                 </DataTemplate>
 
+                <DataTemplate DataType="vm:SaveTemplateDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="Saves this project's subprojects (names, types and their metadata) and its project settings as a structure template. New Project offers it from now on. Tasks are not saved, as in TM4: a new project gets the main task." />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="TEMPLATE NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. Studio Episodic" />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="DESCRIPTION (OPTIONAL)" />
+                      <TextBox x:Name="DialogTemplateDescriptionBox" Text="{Binding Description}" Watermark="One line New Project shows" />
+                    </StackPanel>
+                    <CheckBox x:Name="DialogReplaceTemplate" IsChecked="{Binding Replace}" Content="Replace a template with the same name" />
+                  </StackPanel>
+                </DataTemplate>
                 <DataTemplate DataType="vm:Tm4ImportDialogViewModel">
                   <StackPanel Spacing="12">
                     <StackPanel Spacing="5">

@@ -153,7 +153,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         dialog.AfterApplied = async d =>
         {
             if (d is NewProjectDialogViewModel { Created: { } created } && await OpenProjectAsync(created.ProjectRoot))
+            {
                 Status = d.Done;
+                // Show the structure the template made: its subprojects open, as TM4 shows a new project.
+                if (created.Template is not null)
+                    foreach (var item in Tree.Items.Values.Where(i => i.Node.Kind == "subproject"))
+                        item.IsExpanded = true;
+            }
         };
         OpenDialog(dialog);
     }
@@ -170,6 +176,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         OpenDialog(dialog);
     }
 
+    /// <summary>TM4's Set Project as A Structure Template, for the open project.</summary>
+    [RelayCommand]
+    private void SaveAsTemplate()
+    {
+        if (!IsProjectOpen)
+            return;
+        var dialog = new SaveTemplateDialogViewModel(_api, ProjectName);
+        dialog.AfterApplied = _ => Task.CompletedTask; // nothing in the project changed
+        OpenDialog(dialog);
+    }
+
     /// <summary>The header's Projects menu while a project is open.</summary>
     public IReadOnlyList<TreeMenuEntry> ProjectsMenu() =>
     [
@@ -177,6 +194,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         TreeMenuEntry.Separator,
         new("New Project…", NewProjectCommand),
         new("Import TM4 Project…", ImportTm4Command),
+        TreeMenuEntry.Separator,
+        new("Save as Template…", SaveAsTemplateCommand),
     ];
 
     public async Task<bool> OpenProjectAsync(string path)

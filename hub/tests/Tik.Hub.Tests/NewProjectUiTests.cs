@@ -29,6 +29,29 @@ public sealed class NewProjectUiTests
 
     private static string Text(Window window, string name) => Ui.Named<TextBlock>(window, name).Text ?? "";
 
+    /// <summary>A sidecar whose user templates folder is the test's own (and no studio folders).</summary>
+    private static SidecarOptions Options(TempDir tmp) => Engine.Options(tmp.Sub("run")) with
+    {
+        ExtraEnvironment = new Dictionary<string, string> { ["TIK_USER_TEMPLATES"] = tmp.Sub("my-templates"), ["TIK_TEMPLATES_PATH"] = "" },
+    };
+
+    /// <summary>The preview rows the dialog draws: (indent, name, badge, detail).</summary>
+    private static List<(double Indent, string Name, string Badge, string Detail)> PreviewRows(Window window) =>
+        Ui.All<Grid>(Ui.Named<ItemsControl>(window, "DialogTemplateTree"))
+            .Where(g => g.DataContext is TemplateRowViewModel && g.Children.Count == 4)
+            .Select(g =>
+            {
+                var row = (TemplateRowViewModel)g.DataContext!;
+                var shown = Ui.All<TextBlock>(g).Where(t => t.IsEffectivelyVisible).Select(t => t.Text ?? "").ToList();
+                Assert.Contains(row.Name, shown); // drawn, not only bound
+                if (row.HasBadge)
+                    Assert.Contains(row.Badge, shown);
+                if (row.HasDetail)
+                    Assert.Contains(row.Detail, shown);
+                return (g.Margin.Left, row.Name, row.Badge, row.Detail);
+            })
+            .ToList();
+
     [AvaloniaFact]
     public async Task New_project_from_the_start_screen_validates_then_opens_with_its_metadata()
     {
@@ -42,7 +65,7 @@ public sealed class NewProjectUiTests
         Directory.CreateDirectory(Path.Combine(jobs, "Busy"));
         File.WriteAllText(Path.Combine(jobs, "Busy", "notes.txt"), "someone's files");
         var settings = HubSettings.Load(tmp.Sub("hub.json"));
-        await using var api = new SidecarHubApi(Engine.Options(tmp.Sub("run")));
+        await using var api = new SidecarHubApi(Options(tmp));
         var (window, vm) = Start(api, settings);
         vm.PickFolder = () => Task.FromResult<string?>(jobs);
 
@@ -57,6 +80,9 @@ public sealed class NewProjectUiTests
         dialog.CheckDelay = TimeSpan.Zero;
         Assert.Equal("New Project", Text(window, "DialogTitle"));
         Assert.Equal("Create Project", Ui.Named<Button>(window, "DialogSubmit").Content);
+        await dialog.TemplatesLoading;
+        Ui.Pump();
+        Assert.Equal("Empty Project", dialog.SelectedTemplate?.Name); // TM4's default choice
         Ui.Click(Ui.Named<Button>(window, "DialogSubmit"));
         Assert.Equal("Enter a project name.", Text(window, "DialogError"));
 
@@ -88,7 +114,8 @@ public sealed class NewProjectUiTests
         Ui.Click(Ui.Named<Button>(window, "DialogSubmit"));
         await Ui.Until(() => vm.Dialog is null && vm.IsProjectOpen, "the new project opens");
 
-        // 5. It opens at once, empty, and is remembered; its metadata is the project's.
+        // 5. It opens at once with Empty Project's structure (TM4's main task) and is remembered;
+        //    its metadata is the project's.
         var root = Path.Combine(jobs, "Sintel_ Shorts");
         Assert.True(Directory.Exists(Path.Combine(root, ".tik")));
         Assert.Equal("Sintel: Shorts", vm.ProjectName);
@@ -96,16 +123,17 @@ public sealed class NewProjectUiTests
         Assert.Equal($"Created project Sintel: Shorts in {root}", vm.Status);
         Assert.Equal(root, vm.RecentProjects[0]);
         Assert.Equal(root, HubSettings.Load(tmp.Sub("hub.json")).RecentProjects[0]); // saved
-        Assert.True(vm.IsTreeEmpty);
-        Assert.Contains(Ui.All<TextBlock>(window), t => t.Text == "No subprojects yet");
+        Assert.Equal(["main"], vm.TreeRoots.Select(i => i.Label));
+        Assert.True(Ui.HasRow(window, "main"));
         var metadata = (await api.MetadataAsync(vm.ProjectItem!.Id)).Items.ToDictionary(i => i.Key, i => (i.Text, i.Overridden));
         Assert.Equal(("25", true), metadata["fps"]);
         Assert.Equal(("1920x1080", true), metadata["resolution"]);
         Assert.Equal(("1001", true), metadata["start_frame"]);
         Assert.Equal(("1100", true), metadata["end_frame"]);
         Ui.Shoot(window, "92-new-project-created");
-        Ui.OpenContextMenu(window, Ui.Named<TreeView>(window, "Tree"));
-        Ui.ClickMenu(window, "Project Metadata…");
+        // The tree's rows now fill the middle of the tree, so ask for the project's menu itself.
+        Assert.Contains(vm.MenuFor(null), e => e.Header == "Project Metadata…");
+        vm.EditMetadataCommand.Execute(vm.ProjectItem);
         var metadataDialog = Assert.IsType<MetadataDialogViewModel>(vm.Dialog);
         await metadataDialog.Loading;
         Ui.Pump();
@@ -115,7 +143,7 @@ public sealed class NewProjectUiTests
 
         // 6. With a project open, the header's Projects menu offers both again.
         Ui.Click(Ui.Named<Button>(window, "ProjectsButton"));
-        Assert.Equal(["Open Another Project…", "-", "New Project…", "Import TM4 Project…"], Ui.MenuHeaders(window));
+        Assert.Equal(["Open Another Project…", "-", "New Project…", "Import TM4 Project…", "-", "Save as Template…"], Ui.MenuHeaders(window));
         Ui.ClickMenu(window, "New Project…");
         var again = Assert.IsType<NewProjectDialogViewModel>(vm.Dialog);
         Assert.Equal(jobs, again.ParentFolder); // beside the project just made
@@ -219,6 +247,96 @@ public sealed class NewProjectUiTests
         await again.LastPreview;
         await Ui.Until(() => again.HasPreview, "the second preview");
         Assert.Equal("Everything in this TM4 project is already imported.", Text(window, "Tm4Blocked"));
+        Ui.Click(Ui.Named<Button>(window, "DialogCancel"));
+    }
+
+    [AvaloniaFact]
+    public async Task New_project_from_the_asset_shot_template_previews_then_opens_with_its_tree_and_saves_as_a_template()
+    {
+        if (Engine.Python is null)
+        {
+            Console.WriteLine($"skipped: {Engine.WhyMissing}");
+            return;
+        }
+        using var tmp = new TempDir();
+        var jobs = tmp.Sub("jobs");
+        Directory.CreateDirectory(jobs);
+        var settings = HubSettings.Load(tmp.Sub("hub.json"));
+        await using var api = new SidecarHubApi(Options(tmp));
+        var (window, vm) = Start(api, settings);
+
+        // 1. New Project lists TM4's templates, Empty Project chosen, with what each makes.
+        Ui.Click(Ui.Named<Button>(window, "NewProjectButton"));
+        var dialog = Assert.IsType<NewProjectDialogViewModel>(vm.Dialog);
+        dialog.CheckDelay = TimeSpan.Zero;
+        await dialog.TemplatesLoading;
+        Ui.Pump();
+        Assert.Equal(["Empty Project", "Simple Project", "Asset Project", "Asset-Shot Project", "Asset-Sequence Project"],
+            Ui.Items<TemplateOptionViewModel>(window, "DialogTemplates").Select(t => t.Name));
+        Assert.Equal("No project settings", Text(window, "DialogTemplateSettings"));
+        Assert.Equal([(0.0, "main", "task", "11 categories: Model, Assembly, LookDev, Rig, Animation, Layout, Lighting, Fx, Comp, Temp, Garbage")], PreviewRows(window));
+
+        // 2. Pick Asset-Shot Project: the preview shows its tree; its settings fill the boxes.
+        Ui.Type(Ui.Named<TextBox>(window, "DialogParent"), jobs);
+        Ui.Type(Ui.Named<TextBox>(window, "DialogName"), "Spring Short");
+        Ui.Click(Ui.Item<TemplateOptionViewModel>(window, "DialogTemplates", t => t.Name == "Asset-Shot Project"));
+        await dialog.LastCheck;
+        await Ui.Until(() => dialog.SelectedTemplate?.Id == "asset_shot" && dialog.HasFolder, "Asset-Shot chosen");
+        Assert.Equal("Assets (Characters, Props, Environment, Vehicles) and Shots.", Text(window, "DialogTemplateDescription"));
+        Assert.Equal("1920x1080 · 25 fps · mode global", Text(window, "DialogTemplateSettings"));
+        var rows = PreviewRows(window);
+        Assert.Equal(
+            [(0.0, "Assets", "global", "mode asset"), (18.0, "Characters", "asset", ""), (18.0, "Props", "asset", ""),
+             (18.0, "Environment", "asset", ""), (18.0, "Vehicles", "asset", ""), (0.0, "Shots", "shot", "mode shot")],
+            rows.Take(6));
+        Assert.Equal(("main", "task"), (rows[6].Name, rows[6].Badge));
+        Assert.Equal("25", Ui.Named<TextBox>(window, "DialogFps").Text);
+        Assert.Equal("1920x1080", Ui.Named<TextBox>(window, "DialogResolution").Text);
+        Ui.Type(Ui.Named<TextBox>(window, "DialogStartFrame"), "1001");
+        Ui.Type(Ui.Named<TextBox>(window, "DialogEndFrame"), "1240");
+        Ui.Shoot(window, "95-new-project-template-preview");
+
+        // 3. Create: the project opens with the template's tree, its subprojects open.
+        Ui.Click(Ui.Named<Button>(window, "DialogSubmit"));
+        await Ui.Until(() => vm.Dialog is null && vm.IsProjectOpen, "the new project opens");
+        var root = Path.Combine(jobs, "Spring Short");
+        Assert.Equal(root, vm.ProjectRoot);
+        Assert.Equal(["Assets", "Shots", "main"], vm.TreeRoots.Select(i => i.Label));
+        foreach (var name in new[] { "Assets", "Characters", "Props", "Environment", "Vehicles", "Shots", "main" })
+            await Ui.Until(() => Ui.HasRow(window, name), $"the {name} row");
+        var nodes = await api.TreeAsync();
+        string TypeOf(string label) => nodes.Single(n => n.Label == label).Type;
+        Assert.Equal(("global", "asset", "shot"), (TypeOf("Assets"), TypeOf("Characters"), TypeOf("Shots")));
+        var main = nodes.Single(n => n.Label == "main");
+        Assert.Equal(11, nodes.Count(n => n.ParentId == main.Id && n.Kind == "category"));
+        var project = vm.ProjectItem!.Id;
+        var metadata = (await api.MetadataAsync(project)).Items.ToDictionary(i => i.Key, i => i.Text);
+        Assert.Equal(new Dictionary<string, string> { ["mode"] = "global", ["resolution"] = "1920x1080", ["fps"] = "25", ["start_frame"] = "1001", ["end_frame"] = "1240" },
+            metadata);
+        var characters = (await api.MetadataAsync(nodes.Single(n => n.Label == "Characters").Id)).Items.ToDictionary(i => i.Key, i => (i.Text, i.Overridden));
+        Assert.Equal(("asset", false), characters["mode"]); // inherited from Assets, as in TM4
+        Ui.Click(Ui.Row(window, "Shots"));
+        Ui.Shoot(window, "95-new-project-asset-shot-created");
+
+        // 4. Save as Template (TM4's Set Project as A Structure Template): New Project offers it.
+        Ui.Click(Ui.Named<Button>(window, "ProjectsButton"));
+        Ui.ClickMenu(window, "Save as Template…");
+        var save = Assert.IsType<SaveTemplateDialogViewModel>(vm.Dialog);
+        Ui.Type(Ui.Named<TextBox>(window, "DialogName"), "Spring Layout");
+        Ui.Type(Ui.Named<TextBox>(window, "DialogTemplateDescriptionBox"), "Spring's assets and shots");
+        Ui.Shoot(window, "95-save-as-template");
+        Ui.Click(Ui.Named<Button>(window, "DialogSubmit"));
+        await Ui.Until(() => vm.Dialog is null, "the template is saved");
+        Assert.Equal("Saved template Spring Layout (6 subprojects, 1 task, 11 categories). New Project offers it from now on.", vm.Status);
+        Assert.True(File.Exists(Path.Combine(tmp.Sub("my-templates"), "spring_layout.json")));
+        Ui.Click(Ui.Named<Button>(window, "ProjectsButton"));
+        Ui.ClickMenu(window, "New Project…");
+        var again = Assert.IsType<NewProjectDialogViewModel>(vm.Dialog);
+        await again.TemplatesLoading;
+        Ui.Pump();
+        var mine = Assert.Single(Ui.Items<TemplateOptionViewModel>(window, "DialogTemplates"), t => t.Name == "Spring Layout");
+        Assert.Equal("yours", mine.OriginBadge);
+        Assert.Equal(save.Saved!.Template.Summary, mine.Summary);
         Ui.Click(Ui.Named<Button>(window, "DialogCancel"));
     }
 

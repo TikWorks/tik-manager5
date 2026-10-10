@@ -6,11 +6,87 @@ using Tik.Hub.Rpc;
 
 namespace Tik.Hub.ViewModels;
 
+/// <summary>One row of a structure template's preview: a subproject or a task, indented by depth.</summary>
+public sealed record TemplateRowViewModel(int Depth, string Kind, string Name, string Badge, string Detail)
+{
+    public bool IsTask => Kind == "task";
+
+    public bool HasBadge => Badge.Length > 0;
+
+    public bool HasDetail => Detail.Length > 0;
+
+    public Avalonia.Thickness Indent => new(Depth * 18, 0, 0, 0);
+
+    public string Glyph => IsTask ? "◆" : "▸";
+
+    public static TemplateRowViewModel From(TemplatePreviewRow row)
+    {
+        if (row.Kind == "task")
+        {
+            var categories = row.Categories ?? [];
+            var count = $"{categories.Count} {(categories.Count == 1 ? "category" : "categories")}";
+            return new(row.Depth, "task", row.Name, "task", categories.Count == 0 ? "no categories" : $"{count}: {string.Join(", ", categories)}");
+        }
+        var meta = row.Metadata is { Count: > 0 } m ? string.Join(", ", m.Select(kv => $"{kv.Key} {kv.Value}")) : "";
+        return new(row.Depth, "subproject", row.Name, row.Type ?? "", meta);
+    }
+}
+
+/// <summary>A structure template as New Project lists it, with the tree it makes.</summary>
+public sealed class TemplateOptionViewModel(ProjectTemplate template)
+{
+    public ProjectTemplate Template { get; } = template;
+
+    public string Id => Template.Id;
+
+    public string Name => Template.Name;
+
+    public string Summary => Template.Summary;
+
+    public string Description => Template.Description;
+
+    public bool HasDescription => Description.Length > 0;
+
+    /// <summary>"studio" or "yours" for templates a studio or the user added; "" for TM4's.</summary>
+    public string OriginBadge => Template.Origin switch
+    {
+        "studio" => "studio",
+        "user" => "yours",
+        "builtin" => "",
+        var other => other,
+    };
+
+    public bool HasOriginBadge => OriginBadge.Length > 0;
+
+    /// <summary>The project settings it sets, in words: "1920x1080 · 25 fps · mode global".</summary>
+    public string SettingsText
+    {
+        get
+        {
+            var m = Template.Metadata;
+            if (m.Count == 0)
+                return "No project settings";
+            var parts = new List<string>();
+            if (m.TryGetValue("resolution", out var resolution))
+                parts.Add(resolution);
+            if (m.TryGetValue("fps", out var fps))
+                parts.Add($"{fps} fps");
+            parts.AddRange(m.Where(kv => kv.Key is not ("resolution" or "fps")).Select(kv => $"{kv.Key} {kv.Value}"));
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public IReadOnlyList<TemplateRowViewModel> Rows { get; } = (template.Preview ?? []).Select(TemplateRowViewModel.From).ToList();
+
+    public override string ToString() => Name;
+}
+
 /// <summary>
 /// New Project (TM4's Create New Project): a name, the folder it goes in, the project folder
-/// that makes (shown as the user types, with the engine's verdict), and TM4's project
-/// settings (fps, resolution, frame range) as project metadata. Once created the host opens it.
-/// TM4's structure templates are not part of TM5, so the project starts empty.
+/// that makes (shown as the user types, with the engine's verdict), the structure to start
+/// from (TM4's templates, Empty Project by default, with a preview of the tree each makes) and
+/// TM4's project settings (fps, resolution, frame range) as project metadata, filled from the
+/// template as TM4 fills its root properties. Once created the host opens it.
 /// </summary>
 public sealed partial class NewProjectDialogViewModel : DialogViewModel
 {
@@ -29,13 +105,83 @@ public sealed partial class NewProjectDialogViewModel : DialogViewModel
         };
         if (parentFolder.Length > 0)
             LastCheck = CheckSoonAsync();
+        TemplatesLoading = LoadTemplatesAsync();
     }
 
     public override string Title => "New Project";
 
     public override string SubmitText => "Create Project";
 
-    public override double DialogWidth => 620;
+    public override double DialogWidth => 760;
+
+    // Structure: TM4's New Project "Template" choice.
+
+    /// <summary>The templates, TM4's first; loaded once the dialog opens.</summary>
+    public ObservableCollection<TemplateOptionViewModel> Templates { get; } = [];
+
+    /// <summary>Loading the templates, so tests (and Create) can await it.</summary>
+    public Task TemplatesLoading { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedTemplate))]
+    private TemplateOptionViewModel? _selectedTemplate;
+
+    public bool HasSelectedTemplate => SelectedTemplate is not null;
+
+    /// <summary>Template files that could not be read, or why there are no templates; "" when all is well.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTemplatesNote))]
+    private string _templatesNote = "";
+
+    public bool HasTemplatesNote => TemplatesNote.Length > 0;
+
+    /// <summary>The settings a template filled in, so picking another replaces them but not what the user typed.</summary>
+    private readonly Dictionary<string, string> _filled = [];
+
+    private async Task LoadTemplatesAsync()
+    {
+        TemplateList list;
+        try
+        {
+            list = await Api.ProjectTemplatesAsync();
+        }
+        catch (Exception ex) when (ex is SidecarException or InvalidOperationException)
+        {
+            TemplatesNote = $"The structure templates could not be listed ({MainWindowViewModel.Friendly(ex)}), so the project will start empty.";
+            return;
+        }
+        foreach (var template in list.Templates)
+            Templates.Add(new TemplateOptionViewModel(template));
+        SelectedTemplate = Templates.FirstOrDefault(t => t.Id == list.Default) ?? Templates.FirstOrDefault();
+        TemplatesNote = list.Problems.Count switch
+        {
+            0 => "",
+            1 => $"A template file could not be read: {list.Problems[0].Message}",
+            var n => $"{n} template files could not be read: {string.Join(" ", list.Problems.Select(p => p.Message))}",
+        };
+    }
+
+    partial void OnSelectedTemplateChanged(TemplateOptionViewModel? value)
+    {
+        var metadata = value?.Template.Metadata ?? [];
+        void Fill(string key, Func<string> get, Action<string> set)
+        {
+            var current = get();
+            var ours = _filled.TryGetValue(key, out var filled) && filled == current;
+            if (current.Trim().Length > 0 && !ours)
+                return; // typed by the user: theirs to keep
+            var text = metadata.TryGetValue(key, out var v) ? v : "";
+            set(text);
+            if (text.Length > 0)
+                _filled[key] = text;
+            else
+                _filled.Remove(key);
+        }
+        Fill("resolution", () => Resolution, v => Resolution = v);
+        Fill("fps", () => Fps, v => Fps = v);
+        Fill("start_frame", () => StartFrame, v => StartFrame = v);
+        Fill("end_frame", () => EndFrame, v => EndFrame = v);
+    }
 
     public Func<Task<string?>>? PickFolder { get; }
 
@@ -152,14 +298,20 @@ public sealed partial class NewProjectDialogViewModel : DialogViewModel
             ParentFolder = chosen;
     }
 
-    /// <summary>key → typed text for the settings filled in, in TM4's order.</summary>
+    /// <summary>
+    /// key → typed text for the settings filled in, in TM4's order. A setting the template sets
+    /// but the user emptied goes as "" so the engine drops the template's value.
+    /// </summary>
     public IReadOnlyDictionary<string, string> MetadataTexts()
     {
         var out_ = new Dictionary<string, string>();
+        var fromTemplate = SelectedTemplate?.Template.Metadata ?? [];
         void Add(string key, string text)
         {
             if (text.Trim().Length > 0)
                 out_[key] = text.Trim();
+            else if (fromTemplate.ContainsKey(key))
+                out_[key] = "";
         }
         Add("resolution", Resolution);
         Add("fps", Fps);
@@ -212,11 +364,47 @@ public sealed partial class NewProjectDialogViewModel : DialogViewModel
     {
         _checkDelay?.Cancel();
         ++_check; // a check still on its way must not overwrite what create says
-        Created = await Api.CreateProjectAsync(ParentFolder.Trim().Trim('"'), Name.Trim(), MetadataTexts());
+        await TemplatesLoading; // Create before the list arrived still gets TM4's default
+        Created = await Api.CreateProjectAsync(ParentFolder.Trim().Trim('"'), Name.Trim(), MetadataTexts(), SelectedTemplate?.Id);
         Folder = Created.ProjectRoot;
         Problem = "";
         SelectId = Created.Project.Id;
         Done = $"Created project {Name.Trim()} in {Created.ProjectRoot}";
+    }
+}
+
+/// <summary>
+/// Save as Template (TM4's Set Project as A Structure Template): the open project's
+/// subprojects (names, types, the metadata set on each) and its project settings become a
+/// structure template New Project offers from then on. Tasks are not saved, as in TM4.
+/// </summary>
+public sealed partial class SaveTemplateDialogViewModel(IHubApi api, string projectName) : DialogViewModel(api)
+{
+    public override string Title => "Save as Template";
+
+    public override string SubmitText => "Save Template";
+
+    public string ProjectName { get; } = projectName;
+
+    [ObservableProperty]
+    private string _name = "";
+
+    [ObservableProperty]
+    private string _description = "";
+
+    /// <summary>Replace a template that already has this name.</summary>
+    [ObservableProperty]
+    private bool _replace;
+
+    public SavedTemplate? Saved { get; private set; }
+
+    protected override string? Validate() =>
+        Name.Trim().Length == 0 ? "Enter a name for the template." : null;
+
+    protected override async Task ApplyAsync()
+    {
+        Saved = await Api.SaveTemplateAsync(Name.Trim(), Description.Trim(), Replace);
+        Done = $"Saved template {Saved.Template.Name} ({Saved.Template.Summary}). New Project offers it from now on.";
     }
 }
 
