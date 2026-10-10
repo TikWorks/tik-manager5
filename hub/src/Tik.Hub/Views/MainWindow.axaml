@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Tik.Hub.ViewModels"
+        xmlns:rpc="using:Tik.Hub.Rpc"
         xmlns:views="using:Tik.Hub.Views"
         x:Class="Tik.Hub.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
@@ -41,6 +42,10 @@
         </TextBox>
 
         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <Button x:Name="SyncTrackerButton" Classes="ghost" Content="{Binding SyncTrackerText}" Command="{Binding SyncTrackerCommand}"
+                  IsVisible="{Binding IsTrackerLinked}" ToolTip.Tip="Preview what the production tracker changed, then apply it" />
+          <Button x:Name="ProjectSettingsButton" Classes="ghost" Content="Project Settings" Command="{Binding ProjectSettingsCommand}"
+                  IsVisible="{Binding IsProjectOpen}" ToolTip.Tip="Project settings: the production tracker (Kitsu) link" />
           <Button Classes="ghost" Content="Refresh" Command="{Binding RefreshCommand}" IsVisible="{Binding IsProjectOpen}" />
           <Button Classes="ghost" Content="Projects" Command="{Binding CloseProjectCommand}" IsVisible="{Binding IsProjectOpen}" />
           <Button Classes="ghost" Content="Theme" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="System, dark or light" />
@@ -123,6 +128,8 @@
                              VerticalAlignment="Center" />
                   <TextBlock Text="{Binding Label}" VerticalAlignment="Center" Classes.deleted="{Binding IsDeleted}" />
                   <TextBlock Text="{Binding Subtitle}" Classes="muted small" VerticalAlignment="Center" />
+                  <Border x:Name="TrackerBadge" Classes="badge accent" IsVisible="{Binding HasTracker}" ToolTip.Tip="{Binding TrackerTip}"
+                          VerticalAlignment="Center"><TextBlock Text="{Binding TrackerBadge}" /></Border>
                   <Panel x:Name="ConflictBadge" Classes="conflict" IsVisible="{Binding HasConflict}" ToolTip.Tip="{Binding ConflictTip}"><Path /><TextBlock /></Panel>
                 </StackPanel>
               </TreeDataTemplate>
@@ -896,6 +903,119 @@
                     </ItemsControl>
                     <TextBlock Classes="muted small" TextWrapping="Wrap"
                                Text="Keeping a value is an ordinary edit made with both changes in view, so it settles the conflict for everyone." />
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:ProjectSettingsDialogViewModel">
+                  <StackPanel Spacing="12" Margin="0,0,0,4">
+                    <TextBlock Classes="muted small" Text="{Binding ProjectName}" TextWrapping="Wrap" />
+                    <TextBlock Classes="section" Text="PRODUCTION TRACKER" />
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="Link this project to a Kitsu project. Sync then brings its asset types, assets, sequences, shots and tasks in as subprojects, tasks and categories, and each publish posts a comment to its Kitsu task." />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="KITSU ADDRESS" />
+                      <TextBox x:Name="TrackerUrl" Text="{Binding Url}" Watermark="e.g. https://kitsu.mystudio.com" />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="LOGIN" />
+                      <TextBlock x:Name="TrackerLoginState" Classes="small" Text="{Binding LoginState}" TextWrapping="Wrap" />
+                      <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowLoginFields}">
+                        <TextBox x:Name="TrackerEmail" Text="{Binding Email}" Watermark="Kitsu email" />
+                        <TextBox Grid.Column="1" x:Name="TrackerPassword" Text="{Binding Password}" PasswordChar="●" Watermark="Password" />
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="TrackerConnect" Classes="tool" Content="Connect" Command="{Binding ConnectCommand}"
+                                VerticalAlignment="Center" ToolTip.Tip="Log in (or use the saved login) and list the Kitsu projects" />
+                        <Button Classes="link" Content="Use another login" Command="{Binding UseOtherLoginCommand}"
+                                VerticalAlignment="Center" Padding="6,4" FontSize="12" Foreground="{DynamicResource HubAccent}" IsVisible="{Binding !ShowLoginFields}" />
+                      </StackPanel>
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="The login stays on this computer (your user's trackers.json, or TIK_KITSU_LOGIN / TIK_KITSU_PASSWORD / TIK_KITSU_TOKEN). It is never written into the project." />
+                    </StackPanel>
+                    <StackPanel Spacing="5" IsVisible="{Binding HasProjects}">
+                      <TextBlock Classes="section" Text="KITSU PROJECT" />
+                      <ComboBox x:Name="TrackerProject" ItemsSource="{Binding Projects}" SelectedItem="{Binding SelectedProject}" HorizontalAlignment="Stretch">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate x:DataType="rpc:TrackerProject">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                              <TextBlock Text="{Binding Name}" />
+                              <TextBlock Text="{Binding Status}" Classes="muted small" VerticalAlignment="Center" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="ON PUBLISH" />
+                      <CheckBox x:Name="TrackerPushOnPublish" IsChecked="{Binding PushOnPublish}"
+                                Content="Post a comment to the category's Kitsu task" />
+                      <TextBox x:Name="TrackerPublishStatus" Text="{Binding PublishStatus}" IsEnabled="{Binding PushOnPublish}"
+                               Watermark="Status to set, e.g. Waiting For Approval (empty keeps the task's status)" />
+                      <ItemsControl ItemsSource="{Binding Statuses}" IsVisible="{Binding HasStatuses}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Classes="chip" Margin="0,2,6,2"
+                                    Command="{Binding $parent[ItemsControl].((vm:ProjectSettingsDialogViewModel)DataContext).PickStatusCommand}"
+                                    CommandParameter="{Binding}">
+                              <TextBlock Text="{Binding}" />
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <Border Classes="card" Padding="12,8">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock x:Name="TrackerLinkSummary" Classes="small" Text="{Binding LinkSummary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" x:Name="TrackerUnlink" Classes="tool" Content="Unlink" Command="{Binding UnlinkCommand}"
+                                IsVisible="{Binding CanUnlink}" ToolTip.Tip="Remove the link; nothing in the project is deleted" />
+                      </Grid>
+                    </Border>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:TrackerSyncDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock x:Name="SyncSummary" Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                    <TextBlock Classes="muted small" Text="{Binding Pulled}" TextWrapping="Wrap"
+                               IsVisible="{Binding Pulled, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    <Border Classes="warningbox" IsVisible="{Binding HasPending}">
+                      <TextBlock Classes="small" Text="{Binding PendingText}" TextWrapping="Wrap" />
+                    </Border>
+                    <StackPanel Spacing="4" IsVisible="{Binding HasRows}">
+                      <TextBlock Classes="section" Text="CHANGES" />
+                      <ItemsControl x:Name="SyncRows" ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:SyncRowViewModel">
+                            <Grid ColumnDefinitions="18,56,*" Margin="0,2" ToolTip.Tip="{Binding Detail}">
+                              <TextBlock Text="{Binding Marker}" Foreground="{DynamicResource HubAccent}" FontWeight="Bold" VerticalAlignment="Top" />
+                              <TextBlock Grid.Column="1" Text="{Binding OpText}" Classes="muted small" VerticalAlignment="Top" Margin="0,2,0,0" />
+                              <StackPanel Grid.Column="2">
+                                <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Detail}" Classes="muted small" TextWrapping="Wrap" />
+                              </StackPanel>
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <StackPanel Spacing="4" IsVisible="{Binding HasFindings}">
+                      <TextBlock Classes="section" Text="LEFT ALONE" />
+                      <ItemsControl x:Name="SyncFindings" ItemsSource="{Binding Findings}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:SyncFindingViewModel">
+                            <StackPanel Margin="0,2">
+                              <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding Message}" Classes="muted small" TextWrapping="Wrap" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="Sync only adds and links. Nothing is deleted, here or on Kitsu; a rename on Kitsu changes the label only, folders keep their names." />
                   </StackPanel>
                 </DataTemplate>
 

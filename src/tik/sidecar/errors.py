@@ -11,6 +11,7 @@ from typing import Any
 
 from tik.core import errors as core
 from tik.engine import errors as engine_errors
+from tik.trackers import port as trackers
 
 __all__ = [
     "PARSE_ERROR",
@@ -34,6 +35,9 @@ __all__ = [
     "PUBLISH_ERROR",
     "DCC_MISMATCH",
     "UNKNOWN_HANDLE",
+    "TRACKER_ERROR",
+    "TRACKER_AUTH",
+    "TRACKER_UNAVAILABLE",
     "RpcError",
     "InvalidParams",
     "MethodNotFound",
@@ -69,6 +73,9 @@ SCHEMA_TOO_NEW = -32012
 PUBLISH_ERROR = -32013
 DCC_MISMATCH = -32014
 UNKNOWN_HANDLE = -32020
+TRACKER_ERROR = -32015  # a production tracker refused (unknown project, not linked...)
+TRACKER_AUTH = -32016  # no tracker login on this machine, or the tracker refused it
+TRACKER_UNAVAILABLE = -32017  # the tracker could not be reached; retryable
 
 
 class RpcError(Exception):
@@ -122,6 +129,9 @@ ERROR_CODES: dict[type[BaseException], int] = {
     core.SchemaTooNew: SCHEMA_TOO_NEW,
     engine_errors.PublishError: PUBLISH_ERROR,
     engine_errors.DccMismatch: DCC_MISMATCH,
+    trackers.TrackerAuthError: TRACKER_AUTH,
+    trackers.TrackerUnavailable: TRACKER_UNAVAILABLE,
+    trackers.TrackerError: TRACKER_ERROR,
     core.TikError: TIK_ERROR,
     # Engine validation (bad field name, bad annotation value) raises ValueError.
     ValueError: INVALID_PARAMS,
@@ -146,7 +156,7 @@ def error_for(exc: BaseException) -> dict[str, Any] | None:
                 data[attr] = value
         if isinstance(exc, core.PointerConflict):
             data["actual"] = exc.actual
-        if isinstance(exc, core.StoreBusy):
+        if isinstance(exc, (core.StoreBusy, trackers.TrackerUnavailable)):
             data["retryable"] = True
         message = str(exc) or type(exc).__name__
         if isinstance(exc, core.RecordNotFound):

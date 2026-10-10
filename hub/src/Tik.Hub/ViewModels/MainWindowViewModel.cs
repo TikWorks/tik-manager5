@@ -76,6 +76,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [NotifyCanExecuteChangedFor(nameof(NewSubprojectCommand))]
     [NotifyCanExecuteChangedFor(nameof(NewTaskCommand))]
     [NotifyCanExecuteChangedFor(nameof(EditMetadataCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ProjectSettingsCommand))]
     private bool _isProjectOpen;
 
     public bool ShowPicker => !IsProjectOpen;
@@ -122,6 +123,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         StopLiveUpdates();
         IsProjectOpen = false;
         Dialog = null;
+        TrackerLabel = "";
         TreeRoots.Clear();
         ClearCategory();
         SearchText = "";
@@ -285,6 +287,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         {
             _selecting = false;
         }
+        UpdateTrackerLink();
         OnPropertyChanged(nameof(Tree));
         OnPropertyChanged(nameof(IsTreeEmpty));
         OnPropertyChanged(nameof(IsSelectedDeleted));
@@ -659,6 +662,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 new("New Task", NewTaskCommand, target),
                 TreeMenuEntry.Separator,
                 new("Project Metadata…", EditMetadataCommand, project),
+                new("Project Settings…", ProjectSettingsCommand),
+                .. (IsTrackerLinked ? new TreeMenuEntry[] { new($"{SyncTrackerText}…", SyncTrackerCommand) } : []),
                 new(ShowDeleted ? "Hide Deleted" : "Show Deleted", ToggleShowDeletedCommand),
             ];
         }

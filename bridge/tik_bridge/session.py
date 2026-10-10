@@ -599,6 +599,10 @@ class Session:
         except Exception as exc:
             result = _failed("publish", exc)
         result.details = details + result.details
+        if result.ok:
+            # What the engine's publish hooks said (a production tracker comment, say).
+            for line in getattr(self.engine, "publish_messages", None) or []:
+                result.details.append(str(line))
         return result
 
     def _plugin_runner(self):

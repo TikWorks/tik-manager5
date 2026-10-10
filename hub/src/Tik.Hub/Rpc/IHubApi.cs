@@ -98,6 +98,33 @@ public interface IHubApi : IAsyncDisposable
 
     /// <summary>Whether the project gets its version numbers from a relay, and whether it answers.</summary>
     Task<RelayStatus> RelayStatusAsync(CancellationToken ct = default);
+    // Production trackers (Kitsu): link the project, pull its structure, post publishes.
+    // Logins come from the environment or the user's trackers.json, never the project.
+
+    /// <summary>The project's tracker links, this machine's login for each and what is linked.</summary>
+    Task<TrackerStatus> TrackerStatusAsync(CancellationToken ct = default);
+
+    /// <summary>Whether this machine has a login for <paramref name="url"/> (never the secret).</summary>
+    Task<TrackerCredentials> TrackerCredentialsAsync(string url, string tracker = "kitsu", CancellationToken ct = default);
+
+    /// <summary>Log in; with <paramref name="remember"/> the login goes to the user's trackers.json.</summary>
+    Task<TrackerLoginResult> TrackerLoginAsync(string url, string login, string password, string token = "", bool remember = true, string tracker = "kitsu", CancellationToken ct = default);
+
+    /// <summary>The tracker projects this machine's login sees.</summary>
+    Task<TrackerProjectsResult> TrackerProjectsAsync(string url, string tracker = "kitsu", CancellationToken ct = default);
+
+    Task<TrackerLinkResult> TrackerLinkAsync(string url, string projectId, bool pushOnPublish, string publishStatus, string tracker = "kitsu", CancellationToken ct = default);
+
+    Task<RecordDto> TrackerUnlinkAsync(string tracker = "kitsu", CancellationToken ct = default);
+
+    /// <summary>Statuses an artist may set on the linked tracker (for the publish status).</summary>
+    Task<IReadOnlyList<string>> TrackerStatusesAsync(string tracker = "kitsu", CancellationToken ct = default);
+
+    /// <summary>Pull the linked tracker project; <paramref name="dryRun"/> only says what would change.</summary>
+    Task<SyncResult> TrackerSyncAsync(bool dryRun, string tracker = "kitsu", CancellationToken ct = default);
+
+    /// <summary>Post one publish version, or every pending one (null), to its tracker task.</summary>
+    Task<IReadOnlyList<PushOutcome>> TrackerPushAsync(string? publishVersionId = null, bool dryRun = false, string tracker = "kitsu", CancellationToken ct = default);
 
     /// <summary>
     /// Wait up to <paramref name="waitMs"/> for records written by anyone (DCC panels, other

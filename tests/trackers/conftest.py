@@ -1,0 +1,83 @@
+"""Fixtures for the production tracker tests: a fake Kitsu and a project to link to it.
+
+Nothing here reaches a real tracker: every test talks to ``FakeKitsu`` on 127.0.0.1, and
+logins live in a temporary ``trackers.json`` (``TIK_TRACKERS_CONFIG``).
+"""
+
+from __future__ import annotations
+
+import socket
+
+import pytest
+
+from tik.engine import Engine, Principal
+from tik.trackers import link_project, open_tracker, require_link
+from tik.trackers.credentials import env_names, save_credentials
+from tik.trackers.sync import Sync
+
+from .fake_kitsu import LOGIN, PASSWORD, FakeKitsu
+
+ARDA = Principal("arda", "Arda", "user")
+
+
+@pytest.fixture(autouse=True)
+def tracker_config(tmp_path, monkeypatch):
+    """A private trackers.json per test, and no Kitsu login from the real environment."""
+    path = tmp_path / "config" / "trackers.json"
+    monkeypatch.setenv("TIK_TRACKERS_CONFIG", str(path))
+    for name in env_names("kitsu").values():
+        monkeypatch.delenv(name, raising=False)
+    return path
+
+
+@pytest.fixture
+def fake():
+    with FakeKitsu() as server:
+        yield server
+
+
+@pytest.fixture
+def logged_in(fake):
+    """The user logged in to the fake Kitsu (saved in trackers.json, as the hub does)."""
+    save_credentials("kitsu", fake.url, login=LOGIN, password=PASSWORD)
+    return fake
+
+
+@pytest.fixture
+def root(tmp_path):
+    path = tmp_path / "show"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def engine(root):
+    engine = Engine.open(root, ARDA, host="ws1")
+    engine.create_project("Sintel")
+    return engine
+
+
+@pytest.fixture
+def linked(engine, logged_in):
+    """The project linked to the fake's "Sintel Shorts"."""
+    link_project(engine, "kitsu", logged_in.url, logged_in.project["id"], "Sintel Shorts")
+    return engine
+
+
+def make_sync(engine) -> Sync:
+    link = require_link(engine, "kitsu")
+    return Sync(engine, open_tracker("kitsu", link.url), link)
+
+
+def sync(engine):
+    """A full sync; returns the result."""
+    syncer = make_sync(engine)
+    return syncer.apply(syncer.plan())
+
+
+@pytest.fixture
+def closed_port():
+    """A local port nothing listens on: a Kitsu that is down."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]

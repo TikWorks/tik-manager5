@@ -387,6 +387,48 @@ that shot (in the tree, the works list or a version, wherever the change was).
 Changing the same thing again (renaming it, editing the notes...) also settles it: a change
 made after seeing both values always wins.
 
+## Step 11: Link a Kitsu project (optional)
+
+If your studio tracks its work in Kitsu, Tik Manager can copy its assets, shots and tasks
+into the project and tell Kitsu about each publish, as Tik Manager 4 does. It only adds:
+nothing is ever deleted, in Tik Manager or on Kitsu.
+
+No Kitsu server to try it on? The source code has a practice one (not in the installer). In a
+new Command Prompt, after the two "every time" lines from Step 4:
+
+```
+python tests\trackers\fake_kitsu.py
+```
+
+It prints an address such as `{"event": "ready", "url": "http://127.0.0.1:52817"}`. Keep that
+window open while you try this; close it to stop the server. Its login is
+`arda@studio.test`, password `sintel-2026`, and it has a project called **Sintel Shorts**.
+
+1. Open your project in the hub (Step 5) and click **Project Settings** at the top right.
+2. Under **PRODUCTION TRACKER**, type the Kitsu address (for the practice server, the `url`
+   it printed), your Kitsu email and password, and click **Connect**. A wrong password
+   says so in red. A right one says who you are logged in as.
+   Your login is saved on this computer only, never in the project. Each person logs in
+   once on their own machine.
+3. Pick the Kitsu project, and optionally type the status a publish should set, for example
+   `Waiting For Approval`. Click **Save**. A **Sync with Kitsu** button appears at the top.
+4. Click **Sync with Kitsu**. The window lists everything it would add, with a **+** in front
+   of each line, and anything it is leaving alone. Nothing has changed yet. Click
+   **Apply** to add them.
+5. The tree now has **Assets** and **Shots**, with a small blue **Kitsu** badge on everything
+   that came from Kitsu. Point at a badge to see what it is linked to. Shots get their
+   frame range from Kitsu: click a shot and look at its metadata.
+6. Rename something in Kitsu (for the practice server you can skip this), then click **Sync
+   with Kitsu** again. The rename shows as one change. After **Apply**, the hub shows the
+   new name, and the folder on disk keeps the old one.
+7. Publish from Maya (Step 8) in a category under **Assets** or **Shots**. The panel's
+   message ends with "Kitsu: Posted to Kitsu", and the task in Kitsu gets a comment. If
+   Kitsu can't be reached, the publish still works. The message says the post will be
+   retried, and **Apply** in the next **Sync with Kitsu** sends it.
+
+The same works in a Command Prompt: `tik tracker status C:\TikTest\MyShow`, then
+`tik tracker sync C:\TikTest\MyShow --dry-run`.
+
 ---
 
 ## If something goes wrong
@@ -400,6 +442,8 @@ made after seeing both values always wins.
 - **The Maya panel says there are no categories:** create a task first (Step 5).
 - **A yellow warning triangle next to a name or version:** two people changed it at the same
   time. Step 10 explains it; **Resolve…** picks the value to keep.
+- **Kitsu says "wrong login or password" or "Could not reach Kitsu":** check the address
+  in **Project Settings** (Step 11). For the practice server, its window must still be open.
 - **Anything else:** copy the full error text, or take a screenshot, and send it in the
   project thread.
 

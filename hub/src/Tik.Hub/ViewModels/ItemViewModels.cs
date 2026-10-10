@@ -43,6 +43,21 @@ public sealed partial class TreeItemViewModel(TreeNode node, TreeItemViewModel? 
         },
     };
 
+    /// <summary>The production tracker this row mirrors ("Kitsu"), or "" when not linked.</summary>
+    public string TrackerBadge => Node.Trackers is { Count: > 0 } links ? links[0].Label : "";
+
+    public bool HasTracker => TrackerBadge.Length > 0;
+
+    /// <summary>"Linked to Kitsu shot “SH0010”": the badge's tooltip.</summary>
+    public string TrackerTip => Node.Trackers is { Count: > 0 } links
+        ? string.Join("\n", links.Select(l => l.Entity switch
+        {
+            "root" => $"Linked to {l.Label}: sync puts its {(Node.Type == "shot" ? "sequences and shots" : "assets")} here",
+            "project" => $"Linked to {l.Label} project “{l.Name}”",
+            _ => $"Linked to {l.Label} {l.Entity.Replace('_', ' ')} “{l.Name}”",
+        }))
+        : "";
+
     public string Subtitle => IsDeleted ? (Node.Type.Length > 0 ? $"{Node.Type} · deleted" : "deleted") : Node.Type;
 
     /// <summary>

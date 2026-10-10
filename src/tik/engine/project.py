@@ -5,10 +5,12 @@ Publish records are created by ``tik.engine.publishing`` on a work's first publi
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from tik.core import metadata as md
+from tik.core.annotations import tracker_of
 from tik.core.records import Record
 from tik.engine import naming
 from tik.engine.auth import CAPABILITIES, PRINCIPAL_TYPES, Principal
@@ -222,15 +224,31 @@ class Projects:
         Notes are a log and supersede nothing.
         """
         if not is_annotation_field(field):
-            raise ValueError(f"field must be one of {sorted(ANNOTATION_FIELDS)} or metadata.<key>")
+            raise ValueError(
+                f"field must be one of {sorted(ANNOTATION_FIELDS)}, metadata.<key> or "
+                "tracker.<name>"
+            )
         metadata_key = md.key_of(field)
+        tracker = tracker_of(field)
         self.ctx.index.refresh()
-        action = "annotate.metadata" if metadata_key is not None else f"annotate.{field}"
+        target = self.ctx.index.find(target_id) if tracker is not None else None
+        if metadata_key is not None:
+            action = "annotate.metadata"
+        elif tracker is not None:
+            # Linking structure configures the project; recording what a publish posted to
+            # the tracker is part of publishing.
+            publish_kinds = ("publish", "publish_version")
+            published = target is not None and target.kind in publish_kinds
+            action = "annotate.tracker_publish" if published else "annotate.tracker"
+        else:
+            action = f"annotate.{field}"
         self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
             raise WrongKind("annotations cannot be annotated")
-        if metadata_key is not None:
+        if tracker is not None:
+            value = _check_tracker_value(field, value)
+        elif metadata_key is not None:
             if target.kind not in md.METADATA_KINDS:
                 raise WrongKind(
                     f"metadata is set on a project, subproject or task; {target_id} is a "
@@ -444,6 +462,18 @@ def _check_type(value: Any) -> str:
     if not isinstance(value, str) or not value.strip() or value != value.strip():
         raise ValueError("subproject_type must be a non-empty string without outer spaces")
     return value
+
+
+def _check_tracker_value(field: str, value: Any) -> Any:
+    """A tracker link is a JSON object (or null: unlinked) that survives canonical JSON."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+        raise ValueError(f"{field} must be a JSON object or null")
+    try:
+        return json.loads(json.dumps(value, allow_nan=False))
+    except (TypeError, ValueError):
+        raise ValueError(f"{field} must hold only JSON values") from None
 
 
 def _validate_value(field: str, value: Any) -> Any:

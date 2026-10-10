@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tik.core import metadata as md
+from tik.core.annotations import tracker_of
 from tik.core.errors import PermissionDenied
 from tik.core.records import Record
 from tik.engine.auth import Principal
@@ -114,6 +115,11 @@ def value_text(field: str, value: Any) -> str:
         return ", ".join(str(t) for t in tags) or "none"
     if md.is_metadata_field(field):
         return "unset" if value is None else md.format_value(value)
+    if tracker_of(field) is not None:
+        if not isinstance(value, dict):
+            return "nothing"
+        shown = value.get("name") or value.get("project_name") or value.get("id") or ""
+        return _quote(str(shown))
     return str(value)
 
 
@@ -129,6 +135,12 @@ def _phrase(field: str, value: Any) -> tuple[str, str]:
         if value is None:
             return f"{key} unset", ""
         return f"{key} set", f"to {value_text(field, value)}"
+    tracker = tracker_of(field)
+    if tracker is not None:
+        where = tracker.capitalize()
+        if value is None:
+            return f"unlinked from {where}", ""
+        return f"linked to {where}", f"as {value_text(field, value)}"
     verb = {
         "status": "status set",
         "subproject_type": "type set",

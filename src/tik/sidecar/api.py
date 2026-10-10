@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from tik import __version__
+from tik.core.annotations import tracker_field
 from tik.core.errors import PermissionDenied
 from tik.core.ids import is_id
 from tik.core.records import Record
@@ -50,6 +51,7 @@ from tik.sidecar.errors import (
     error_for,
 )
 from tik.store.port import Claim, Event, StorePort
+from tik.trackers import TRACKERS
 
 __all__ = [
     "PROTOCOL_VERSION",
@@ -929,7 +931,8 @@ def _annotations_set(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | Non
 def _annotations_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     if not is_annotation_field(p["field"]):
         raise InvalidParams(
-            f"field must be one of {', '.join(sorted(ANNOTATION_FIELDS))} or metadata.<key>"
+            f"field must be one of {', '.join(sorted(ANNOTATION_FIELDS))}, metadata.<key> "
+            "or tracker.<name>"
         )
     project, engine = _engine(api, p)
     with project.lock:
@@ -980,7 +983,8 @@ def _conflicts_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 def _conflicts_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     if not is_annotation_field(p["field"]):
         raise InvalidParams(
-            f"field must be one of {', '.join(sorted(ANNOTATION_FIELDS))} or metadata.<key>"
+            f"field must be one of {', '.join(sorted(ANNOTATION_FIELDS))}, metadata.<key> "
+            "or tracker.<name>"
         )
     project, engine = _engine(api, p)
     with project.lock:
@@ -1432,9 +1436,40 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "status": index.status(record.id),
                     "deleted": deleted,
                     "conflicts": conflicted.get(record.id, []),
+                    "trackers": _tracker_links(index, record),
                 }
             )
     return {"nodes": nodes}
+
+
+def _tracker_links(index, record: Record) -> list[dict[str, Any]]:
+    """The production trackers a tree node is linked to (``tracker.<name>`` annotations)."""
+    if record.kind not in ("project", "subproject", "task", "category"):
+        return []
+    out = []
+    for name, info in TRACKERS.items():
+        value = index.value(record.id, tracker_field(name))
+        if not isinstance(value, dict):
+            continue
+        if record.kind == "project":
+            entity, tracker_id, shown = (
+                "project",
+                value.get("project_id"),
+                value.get("project_name"),
+            )
+        else:
+            entity, tracker_id, shown = value.get("entity"), value.get("id"), value.get("name")
+        if tracker_id:
+            out.append(
+                {
+                    "tracker": name,
+                    "label": info.label,
+                    "entity": str(entity or ""),
+                    "id": str(tracker_id),
+                    "name": str(shown or ""),
+                }
+            )
+    return out
 
 
 @method(
@@ -1793,3 +1828,7 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         url = engine.relay_url(project_id) if project_id is not None else None
     # The network call runs outside the project lock: a slow relay never stalls the hub.
     return engine.ctx.numbering.probe(url, project_id).to_dict()
+
+
+# tracker.* (production trackers) are registered by their own module.
+from tik.sidecar import trackers as _trackers  # noqa: E402, F401
