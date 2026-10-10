@@ -9,6 +9,23 @@ public interface IHubApi : IAsyncDisposable
     /// <summary>Open a project root. Later calls act on it.</summary>
     Task<OpenProjectResult> OpenProjectAsync(string projectRoot, CancellationToken ct = default);
 
+    // Making a project before one is open: New Project and Import TM4 Project. None of these
+    // needs an open project; open the result with OpenProjectAsync.
+
+    /// <summary>Where a new project named <paramref name="name"/> would go in <paramref name="parentFolder"/>, and whether it can.</summary>
+    Task<NewProjectCheck> CheckNewProjectAsync(string parentFolder, string name, CancellationToken ct = default);
+
+    /// <summary>Make the folder, the project record and its metadata (key → typed text). Refusals arrive as SidecarRpcException.</summary>
+    Task<CreatedProject> CreateProjectAsync(string parentFolder, string name, IReadOnlyDictionary<string, string> metadata, CancellationToken ct = default);
+
+    /// <summary>The TM4 importer's dry run on a TM4 project folder.</summary>
+    Task<Tm4Preview> PreviewTm4Async(string tm4Path, CancellationToken ct = default);
+
+    /// <summary>Start importing; returns at once with the job to poll.</summary>
+    Task<Tm4ImportStatus> StartTm4ImportAsync(string tm4Path, CancellationToken ct = default);
+
+    Task<Tm4ImportStatus> Tm4ImportStatusAsync(string job, CancellationToken ct = default);
+
     /// <summary>The project tree; deleted nodes (and what is under them) only when asked.</summary>
     Task<IReadOnlyList<TreeNode>> TreeAsync(bool includeDeleted = false, CancellationToken ct = default);
 

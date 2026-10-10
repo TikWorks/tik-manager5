@@ -439,3 +439,46 @@ public sealed record SeatStatus(
     List<SeatSubmission>? Submissions = null);
 
 public sealed record SeatStatusResult(List<SeatStatus> Seats);
+
+// Making a project before one is open (docs/sidecar-protocol.md, project.check_new,
+// project.create and tm4.*).
+
+/// <summary>project.check_new: where a new project would go and, when it cannot, why (<see cref="Problem"/>).</summary>
+public sealed record NewProjectCheck(bool Ok, string Name, string? FolderName, string? ProjectRoot, bool Renamed, string? Code, string? Problem);
+
+/// <summary>project.create: the new project's folder and its project record.</summary>
+public sealed record CreatedProject(string ProjectRoot, string? MetadataRoot, RecordDto Project, List<RecordDto> Metadata);
+
+/// <summary>One problem the TM4 importer found (severity error, warning or info).</summary>
+public sealed record Tm4Problem(string Code, string Severity, string Message, string? Path);
+
+/// <summary>tm4.preview: the importer's dry run.</summary>
+public sealed record Tm4Preview(
+    string Tm4Path,
+    string ProjectName,
+    string ProjectRoot,
+    string? MetadataRoot,
+    Dictionary<string, int> Found,
+    Dictionary<string, int> ToCreate,
+    int SkippedExisting,
+    bool AlreadyImported,
+    List<Tm4Problem> Problems,
+    int Errors,
+    int Warnings,
+    bool CanImport,
+    string? Blocked);
+
+public sealed record Tm4ImportError(string Message, string Type);
+
+/// <summary>tm4.import and tm4.import_status: a running, done or failed import job.</summary>
+public sealed record Tm4ImportStatus(
+    string Job,
+    string Tm4Path,
+    string ProjectRoot,
+    string State,
+    int Done,
+    int Total,
+    Dictionary<string, int> Created,
+    Dictionary<string, int> Skipped,
+    List<Tm4Problem> Problems,
+    Tm4ImportError? Error);

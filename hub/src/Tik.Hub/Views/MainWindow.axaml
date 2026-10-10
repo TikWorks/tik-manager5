@@ -58,7 +58,8 @@
           <Button x:Name="ProjectSettingsButton" Classes="ghost" Content="Project Settings" Command="{Binding ProjectSettingsCommand}"
                   IsVisible="{Binding IsProjectOpen}" ToolTip.Tip="Project settings: the production tracker link (Kitsu, ftrack, Flow) and the publish workflows" />
           <Button Classes="ghost" Content="Refresh" Command="{Binding RefreshCommand}" IsVisible="{Binding IsProjectOpen}" />
-          <Button Classes="ghost" Content="Projects" Command="{Binding CloseProjectCommand}" IsVisible="{Binding IsProjectOpen}" />
+          <Button x:Name="ProjectsButton" Classes="ghost" Content="Projects ▾" IsVisible="{Binding IsProjectOpen}"
+                  ToolTip.Tip="Open another project, make a new one, or import a TM4 project" />
           <Button Classes="ghost" Content="Theme" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="System, dark or light" />
           <Button Classes="ghost" Content="Settings" Command="{Binding Settings.ToggleCommand}" />
         </StackPanel>
@@ -105,8 +106,8 @@
         <StackPanel Spacing="18">
           <StackPanel Spacing="4">
             <TextBlock Classes="h1" Text="Open a project" />
-            <TextBlock Classes="muted" TextWrapping="Wrap"
-                       Text="Pick a project folder: one made with tik init, or a TM4 project imported with tik import-tm4." />
+            <TextBlock x:Name="PickerHint" Classes="muted" TextWrapping="Wrap"
+                       Text="Pick a Tik Manager project folder. To start one, use New Project; to bring in a Tik Manager 4 project, use Import TM4 Project." />
           </StackPanel>
           <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
             <TextBox Text="{Binding ProjectPathInput}" Watermark="Project folder, e.g. D:\jobs\demo" />
@@ -114,6 +115,14 @@
             <Button Grid.Column="2" Classes="primary" Content="Open" Command="{Binding OpenProjectCommand}"
                     CommandParameter="{Binding ProjectPathInput}" IsDefault="True" />
           </Grid>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button x:Name="NewProjectButton" Content="New Project…" Command="{Binding NewProjectCommand}"
+                    ToolTip.Tip="Make a new project folder, with its frame rate, resolution and frame range" />
+            <Button x:Name="ImportTm4Button" Content="Import TM4 Project…" Command="{Binding ImportTm4Command}"
+                    ToolTip.Tip="Bring a Tik Manager 4 project in: preview what comes over, then import it" />
+          </StackPanel>
+          <TextBlock Classes="muted small" TextWrapping="Wrap"
+                     Text="The command line does the same: tik init and tik import-tm4." />
           <StackPanel Spacing="6" IsVisible="{Binding HasRecent}">
             <TextBlock Classes="section" Text="RECENT PROJECTS" />
             <ItemsControl ItemsSource="{Binding RecentProjects}">
@@ -717,6 +726,109 @@
           <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
             <ContentControl Content="{Binding Dialog}">
               <ContentControl.DataTemplates>
+
+                <DataTemplate DataType="vm:NewProjectDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock Classes="muted small" TextWrapping="Wrap"
+                               Text="A project is a folder named after it. It starts empty: add subprojects and tasks once it is open." />
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="PROJECT NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. Sintel Shorts" />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="GOES IN" />
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBox x:Name="DialogParent" Text="{Binding ParentFolder}" Watermark="The folder that holds your projects, e.g. D:\jobs" />
+                        <Button Grid.Column="1" x:Name="DialogBrowseParent" Content="Browse…" Command="{Binding BrowseCommand}" />
+                      </Grid>
+                    </StackPanel>
+                    <Border Classes="chip" Padding="10,7" CornerRadius="8" IsVisible="{Binding HasFolder}">
+                      <StackPanel Spacing="3">
+                        <TextBlock Classes="muted small" Text="PROJECT FOLDER" />
+                        <TextBlock x:Name="DialogProjectFolder" Text="{Binding Folder}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                        <TextBlock x:Name="DialogFolderNote" Classes="muted small" Text="{Binding FolderNote}" TextWrapping="Wrap"
+                                   IsVisible="{Binding HasFolderNote}" />
+                      </StackPanel>
+                    </Border>
+                    <Border Classes="warningbox" IsVisible="{Binding ShowProblem}">
+                      <TextBlock x:Name="DialogFolderProblem" Classes="small" Text="{Binding Problem}" TextWrapping="Wrap" />
+                    </Border>
+                    <StackPanel Spacing="6">
+                      <TextBlock Classes="section" Text="PROJECT SETTINGS (OPTIONAL)" />
+                      <TextBlock Classes="muted small" TextWrapping="Wrap"
+                                 Text="TM4's project settings, set as project metadata: every subproject and task inherits them. Leave a box empty to set nothing; Project Metadata changes them later." />
+                      <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="4">
+                        <TextBlock Classes="muted small" Text="Frame rate" />
+                        <TextBlock Grid.Column="1" Classes="muted small" Text="Resolution" />
+                        <TextBlock Grid.Column="2" Classes="muted small" Text="Start frame" />
+                        <TextBlock Grid.Column="3" Classes="muted small" Text="End frame" />
+                        <TextBox Grid.Row="1" x:Name="DialogFps" Text="{Binding Fps}" Watermark="24" />
+                        <TextBox Grid.Row="1" Grid.Column="1" x:Name="DialogResolution" Text="{Binding Resolution}" Watermark="1920x1080" />
+                        <TextBox Grid.Row="1" Grid.Column="2" x:Name="DialogStartFrame" Text="{Binding StartFrame}" Watermark="1001" />
+                        <TextBox Grid.Row="1" Grid.Column="3" x:Name="DialogEndFrame" Text="{Binding EndFrame}" Watermark="1100" />
+                      </Grid>
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:Tm4ImportDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="TM4 PROJECT FOLDER" />
+                      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                        <TextBox x:Name="DialogTm4Path" Text="{Binding Tm4Path}" Watermark="The folder holding tikDatabase, e.g. D:\jobs\old_show" />
+                        <Button Grid.Column="1" x:Name="DialogBrowseTm4" Content="Browse…" Command="{Binding BrowseCommand}" />
+                        <Button Grid.Column="2" x:Name="DialogPreview" Content="Preview" Command="{Binding RunPreviewCommand}" />
+                      </Grid>
+                    </StackPanel>
+                    <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsPreviewing}" />
+                    <StackPanel Spacing="10" IsVisible="{Binding HasPreview}">
+                      <TextBlock x:Name="Tm4Summary" Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                      <ItemsControl x:Name="Tm4Counts" ItemsSource="{Binding Counts}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:Tm4CountRow">
+                            <Border Classes="chip" Padding="10,6" CornerRadius="8" Margin="0,0,8,8" MinWidth="120">
+                              <StackPanel Spacing="1">
+                                <TextBlock Text="{Binding CountText}" FontSize="18" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding Label}" Classes="muted small" />
+                                <TextBlock Text="{Binding FoundText}" Classes="muted small" IsVisible="{Binding FoundText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                              </StackPanel>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <Border Classes="warningbox" IsVisible="{Binding HasBlocked}">
+                        <TextBlock x:Name="Tm4Blocked" Classes="small" Text="{Binding Blocked}" TextWrapping="Wrap" />
+                      </Border>
+                      <StackPanel Spacing="4" IsVisible="{Binding HasProblems}">
+                        <TextBlock Classes="section" Text="{Binding ProblemsTitle}" />
+                        <ItemsControl x:Name="Tm4Problems" ItemsSource="{Binding Problems}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:Tm4ProblemRow">
+                              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="0,2">
+                                <Border Classes="badge warning" Classes.danger="{Binding IsError}" VerticalAlignment="Top">
+                                  <TextBlock Text="{Binding Badge}" />
+                                </Border>
+                                <StackPanel Grid.Column="1">
+                                  <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Classes="small" />
+                                  <TextBlock Text="{Binding Path}" Classes="muted small" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasPath}" />
+                                </StackPanel>
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </StackPanel>
+                    <TextBlock x:Name="Tm4Where" Classes="muted small" Text="{Binding Where}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="4" IsVisible="{Binding IsImporting}">
+                      <ProgressBar x:Name="Tm4Progress" Minimum="0" Maximum="100" Value="{Binding Progress}" />
+                      <TextBlock x:Name="Tm4ProgressText" Classes="muted small" Text="{Binding ProgressText}" />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
 
                 <DataTemplate DataType="vm:SubprojectDialogViewModel">
                   <StackPanel Spacing="12">

@@ -154,7 +154,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32004 | `RecordNotReady` | the record file exists but is not fully written/synced yet; retry shortly |
 | -32005 | `RecordExists` | write-once record id already taken |
 | -32006 | `NameCollision` | a sibling already uses this name on disk (case-insensitive). `data.name`, `data.existing`, `data.existing_id` |
-| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError`, `InvalidMetadata`, `NotConflicted` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, New Work from File was given no usable file, a metadata key or value was refused (wrong type, nothing to unset), or a conflict was resolved with a value that no longer competes |
+| -32007 | `InvalidName`, `WrongKind`, `ParentDeleted`, `SourceFileError`, `InvalidMetadata`, `NotConflicted`, `ProjectNotCreated`, `NotATM4Project` | a name cannot become a path, an id of the wrong kind was given (category id where a work id belongs), a record under a deleted one was restored on its own, New Work from File was given no usable file, a metadata key or value was refused (wrong type, nothing to unset), a conflict was resolved with a value that no longer competes, a new project cannot go where it was asked (`data.code`), or a folder is not a TM4 project that can be imported |
 | -32008 | `ClaimCollision` | `data.stream_id`, `data.number` |
 | -32009 | `ClaimNotOwned` | |
 | -32010 | `PointerConflict` | `data.name`, `data.expected`, `data.actual` |
@@ -289,6 +289,114 @@ root (empty for a new folder; then call `create.project`).
 
 Errors: `-32602 ProjectRootNotFound` if the folder does not exist; `-32602` for a
 malformed principal.
+
+#### `project.check_new`
+`{parent_folder: string, name: string}` → `NewProjectCheck`. Needs no open project and
+writes nothing. The hub calls it as the user types in New Project.
+
+A new project is the folder `<parent_folder>/<name made safe>`: TM4 names the project
+folder after the project, so TM5 does too. The record keeps the name as typed (trimmed);
+only the folder name goes through the engine's sanitizer (`< > : " / \ | ? *` and
+control characters become `_`, a trailing dot or space is dropped, Windows device names
+such as `CON` get `_`).
+
+```ts
+NewProjectCheck = {
+  ok: boolean,
+  name: string,                 // trimmed
+  folder_name: string | null,   // null when nothing usable is left of the name
+  project_root: string | null,  // <parent_folder>/<folder_name>
+  renamed: boolean,             // folder_name differs from name
+  code: null | "empty_name" | "invalid_name" | "no_parent" | "parent_not_absolute"
+      | "parent_missing" | "parent_not_folder" | "not_folder" | "already_project"
+      | "tm4_project" | "not_empty",
+  problem: string | null        // a sentence a person can act on
+}
+```
+
+The folder may be missing (it is made) or empty. A folder that is already a TM5
+project (`already_project`: a non-empty `.tik`), a TM4 project (`tm4_project`:
+`tikDatabase/project_structure.json`; use `tm4.preview`) or holds anything else
+(`not_empty`) is refused. The parent folder must exist and be an absolute path.
+
+#### `project.create`
+| param | type | |
+|---|---|---|
+| `parent_folder` | string | absolute path of the folder the project goes in |
+| `name` | string | the project's name |
+| `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts are skipped |
+| `principal?` | string \| Principal \| null = sidecar default | who creates it |
+
+Needs no open project. Runs `project.check_new`, reads every metadata text by TM4's
+definitions, and only then makes the folder, the project record and one
+`metadata.<key>` annotation per value (so it is inherited down the tree like any
+project metadata). No subproject or task is made: TM4's structure templates are not
+part of TM5.
+
+Result: `{project_root: string, metadata_root: string | null, project: Record,
+metadata: Record[]}`. Open it with `project.open` (`project_root`).
+
+Errors: `-32007 ProjectNotCreated` with `data.code` (the check's code) and the check's
+sentence as `message`; `-32007 InvalidMetadata` naming the key for a value that does
+not read (`fps: expected a number…`). Nothing is written in either case.
+
+### tm4 (importing a Tik Manager 4 project)
+
+Needs no open project. The TM5 project is the TM4 project folder itself: the import
+writes TM5 records to `<tm4_path>/.tik` (beside `tikDatabase`) and never changes TM4's
+files; work files and publish files stay where they are. Re-importing brings over only
+what is new (see `src/tik/importers/tm4/importer.py`). The command line equivalent is
+`tik import-tm4 <tm4_path> [--dry-run]`.
+
+Shared params: `tm4_path: string` (absolute), `database?: string | null` (TM4's
+`tikDatabase` when it is not `<tm4_path>/tikDatabase`), `commons?: string | null`
+(TM4's commons folder with `users.json`). A missing folder, a relative path or a folder
+without `tikDatabase/project_structure.json` fails with `-32007 NotATM4Project` and a
+plain sentence.
+
+#### `tm4.preview`
+`{tm4_path, database?, commons?}` → `TM4Preview`. The importer's dry run; writes nothing.
+
+```ts
+TM4Preview = {
+  tm4_path: string, project_name: string,
+  project_root: string,            // = tm4_path
+  metadata_root: string | null,    // <tm4_path>/.tik
+  found: {[tm4 kind]: number},     // what TM4 holds: subproject, task, category, work,
+                                   // work_version, publish, publish_version, user
+  to_create: {[kind]: number},     // TM5 records an import would write (annotation and
+                                   // principal included); earlier imports left out
+  skipped_existing: number, already_imported: boolean,
+  problems: {code, severity: "error" | "warning" | "info", message, path}[],
+  errors: number, warnings: number,
+  can_import: boolean,
+  blocked: string | null           // why not: everything is imported already, or the
+                                   // folder holds a TM5 project no import made
+}
+```
+
+#### `tm4.import`
+`{tm4_path, database?, commons?, principal?}` → `ImportStatus`, at once: the import runs
+on a thread of the sidecar so a large project neither blocks other calls nor runs into the
+client's request timeout. Poll `tm4.import_status`. Refused (`NotATM4Project`) while an
+import of the same folder runs, and when the folder holds a TM5 project no import made.
+
+#### `tm4.import_status`
+`{job: string}` → `ImportStatus`; an unknown job is `-32602`.
+
+```ts
+ImportStatus = {
+  job: string, tm4_path: string, project_root: string,
+  state: "running" | "done" | "failed",
+  done: number, total: number,          // planned records handled so far, of all
+  created: {[kind]: number}, skipped: {[kind]: number},   // when done
+  problems: {code, severity, message, path}[],             // when done
+  error: {message: string, type: string} | null            // when failed
+}
+```
+
+Jobs live in the sidecar's memory: a restarted sidecar forgets them (re-run the import;
+it continues where the store left off).
 
 #### `project.close`
 `{handle}` → `{closed: boolean}` (false if it was not open). Idempotent.

@@ -252,6 +252,61 @@ public sealed class FakeHubApi : IHubApi
     public Task<IReadOnlyList<TreeNode>> TreeAsync(bool includeDeleted = false, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<TreeNode>>(Nodes.ToList());
 
+    // New Project and Import TM4 Project: folders that exist and are not empty refuse a project.
+    public HashSet<string> BusyFolders { get; } = new(StringComparer.Ordinal);
+    public List<(string Root, string Name, IReadOnlyDictionary<string, string> Metadata)> CreatedProjects { get; } = [];
+
+    public Task<NewProjectCheck> CheckNewProjectAsync(string parentFolder, string name, CancellationToken ct = default)
+    {
+        Calls.Add($"check {parentFolder} {name}");
+        name = name.Trim();
+        var folder = name.Replace(':', '_').Replace('?', '_');
+        var root = $"{parentFolder.TrimEnd('/')}/{folder}";
+        NewProjectCheck Refuse(string code, string problem) => new(false, name, folder, root, folder != name, code, problem);
+        if (name.Length == 0)
+            return Task.FromResult(Refuse("empty_name", "Enter a project name."));
+        if (BusyFolders.Contains(root))
+            return Task.FromResult(Refuse("not_empty", $"{root} already exists and is not empty. Pick another name, or empty the folder."));
+        return Task.FromResult(new NewProjectCheck(true, name, folder, root, folder != name, null, null));
+    }
+
+    public async Task<CreatedProject> CreateProjectAsync(string parentFolder, string name, IReadOnlyDictionary<string, string> metadata, CancellationToken ct = default)
+    {
+        var check = await CheckNewProjectAsync(parentFolder, name, ct);
+        if (!check.Ok)
+            throw new SidecarRpcException(-32007, check.Problem!, "ProjectNotCreated", null);
+        Calls.Add($"create {check.ProjectRoot}");
+        CreatedProjects.Add((check.ProjectRoot!, check.Name, metadata));
+        BusyFolders.Add(check.ProjectRoot!);
+        var project = Make.Record("project", null, new { name = check.Name });
+        return new CreatedProject(check.ProjectRoot!, check.ProjectRoot + "/.tik", project, []);
+    }
+
+    public Tm4Preview? Tm4Preview { get; set; }
+    public List<Tm4ImportStatus> Tm4Statuses { get; } = [];
+
+    public Task<Tm4Preview> PreviewTm4Async(string tm4Path, CancellationToken ct = default)
+    {
+        Calls.Add($"tm4.preview {tm4Path}");
+        if (Tm4Preview is null)
+            throw new SidecarRpcException(-32007, $"{tm4Path} is not a Tik Manager 4 project: it has no tikDatabase/project_structure.json.", "NotATM4Project", null);
+        return Task.FromResult(Tm4Preview with { Tm4Path = tm4Path, ProjectRoot = tm4Path });
+    }
+
+    public Task<Tm4ImportStatus> StartTm4ImportAsync(string tm4Path, CancellationToken ct = default)
+    {
+        Calls.Add($"tm4.import {tm4Path}");
+        return Tm4ImportStatusAsync("j-1", ct);
+    }
+
+    public Task<Tm4ImportStatus> Tm4ImportStatusAsync(string job, CancellationToken ct = default)
+    {
+        var next = Tm4Statuses[0];
+        if (Tm4Statuses.Count > 1)
+            Tm4Statuses.RemoveAt(0);
+        return Task.FromResult(next);
+    }
+
     // Structure edits: in memory, with the engine's sibling-label rule.
     private RecordDto Write(string kind, string? parentId, object body)
     {

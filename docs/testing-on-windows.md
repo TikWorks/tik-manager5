@@ -45,7 +45,8 @@ tik init C:\TikTest\MyShow --name "My Show"
 ```
 
 In the hub (Start menu: **Tik Manager Hub**), type `C:\TikTest\MyShow` in the "Open a project"
-box and click **Open** (or pick the folder with **Browse…**). Then follow **Step 5** below from "Now build an asset
+box and click **Open** (or pick the folder with **Browse…**). Or skip `tik init` and make it
+in the hub with **New Project…** (Step 5 shows how). Then follow **Step 5** below from "Now build an asset
 and a shot", **Step 7** for metadata, and **Step 8** for Maya, with two differences: skip the
 `.venv\Scripts\activate` lines, and skip the drag-and-drop in Step 8 (the installer already
 added the Tik Manager menu; restart Maya if it was open).
@@ -152,18 +153,41 @@ pytest -q
 
 ## Step 5: Make a test project in the hub
 
-First make an empty project at `C:\TikTest\MyShow`, then open it in the hub (the desktop
-app):
+Make a folder `C:\TikTest` in Explorer first, then start the hub (the desktop app) with no
+project:
 
 ```
-tik init C:\TikTest\MyShow --name "My Show"
-dotnet run --project hub\src\Tik.Hub -- C:\TikTest\MyShow --python C:\tik-manager5\.venv\Scripts\python.exe
+dotnet run --project hub\src\Tik.Hub -- --python C:\tik-manager5\.venv\Scripts\python.exe
 ```
 
 The first time, `dotnet run` downloads parts and builds the app, which can take a minute or
-two. A window opens showing "My Show", with an empty tree on the left that says "No
-subprojects yet". If Windows Firewall asks about network access, you can click
-**Cancel**: the hub only talks to its helper on your own computer.
+two. If Windows Firewall asks about network access, you can click **Cancel**: the hub only
+talks to its helper on your own computer.
+
+The window opens on **Open a project**, with **New Project…** and **Import TM4 Project…**
+under the folder box. Make the project there, the way Tik Manager 4's Create New Project
+does:
+
+1. Click **New Project…**. Click **Create Project** with the name empty: the dialog says
+   "Enter a project name." in red.
+2. Name: `MyShow`. Click **Browse…** next to **Goes in** and pick `C:\TikTest`. The grey
+   box shows the project folder it will make: `C:\TikTest\MyShow` (TM4 names the project
+   folder after the project too).
+3. Try a name with a character a folder cannot hold, such as `MyShow: Pilot`. The box says
+   the folder becomes `MyShow_ Pilot` while the project keeps its name. Put `MyShow` back.
+4. Optional, TM4's project settings: Frame rate `25`, Resolution `1920x1080`, Start frame
+   `1001`, End frame `1100`. Try End frame `900` first: Create Project says the end frame
+   comes before the start frame. Leave a box empty to set nothing.
+5. Click **Create Project**. The project opens at once, showing "MyShow", with an empty tree
+   on the left that says "No subprojects yet". Right-click that empty tree, choose **Project
+   Metadata…**: the values you typed are there, "Set here".
+6. Click **Projects ▾** at the top, then **New Project…** again, and type `MyShow` once more:
+   the dialog says `C:\TikTest\MyShow` is already a Tik Manager project. Click **Cancel**.
+   A folder that has other files in it is refused the same way.
+
+The next time, open it from **Recent projects** on the start screen, or pass the folder:
+`dotnet run --project hub\src\Tik.Hub -- C:\TikTest\MyShow --python ...`. The command line
+still does the same (`tik init C:\TikTest\MyShow --name "My Show"`).
 
 Now build an asset and a shot, the way you would in Tik Manager 4. Every action is in the
 right-click menu of the tree and in the buttons above it (**+ Subproject**, **+ Task**,
@@ -351,13 +375,29 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
 next to your files; it never moves or changes your files.
 
 1. Copy a TM4 project folder, for example to `C:\TikTest\TM4copy`.
-2. First, a dry run. It only reports what it would do and writes nothing:
+2. In the hub, click **Import TM4 Project…** on the start screen (or **Projects ▾ > Import
+   TM4 Project…** while a project is open).
+3. Click **Browse…** and pick `C:\TikTest\TM4copy`. The preview runs by itself (or type the
+   path and click **Preview**): it writes nothing and shows what the import will make, as
+   counts (subprojects, tasks, categories, works, work versions, publishes, publish versions,
+   people), and every problem it found in plain words. "left out" problems are not imported;
+   "warning" ones are imported with a note. Pick a folder that is not a TM4 project to see it
+   refused.
+4. The grey text says where the TM5 project goes: the same folder, with its records in
+   `C:\TikTest\TM4copy\.tik`. Click **Import**. A progress bar counts the records; the
+   project opens when it is done, with TM4's tree on the left.
+5. Open **Import TM4 Project…** again on the same folder: the preview says everything is
+   already imported. After more work in TM4, importing again brings over only what is new.
+
+The same from the command line:
+
+1. First, a dry run. It only reports what it would do and writes nothing:
 
    ```
    tik import-tm4 C:\TikTest\TM4copy --dry-run
    ```
 
-3. If the report looks right, import it, then open it in the hub:
+2. If the report looks right, import it, then open it in the hub:
 
    ```
    tik import-tm4 C:\TikTest\TM4copy
@@ -365,7 +405,8 @@ next to your files; it never moves or changes your files.
    ```
 
 If your TM4 project keeps its database in a separate folder, add
-`--database "path\to\tikDatabase"` to both import commands.
+`--database "path\to\tikDatabase"` to both import commands (the hub's dialog expects
+`tikDatabase` inside the project folder).
 
 ## Step 10: The yellow warning triangle (optional reading)
 

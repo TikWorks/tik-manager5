@@ -105,6 +105,52 @@ public sealed class SidecarHubApi : IHubApi
         }
     }
 
+    /// <summary>A call that needs no project: connects first, and relaunches once if the sidecar went away.</summary>
+    private async Task<T> NoProjectAsync<T>(string method, object parameters, CancellationToken ct) where T : class
+    {
+        await ConnectAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await _connection!.Client.CallAsync<T>(method, parameters, ct).ConfigureAwait(false)
+                ?? throw new SidecarException($"{method} returned nothing");
+        }
+        catch (SidecarTransportException ex) when (ex.Unreachable)
+        {
+            await _connectLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var old = _connection;
+                _connection = null;
+                if (old is not null)
+                    await old.DisposeAsync().ConfigureAwait(false);
+                _connection = await SidecarConnection.ConnectAsync(_options, ct).ConfigureAwait(false);
+                if (_projectRoot is not null)
+                    _handle = (await OpenOnAsync(_connection, _projectRoot, ct).ConfigureAwait(false)).Handle;
+            }
+            finally
+            {
+                _connectLock.Release();
+            }
+            return await _connection.Client.CallAsync<T>(method, parameters, ct).ConfigureAwait(false)
+                ?? throw new SidecarException($"{method} returned nothing");
+        }
+    }
+
+    public Task<NewProjectCheck> CheckNewProjectAsync(string parentFolder, string name, CancellationToken ct = default) =>
+        NoProjectAsync<NewProjectCheck>("project.check_new", new { parentFolder, name }, ct);
+
+    public Task<CreatedProject> CreateProjectAsync(string parentFolder, string name, IReadOnlyDictionary<string, string> metadata, CancellationToken ct = default) =>
+        NoProjectAsync<CreatedProject>("project.create", new { parentFolder, name, metadata }, ct);
+
+    public Task<Tm4Preview> PreviewTm4Async(string tm4Path, CancellationToken ct = default) =>
+        NoProjectAsync<Tm4Preview>("tm4.preview", new { tm4Path }, ct);
+
+    public Task<Tm4ImportStatus> StartTm4ImportAsync(string tm4Path, CancellationToken ct = default) =>
+        NoProjectAsync<Tm4ImportStatus>("tm4.import", new { tm4Path }, ct);
+
+    public Task<Tm4ImportStatus> Tm4ImportStatusAsync(string job, CancellationToken ct = default) =>
+        NoProjectAsync<Tm4ImportStatus>("tm4.import_status", new { job }, ct);
+
     public Task<IReadOnlyList<TreeNode>> TreeAsync(bool includeDeleted = false, CancellationToken ct = default) =>
         RunAsync<IReadOnlyList<TreeNode>>(async (c, h) =>
             (await c.CallAsync<TreeResult>("project.tree", new { handle = h, includeDeleted }, ct).ConfigureAwait(false))?.Nodes ?? [], ct);
