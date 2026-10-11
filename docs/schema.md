@@ -41,7 +41,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 
 | kind | parent | body |
 |---|---|---|
-| `project` | none | `name`, `settings` (dict) |
+| `project` | none | `name`, `settings` (dict; `settings.template = {id, name}` when made from a project template, `settings.tm4` when imported) |
 | `subproject` | project or subproject | `name`, `subproject_type` (`asset`, `sequence`, `shot`, `show`, `season`, `episode`, `level`, `character`, `build`, `global` for TM4's generic subprojects, or a studio type) |
 | `task` | subproject or project | `name` |
 | `category` | task | `name` (`Model`, `Rig`, `Animation`, ...; `create_task` makes the first ones, `create_category` adds more) |
@@ -219,6 +219,69 @@ The value is a JSON object, or null to unlink:
   and the link's status to the tracker task linked to the publish version's category, as
   TM4 does. A tracker failure never fails the publish: the publish version is marked
   `pending` and `tik tracker push` (or the hub's Sync) posts it later.
+
+## Project templates
+
+What a new project starts with: TM4's New Project "Template" (decision 0009,
+`tik.engine.templates`). A template is not a record; applying one at project creation
+(`tik init --template`, `project.create` with `template`, the hub's New Project) writes
+ordinary records through the engine's normal create calls:
+
+1. one `metadata.<key>` annotation on the project per template value (typed settings
+   replace them);
+2. the subprojects, breadth first, each with its `subproject_type` and one
+   `metadata.<key>` annotation per value set on it, and its tasks (with their categories);
+3. the template's tasks under the project, then TM4's `main` task with every TM4 category:
+   `Model`, `Assembly`, `LookDev`, `Rig`, `Animation`, `Layout`, `Lighting`, `Fx`, `Comp`,
+   `Temp`, `Garbage`.
+
+The project record's `settings.template` names it. The built-in templates are TM4's:
+
+| id | name | project metadata | subprojects (type, `mode` set on it) |
+|---|---|---|---|
+| `empty` (default) | Empty Project | none | none |
+| `simple` | Simple Project | resolution 1920x1080, fps 25, mode global | none |
+| `asset_only` | Asset Project | resolution 1920x1080, fps 25, mode asset | `Assets` (global) > `Characters`, `Props`, `Environment`, `Vehicles` (asset) |
+| `asset_shot` | Asset-Shot Project | resolution 1920x1080, fps 25, mode global | `Assets` (global, asset) > the four groups (asset); `Shots` (shot, shot) |
+| `asset_sequence` | Asset-Sequence Project | resolution 1920x1080, fps 25, mode global | as `asset_shot` with `Sequences` (shot, shot) |
+
+Every one also makes the `main` task. A subproject's type, when a template does not give
+one, is the one the TM4 importer gives the same node (an asset-mode group is `global`, an
+asset-mode or shot-mode leaf `asset` or `shot`, a name like `SQ010` says `sequence`).
+
+**Template files.** Studios add templates as `*.json` files in the folders of
+`TIK_TEMPLATES_PATH` (`os.pathsep` separated), a person in their own folder
+(`%APPDATA%\Tik\templates`, `$XDG_CONFIG_HOME/tik/templates` or
+`~/.config/tik/templates`; `TIK_USER_TEMPLATES` names another). User templates replace
+studio ones, which replace built-in ones, by id (the file name without `.json`). A file is
+one template in TM5's shape:
+
+```json
+{
+  "schema_version": 1,
+  "name": "Studio Episodic",
+  "description": "Episodes, and a lookdev task per character.",
+  "metadata": {"fps": 23.976, "resolution": [2048, 858]},
+  "main_task": true,
+  "subprojects": [
+    {"name": "Assets", "metadata": {"mode": "asset"},
+     "subprojects": [{"name": "Characters",
+                      "tasks": [{"name": "lookdev", "categories": ["LookDev"]}]}]},
+    {"name": "EP101", "type": "episode"}
+  ],
+  "tasks": [{"name": "pitch", "categories": ["Layout"]}]
+}
+```
+
+`main_task` is `true` (TM4's, the default), `false` (none) or `{name, categories,
+metadata}`. A subproject takes `name`, `type`, `metadata`, `subprojects` and `tasks`; a
+task `name`, `categories` and `metadata`. Or a file is in TM4's shape (`name`, `subs`, and
+metadata keys on each node), or is a whole TM4 `structures.json` (one template per key).
+Unknown keys, names that cannot be folders, two siblings on one folder, metadata values
+that do not match TM4's definitions and invalid JSON are refused with a sentence naming the
+file. `tik templates list|show|save` and `project.templates` list them;
+`project.save_template` (TM4's Set Project as A Structure Template) writes the open
+project's subprojects and metadata to the user's folder.
 
 ## Publish workflows
 

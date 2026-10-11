@@ -19,6 +19,7 @@ public partial class MainWindow : Window
         PublishWorksList.ContextRequested += OnWorksContextRequested;
         WorkVersionsList.ContextRequested += OnWorkVersionsContextRequested;
         PublishVersionsList.ContextRequested += OnPublishVersionsContextRequested;
+        ProjectsButton.Click += OnProjectsClick;
         DragDrop.SetAllowDrop(WorksList, true);
         WorksList.AddHandler(DragDrop.DragOverEvent, OnWorksDragOver);
         WorksList.AddHandler(DragDrop.DropEvent, OnWorksDrop);
@@ -85,6 +86,18 @@ public partial class MainWindow : Window
         OpenMenu(vm.PublishVersionMenuFor(version), (Control?)list.ContainerFromItem(version) ?? list, e);
     }
 
+    /// <summary>The header's Projects menu: another project, New Project, Import TM4 Project.</summary>
+    private void OnProjectsClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm)
+            return;
+        Menu?.Close();
+        Menu = BuildMenu(vm.ProjectsMenu());
+        Menu.Placement = PlacementMode.BottomEdgeAlignedRight;
+        Menu.Open(ProjectsButton);
+        e.Handled = true;
+    }
+
     private void OpenMenu(IReadOnlyList<TreeMenuEntry> entries, Control target, ContextRequestedEventArgs e)
     {
         if (entries.Count == 0)
@@ -143,6 +156,7 @@ public partial class MainWindow : Window
         {
             WorkFromFileDialogViewModel { FilePath.Length: 0 } => "DialogFile",
             NotesDialogViewModel => "DialogNotes",
+            Tm4ImportDialogViewModel => "DialogTm4Path",
             _ => "DialogName",
         };
         Dispatcher.UIThread.Post(() =>
@@ -159,7 +173,7 @@ public partial class MainWindow : Window
     {
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "Open a Tik Manager project",
+            Title = "Choose a folder",
             AllowMultiple = false,
         });
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;

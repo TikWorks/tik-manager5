@@ -185,12 +185,19 @@ class TM4Importer:
         )
 
     # ------------------------------------------------------------------ apply
-    def apply(self, store: StorePort, principal_name: str) -> ImportResult:
+    def apply(
+        self,
+        store: StorePort,
+        principal_name: str,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> ImportResult:
         """Write the TM5 records, claims, pointers and ``record.created`` events.
 
         Returns the id map (TM4 import key -> TM5 id) as an ``ImportResult``.
+        ``progress(done, total)`` is called after each planned record (written or skipped).
         """
         ops = self._build()
+        total = len(ops)
         result = ImportResult()
         result.problems.extend(self.problems)
         index = _existing_index(store)
@@ -203,7 +210,9 @@ class TM4Importer:
                 claims_cache[stream] = {c.number: c for c in store.list_claims(stream)}
             return claims_cache[stream]
 
-        for op in ops:
+        for done, op in enumerate(ops):
+            if progress is not None and done:
+                progress(done, total)
             if op.key in index:
                 record = index[op.key]
                 result.id_map[op.key] = record.id
@@ -271,6 +280,8 @@ class TM4Importer:
             existing_keys.add(op.key)
             index[op.key] = record
         self._set_pointers(store, result)
+        if progress is not None:
+            progress(total, total)
         return result
 
     def _ensure_claim(self, store, op: _Op, record_id: str, result, claims_of) -> None:

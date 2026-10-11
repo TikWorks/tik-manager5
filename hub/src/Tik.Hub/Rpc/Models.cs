@@ -439,3 +439,91 @@ public sealed record SeatStatus(
     List<SeatSubmission>? Submissions = null);
 
 public sealed record SeatStatusResult(List<SeatStatus> Seats);
+
+// Making a project before one is open (docs/sidecar-protocol.md, project.check_new,
+// project.create and tm4.*).
+
+/// <summary>project.check_new: where a new project would go and, when it cannot, why (<see cref="Problem"/>).</summary>
+public sealed record NewProjectCheck(bool Ok, string Name, string? FolderName, string? ProjectRoot, bool Renamed, string? Code, string? Problem);
+
+/// <summary>project.create: the new project's folder, its project record and, made from a template, what the template wrote.</summary>
+public sealed record CreatedProject(
+    string ProjectRoot,
+    string? MetadataRoot,
+    RecordDto Project,
+    List<RecordDto> Metadata,
+    ProjectTemplate? Template = null,
+    List<RecordDto>? Structure = null);
+
+/// <summary>A task a project template makes (TM4's automatic main task among them).</summary>
+public sealed record TemplateTask(string Name, List<string> Categories);
+
+/// <summary>One row of a template's preview: a subproject (with its type and metadata) or a task (with its categories).</summary>
+public sealed record TemplatePreviewRow(
+    int Depth,
+    string Kind,
+    string Name,
+    string? Type = null,
+    Dictionary<string, string>? Metadata = null,
+    List<string>? Categories = null);
+
+/// <summary>A project structure template (docs/sidecar-protocol.md, project.templates).</summary>
+public sealed record ProjectTemplate(
+    string Id,
+    string Name,
+    string Description,
+    string Origin,
+    string? Source,
+    Dictionary<string, string> Metadata,
+    TemplateTask? MainTask,
+    Dictionary<string, int> Counts,
+    string Summary,
+    List<TemplatePreviewRow>? Preview = null);
+
+/// <summary>A template file that could not be read.</summary>
+public sealed record TemplateProblem(string Source, string Message);
+
+/// <summary>project.templates: every template, TM4's default choice and the files that failed.</summary>
+public sealed record TemplateList(
+    List<ProjectTemplate> Templates,
+    string Default,
+    List<TemplateProblem> Problems,
+    string UserFolder,
+    List<string> StudioFolders);
+
+/// <summary>project.save_template: where the template went.</summary>
+public sealed record SavedTemplate(string Path, ProjectTemplate Template);
+
+/// <summary>One problem the TM4 importer found (severity error, warning or info).</summary>
+public sealed record Tm4Problem(string Code, string Severity, string Message, string? Path);
+
+/// <summary>tm4.preview: the importer's dry run.</summary>
+public sealed record Tm4Preview(
+    string Tm4Path,
+    string ProjectName,
+    string ProjectRoot,
+    string? MetadataRoot,
+    Dictionary<string, int> Found,
+    Dictionary<string, int> ToCreate,
+    int SkippedExisting,
+    bool AlreadyImported,
+    List<Tm4Problem> Problems,
+    int Errors,
+    int Warnings,
+    bool CanImport,
+    string? Blocked);
+
+public sealed record Tm4ImportError(string Message, string Type);
+
+/// <summary>tm4.import and tm4.import_status: a running, done or failed import job.</summary>
+public sealed record Tm4ImportStatus(
+    string Job,
+    string Tm4Path,
+    string ProjectRoot,
+    string State,
+    int Done,
+    int Total,
+    Dictionary<string, int> Created,
+    Dictionary<string, int> Skipped,
+    List<Tm4Problem> Problems,
+    Tm4ImportError? Error);

@@ -15,6 +15,7 @@ __all__ = [
     "SourceFileError",
     "InvalidMetadata",
     "NotConflicted",
+    "InvalidTemplate",
 ]
 
 
@@ -61,3 +62,8 @@ class SourceFileError(TikError, ValueError):
 class NotConflicted(TikError, ValueError):
     """Resolving a conflict named a value that is not one of the field's competing values
     (anymore): someone settled it meanwhile, or the id names another annotation."""
+
+
+class InvalidTemplate(TikError, ValueError):
+    """A project template (file or definition) cannot be used. The message names the file,
+    when there is one, and what is wrong, in words a person can act on."""

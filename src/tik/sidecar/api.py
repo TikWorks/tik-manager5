@@ -279,6 +279,9 @@ class SidecarApi:
         self.on_shutdown = on_shutdown
         self._projects: dict[str, OpenProject] = {}
         self._lock = threading.Lock()
+        #: Background jobs (a TM4 import) by id; each is guarded by ``jobs_lock``.
+        self.jobs: dict[str, Any] = {}
+        self.jobs_lock = threading.Lock()
 
     # Projects ----------------------------------------------------------------
     def open(
@@ -1832,8 +1835,10 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 # Families registered by their own modules: inbox.* and seat.* (external seats'
-# submissions, this machine's seats), tracker.* (production trackers) and workflows.*
+# submissions, this machine's seats), project.check_new / project.create and tm4.*
+# (making a project before one is open), tracker.* (production trackers) and workflows.*
 # (publish workflows).
 from tik.sidecar import inbox as _inbox  # noqa: E402, F401
+from tik.sidecar import projects as _projects  # noqa: E402, F401
 from tik.sidecar import trackers as _trackers  # noqa: E402, F401
 from tik.sidecar import workflows as _workflows  # noqa: E402, F401

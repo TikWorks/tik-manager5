@@ -136,6 +136,68 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         ShowSelectionAssignments = false;
     }
 
+    // New Project and Import TM4 Project (TM4's project manager): on the start screen, and in
+    // the Projects menu while a project is open. Both open the project they make.
+
+    /// <summary>Where a new project goes by default: beside the last project opened.</summary>
+    private string DefaultParentFolder()
+    {
+        var last = RecentProjects.FirstOrDefault();
+        return last is null ? "" : Path.GetDirectoryName(last.TrimEnd('/', '\\')) ?? "";
+    }
+
+    [RelayCommand]
+    private void NewProject()
+    {
+        var dialog = new NewProjectDialogViewModel(_api, DefaultParentFolder(), PickFolder);
+        dialog.AfterApplied = async d =>
+        {
+            if (d is NewProjectDialogViewModel { Created: { } created } && await OpenProjectAsync(created.ProjectRoot))
+            {
+                Status = d.Done;
+                // Show the structure the template made: its subprojects open, as TM4 shows a new project.
+                if (created.Template is not null)
+                    foreach (var item in Tree.Items.Values.Where(i => i.Node.Kind == "subproject"))
+                        item.IsExpanded = true;
+            }
+        };
+        OpenDialog(dialog);
+    }
+
+    [RelayCommand]
+    private void ImportTm4()
+    {
+        var dialog = new Tm4ImportDialogViewModel(_api, "", PickFolder);
+        dialog.AfterApplied = async d =>
+        {
+            if (d is Tm4ImportDialogViewModel { Result: { } result } && await OpenProjectAsync(result.ProjectRoot))
+                Status = d.Done;
+        };
+        OpenDialog(dialog);
+    }
+
+    /// <summary>TM4's Set Project as A Structure Template, for the open project.</summary>
+    [RelayCommand]
+    private void SaveAsTemplate()
+    {
+        if (!IsProjectOpen)
+            return;
+        var dialog = new SaveTemplateDialogViewModel(_api, ProjectName);
+        dialog.AfterApplied = _ => Task.CompletedTask; // nothing in the project changed
+        OpenDialog(dialog);
+    }
+
+    /// <summary>The header's Projects menu while a project is open.</summary>
+    public IReadOnlyList<TreeMenuEntry> ProjectsMenu() =>
+    [
+        new("Open Another Project…", CloseProjectCommand),
+        TreeMenuEntry.Separator,
+        new("New Project…", NewProjectCommand),
+        new("Import TM4 Project…", ImportTm4Command),
+        TreeMenuEntry.Separator,
+        new("Save as Template…", SaveAsTemplateCommand),
+    ];
+
     public async Task<bool> OpenProjectAsync(string path)
     {
         path = (path ?? "").Trim().Trim('"');
@@ -152,7 +214,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             var opened = await _api.OpenProjectAsync(path);
             if (opened.Projects.Count == 0)
             {
-                Error = $"{path} is not a Tik Manager project. Create one with `tik init` or import a TM4 project with `tik import-tm4`.";
+                Error = File.Exists(Path.Combine(path, "tikDatabase", "project_structure.json"))
+                    ? $"{path} is a Tik Manager 4 project. Bring it in with Import TM4 Project."
+                    : $"{path} is not a Tik Manager project. Make one with New Project, or bring a TM4 project in with Import TM4 Project.";
                 Status = "";
                 return false;
             }
