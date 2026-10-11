@@ -184,7 +184,7 @@ class _Outcome:
 
 
 class FakeRunner:
-    """Duck-types tik.plugins.PublishRunner: context / validate / extract."""
+    """Duck-types tik_manager5.plugins.PublishRunner: context / validate / extract."""
 
     def __init__(self, scene_ok=True, package_ok=True):
         self.scene_ok = scene_ok
@@ -235,7 +235,7 @@ def test_failed_validation_claims_nothing(project, handler):
 
 
 def test_real_plugin_runner_when_installed(project, handler):
-    plugins = pytest.importorskip("tik.plugins")
+    plugins = pytest.importorskip("tik_manager5.plugins")
     registry = plugins.PluginRegistry()
 
     class SceneCopy(plugins.Extractor):
@@ -491,10 +491,10 @@ def test_failed_extraction_releases_the_publish(project, handler, mode):
 
 
 def test_bridge_handlers_satisfy_the_shared_protocol(handler):
-    from tik.core.dcc import SceneHandler
-    from tik.plugins import DccHandler as PluginDccHandler
     from tik_bridge.handlers.maya import MayaHandler
     from tik_bridge.handlers.standalone import StandaloneHandler
+    from tik_manager5.core.dcc import SceneHandler
+    from tik_manager5.plugins import DccHandler as PluginDccHandler
 
     for h in (handler, MayaHandler(), StandaloneHandler(launch=False)):
         assert isinstance(h, SceneHandler)
@@ -586,7 +586,7 @@ WF_STATE: dict = {}
 
 
 def _workflow_plugins():
-    from tik import plugins
+    from tik_manager5 import plugins
 
     class Ngons(plugins.Validator):
         name = "ngons_wf"
@@ -628,7 +628,7 @@ def _workflow_plugins():
 
 @pytest.fixture
 def wf_session(project, handler):
-    from tik.workflows import WorkflowRunner
+    from tik_manager5.workflows import WorkflowRunner
 
     WF_CALLS.clear()
     WF_STATE.clear()
@@ -639,7 +639,7 @@ def wf_session(project, handler):
 
 
 def test_publish_uses_the_selected_workflow(wf_session, project):
-    from tik.workflows import Step, Workflow, library_for
+    from tik_manager5.workflows import Step, Workflow, library_for
 
     engine = project["engine"]
     library = library_for(engine)

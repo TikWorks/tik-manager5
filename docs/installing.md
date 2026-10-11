@@ -296,7 +296,7 @@ Signing runs only when the repository has the secrets: `WINDOWS_CERT_PFX` and
 `MACOS_SIGN_IDENTITY` (Developer ID), and `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD`
 (notarization). Without them the builds are unsigned and the workflow summary says so.
 
-The version comes from one place, `__version__` in `src/tik/__init__.py`: the wheel, the
+The version comes from one place, `__version__` in `src/tik_manager5/__init__.py`: the wheel, the
 hub (`hub/Directory.Build.props`), the installers' names and their version info all read it.
 
 To work from a source checkout instead, see the README ("Develop").

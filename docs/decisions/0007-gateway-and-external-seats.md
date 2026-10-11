@@ -40,10 +40,10 @@ What every machine needs stays in the LGPL engine:
 
 | module | what |
 |---|---|
-| `tik.engine.seats` | the seat view and `SeatPolicy` |
-| `tik.engine.auth` | `submit`, assignments' derived grants, `live_assignments` |
-| `tik.inbox` | submissions, their states, validation with the 0006 workflow, accept, reject |
-| `tik.seats` | the wire format, the client, this machine's seats, the sandbox |
+| `tik_manager5.engine.seats` | the seat view and `SeatPolicy` |
+| `tik_manager5.engine.auth` | `submit`, assignments' derived grants, `live_assignments` |
+| `tik_manager5.inbox` | submissions, their states, validation with the 0006 workflow, accept, reject |
+| `tik_manager5.seats` | the wire format, the client, this machine's seats, the sandbox |
 | `tik seat`, `tik inbox` | the commands |
 | `inbox.*`, `seat.status` | the sidecar methods for the hub |
 
@@ -58,7 +58,7 @@ seats and the inbox):
   `GrantPolicy` honours assignments for every principal type, so a server can use them for
   studio artists too.
 - **`submission`** under the seat's work version: what was submitted, with each file's role,
-  name, SHA-256 and size. Its state is an `ingest` annotation; only `tik.inbox` writes that
+  name, SHA-256 and size. Its state is an `ingest` annotation; only `tik_manager5.inbox` writes that
   field (`annotate` refuses it otherwise), so a generic annotation can never make a submission
   live.
 
@@ -98,7 +98,7 @@ Standard library only: `http.server` (threaded) and `sqlite3`, like the relay.
 - **Every request** authenticates (except `health`, `join`, `token`), then calls
   `authorize(principal, action, target, SeatPolicy)` before any store call, and is
   audit-logged before its answer leaves.
-- **Calls** (`tik.seats.protocol`): `GET /v1/seat`, `/v1/view`, `/v1/records/<id>`,
+- **Calls** (`tik_manager5.seats.protocol`): `GET /v1/seat`, `/v1/view`, `/v1/records/<id>`,
   `/v1/files/<id>?role=`, `/v1/submissions`; `POST /v1/uploads`, `/v1/works`,
   `/v1/work_versions`, `/v1/submissions`; `POST /v1/join`, `/v1/token`; `GET /v1/health`.
 - **Uploads** are authorized for their target (the work, or the work version) before a byte

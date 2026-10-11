@@ -3,8 +3,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import tik.plugins
-from tik.plugins import (
+import tik_manager5.plugins
+from tik_manager5.plugins import (
     PLUGIN_API_VERSION,
     BaseDccHandler,
     DccHandler,
@@ -19,7 +19,7 @@ from tik.plugins import (
     Validator,
 )
 
-PACKAGE = Path(tik.plugins.__file__).parent
+PACKAGE = Path(tik_manager5.plugins.__file__).parent
 
 
 def test_api_version_is_one():
@@ -94,7 +94,7 @@ def test_protocols_and_defaults(tmp_path):
     assert isinstance(handler, DccHandler)
     assert handler.get_scene_file() is None and not handler.is_modified()
     # The plugin protocol extends the engine's: one handler serves both.
-    from tik.core.dcc import SceneHandler
+    from tik_manager5.core.dcc import SceneHandler
 
     assert SceneHandler in DccHandler.__mro__ and isinstance(handler, SceneHandler)
     assert handler.version() == "" and handler.read_input_stamps() == []

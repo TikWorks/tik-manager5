@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import pytest
 
-from tik.core import metadata as md
-from tik.core.errors import PermissionDenied
-from tik.engine import GrantPolicy, Principal
-from tik.engine.errors import InvalidMetadata, WrongKind
+from tik_manager5.core import metadata as md
+from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.engine import GrantPolicy, Principal
+from tik_manager5.engine.errors import InvalidMetadata, WrongKind
 
 from .conftest import ANIL
 

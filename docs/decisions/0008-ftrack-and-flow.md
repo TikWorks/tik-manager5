@@ -4,7 +4,7 @@ Status: accepted on 2026-10-10.
 
 ## Context
 
-0005 put production trackers behind one port (`tik.trackers.port.TrackerPort`) and shipped
+0005 put production trackers behind one port (`tik_manager5.trackers.port.TrackerPort`) and shipped
 Kitsu. Phase 2 also asks for ftrack and Flow Production Tracking (formerly ShotGrid). Tik
 Manager 4 has a ShotGrid sync (`tik_manager4/management/shotgrid/main.py`, through
 shotgun_api3) and no ftrack sync. Studios moving from TM4 expect the same three jobs as with
@@ -14,8 +14,8 @@ The engine is standard library only, so neither `ftrack_api` nor `shotgun_api3` 
 
 ## Decision
 
-**Two adapters, one line each in `TRACKERS`.** `tik.trackers.ftrack.FtrackTracker` and
-`tik.trackers.flow.FlowTracker` implement the port on `urllib`. Sync, push, links, the CLI,
+**Two adapters, one line each in `TRACKERS`.** `tik_manager5.trackers.ftrack.FtrackTracker` and
+`tik_manager5.trackers.flow.FlowTracker` implement the port on `urllib`. Sync, push, links, the CLI,
 the sidecar and the hub are the same code as for Kitsu: every call already takes a `tracker`
 name (`"kitsu"`, `"ftrack"`, `"flow"`). The links are `tracker.ftrack` and `tracker.flow`
 annotations, exactly like `tracker.kitsu`.

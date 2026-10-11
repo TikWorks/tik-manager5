@@ -15,11 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from tik.core.ids import is_id
-from tik.importers.tm4 import Code, TM4Importer, run_import
-from tik.importers.tm4.checks import windows_path_issues
-from tik.store.memory import MemoryBackend, MemoryStore
-from tik.store.port import ClaimState
+from tik_manager5.core.ids import is_id
+from tik_manager5.importers.tm4 import Code, TM4Importer, run_import
+from tik_manager5.importers.tm4.checks import windows_path_issues
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.store.port import ClaimState
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "tm4"
 CLEAN = FIXTURES / "clean"
@@ -237,7 +237,7 @@ def test_full_import_records(clean_import):
 
 
 def test_publishes_publish_versions_and_elements(clean_import):
-    from tik.engine.publishing import publish_id_for
+    from tik_manager5.engine.publishing import publish_id_for
 
     store, result = clean_import
     keyed = by_key(store)
@@ -545,8 +545,8 @@ def test_run_import_default_file_store(tmp_path):
     """The CLI's default store opener writes into a real FileStore."""
     import shutil
 
-    from tik.importers.tm4.cli import run_import
-    from tik.store.fs import FileStore
+    from tik_manager5.importers.tm4.cli import run_import
+    from tik_manager5.store.fs import FileStore
 
     src = Path(__file__).parent.parent / "fixtures" / "tm4" / "clean"
     project = tmp_path / "proj"
@@ -561,7 +561,7 @@ def test_run_import_default_file_store(tmp_path):
 def test_metadata_becomes_inherited_annotations(clean_import):
     """TM4's root, subproject and task metadata arrive as metadata.<key> annotations and
     resolve as TM4 resolves them: the nearest value wins."""
-    from tik.engine import Engine, Principal
+    from tik_manager5.engine import Engine, Principal
 
     store, _ = clean_import
     keyed = by_key(store)

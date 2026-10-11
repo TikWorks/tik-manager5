@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from tik.core.annotations import tracker_field
-from tik.trackers import link_project, require_link
-from tik.trackers.push import (
+from tik_manager5.core.annotations import tracker_field
+from tik_manager5.trackers import link_project, require_link
+from tik_manager5.trackers.push import (
     pending_publish_versions,
     push_pending,
     push_publish_version,

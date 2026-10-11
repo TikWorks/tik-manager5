@@ -2,8 +2,8 @@ import unicodedata
 
 import pytest
 
-from tik.engine import naming
-from tik.engine.errors import InvalidName
+from tik_manager5.engine import naming
+from tik_manager5.engine.errors import InvalidName
 
 
 @pytest.mark.parametrize(

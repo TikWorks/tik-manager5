@@ -33,8 +33,8 @@ import threading
 import zlib
 from pathlib import Path
 
-from tik.engine import Engine, Principal
-from tik.plugins import Extractor, ValidationResult, Validator
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.plugins import Extractor, ValidationResult, Validator
 
 ARDA = Principal("arda", "Arda Kutlu", "user")
 ANIL = Principal("anil", "Anil Demir", "user")
@@ -391,8 +391,8 @@ def workflows(root: Path) -> dict:
     """Three workflow files (one clean, one with a warning, one with an error), the shot
     SH0010 selecting ``anim``, Hero's model task picking ``model`` for Model, and a second
     publish of SH0010's animation made by running ``anim`` for real."""
-    from tik.plugins import PluginRegistry
-    from tik.workflows import Workflow, WorkflowRunner, library_for, parse_workflow
+    from tik_manager5.plugins import PluginRegistry
+    from tik_manager5.workflows import Workflow, WorkflowRunner, library_for, parse_workflow
 
     engine = Engine.open(root, ARDA, host="ws-arda")
     library = library_for(engine)
@@ -468,7 +468,7 @@ def workflows(root: Path) -> dict:
 INBOX_PLUGINS = """
 from pathlib import Path
 
-from tik.plugins.api import Extractor, ValidationResult, Validator
+from tik_manager5.plugins.api import Extractor, ValidationResult, Validator
 
 
 class SceneSaved(Validator):
@@ -513,9 +513,9 @@ class FrameRange(Validator):
 
 def _gateway_modules():
     """``tik_gateway`` from the checkout this engine comes from (``<repo>/gateway``)."""
-    import tik
+    import tik_manager5
 
-    gateway = Path(tik.__file__).resolve().parents[2] / "gateway"
+    gateway = Path(tik_manager5.__file__).resolve().parents[2] / "gateway"
     if str(gateway) not in sys.path:
         sys.path.insert(0, str(gateway))
     from tik_gateway.cli import main as gateway_main
@@ -554,9 +554,9 @@ def inbox(root: Path, state: Path) -> dict:
     submit: Jane's first take (validated by the studio here), Bob's take whose cache stops
     short of the shot (fails Validate) and Jane's second take (held). Jane's sandbox is
     pulled, so the hub can open it as her."""
-    from tik.cli import main as tik_main
-    from tik.inbox import validate
-    from tik.seats import GatewayClient, SeatProfiles, decode_invitation
+    from tik_manager5.cli import main as tik_main
+    from tik_manager5.inbox import validate
+    from tik_manager5.seats import GatewayClient, SeatProfiles, decode_invitation
 
     gateway_main, make_server = _gateway_modules()
     state.mkdir(parents=True, exist_ok=True)
@@ -648,8 +648,8 @@ def gateway(state: Path) -> None:
     sandbox catches up with the studio's decisions), say so and serve until stdin closes."""
     from urllib.parse import urlsplit
 
-    from tik.cli import main as tik_main
-    from tik.seats import SeatProfiles
+    from tik_manager5.cli import main as tik_main
+    from tik_manager5.seats import SeatProfiles
 
     _gateway_main, make_server = _gateway_modules()
     os.environ["TIK_SEATS_CONFIG"] = str(state / "seats.json")

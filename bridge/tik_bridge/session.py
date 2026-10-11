@@ -15,7 +15,7 @@ Manager 4 names them, are:
   set the scene's fps, frame range and resolution from the project's metadata
   (inherited down to the category's task), then save its first work version.
 - ``publish`` (TM4's Publish Scene): the category's publish workflow (validators
-  and extractors through ``tik.workflows``, decision 0006) when plugins are
+  and extractors through ``tik_manager5.workflows``, decision 0006) when plugins are
   installed, otherwise a copy of the scene, into a two-phase engine publish that
   adds a publish version to the work's publish. The publish version records the
   workflow's name, version, content hash and every step's plugin version.
@@ -217,8 +217,8 @@ def open_engine(
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason
-    from tik.engine import Engine, Principal
-    from tik.store.fs import FileStore
+    from tik_manager5.engine import Engine, Principal
+    from tik_manager5.store.fs import FileStore
 
     user = user or os.environ.get("TIK_USER") or getpass.getuser()
     host = socket.gethostname().split(".")[0] or "localhost"
@@ -313,7 +313,7 @@ class ActionResult:
 
 
 def _increment_version_required():
-    from tik.core.errors import IncrementVersionRequired
+    from tik_manager5.core.errors import IncrementVersionRequired
 
     return IncrementVersionRequired
 
@@ -321,11 +321,12 @@ def _increment_version_required():
 class Session:
     """The five panel actions for one DCC handler over one engine.
 
-    ``runner`` is a ``tik.workflows.WorkflowRunner``, a ``tik.plugins.PublishRunner``
-    (run as a workflow runner), or anything with ``context``/``validate``/``extract``
-    (published without workflows). When omitted, a ``WorkflowRunner`` is built from
-    the installed plugins if ``tik.plugins`` imports; with no extractors for this
-    DCC the publish falls back to copying the scene file.
+    ``runner`` is a ``tik_manager5.workflows.WorkflowRunner``, a
+    ``tik_manager5.plugins.PublishRunner`` (run as a workflow runner), or anything with
+    ``context``/``validate``/``extract`` (published without workflows). When omitted, a
+    ``WorkflowRunner`` is built from the installed plugins if ``tik_manager5.plugins``
+    imports; with no extractors for this DCC the publish falls back to copying the scene
+    file.
     """
 
     def __init__(
@@ -671,7 +672,7 @@ class Session:
             return []
 
     def _find_work(self, category_id: str, name: str):
-        from tik.engine import naming
+        from tik_manager5.engine import naming
 
         category = self.engine.get(category_id)
         task = self.engine.get(category.parent_id)
@@ -731,8 +732,8 @@ class Session:
             return self._runner
         self._runner_checked = True
         try:
-            from tik.plugins import PluginRegistry
-            from tik.workflows import WorkflowRunner
+            from tik_manager5.plugins import PluginRegistry
+            from tik_manager5.workflows import WorkflowRunner
         except ImportError:
             return None
         registry = PluginRegistry()
@@ -767,7 +768,7 @@ class Session:
         default). The publish version number is claimed only when the first step that
         writes files runs, so a failed scene check burns no number. A failed run keeps
         its run directory, so the next publish of this work version resumes."""
-        from tik.workflows import RunDir, library_for
+        from tik_manager5.workflows import RunDir, library_for
 
         context = runner.context(
             category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
@@ -840,7 +841,7 @@ class Session:
 
     def _scene_hash(self, ctx) -> Optional[str]:
         """The saved scene's content hash, so unchanged steps can be reused; None if unread."""
-        from tik.workflows.runs import hash_path
+        from tik_manager5.workflows.runs import hash_path
 
         path = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
         try:
@@ -945,7 +946,7 @@ class Session:
 
 
 def _as_workflow_runner(runner):
-    """``runner`` as a ``tik.workflows.WorkflowRunner``: itself, one made from a
+    """``runner`` as a ``tik_manager5.workflows.WorkflowRunner``: itself, one made from a
     ``PublishRunner``, or None for anything else (a duck-typed runner keeps the
     validate / extract flow)."""
     if runner is None:
@@ -953,8 +954,8 @@ def _as_workflow_runner(runner):
     if callable(getattr(runner, "run_workflow", None)):
         return runner
     try:
-        from tik.plugins import PublishRunner
-        from tik.workflows import WorkflowRunner
+        from tik_manager5.plugins import PublishRunner
+        from tik_manager5.workflows import WorkflowRunner
     except ImportError:
         return None
     if isinstance(runner, PublishRunner):

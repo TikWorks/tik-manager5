@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-import tik
+import tik_manager5
 
 REPO = Path(__file__).resolve().parents[2]
 PACKAGING = REPO / "packaging"
@@ -34,12 +34,15 @@ build = load("build")
 def test_one_version_stamp():
     import tik_bridge
 
-    assert build.pep440_version() == tik.__version__
-    assert tik_bridge.__version__ == tik.__version__
+    assert build.pep440_version() == tik_manager5.__version__
+    assert tik_bridge.__version__ == tik_manager5.__version__
     pyproject = (REPO / "pyproject.toml").read_text()
-    assert 'dynamic = ["version"]' in pyproject and 'path = "src/tik/__init__.py"' in pyproject
+    assert (
+        'dynamic = ["version"]' in pyproject
+        and 'path = "src/tik_manager5/__init__.py"' in pyproject
+    )
     props = (REPO / "hub" / "Directory.Build.props").read_text()
-    assert "src/tik/__init__.py" in props
+    assert "src/tik_manager5/__init__.py" in props
 
 
 @pytest.mark.parametrize(
@@ -75,14 +78,16 @@ def test_verify_python_refuses_a_wrong_archive(tmp_path):
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory):
     """A wheel shaped like the real one (the real one is built with pip in CI)."""
-    out = tmp_path_factory.mktemp("dist") / f"tik_engine-{tik.__version__}-py3-none-any.whl"
+    out = (
+        tmp_path_factory.mktemp("dist") / f"tik_engine-{tik_manager5.__version__}-py3-none-any.whl"
+    )
     src = REPO / "src"
     with zipfile.ZipFile(out, "w") as archive:
-        for path in sorted((src / "tik").rglob("*.py")):
+        for path in sorted((src / "tik_manager5").rglob("*.py")):
             archive.write(path, path.relative_to(src).as_posix())
         archive.writestr(
-            f"tik_engine-{tik.__version__}.dist-info/METADATA",
-            f"Metadata-Version: 2.1\nName: tik-engine\nVersion: {tik.__version__}\n",
+            f"tik_engine-{tik_manager5.__version__}.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: tik-engine\nVersion: {tik_manager5.__version__}\n",
         )
     return out
 
@@ -100,7 +105,7 @@ def staged(tmp_path_factory, wheel):
 def test_stage_layout(staged):
     for rel in (
         "python/bin/python3",
-        "src/tik/__init__.py",
+        "src/tik_manager5/__init__.py",
         "bridge/tik_bridge/maya_setup/__init__.py",
         "bridge/tik_bridge/maya_setup/module/scripts/userSetup.py",
         "hub/Tik.Hub",
@@ -113,13 +118,13 @@ def test_stage_layout(staged):
         "VERSION",
     ):
         assert (staged / rel).exists(), rel
-    assert (staged / "VERSION").read_text().strip() == tik.__version__
+    assert (staged / "VERSION").read_text().strip() == tik_manager5.__version__
     # The proprietary services are never part of the LGPL distribution (decision 0001).
     for folder in ("relay", "gateway"):
         assert not (staged / folder).exists(), folder
     for package in ("tik_relay", "tik_gateway"):
         assert not list(staged.rglob(package)), package
-    pth = next(staged.glob("python/lib/python3.*/site-packages/tik.pth"))
+    pth = next(staged.glob("python/lib/python3.*/site-packages/tik_manager5.pth"))
     assert (pth.parent / pth.read_text().strip()).resolve() == (staged / "src").resolve()
     assert next(staged.glob("wheels/tik_engine-*.whl"))
 
@@ -129,7 +134,7 @@ def test_staged_tik_runs_from_its_own_python(staged, tmp_path):
     version = subprocess.run(
         [str(staged / "bin/tik"), "--version"], capture_output=True, text=True, env=env
     )
-    assert version.stdout.strip() == f"tik {tik.__version__}"
+    assert version.stdout.strip() == f"tik {tik_manager5.__version__}"
     listing = subprocess.run(
         [str(staged / "bin/tik"), "dcc", "list", "--json"], capture_output=True, text=True, env=env
     )
@@ -163,12 +168,12 @@ def test_smoke_script_against_the_staged_copy(staged, tmp_path):
 
 def test_linux_tarball(staged, tmp_path):
     path = build.linux_tarball(staged, tmp_path)
-    name = f"tik-manager5-{tik.__version__}-linux-x64"
+    name = f"tik-manager5-{tik_manager5.__version__}-linux-x64"
     assert path.name == f"{name}.tar.gz"
     with tarfile.open(path) as tar:
         names = tar.getnames()
         member = tar.getmember(f"{name}/install.sh")
-    assert f"{name}/bin/tik" in names and f"{name}/src/tik/cli.py" in names
+    assert f"{name}/bin/tik" in names and f"{name}/src/tik_manager5/cli.py" in names
     assert member.mode & 0o111 and member.uid == 0
 
 
@@ -176,7 +181,7 @@ def test_macos_app(staged, tmp_path):
     app = build.macos_app(staged, tmp_path)
     contents = app / "Contents"
     assert (contents / "MacOS" / "Tik.Hub").is_file()
-    assert (contents / "Resources/tik/src/tik/__init__.py").is_file()
+    assert (contents / "Resources/tik/src/tik_manager5/__init__.py").is_file()
     assert not (contents / "Resources/tik/hub").exists()
     plist = (contents / "Info.plist").read_text()
     assert "<string>Tik.Hub</string>" in plist
@@ -272,12 +277,12 @@ def test_inno_script_structure():
 def test_inno_script_runs_what_the_package_has(staged):
     text = ISS.read_text()
     assert r"{app}\hub\Tik.Hub.exe" in text and r"{app}\python\python.exe" in text
-    assert '-m tik.cli dcc install --all"' in text
-    assert "-m tik.cli dcc install --all --uninstall" in text
+    assert '-m tik_manager5.cli dcc install --all"' in text
+    assert "-m tik_manager5.cli dcc install --all --uninstall" in text
     assert "Install Tik Manager into detected DCCs" in text
     assert 'Name: "{autoprograms}\\Tik Manager Hub"' in text
     # The staged layout (here the Linux one) has what the installer refers to.
-    assert (staged / "src" / "tik" / "cli.py").is_file() and (staged / "bin").is_dir()
+    assert (staged / "src" / "tik_manager5" / "cli.py").is_file() and (staged / "bin").is_dir()
 
 
 def test_inno_code_blocks_balance():
@@ -310,9 +315,9 @@ def test_workflow_is_valid_yaml():
 
 
 def test_the_lgpl_engine_never_imports_the_proprietary_services():
-    """The wheel is src/tik alone, and nothing in it reaches for relay/ or gateway/."""
+    """The wheel is src/tik_manager5 alone, and nothing in it reaches for relay/ or gateway/."""
     text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'packages = ["src/tik"]' in text
+    assert 'packages = ["src/tik_manager5"]' in text
     pattern = re.compile(r"^\s*(from|import)\s+tik_(relay|gateway)\b", re.M)
     offenders = [
         str(path.relative_to(REPO))

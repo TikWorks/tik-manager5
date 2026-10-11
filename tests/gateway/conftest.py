@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from tik.seats import GatewayClient, decode_invitation
 from tik_gateway.cli import main as gateway_main
 from tik_gateway.server import GatewayServer, make_server
 from tik_gateway.service import Settings
+from tik_manager5.seats import GatewayClient, decode_invitation
 
 
 @dataclass

@@ -24,14 +24,14 @@ import socket
 import sys
 from pathlib import Path
 
-from tik.commands._common import CommandError, cli_principal
-from tik.core.errors import TikError
-from tik.core.ids import is_id
-from tik.core.records import Record
-from tik.engine import METADATA_DIR, Engine
-from tik.engine.auth import live_assignments
-from tik.seats import protocol
 from tik_gateway.db import GatewayDb, ProjectRow
+from tik_manager5.commands._common import CommandError, cli_principal
+from tik_manager5.core.errors import TikError
+from tik_manager5.core.ids import is_id
+from tik_manager5.core.records import Record
+from tik_manager5.engine import METADATA_DIR, Engine
+from tik_manager5.engine.auth import live_assignments
+from tik_manager5.seats import protocol
 
 DEFAULT_DB = "tik-gateway.sqlite3"
 
@@ -157,7 +157,7 @@ def _engine(row: ProjectRow, user: str | None) -> tuple[Engine, Record]:
 
 
 def _task(engine: Engine, project: Record, value: str) -> Record:
-    from tik.commands.edit import _find
+    from tik_manager5.commands.edit import _find
 
     if is_id(value):
         record = engine.index.find(value)

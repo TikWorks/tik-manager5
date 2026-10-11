@@ -8,7 +8,7 @@ namespace Tik.Hub.Rpc;
 /// <summary>How to find or start the sidecar.</summary>
 public sealed record SidecarOptions
 {
-    /// <summary>The Python that has the engine installed (<c>python -m tik.sidecar</c>).</summary>
+    /// <summary>The Python that has the engine installed (<c>python -m tik_manager5.sidecar</c>).</summary>
     public string Python { get; init; } = DefaultPython();
 
     /// <summary>Optional folder prepended to PYTHONPATH (a source checkout's <c>src</c>).</summary>
@@ -38,7 +38,7 @@ public sealed record SidecarOptions
     /// The Python of an installed Tik Manager (packaging/build.py): the hub sits in
     /// <c>&lt;home&gt;/hub</c> (on macOS in <c>TikManager.app/Contents/MacOS</c>, with the home in
     /// <c>Contents/Resources/tik</c>), and the home holds <c>python/</c> and the engine in
-    /// <c>src/tik</c>. Null when the hub does not run from such a layout (a source checkout).
+    /// <c>src/tik_manager5</c>. Null when the hub does not run from such a layout (a source checkout).
     /// </summary>
     public static string? BundledPython(string hubDir, bool? windows = null)
     {
@@ -46,7 +46,7 @@ public sealed record SidecarOptions
         var dir = Path.TrimEndingDirectorySeparator(hubDir);
         foreach (var home in new[] { Path.Combine(dir, ".."), Path.Combine(dir, "..", "Resources", "tik") })
         {
-            if (!Directory.Exists(Path.Combine(home, "src", "tik")))
+            if (!Directory.Exists(Path.Combine(home, "src", "tik_manager5")))
                 continue;
             var python = isWindows
                 ? Path.Combine(home, "python", "python.exe")
@@ -65,7 +65,7 @@ public sealed record DiscoveryInfo(int Pid, int Port, string Token, int Protocol
 
     /// <summary>
     /// <c>%LOCALAPPDATA%\Tik\run</c> on Windows; <c>$XDG_RUNTIME_DIR/tik</c> when that is an existing
-    /// absolute folder; else <c>~/.tik/run</c>. Mirrors <c>tik.sidecar.discovery</c>.
+    /// absolute folder; else <c>~/.tik/run</c>. Mirrors <c>tik_manager5.sidecar.discovery</c>.
     /// </summary>
     public static string DefaultRuntimeDir()
     {
@@ -266,7 +266,7 @@ public sealed class SidecarConnection : IAsyncDisposable
     {
         var args = new List<string>
         {
-            "-m", "tik.sidecar", "--parent-stdin", "--idle-timeout",
+            "-m", "tik_manager5.sidecar", "--parent-stdin", "--idle-timeout",
             options.IdleTimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
         };
         if (!string.IsNullOrEmpty(options.RuntimeDir))

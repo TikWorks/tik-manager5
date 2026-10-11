@@ -1,0 +1,209 @@
+"""Shared helpers for CLI commands: opening a project's store and taking an inventory of it.
+
+The inventory walks the ``FileStore`` layout directly (records, claims, pointers,
+events) so it can report what the store port hides on purpose: half-written or
+unreadable record files, streams whose records are gone, every pointer name.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import socket
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+
+from tik_manager5.core.errors import RecordNotReady, SchemaTooNew, TikError
+from tik_manager5.core.ids import is_id
+from tik_manager5.core.records import Record
+from tik_manager5.engine import METADATA_DIR, Principal, actor_for, streams
+from tik_manager5.store.fs import FileStore
+from tik_manager5.store.fs.names import decode_component
+from tik_manager5.store.port import Claim, ClaimState, Event, Pointer
+
+__all__ = [
+    "CommandError",
+    "add_project_arguments",
+    "metadata_root",
+    "cli_principal",
+    "open_store",
+    "Inventory",
+    "take_inventory",
+    "claim_label",
+]
+
+
+class CommandError(Exception):
+    """A command cannot run. The message is shown as ``tik: error: <message>``."""
+
+    def __init__(self, message: str, code: int = 1):
+        super().__init__(message)
+        self.code = code
+
+
+def add_project_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("project_root", help="the project folder")
+    parser.add_argument(
+        "--metadata-root",
+        metavar="PATH",
+        help=f"metadata folder, when it is not <project_root>/{METADATA_DIR}",
+    )
+
+
+def metadata_root(args: argparse.Namespace) -> Path:
+    meta = getattr(args, "metadata_root", None)
+    return Path(meta) if meta else Path(args.project_root) / METADATA_DIR
+
+
+def cli_principal(user: str | None = None) -> Principal:
+    name = user or os.environ.get("TIK_USER") or getpass.getuser() or "tik"
+    return Principal(name)
+
+
+def open_store(args: argparse.Namespace, *, must_exist: bool = True) -> FileStore:
+    """A FileStore on the project's metadata folder, as ``<user>@<host>``.
+
+    Read-only commands never write through it, so opening it leaves no trace.
+    """
+    meta = metadata_root(args)
+    if must_exist and not meta.is_dir():
+        raise CommandError(f"{meta} does not exist; is {args.project_root} a tik project?")
+    user = getattr(args, "user", None)
+    return FileStore(meta, actor_for(cli_principal(user), socket.gethostname()))
+
+
+# Inventory ----------------------------------------------------------------
+
+
+@dataclass
+class Inventory:
+    records: dict[str, Record] = field(default_factory=dict)
+    #: record id (or file path) -> why it could not be read
+    unreadable: dict[str, str] = field(default_factory=dict)
+    #: stream id -> every claim, conflict copies included
+    claims: dict[str, list[Claim]] = field(default_factory=dict)
+    pointers: dict[str, Pointer] = field(default_factory=dict)
+    unreadable_pointers: dict[str, str] = field(default_factory=dict)
+    events: list[Event] = field(default_factory=list)
+    #: claims that will never become records, marked ``ABANDONED``
+    abandoned: list[Claim] = field(default_factory=list)
+
+    def by_kind(self) -> dict[str, int]:
+        counts: dict[str, int] = defaultdict(int)
+        for record in self.records.values():
+            counts[record.kind] += 1
+        return dict(sorted(counts.items()))
+
+    def event_marks(self) -> dict[str, int]:
+        marks: dict[str, int] = {}
+        for event in self.events:
+            marks[event.actor] = max(marks.get(event.actor, 0), event.seq)
+        return dict(sorted(marks.items()))
+
+    def recorded_numbers(self) -> dict[str, set[int]]:
+        """Stream id -> the numbers of its work version or publish version records."""
+        out: dict[str, set[int]] = defaultdict(set)
+        for record in self.records.values():
+            if record.kind in ("work_version", "publish_version") and record.parent_id:
+                number = record.body.get("number")
+                if isinstance(number, int):
+                    out[record.parent_id].add(number)
+        return out
+
+    def conflicted(self) -> list[Claim]:
+        return [c for c in self.all_claims() if c.conflicted]
+
+    def all_claims(self) -> Iterable[Claim]:
+        for stream_id in sorted(self.claims):
+            yield from self.claims[stream_id]
+
+
+def _walk_files(base: Path) -> Iterable[Path]:
+    if not base.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames):
+            if not name.startswith("."):
+                yield Path(dirpath) / name
+
+
+def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)) -> Inventory:
+    inv = Inventory()
+    root = store.root
+    # Events first: a record written during the walk is then found by the walk.
+    inv.events = store.read_events()
+
+    for path in _walk_files(root / "records"):
+        if path.suffix != ".json":
+            continue
+        rid = path.stem
+        if not is_id(rid):
+            inv.unreadable[str(path.relative_to(root))] = "not a record file name"
+            continue
+        try:
+            record = store.get_record(rid)
+        except RecordNotReady:
+            inv.unreadable[rid] = "empty or half-written"
+            continue
+        except SchemaTooNew as exc:
+            inv.unreadable[rid] = str(exc)
+            continue
+        except (TikError, ValueError, KeyError, TypeError) as exc:
+            inv.unreadable[rid] = f"invalid record: {exc}"
+            continue
+        if record.id != rid:
+            inv.unreadable[rid] = f"file holds record {record.id}"
+            continue
+        inv.records[rid] = record
+
+    claims_dir = root / "claims"
+    if claims_dir.is_dir():
+        for name in sorted(os.listdir(claims_dir)):
+            if name.startswith(".") or not (claims_dir / name).is_dir():
+                continue
+            stream_id = decode_component(name)
+            inv.claims[stream_id] = store.list_claims(stream_id)
+
+    recorded = inv.recorded_numbers()
+    for stream_id, claims in sorted(inv.claims.items()):
+        numbers = recorded.get(stream_id, set())
+        found = {
+            (c.number, c.conflicted): c
+            for c in streams.abandoned_claims(store, stream_id, numbers, stale_after=stale_after)
+        }
+        for claim in claims:  # the store already judged these abandoned (older than a day)
+            if claim.state == ClaimState.ABANDONED and claim.number not in numbers:
+                found.setdefault((claim.number, claim.conflicted), claim)
+        inv.abandoned.extend(found[k] for k in sorted(found))
+
+    pointers_dir = root / "pointers"
+    for path in _walk_files(pointers_dir):
+        if path.suffix != ".json":
+            continue
+        parts = list(path.relative_to(pointers_dir).parts)
+        parts[-1] = parts[-1][: -len(".json")]
+        name = "/".join(decode_component(p) for p in parts)
+        try:
+            pointer = store.read_pointer(name)
+        except (TikError, ValueError) as exc:
+            inv.unreadable_pointers[name] = str(exc)
+            continue
+        if pointer is not None:
+            inv.pointers[name] = pointer
+    return inv
+
+
+def claim_label(inv: Inventory, claim: Claim) -> str:
+    """``work 'main' v002`` style name of a claim, for reports."""
+    stream = inv.records.get(claim.stream_id)
+    if stream is None:
+        where = f"stream {claim.stream_id}"
+    else:
+        where = f"{stream.kind.replace('_', ' ')} {stream.body.get('name', '')!r} ({stream.id})"
+    who = f"{claim.user}@{claim.host}" if claim.user or claim.host else "unknown"
+    return f"{where} v{claim.number:03d}, claimed by {who}"

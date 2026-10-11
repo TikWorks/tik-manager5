@@ -17,9 +17,9 @@ import socket
 import sys
 from pathlib import Path
 
-from tik.commands._common import CommandError, cli_principal
-from tik.engine import METADATA_DIR, Engine
-from tik.relay import protocol
+from tik_manager5.commands._common import CommandError, cli_principal
+from tik_manager5.engine import METADATA_DIR, Engine
+from tik_manager5.relay import protocol
 
 DEFAULT_DB = "tik-relay.sqlite3"
 

@@ -2,10 +2,10 @@ import threading
 
 import pytest
 
-from tik.core import canonical
-from tik.core.errors import SchemaTooNew
-from tik.core.ids import _uuid7_polyfill, derived_id, id_timestamp_ms, is_id, new_id
-from tik.core.records import SCHEMA_VERSION, Record
+from tik_manager5.core import canonical
+from tik_manager5.core.errors import SchemaTooNew
+from tik_manager5.core.ids import _uuid7_polyfill, derived_id, id_timestamp_ms, is_id, new_id
+from tik_manager5.core.records import SCHEMA_VERSION, Record
 
 
 def test_new_id_is_uuid7_string():

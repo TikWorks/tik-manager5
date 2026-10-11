@@ -7,12 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tik.cli import main
-from tik.core.ids import new_id
-from tik.engine import Principal
-from tik.relay.client import RelayClient
-from tik.sidecar.api import Dispatcher, SidecarApi
-from tik.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.cli import main
+from tik_manager5.core.ids import new_id
+from tik_manager5.engine import Principal
+from tik_manager5.relay.client import RelayClient
+from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 from .test_numbering import _closed_port_url
 
@@ -24,7 +24,7 @@ def _run(capsys, *argv):
 
 
 def _project_id(root: Path) -> str:
-    from tik.engine import Engine
+    from tik_manager5.engine import Engine
 
     engine = Engine.open(root, Principal("reader"), host="ws")
     return engine.index.records("project")[0].id
@@ -136,7 +136,7 @@ def test_sidecar_relay_status(tmp_path, relay):
     )
     assert rpc.call("relay.status", {"handle": handle})["state"] == "no_secret"
 
-    from tik.relay.local import LocalRelaySettings
+    from tik_manager5.relay.local import LocalRelaySettings
 
     LocalRelaySettings().set_secret(project["id"], relay.server.db.add_project(project["id"]))
     status = rpc.call("relay.status", {"handle": handle})

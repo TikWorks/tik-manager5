@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from tik.engine import NotConflicted
-from tik.engine.conflicts import describe
+from tik_manager5.engine import NotConflicted
+from tik_manager5.engine.conflicts import describe
 
 from .conftest import ANIL
 
@@ -152,7 +152,7 @@ def test_one_person_on_two_machines_is_named_with_the_machine(make_engine, shot,
 
 
 def test_conflicts_of_an_unknown_record_raise(make_engine, shot):
-    from tik.core.errors import RecordNotFound
+    from tik_manager5.core.errors import RecordNotFound
 
     with pytest.raises(RecordNotFound):
         make_engine().conflicts("01a0db4d-0000-7000-8000-000000000001")

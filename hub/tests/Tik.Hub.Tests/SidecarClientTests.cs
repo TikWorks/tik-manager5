@@ -211,7 +211,7 @@ public sealed class DiscoveryTests
     public void Launch_arguments_follow_the_protocol()
     {
         var args = SidecarConnection.LaunchArguments(new SidecarOptions { RuntimeDir = "/tmp/x", IdleTimeoutSeconds = 300 });
-        Assert.Equal(["-m", "tik.sidecar", "--parent-stdin", "--idle-timeout", "300", "--runtime-dir", "/tmp/x"], args);
+        Assert.Equal(["-m", "tik_manager5.sidecar", "--parent-stdin", "--idle-timeout", "300", "--runtime-dir", "/tmp/x"], args);
     }
 
     [Fact]

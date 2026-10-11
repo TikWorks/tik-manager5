@@ -29,7 +29,7 @@ project
                     └── publish version
 ```
 
-Every record uses the envelope in `src/tik/core/records.py`: `kind`, `id`,
+Every record uses the envelope in `src/tik_manager5/core/records.py`: `kind`, `id`,
 `parent_id`, `schema_version`, `created_by`, `created_at`, `host`, `body`,
 `meta`. Ids are UUIDv7 strings. Paths inside bodies are POSIX-style and
 relative to the project root, never absolute.
@@ -62,7 +62,7 @@ the work's publish is never re-created, so revive it to publish again.
 
 Names, statuses, notes, tags and deletion change over time, so they are
 annotation records, one per change. The latest change wins, judged by what
-each writer had seen (decision 0003). The rule lives in `tik.core.annotations`
+each writer had seen (decision 0003). The rule lives in `tik_manager5.core.annotations`
 (`resolve_annotations`); `ProjectIndex` and `LocalCache` both call it.
 
 1. **Actor.** An annotation's actor is the `actor` of the `record.created`
@@ -107,7 +107,7 @@ A conflicted field (rule 4) is shown, not hidden. `index.conflicted_fields()` li
 conflicted (target, field) of the project, `label`, `status`, `note`, `tag`, `deleted`,
 `subproject_type` and `metadata.<key>` alike; `ProjectIndex` and `CacheIndex` give the same
 answers. Only a field two or more actors wrote can conflict, so it is cheap.
-`Engine.conflicts(record_id=None, subtree=False)` (`tik.engine.conflicts`) describes them:
+`Engine.conflicts(record_id=None, subtree=False)` (`tik_manager5.engine.conflicts`) describes them:
 for each, the record, the field, every competing value with who wrote it (principal and
 machine) and which one is shown, and a sentence such as "Renamed to “Hero” by anil and to
 “Villain” by arda at the same time; showing “Villain”." The sidecar serves it as
@@ -124,7 +124,7 @@ the same way.
 
 Subprojects, tasks and categories are created, renamed, deleted and restored by
 people (the hub's tree, `tik create` / `rename` / `delete` / `restore`). The engine
-(`tik.engine.project`) holds these rules for every client, `annotations.set`
+(`tik_manager5.engine.project`) holds these rules for every client, `annotations.set`
 included:
 
 - A typed name is non-empty, does not start or end with a space or end with a dot,
@@ -173,12 +173,12 @@ TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
   overrides the project's; a task under the shot inherits the shot's; a category, work or
   version sees its task's. `Engine.metadata(record_id)` returns every key with its value,
   the record it came from, whether this record overrides it, and what it would inherit
-  without the override (`tik.engine.metadata`).
+  without the override (`tik_manager5.engine.metadata`).
 - **Types.** A key TM4 defines is checked against its type (`integer`, `float`,
   `vector2Int`, `combo` with its choices, ...). The definitions are TM4's defaults, then
   the imported commons `metadata.json` and the project's `project_metadata.json`. Other
   keys take any JSON value but null. People type values as text (`25`, `1920x1080`,
-  `true`); `tik.core.metadata.parse_text` reads it by the key's type.
+  `true`); `tik_manager5.core.metadata.parse_text` reads it by the key's type.
 - **DCCs.** Save New Work applies the resolved `fps`, `start_frame`/`end_frame` and
   `resolution` to the scene before its first work version is saved; Save and Increment
   Version leave the scene alone and report a mismatch, as TM4's metadata pre-checks do.
@@ -190,7 +190,7 @@ TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
 ### Production trackers
 
 A project can be linked to a production tracker (Kitsu, ftrack or Flow Production
-Tracking; SyncSketch later) and its structure pulled from it (`tik.trackers`, decisions 0005
+Tracking; SyncSketch later) and its structure pulled from it (`tik_manager5.trackers`, decisions 0005
 and 0008). Every link is an annotation with `field` `tracker.<name>` (`tracker.kitsu`,
 `tracker.ftrack`, `tracker.flow`; a name is lowercase letters,
 digits and `_`), so existing records can be linked and the latest change wins as above.
@@ -223,7 +223,7 @@ The value is a JSON object, or null to unlink:
 ## Project templates
 
 What a new project starts with: TM4's New Project "Template" (decision 0009,
-`tik.engine.templates`). A template is not a record; applying one at project creation
+`tik_manager5.engine.templates`). A template is not a record; applying one at project creation
 (`tik init --template`, `project.create` with `template`, the hub's New Project) writes
 ordinary records through the engine's normal create calls:
 
@@ -286,7 +286,7 @@ project's subprojects and metadata to the user's folder.
 ## Publish workflows
 
 Which validators and extractors a publish runs, and in what order, is a publish workflow
-(decision 0006, `tik.workflows`). Workflows are project configuration, not records: one
+(decision 0006, `tik_manager5.workflows`). Workflows are project configuration, not records: one
 JSON file each, edited by TDs and kept in git or the sync folder with the project.
 
 ```
@@ -307,7 +307,7 @@ A step runs after the one listed before it unless `after` names others (`[]`: no
 is one comparison, such as `{"metadata": "mode", "equals": "anim"}` (sources `metadata`,
 `setting`, `context`; operators `equals`, `not_equals`).
 Files are written with sorted keys, a two-space indent and a final newline; the workflow's
-hash is `sha256:` of its canonical JSON (`tik.core.canonical`).
+hash is `sha256:` of its canonical JSON (`tik_manager5.core.canonical`).
 
 **Selection.** The `publish_workflow` metadata key (inherited like every metadata key) holds
 a workflow name, or `{<category name>: <workflow name>, "*": <workflow name>}`. Unset or
@@ -346,7 +346,7 @@ and never mounts the share (decision 0007). What makes that work is in the recor
   publishes or publish versions outside the task the seat may read. Ending it is a `deleted`
   annotation on the assignment (the latest change wins); a new task is a new assignment.
   `GrantPolicy` honours assignments for every principal type.
-- **The seat's view** (`tik.engine.seats`, served by `SeatPolicy`, the gateway's policy): the
+- **The seat's view** (`tik_manager5.engine.seats`, served by `SeatPolicy`, the gateway's policy): the
   assigned tasks with their categories, works, publishes and publish versions; of the work
   versions and submissions there only the seat's own; the names of the records above each
   task; the inputs the tasks depend on (every publish version listed in the `inputs` of a
@@ -366,7 +366,7 @@ files are held outside the project tree, in the inbox:
 ```
 
 Its state is the `ingest` annotation on it, an object `{state, by, reason?, validation?,
-publish_version_id?}`; the latest change wins as for every annotation. Only `tik.inbox` writes
+publish_version_id?}`; the latest change wins as for every annotation. Only `tik_manager5.inbox` writes
 it (`annotations.set` refuses the field). States:
 
 | state | meaning |
@@ -412,9 +412,9 @@ A project can name a relay (decision 0004): a `relay` annotation on the project 
 value is the relay's address (`http://host:port`), or null to stop. The latest change wins as
 for any annotation, and every engine reads it again before each claim. The relay's shared
 secret is never in a record; each machine keeps it in its own settings file
-(`tik.relay.local`).
+(`tik_manager5.relay.local`).
 
-With a relay, `Engine` claims a number in three steps (`tik.engine.numbering`):
+With a relay, `Engine` claims a number in three steps (`tik_manager5.engine.numbering`):
 
 1. Ask the relay for the next number of the stream (`claim(stream, owner_token, hint,
    request_id)`). `hint` is the highest number this machine's claim files show, so the relay

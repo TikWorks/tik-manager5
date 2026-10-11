@@ -3,13 +3,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tik.core import canonical
-from tik.core.errors import ClaimCollision, RecordNotReady
-from tik.core.ids import new_id
-from tik.core.records import Record
-from tik.store.fs import FileStore
-from tik.store.fs.names import decode_component, encode_component
-from tik.store.port import ClaimState, Visibility
+from tik_manager5.core import canonical
+from tik_manager5.core.errors import ClaimCollision, RecordNotReady
+from tik_manager5.core.ids import new_id
+from tik_manager5.core.records import Record
+from tik_manager5.store.fs import FileStore
+from tik_manager5.store.fs.names import decode_component, encode_component
+from tik_manager5.store.port import ClaimState, Visibility
 
 from .store_contract import StoreContract
 
@@ -237,7 +237,7 @@ def test_read_events_skips_old_segments(root, monkeypatch):
     store = FileStore(root, "a", events_per_segment=2)
     for _ in range(6):
         store.append_event("x")
-    from tik.store.fs import atomic
+    from tik_manager5.store.fs import atomic
 
     opened = []
     real = atomic.read_bytes_shared

@@ -6,10 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from tik.core.errors import RecordNotFound
-from tik.engine.errors import PublishError
-from tik.engine.publishing import MANIFEST_NAME, live_pointer, promoted_pointer, publish_id_for
-from tik.store.port import ClaimState
+from tik_manager5.core.errors import RecordNotFound
+from tik_manager5.engine.errors import PublishError
+from tik_manager5.engine.publishing import (
+    MANIFEST_NAME,
+    live_pointer,
+    promoted_pointer,
+    publish_id_for,
+)
+from tik_manager5.store.port import ClaimState
 
 from .conftest import ANIL, FakeSceneHandler
 
@@ -154,7 +159,7 @@ def test_abandon_publish_releases_the_claim(engine, work_version):
     assert [c.number for c in listed] == [1]
     # The released ticket cannot be committed, and its number is never reused.
     (ticket.directory / "a.abc").write_bytes(b"x")
-    from tik.core.errors import ClaimNotOwned
+    from tik_manager5.core.errors import ClaimNotOwned
 
     with pytest.raises(ClaimNotOwned):
         engine.commit_publish(ticket, [("m", "a.abc")], "m")
@@ -163,7 +168,7 @@ def test_abandon_publish_releases_the_claim(engine, work_version):
 
 
 def test_committed_publish_cannot_be_abandoned(engine, work_version):
-    from tik.core.errors import ClaimAlreadyRecorded
+    from tik_manager5.core.errors import ClaimAlreadyRecorded
 
     ticket = engine.prepare_publish(work_version.id)
     (ticket.directory / "a.abc").write_bytes(b"x")
@@ -279,7 +284,7 @@ def test_published_work_version_is_frozen(engine, shot, work_version):
     handler = FakeSceneHandler()
     engine.save(work_version.id, handler)  # allowed before publishing
     engine.publish(work_version.id, _extract({"m": ("a", b"1")}), "m")
-    from tik.core.errors import IncrementVersionRequired
+    from tik_manager5.core.errors import IncrementVersionRequired
 
     with pytest.raises(IncrementVersionRequired):
         engine.save(work_version.id, handler)
@@ -342,8 +347,8 @@ def _w(path):
 
 
 def test_publish_with_relative_project_root(backend, tmp_path, monkeypatch):
-    from tik.engine import Engine, actor_for
-    from tik.store.memory import MemoryStore
+    from tik_manager5.engine import Engine, actor_for
+    from tik_manager5.store.memory import MemoryStore
 
     from .conftest import ARDA
 

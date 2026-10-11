@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from tik.engine import Engine, Principal
-from tik.engine.errors import InvalidTemplate
-from tik.engine.templates import (
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine.errors import InvalidTemplate
+from tik_manager5.engine.templates import (
     BUILTIN_TEMPLATES,
     DEFAULT_TEMPLATE,
     TM4_CATEGORIES,
@@ -143,9 +143,9 @@ def test_typed_settings_replace_the_templates_and_none_drops_one(engine):
 def test_types_match_what_the_tm4_importer_makes_of_the_same_structure(tmp_path):
     """A TM4 project made from TM4's Asset-Shot template, imported, has the same subprojects,
     types and metadata as a TM5 project made from the built-in one."""
-    from tik.engine.templates import _TM4_STRUCTURES
-    from tik.importers.tm4 import TM4Importer
-    from tik.store.fs import FileStore
+    from tik_manager5.engine.templates import _TM4_STRUCTURES
+    from tik_manager5.importers.tm4 import TM4Importer
+    from tik_manager5.store.fs import FileStore
 
     def with_ids(node, counter):
         node = dict(node)

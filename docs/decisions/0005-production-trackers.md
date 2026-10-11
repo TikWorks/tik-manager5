@@ -21,7 +21,7 @@ TM5 adds three constraints TM4 did not have:
 
 ## Decision
 
-**A tracker port.** `tik.trackers.port.TrackerPort` is everything sync and push need from a
+**A tracker port.** `tik_manager5.trackers.port.TrackerPort` is everything sync and push need from a
 tracker:
 
 - `connect` and `projects` (TM4's `authenticate` and `get_projects`).
@@ -30,8 +30,8 @@ tracker:
 - `statuses`.
 - `post_publish` (TM4's `request_review`).
 
-`tik.trackers.kitsu.KitsuTracker` implements it on `urllib` (no gazu, standard library only).
-Flow, ftrack and SyncSketch each add one adapter and one line in `tik.trackers.TRACKERS`. The
+`tik_manager5.trackers.kitsu.KitsuTracker` implements it on `urllib` (no gazu, standard library only).
+Flow, ftrack and SyncSketch each add one adapter and one line in `tik_manager5.trackers.TRACKERS`. The
 CLI, sidecar, hub, sync and push code stays the same: every call takes a `tracker` name,
 `"kitsu"` by default.
 

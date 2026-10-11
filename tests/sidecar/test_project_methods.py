@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from tik.engine import Principal
-from tik.engine.errors import InvalidMetadata
-from tik.engine.new_project import check_new_project, parse_project_metadata
-from tik.sidecar.api import Dispatcher, SidecarApi
-from tik.sidecar.errors import RpcError
+from tik_manager5.engine import Principal
+from tik_manager5.engine.errors import InvalidMetadata
+from tik_manager5.engine.new_project import check_new_project, parse_project_metadata
+from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.sidecar.errors import RpcError
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "tm4"
 
@@ -211,7 +211,7 @@ def test_import_status_of_an_unknown_job(rpc):
 
 
 def test_import_failure_is_reported_by_the_job(rpc, tm4, monkeypatch):
-    from tik.importers.tm4 import TM4Importer
+    from tik_manager5.importers.tm4 import TM4Importer
 
     def boom(self, store, principal, progress=None):
         raise RpcError("disk full")
@@ -223,15 +223,15 @@ def test_import_failure_is_reported_by_the_job(rpc, tm4, monkeypatch):
 
 
 def test_methods_need_no_handle():
-    from tik.sidecar.api import REGISTRY
+    from tik_manager5.sidecar.api import REGISTRY
 
     for name in ("project.check_new", "project.create", "tm4.preview", "tm4.import"):
         assert "handle" not in {p.name for p in REGISTRY[name].params}
 
 
 def test_progress_reaches_the_total(tm4):
-    from tik.importers.tm4 import TM4Importer
-    from tik.store.memory import MemoryStore
+    from tik_manager5.importers.tm4 import TM4Importer
+    from tik_manager5.store.memory import MemoryStore
 
     seen = []
     TM4Importer(tm4).apply(MemoryStore("x"), "arda", lambda d, t: seen.append((d, t)))

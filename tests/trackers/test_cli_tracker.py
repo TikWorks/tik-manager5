@@ -5,8 +5,8 @@ from __future__ import annotations
 import io
 import json
 
-from tik.cli import main
-from tik.trackers.credentials import load_credentials
+from tik_manager5.cli import main
+from tik_manager5.trackers.credentials import load_credentials
 
 from .fake_kitsu import LOGIN, PASSWORD
 

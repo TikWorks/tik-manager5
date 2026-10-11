@@ -1,4 +1,4 @@
-"""A local fake Kitsu (zou) server for tests: the routes ``tik.trackers.kitsu`` calls.
+"""A local fake Kitsu (zou) server for tests: the routes ``tik_manager5.trackers.kitsu`` calls.
 
 Standard library only (``http.server``), so it runs anywhere the engine runs: in a pytest
 thread (``FakeKitsu``) or as a process for the hub's tests::

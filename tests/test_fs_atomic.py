@@ -3,8 +3,8 @@ import os
 
 import pytest
 
-from tik.core.errors import StoreBusy
-from tik.store.fs import atomic
+from tik_manager5.core.errors import StoreBusy
+from tik_manager5.store.fs import atomic
 
 
 class FakeClock:
@@ -160,7 +160,7 @@ def test_windows_code_is_import_safe():
 
 def test_lock_waits_through_windows_delete_pending(tmp_path, monkeypatch):
     """Windows says access denied while a released lock file is pending deletion."""
-    from tik.store.fs import lock as lock_mod
+    from tik_manager5.store.fs import lock as lock_mod
 
     real_open = os.open
     calls = {"n": 0}
@@ -180,7 +180,7 @@ def test_lock_waits_through_windows_delete_pending(tmp_path, monkeypatch):
 
 
 def test_lock_permission_error_is_real_off_windows(tmp_path, monkeypatch):
-    from tik.store.fs import lock as lock_mod
+    from tik_manager5.store.fs import lock as lock_mod
 
     def denied(path, flags, mode=0o777):
         raise PermissionError(errno.EACCES, "Permission denied", str(path))

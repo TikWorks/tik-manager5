@@ -1,0 +1,328 @@
+"""Install (and remove) the Tik Manager integration in each DCC's user folders.
+
+The files are the bridge's own (``tik_bridge.<dcc>_setup``), written without the DCC
+running:
+
+- Maya: ``tik_bridge.mod`` in ``$MAYA_APP_DIR/modules`` (``Documents\\maya``,
+  ``~/Library/Preferences/Autodesk/maya``, ``~/maya``); every Maya version reads it.
+- Houdini: ``packages/tik_bridge.json`` in each version's user folder (``houdini20.5``).
+- Nuke: marked blocks in ``~/.nuke/init.py`` and ``menu.py``; the rest of the files
+  (TM4's block included) is left alone.
+- Blender: the ``tik_manager5`` add-on in each version's ``scripts/addons`` plus a small
+  ``scripts/startup`` module that enables it, so nothing has to be ticked.
+
+Running it again rewrites the same files. Removing takes out only what it wrote.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import os
+import re
+import sys
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+
+import tik_manager5
+from tik_manager5.integrations.detect import DCCS, DISPLAY, DccInstall, Host
+
+__all__ = [
+    "Action",
+    "Target",
+    "engine_path_for_dccs",
+    "find_bridge",
+    "install",
+    "is_installed",
+    "targets",
+    "uninstall",
+]
+
+_VERSION_DIR = re.compile(r"^\d+\.\d+$")
+_HOUDINI_PREF = re.compile(r"^houdini(\d+\.\d+)$")
+
+
+@dataclass
+class Action:
+    """What happened in one DCC user folder."""
+
+    dcc: str
+    label: str
+    status: str  # "installed" | "removed" | "not installed" | "skipped" | "failed"
+    paths: list[str] = field(default_factory=list)
+    note: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status != "failed"
+
+    def to_json(self) -> dict:
+        return {
+            "dcc": self.dcc,
+            "label": self.label,
+            "status": self.status,
+            "paths": self.paths,
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
+class Target:
+    """One user folder of one DCC (per version for Houdini and Blender)."""
+
+    dcc: str
+    label: str
+    folder: Path
+
+
+# Locating the bridge and the engine -------------------------------------------
+
+
+def find_bridge(env: dict[str, str] | None = None) -> Path:
+    """The folder holding the ``tik_bridge`` package.
+
+    ``TIK_BRIDGE_PATH`` first, then ``bridge`` beside the engine's ``src`` (a source
+    checkout and the installers use that layout), then an importable ``tik_bridge``.
+    """
+    env = dict(os.environ) if env is None else env
+    candidates: list[Path] = []
+    for entry in (env.get("TIK_BRIDGE_PATH") or "").split(os.pathsep):
+        if entry:
+            candidates.append(Path(entry))
+    tik_dir = Path(tik_manager5.__file__).resolve().parent
+    candidates += [tik_dir.parent.parent / "bridge", tik_dir.parent]
+    spec = importlib.util.find_spec("tik_bridge")
+    if spec is not None and spec.origin:
+        candidates.append(Path(spec.origin).resolve().parent.parent)
+    for candidate in candidates:
+        if (candidate / "tik_bridge" / "maya_setup" / "__init__.py").is_file():
+            return candidate.resolve()
+    raise LookupError(
+        "the DCC bridge (tik_bridge) was not found; set TIK_BRIDGE_PATH to the folder "
+        "that holds it (the 'bridge' folder of Tik Manager 5)"
+    )
+
+
+def engine_path_for_dccs() -> str:
+    """The folder DCCs add to ``sys.path`` to import the engine, or ``""``.
+
+    That is the folder holding the ``tik_manager5`` package (``src`` in a checkout or an install).
+    A ``site-packages`` folder is not offered: it would put that Python's packages in the
+    DCC's Python.
+    """
+    folder = Path(tik_manager5.__file__).resolve().parent.parent
+    if folder.name.lower() in ("site-packages", "dist-packages"):
+        return ""
+    return str(folder)
+
+
+def _setup_module(bridge: Path, dcc: str) -> ModuleType:
+    if str(bridge) not in sys.path:
+        sys.path.insert(0, str(bridge))
+    return importlib.import_module(f"tik_bridge.{dcc}_setup")
+
+
+# User folders -------------------------------------------------------------------
+
+
+def maya_app_dir(host: Host) -> Path:
+    if host.env.get("MAYA_APP_DIR"):
+        return Path(host.env["MAYA_APP_DIR"])
+    if host.system == "windows":
+        return host.windows_documents / "maya"
+    if host.system == "macos":
+        return host.home / "Library" / "Preferences" / "Autodesk" / "maya"
+    return host.home / "maya"
+
+
+def houdini_pref_dir(host: Host, version: str) -> Path:
+    override = host.env.get("HOUDINI_USER_PREF_DIR")
+    if override:
+        return Path(override.replace("__HVER__", version))
+    if host.system == "windows":
+        return host.windows_documents / f"houdini{version}"
+    if host.system == "macos":
+        return host.home / "Library" / "Preferences" / "houdini" / version
+    return host.home / f"houdini{version}"
+
+
+def _existing_houdini_versions(host: Host) -> set[str]:
+    if host.system == "macos":
+        base = host.home / "Library" / "Preferences" / "houdini"
+        return {p.name for p in _dirs(base) if _VERSION_DIR.match(p.name)}
+    base = host.windows_documents if host.system == "windows" else host.home
+    return {m.group(1) for p in _dirs(base) if (m := _HOUDINI_PREF.match(p.name))}
+
+
+def blender_config_dir(host: Host) -> Path:
+    if host.system == "windows":
+        appdata = host.env.get("APPDATA")
+        base = Path(appdata) if appdata else host.home / "AppData" / "Roaming"
+        return base / "Blender Foundation" / "Blender"
+    if host.system == "macos":
+        return host.home / "Library" / "Application Support" / "Blender"
+    xdg = host.env.get("XDG_CONFIG_HOME")
+    return (Path(xdg) if xdg else host.home / ".config") / "blender"
+
+
+def blender_scripts_dir(host: Host, version: str) -> Path:
+    override = host.env.get("BLENDER_USER_SCRIPTS")
+    if override:
+        return Path(override)
+    return blender_config_dir(host) / version / "scripts"
+
+
+def nuke_dir(host: Host) -> Path:
+    return host.home / ".nuke"
+
+
+def _dirs(base: Path) -> list[Path]:
+    try:
+        return sorted(p for p in base.iterdir() if p.is_dir())
+    except OSError:
+        return []
+
+
+def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target]:
+    """The user folders to write into for ``dcc``: one per detected version, plus folders of
+    versions that are not installed any more but left settings behind."""
+    mine = [i for i in installs if i.dcc == dcc]
+    name = DISPLAY[dcc]
+    if dcc == "maya":
+        return [Target(dcc, name, maya_app_dir(host) / "modules")]
+    if dcc == "nuke":
+        return [Target(dcc, name, nuke_dir(host))]
+    if dcc == "houdini":
+        versions = {i.pref_version for i in mine if i.pref_version} | _existing_houdini_versions(
+            host
+        )
+        if host.env.get("HOUDINI_USER_PREF_DIR") and "__HVER__" not in host.env.get(
+            "HOUDINI_USER_PREF_DIR", ""
+        ):
+            versions = {"any"} if versions else set()
+        return [
+            Target(dcc, f"{name} {v}", houdini_pref_dir(host, v) / "packages")
+            for v in sorted(versions)
+        ]
+    versions = {i.pref_version for i in mine if i.pref_version}
+    versions |= {p.name for p in _dirs(blender_config_dir(host)) if _VERSION_DIR.match(p.name)}
+    if host.env.get("BLENDER_USER_SCRIPTS"):
+        versions = {"any"} if versions else set()
+    return [Target(dcc, f"{name} {v}", blender_scripts_dir(host, v)) for v in sorted(versions)]
+
+
+# Install and remove -------------------------------------------------------------
+
+
+def install(
+    host: Host,
+    dccs: Iterable[str],
+    installs: Sequence[DccInstall],
+    bridge: Path,
+    engine_path: str,
+) -> list[Action]:
+    """Write the integration for each of ``dccs`` into its user folders."""
+    actions: list[Action] = []
+    for dcc in dccs:
+        _check(dcc)
+        found = targets(host, dcc, installs)
+        if not found:
+            actions.append(
+                Action(dcc, DISPLAY[dcc], "skipped", note="no version found to install into")
+            )
+            continue
+        for target in found:
+            actions.append(_install_one(target, bridge, engine_path))
+    return actions
+
+
+def _install_one(target: Target, bridge: Path, engine_path: str) -> Action:
+    folder = str(target.folder)
+    try:
+        setup = _setup_module(bridge, target.dcc)
+        if target.dcc == "maya":
+            paths = [setup.install_module(folder, str(bridge), engine_path)]
+        elif target.dcc == "houdini":
+            paths = [setup.install_package(folder, str(bridge), engine_path)]
+        elif target.dcc == "nuke":
+            paths = list(setup.install(folder, str(bridge), engine_path))
+        else:
+            paths = [
+                setup.install_addon(str(target.folder / "addons"), str(bridge), engine_path),
+                setup.install_enabler(str(target.folder / "startup")),
+            ]
+    except (OSError, RuntimeError, ImportError) as exc:
+        return Action(target.dcc, target.label, "failed", note=str(exc))
+    return Action(target.dcc, target.label, "installed", [str(p) for p in paths])
+
+
+def uninstall(
+    host: Host, dccs: Iterable[str], installs: Sequence[DccInstall], bridge: Path | None
+) -> list[Action]:
+    """Remove what ``install`` wrote, from every user folder it could have written to.
+
+    Needs no bridge for anything but Nuke's blocks; without one, Nuke is skipped.
+    """
+    actions: list[Action] = []
+    for dcc in dccs:
+        _check(dcc)
+        for target in targets(host, dcc, installs):
+            actions.append(_uninstall_one(target, bridge))
+    return actions
+
+
+def _uninstall_one(target: Target, bridge: Path | None) -> Action:
+    folder = target.folder
+    try:
+        if target.dcc == "maya":
+            mod = folder / "tik_bridge.mod"
+            removed = []
+            if mod.is_file() and mod.read_text(errors="replace").startswith("+ tik_bridge "):
+                mod.unlink()
+                removed.append(str(mod))
+        elif target.dcc == "houdini":
+            package = folder / "tik_bridge.json"
+            removed = []
+            if package.is_file():
+                package.unlink()
+                removed.append(str(package))
+        elif target.dcc == "nuke":
+            if bridge is None:
+                return Action(target.dcc, target.label, "skipped", note="no bridge to read")
+            removed = list(_setup_module(bridge, "nuke").uninstall(str(folder)))
+        else:
+            removed = []
+            for path in (
+                folder / "addons" / "tik_manager5.py",
+                folder / "startup" / "tik_manager5_enable.py",
+            ):
+                if path.is_file():
+                    path.unlink()
+                    removed.append(str(path))
+    except (OSError, ImportError) as exc:
+        return Action(target.dcc, target.label, "failed", note=str(exc))
+    return Action(target.dcc, target.label, "removed" if removed else "not installed", removed)
+
+
+def _check(dcc: str) -> None:
+    if dcc not in DCCS:
+        raise ValueError(f"unknown DCC {dcc!r}; expected one of {', '.join(DCCS)}")
+
+
+def is_installed(host: Host, install: DccInstall) -> bool:
+    """Whether the integration files are in place for this DCC install."""
+    if install.dcc == "maya":
+        return (maya_app_dir(host) / "modules" / "tik_bridge.mod").is_file()
+    if install.dcc == "nuke":
+        init = nuke_dir(host) / "init.py"
+        return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
+    if not install.pref_version:
+        return False
+    if install.dcc == "houdini":
+        return (
+            houdini_pref_dir(host, install.pref_version) / "packages" / "tik_bridge.json"
+        ).is_file()
+    scripts = blender_scripts_dir(host, install.pref_version)
+    return (scripts / "addons" / "tik_manager5.py").is_file()

@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tik.seats import (
+from tik_gateway.service import Settings
+from tik_manager5.seats import (
     GatewayClient,
     SeatForbidden,
     SeatRefused,
@@ -16,7 +17,6 @@ from tik.seats import (
     decode_invitation,
     encode_invitation,
 )
-from tik_gateway.service import Settings
 
 from .conftest import start_gateway
 

@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from tests.seat_world import UploadedFile
-from tik.core.errors import PermissionDenied
-from tik.engine import GrantPolicy, Principal
-from tik.engine.seats import SeatPolicy, seat_view
+from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.engine import GrantPolicy, Principal
+from tik_manager5.engine.seats import SeatPolicy, seat_view
 
 
 def test_an_external_principal_sees_nothing_without_an_assignment(studio):

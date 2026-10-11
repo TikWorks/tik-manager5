@@ -7,12 +7,12 @@ import textwrap
 
 import pytest
 
-from tik.cli import main
+from tik_manager5.cli import main
 
 PLUGINS = """
 from pathlib import Path
 
-from tik.plugins import Extractor, ValidationResult, Validator
+from tik_manager5.plugins import Extractor, ValidationResult, Validator
 
 
 class Names(Validator):

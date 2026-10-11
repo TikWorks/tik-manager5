@@ -1,6 +1,6 @@
 """Serve the hub from inside a DCC: the hub is the one UI, the DCC does the scene work.
 
-The DCC runs the same sidecar the hub otherwise launches for itself (``tik.sidecar``), on a
+The DCC runs the same sidecar the hub otherwise launches for itself (``tik_manager5.sidecar``), on a
 background thread, with ``dcc.*`` methods added. The hub that the DCC's shelf starts
 attaches to it through a discovery file in this host's own runtime folder
 (``Tik.Hub --runtime-dir <folder>``), finds ``dcc`` in ``engine.hello`` and shows the work
@@ -13,7 +13,7 @@ open: it returns when the scene changes (``notify``) or when the shelf asks the 
 to the front (``request_raise``).
 
 Needs the engine, so Python 3.11+ at run time; Python 3.9 syntax like the rest of the
-bridge (``tik.sidecar`` is imported when the host starts, not at import).
+bridge (``tik_manager5.sidecar`` is imported when the host starts, not at import).
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ MAX_WAIT_MS = 60000
 def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
     """This DCC process's own runtime folder: a standalone hub never attaches to it by
     accident, and two Mayas never share one."""
-    from tik.sidecar.discovery import discovery_path
+    from tik_manager5.sidecar.discovery import discovery_path
 
     base = os.path.dirname(str(discovery_path()))
     return os.path.join(base, "dcc", "%s-%d" % (dcc or "dcc", pid or os.getpid()))
@@ -115,10 +115,10 @@ class DccHost:
             return self
         from datetime import datetime, timezone
 
-        from tik import __version__
-        from tik.sidecar.api import PROTOCOL_VERSION, Dispatcher, SidecarApi
-        from tik.sidecar.discovery import write_discovery
-        from tik.sidecar.server import SidecarServer
+        from tik_manager5 import __version__
+        from tik_manager5.sidecar.api import PROTOCOL_VERSION, Dispatcher, SidecarApi
+        from tik_manager5.sidecar.discovery import write_discovery
+        from tik_manager5.sidecar.server import SidecarServer
 
         api = SidecarApi(self._principal)
         server = SidecarServer(Dispatcher(api, self.registry()))
@@ -145,7 +145,7 @@ class DccHost:
             return
         from pathlib import Path
 
-        from tik.sidecar.discovery import remove_discovery
+        from tik_manager5.sidecar.discovery import remove_discovery
 
         server, self.server = self.server, None
         server.close()
@@ -264,7 +264,7 @@ class DccHost:
 
     def registry(self) -> Dict[str, Any]:
         """The sidecar's methods with ``engine.hello`` saying which DCC this is, plus ``dcc.*``."""
-        from tik.sidecar import api as sidecar
+        from tik_manager5.sidecar import api as sidecar
 
         Param, Method = sidecar.Param, sidecar.Method
         handle = sidecar.HANDLE

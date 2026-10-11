@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tik.plugins import (
+from tik_manager5.plugins import (
     IngestRequest,
     PluginFailure,
     PluginRegistry,
@@ -52,7 +52,7 @@ def test_tm4_plugins_are_discovered_with_provenance(registry):
 
 def test_tm4_modules_import_without_tik_manager4(registry):
     stand_in = sys.modules["tik_manager4.dcc.validate_core"]
-    assert stand_in.ValidateCore.__module__ == "tik.plugins._tm4_compat"
+    assert stand_in.ValidateCore.__module__ == "tik_manager5.plugins._tm4_compat"
     assert tm4_adapter.tm4_kind(registry.get("validator", "fps").plugin.tm4_class) == "validator"
 
 

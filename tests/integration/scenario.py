@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tik.engine import Engine, Principal
+from tik_manager5.engine import Engine, Principal
 
 ARDA = Principal("arda", "Arda")
 ANIL = Principal("anil", "Anil")

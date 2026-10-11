@@ -7,8 +7,8 @@ Standard library only (``http.server``), like ``fake_kitsu.py``: in a pytest thr
 
 prints ``{"event": "ready", "url": "http://127.0.0.1:PORT"}`` and serves until stdin closes.
 
-Each fake speaks only the subset of its tracker's API that ``tik.trackers.ftrack`` and
-``tik.trackers.flow`` call, shaped as the vendors document it, and both serve the same
+Each fake speaks only the subset of its tracker's API that ``tik_manager5.trackers.ftrack`` and
+``tik_manager5.trackers.flow`` call, shaped as the vendors document it, and both serve the same
 made-up project as the fake Kitsu (``SINTEL``: Sintel Shorts with its assets, sequences,
 shots and tasks), so a sync lays out the same tree from any of them. Nothing here talks to
 a real server, and the routes are checked only against these fakes.

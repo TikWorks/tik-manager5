@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from tik.sidecar.api import Dispatcher
-from tik.sidecar.errors import InvalidParams
+from tik_manager5.sidecar.api import Dispatcher
+from tik_manager5.sidecar.errors import InvalidParams
 
 from ..engine.conftest import FakeSceneHandler
 
@@ -87,7 +87,7 @@ def test_work_versions_details(api, opened, tmp_path):
 
 
 def test_work_versions_details_refuses_paths_outside_the_root(api, opened, tmp_path):
-    from tik.sidecar.api import _project_file
+    from tik_manager5.sidecar.api import _project_file
 
     engine = api.project(opened["handle"]).engine
     assert _project_file(engine, "../outside.ma") is None
@@ -98,7 +98,7 @@ def test_work_versions_details_refuses_paths_outside_the_root(api, opened, tmp_p
 
 
 def test_work_versions_details_wrong_kind(opened):
-    from tik.engine.errors import WrongKind
+    from tik_manager5.engine.errors import WrongKind
 
     with pytest.raises(WrongKind):
         opened["call"]("work_versions.details", work_id=opened["task"]["id"])
@@ -149,7 +149,7 @@ def test_publish_versions_details(api, opened, tmp_path):
 
 
 def test_publish_versions_details_wrong_kind(opened):
-    from tik.engine.errors import WrongKind
+    from tik_manager5.engine.errors import WrongKind
 
     with pytest.raises(WrongKind):
         opened["call"]("publish_versions.details", work_id=opened["category"]["id"])
@@ -245,8 +245,8 @@ def test_context_for_path(api, opened, tmp_path):
 
 def test_hub_methods_over_file_store(tmp_path):
     """The same calls against the default FileStore, as the real hub uses them."""
-    from tik.engine import Principal
-    from tik.sidecar.api import SidecarApi
+    from tik_manager5.engine import Principal
+    from tik_manager5.sidecar.api import SidecarApi
 
     rpc = Dispatcher(SidecarApi(Principal("arda", "Arda", "user"), host="ws1"))
     handle = rpc.call("project.open", {"project_root": str(tmp_path)})["handle"]

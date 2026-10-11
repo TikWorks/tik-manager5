@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from tik.trackers.credentials import (
+from tik_manager5.trackers.credentials import (
     config_path,
     forget_credentials,
     load_credentials,

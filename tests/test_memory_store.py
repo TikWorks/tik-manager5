@@ -1,4 +1,4 @@
-from tik.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 from .store_contract import StoreContract
 

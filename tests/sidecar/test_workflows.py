@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from tik.sidecar.errors import INVALID_PARAMS, INVALID_VALUE, WORKFLOW_ERROR, error_for
-from tik.workflows import Step, Workflow, WorkflowLibrary
+from tik_manager5.sidecar.errors import INVALID_PARAMS, INVALID_VALUE, WORKFLOW_ERROR, error_for
+from tik_manager5.workflows import Step, Workflow, WorkflowLibrary
 
 
 @pytest.fixture

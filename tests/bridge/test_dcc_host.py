@@ -6,9 +6,9 @@ import threading
 
 import pytest
 
-from tik.sidecar.client import SidecarClient, SidecarRpcError
 from tik_bridge.dcc_host import DccHost
 from tik_bridge.session import Session
+from tik_manager5.sidecar.client import SidecarClient, SidecarRpcError
 
 
 @pytest.fixture

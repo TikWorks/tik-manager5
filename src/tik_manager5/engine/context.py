@@ -1,0 +1,110 @@
+"""What every engine operation needs: the store, the project root, the policy and the index."""
+
+from __future__ import annotations
+
+import os
+import socket
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from tik_manager5.core.records import Record
+from tik_manager5.engine.auth import Policy, Principal, authorize
+from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.index import IndexPort
+from tik_manager5.engine.numbering import Numbering
+from tik_manager5.store.port import Claim, StorePort
+
+__all__ = ["EngineContext"]
+
+
+@dataclass
+class EngineContext:
+    store: StorePort
+    project_root: Path
+    policy: Policy
+    index: IndexPort
+    #: Stamped on every record written, so ``created_by@host`` is the store actor.
+    host: str = field(default_factory=socket.gethostname)
+    #: Claims numbers: with claim files alone, or through the project's relay.
+    numbering: Numbering = field(default_factory=Numbering)
+
+    def claim_next(
+        self,
+        stream_id: str,
+        owner_token: str,
+        user: str,
+        *,
+        extra: Mapping[str, Any] | None = None,
+    ) -> Claim:
+        """Claim the next number of a stream (a work's work versions, a publish's publish
+        versions), through the project's relay when it has one."""
+        return self.numbering.claim_next(
+            self.store, self.index, stream_id, owner_token, user, extra=extra, host=self.host
+        )
+
+    def abandon_claim(
+        self, stream_id: str, number: int, owner_token: str, reason: str = ""
+    ) -> Claim:
+        return self.numbering.abandon(
+            self.store, self.index, stream_id, number, owner_token, reason
+        )
+
+    def authorize(self, principal: Principal, action: str, target_id: str | None) -> None:
+        authorize(principal, action, target_id, self.policy)
+
+    def write(self, record: Record) -> Record:
+        """Write a record once, append its ``record.created`` event and index it.
+
+        The record is stamped with this engine's ``host``; use the returned record.
+        """
+        if record.host != self.host:
+            record = replace(record, host=self.host)
+        self.store.put_record(record)
+        event = self.store.append_event(
+            "record.created",
+            record.id,
+            {"kind": record.kind, "parent_id": record.parent_id},
+        )
+        self.index.add(record, event)
+        return record
+
+    def get(self, record_id: str, kind: str | None = None) -> Record:
+        record = self.index.get(record_id)
+        if kind is not None and record.kind != kind:
+            raise WrongKind(f"{record_id} is a {record.kind}, expected a {kind}")
+        return record
+
+    def abs_path(self, rel_path: str) -> Path:
+        return self.project_root.joinpath(*rel_path.split("/"))
+
+    def rel_path(self, path: str | os.PathLike[str]) -> str:
+        """POSIX path relative to the project root. Raises ``ValueError`` if outside it."""
+        absolute = Path(os.path.abspath(path))
+        root = Path(os.path.abspath(self.project_root))
+        return absolute.relative_to(root).as_posix()
+
+    def category_path_names(self, category: Record) -> tuple[list[str], str, str]:
+        """(subproject names from the top, task name, category name) used to build paths.
+
+        Uses the names records were created with: renaming never moves files.
+        """
+        task = self.get(category.parent_id or "", "task")
+        subprojects = [
+            r.body.get("name", "") for r in self.index.ancestors(task.id) if r.kind == "subproject"
+        ]
+        subprojects.reverse()
+        return subprojects, task.body.get("name", ""), category.body.get("name", "")
+
+    def work_path_names(self, work: Record) -> tuple[list[str], str, str, str, str]:
+        """(subproject names, task name, category name, dcc, work name) of a work."""
+        category = self.get(work.parent_id or "", "category")
+        subprojects, task_name, category_name = self.category_path_names(category)
+        return (
+            subprojects,
+            task_name,
+            category_name,
+            work.body.get("dcc", ""),
+            work.body.get("name", ""),
+        )

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from tik.workflows import (
+from tik_manager5.workflows import (
     Step,
     Workflow,
     WorkflowError,

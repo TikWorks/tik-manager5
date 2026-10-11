@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from tik.trackers import (
+from tik_manager5.trackers import (
     TRACKERS,
     TrackerAuthError,
     TrackerError,
@@ -15,8 +15,8 @@ from tik.trackers import (
     TrackerUnavailable,
     open_tracker,
 )
-from tik.trackers.credentials import Credentials
-from tik.trackers.ftrack import FtrackTracker
+from tik_manager5.trackers.credentials import Credentials
+from tik_manager5.trackers.ftrack import FtrackTracker
 
 from .fake_trackers import FTRACK_KEY, FTRACK_USER, FakeFtrack
 

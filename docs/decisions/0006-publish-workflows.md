@@ -20,7 +20,7 @@ pipeline TDs:
 - A failed run resumes from the failed step and skips steps whose inputs did not change.
 - Artists never see the graph.
 
-Before this, a publish ran a fixed sequence (`tik.plugins.PublishRunner`, TM4's
+Before this, a publish ran a fixed sequence (`tik_manager5.plugins.PublishRunner`, TM4's
 `Publisher`):
 
 1. Every scene validator enabled by default.
@@ -215,7 +215,7 @@ plugin names (as the panel sends them) or step ids.
 Publish versions written before this change, and those made without the plugin runner
 (the scene-copy fallback, direct engine calls), have no `workflow` field.
 
-**One runner, in process, with a seam for a farm.** `tik.workflows.WorkflowRunner` is a
+**One runner, in process, with a seam for a farm.** `tik_manager5.workflows.WorkflowRunner` is a
 `PublishRunner`: everything that worked before still works. It owns gating, conditions,
 settings, hashing and state. It hands each step to a host (`run_step(step, plugin,
 context) -> StepResult`). Phase 2 ships `InProcessHost`, which runs inside the DCC. A

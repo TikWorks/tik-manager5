@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from tik.relay import protocol
+from tik_manager5.relay import protocol
 
 __all__ = ["RelayDb", "RelayServer", "RelayRequestError", "make_server"]
 

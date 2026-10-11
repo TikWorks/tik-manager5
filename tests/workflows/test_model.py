@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from tik.workflows import Step, Workflow, WorkflowError, loads_workflow, parse_workflow
-from tik.workflows.bind import check_workflow
-from tik.workflows.model import Condition, step_id_for
+from tik_manager5.workflows import Step, Workflow, WorkflowError, loads_workflow, parse_workflow
+from tik_manager5.workflows.bind import check_workflow
+from tik_manager5.workflows.model import Condition, step_id_for
 
-PACKAGE = Path(__file__).resolve().parents[2] / "src" / "tik" / "workflows"
+PACKAGE = Path(__file__).resolve().parents[2] / "src" / "tik_manager5" / "workflows"
 
 
 def wf(*steps, **kwargs):

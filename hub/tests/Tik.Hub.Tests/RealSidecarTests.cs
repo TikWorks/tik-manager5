@@ -110,7 +110,7 @@ public sealed class RealSidecarTests
         // The live-refresh long poll sees records the DCC panel writes.
         Assert.False(await api.WaitForChangesAsync(0));
         Engine.Run("-c",
-            "import sys; from tik.engine import Engine, Principal; "
+            "import sys; from tik_manager5.engine import Engine, Principal; "
             + "e = Engine.open(sys.argv[1], Principal('anil', 'Anil', 'user'), host='ws-anil'); "
             + "e.create_subproject(sys.argv[2], 'SH0030', 'shot')",
             root, sample.GetProperty("project_id").GetString()!);

@@ -1,0 +1,568 @@
+"""Creating project, subproject, task, category, work, principal and grant records; annotations.
+
+Publish records are created by ``tik_manager5.engine.publishing`` on a work's first publish.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from tik_manager5.core import metadata as md
+from tik_manager5.core.annotations import INGEST_STATES, RESERVED_ANNOTATION_FIELDS, tracker_of
+from tik_manager5.core.records import Record
+from tik_manager5.engine import naming
+from tik_manager5.engine.auth import (
+    ASSIGNMENT_CAPABILITIES,
+    CAPABILITIES,
+    PRINCIPAL_TYPES,
+    Principal,
+)
+from tik_manager5.engine.context import EngineContext
+from tik_manager5.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
+from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.relay.client import check_url
+
+__all__ = ["Projects", "STRUCTURE_KINDS", "VERSION_KINDS"]
+
+# Children whose names share one directory on disk.
+_DIR_SIBLINGS = ("subproject", "task")
+
+#: The project structure a person edits by hand: renamed, deleted and restored by label.
+#: Labels are unique among the live siblings of one kind (case-insensitive).
+STRUCTURE_KINDS = ("subproject", "task", "category")
+
+#: Numbered records under a work. Deleted and restored by annotation; files never move.
+VERSION_KINDS = ("work_version", "publish_version")
+
+
+class Projects:
+    def __init__(self, ctx: EngineContext):
+        self.ctx = ctx
+
+    # Helpers ---------------------------------------------------------------
+    def _parent(self, parent_id: str, allowed: Iterable[str]) -> Record:
+        parent = self.ctx.get(parent_id)
+        allowed = tuple(allowed)
+        if parent.kind not in allowed:
+            raise WrongKind(f"a {parent.kind} cannot be the parent here; expected {allowed}")
+        return parent
+
+    def _check_collision(self, name: str, siblings: Iterable[Record]) -> None:
+        naming.sanitize_component(name)  # raises InvalidName early
+        siblings = list(siblings)
+        # Deleted siblings still own their folders on disk, so they count.
+        hit = naming.find_collision(name, [s.body.get("name", "") for s in siblings])
+        if hit is not None:
+            owner = next(s for s in siblings if s.body.get("name", "") == hit)
+            if self.ctx.index.is_deleted(owner.id):
+                message = (
+                    f"{name!r} is taken by the deleted {owner.kind} {hit!r}, whose folder is "
+                    "still on disk: restore it, or pick another name"
+                )
+            else:
+                message = f"{name!r} is taken: the {owner.kind} {hit!r} uses that folder on disk"
+            raise NameCollision(name, hit, owner.id, message)
+
+    def _check_label(
+        self, parent_id: str | None, kind: str, label: str, exclude_id: str | None = None
+    ) -> None:
+        """Refuse ``label`` when a live sibling of the same kind shows the same label."""
+        key = naming.collision_key(label)
+        for sibling in self.ctx.index.children(parent_id, kind):
+            if sibling.id == exclude_id:
+                continue
+            shown = self.ctx.index.label(sibling.id)
+            try:
+                clash = naming.collision_key(shown) == key
+            except InvalidName:
+                continue
+            if clash:
+                raise NameCollision(
+                    label,
+                    shown,
+                    sibling.id,
+                    f"there is already a {kind} named {shown!r} here",
+                )
+
+    def _siblings(self, parent_id: str, kinds: Iterable[str]) -> list[Record]:
+        kinds = tuple(kinds)
+        return [
+            r for r in self.ctx.index.children(parent_id, include_deleted=True) if r.kind in kinds
+        ]
+
+    @staticmethod
+    def _require_text(value: Any, what: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise InvalidName(f"{what} must be a non-empty string")
+        return value
+
+    # Hierarchy -------------------------------------------------------------
+    def create_project(
+        self, principal: Principal, name: str, settings: Mapping[str, Any] | None = None
+    ) -> Record:
+        self.ctx.authorize(principal, "create_project", None)
+        self._require_text(name, "project name")
+        body = {"name": name, "settings": dict(settings or {})}
+        return self.ctx.write(Record.new("project", None, principal.id, body))
+
+    def create_subproject(
+        self, principal: Principal, parent_id: str, name: str, subproject_type: str
+    ) -> Record:
+        self.ctx.authorize(principal, "create_subproject", parent_id)
+        self._parent(parent_id, ("project", "subproject"))
+        naming.check_name(name, "subproject name")
+        _check_type(subproject_type)
+        self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
+        self._check_label(parent_id, "subproject", name)
+        body = {"name": name, "subproject_type": subproject_type}
+        return self.ctx.write(Record.new("subproject", parent_id, principal.id, body))
+
+    def create_task(
+        self,
+        principal: Principal,
+        parent_id: str,
+        name: str,
+        categories: Iterable[str] = (),
+    ) -> Record:
+        """Create a task and, as TM4 does, its first categories (``Model``, ``Rig``...)."""
+        self.ctx.authorize(principal, "create_task", parent_id)
+        self._parent(parent_id, ("project", "subproject"))
+        naming.check_name(name, "task name")
+        categories = list(categories)
+        for category in categories:
+            naming.check_name(category, "category name")
+        for i, category in enumerate(categories):
+            hit = naming.find_collision(category, categories[:i])
+            if hit is not None:
+                raise NameCollision(
+                    category, hit, None, f"category {category!r} is listed twice ({hit!r})"
+                )
+        self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
+        self._check_label(parent_id, "task", name)
+        body = {"name": name}
+        task = self.ctx.write(Record.new("task", parent_id, principal.id, body))
+        for category in categories:
+            self.create_category(principal, task.id, category)
+        return task
+
+    def create_category(self, principal: Principal, task_id: str, name: str) -> Record:
+        self.ctx.authorize(principal, "create_category", task_id)
+        self._parent(task_id, ("task",))
+        naming.check_name(name, "category name")
+        self._check_collision(name, self._siblings(task_id, ("category",)))
+        self._check_label(task_id, "category", name)
+        body = {"name": name}
+        return self.ctx.write(Record.new("category", task_id, principal.id, body))
+
+    def create_work(self, principal: Principal, category_id: str, name: str, dcc: str) -> Record:
+        """Create a work named as TM4 names it: ``<task>_<category>_<name>``.
+
+        ``name`` is what the artist typed (it may be empty); the record keeps the
+        constructed name, which is also the work's folder and file name on disk.
+        """
+        self.ctx.authorize(principal, "create_work", category_id)
+        category = self._parent(category_id, ("category",))
+        self._require_text(dcc, "dcc")
+        if not isinstance(name, str):
+            raise InvalidName("work name must be a string")
+        _subprojects, task_name, category_name = self.ctx.category_path_names(category)
+        full_name = naming.construct_work_name(task_name, category_name, name.strip())
+        naming.sanitize_component(dcc)
+        naming.work_dir_component(full_name)
+        dcc_key = naming.collision_key(dcc)
+        same_dcc = [
+            w
+            for w in self._siblings(category_id, ("work",))
+            if naming.collision_key(w.body.get("dcc", "_")) == dcc_key
+        ]
+        self._check_collision(full_name, same_dcc)
+        body = {"name": full_name, "dcc": dcc}
+        return self.ctx.write(Record.new("work", category_id, principal.id, body))
+
+    # Access control records ------------------------------------------------
+    def create_principal(
+        self,
+        principal: Principal,
+        project_id: str,
+        name: str,
+        principal_type: str = "user",
+        email: str = "",
+    ) -> Record:
+        self.ctx.authorize(principal, "create_principal", project_id)
+        self._parent(project_id, ("project",))
+        if principal_type not in PRINCIPAL_TYPES:
+            raise ValueError(f"principal_type must be one of {sorted(PRINCIPAL_TYPES)}")
+        body = {"name": name, "principal_type": principal_type, "email": email}
+        return self.ctx.write(Record.new("principal", project_id, principal.id, body))
+
+    def create_grant(
+        self,
+        principal: Principal,
+        project_id: str,
+        principal_id: str,
+        scope_id: str,
+        capabilities: Iterable[str],
+    ) -> Record:
+        """Grant ``capabilities`` on ``scope_id`` and its subtree.
+
+        Revoke with a ``deleted`` annotation on the grant.
+        """
+        self.ctx.authorize(principal, "create_grant", scope_id)
+        self._parent(project_id, ("project",))
+        caps = sorted(set(capabilities))
+        unknown = set(caps) - CAPABILITIES
+        if unknown:
+            raise ValueError(f"unknown capabilities {sorted(unknown)}")
+        if project_id not in self.ctx.index.lineage(scope_id):
+            raise ValueError(f"scope {scope_id} is not inside project {project_id}")
+        body = {"principal_id": principal_id, "scope_id": scope_id, "capabilities": caps}
+        return self.ctx.write(Record.new("grant", project_id, principal.id, body))
+
+    def create_assignment(
+        self,
+        principal: Principal,
+        task_id: str,
+        principal_id: str,
+        capabilities: Iterable[str] | None = None,
+        inputs: Iterable[str] = (),
+    ) -> Record:
+        """Assign ``principal_id`` to a task. The assignment derives its grant on the task
+        (``capabilities``, by default ``ASSIGNMENT_CAPABILITIES``); ``inputs`` are publishes
+        or publish versions outside the task the assignee may read too (decision 0007).
+
+        End it with a ``deleted`` annotation on the assignment.
+        """
+        self.ctx.authorize(principal, "create_assignment", task_id)
+        self.ctx.index.refresh()
+        task = self._parent(task_id, ("task",))
+        lineage = self.ctx.index.lineage(task.id)
+        assignee = self.ctx.index.find(principal_id)
+        if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
+            raise WrongKind(f"{principal_id} is not a principal of this project")
+        caps = sorted(set(ASSIGNMENT_CAPABILITIES if capabilities is None else capabilities))
+        unknown = set(caps) - CAPABILITIES
+        if unknown:
+            raise ValueError(f"unknown capabilities {sorted(unknown)}")
+        refs = list(dict.fromkeys(inputs))
+        for ref in refs:
+            found = self.ctx.index.find(ref)
+            if found is None or found.kind not in ("publish", "publish_version"):
+                raise WrongKind(f"input {ref} is not a publish or publish version")
+        body = {
+            "principal_id": principal_id,
+            "task_id": task.id,
+            "capabilities": caps,
+            "inputs": refs,
+        }
+        return self.ctx.write(Record.new("assignment", task.id, principal.id, body))
+
+    # Annotations -----------------------------------------------------------
+    def annotate(
+        self,
+        principal: Principal,
+        target_id: str,
+        field: str,
+        value: Any,
+        *,
+        reserved: bool = False,
+    ) -> Record:
+        """Write one annotation. It supersedes what this index sees for (target, field).
+
+        The index is refreshed first so the writer sees the latest state; ``body.supersedes``
+        lists every actor's latest annotation of the field (docs/schema.md "Annotations").
+        Notes are a log and supersede nothing. Reserved fields (``ingest``) are written only
+        by their own module (``tik_manager5.inbox``), which passes ``reserved=True``.
+        """
+        if field in RESERVED_ANNOTATION_FIELDS and not reserved:
+            raise ValueError(f"{field} is written by its own commands, not as an annotation")
+        if not is_annotation_field(field):
+            raise ValueError(
+                f"field must be one of {sorted(ANNOTATION_FIELDS)}, metadata.<key> or "
+                "tracker.<name>"
+            )
+        metadata_key = md.key_of(field)
+        tracker = tracker_of(field)
+        self.ctx.index.refresh()
+        target = self.ctx.index.find(target_id) if tracker is not None else None
+        if metadata_key is not None:
+            action = "annotate.metadata"
+        elif tracker is not None:
+            # Linking structure configures the project; recording what a publish posted to
+            # the tracker is part of publishing.
+            publish_kinds = ("publish", "publish_version")
+            published = target is not None and target.kind in publish_kinds
+            action = "annotate.tracker_publish" if published else "annotate.tracker"
+        else:
+            action = f"annotate.{field}"
+        self.ctx.authorize(principal, action, target_id)
+        target = self.ctx.get(target_id)
+        if target.kind == "annotation":
+            raise WrongKind("annotations cannot be annotated")
+        if tracker is not None:
+            value = _check_tracker_value(field, value)
+        elif metadata_key is not None:
+            if target.kind not in md.METADATA_KINDS:
+                raise WrongKind(
+                    f"metadata is set on a project, subproject or task; {target_id} is a "
+                    f"{target.kind}"
+                )
+            # null unsets the key here (the record inherits again); anything else is checked
+            # against the project's definitions (TM4's metadata types).
+            if value is not None:
+                value = md.check_value(metadata_key, value, self.definitions(target_id))
+        else:
+            value = _validate_value(field, value)
+        if field == "subproject_type" and target.kind != "subproject":
+            raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
+        if field == "relay" and target.kind != "project":
+            raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
+        if field == "ingest" and target.kind != "submission":
+            raise WrongKind(
+                f"only a submission has an ingest state; {target_id} is a {target.kind}"
+            )
+        # The editing rules hold for every client, annotations.set included.
+        if target.kind in STRUCTURE_KINDS or target.kind == "work":
+            if field == "label":
+                naming.check_name(value, f"{target.kind} name")
+                self._check_sibling_label(target, value)
+            elif field == "deleted" and value is False:
+                self._check_restore(target)
+        elif field == "deleted" and value is False:
+            self._check_ancestors(target)  # work versions, publishes, publish versions
+        body: dict[str, Any] = {"field": field, "value": value}
+        # Latest change wins: the edit supersedes what its writer saw (docs/schema.md,
+        # Annotations). Notes stay a log either way; this only picks the text to show.
+        seen = self.ctx.index.latest_per_actor(target_id, field)
+        body["supersedes"] = sorted(r.id for r in seen)
+        return self.ctx.write(Record.new("annotation", target_id, principal.id, body))
+
+    def definitions(self, record_id: str) -> dict[str, md.MetadataDefinition]:
+        """The metadata definitions of the project ``record_id`` is in: TM4's defaults and
+        any imported from TM4 (``project_metadata.json``, commons ``metadata.json``)."""
+        lineage = self.ctx.index.lineage(record_id)
+        root = self.ctx.index.find(lineage[-1]) if lineage else None
+        settings = root.body.get("settings") if root is not None and root.kind == "project" else {}
+        return md.definitions_from_tm4(settings)
+
+    def _check_sibling_label(self, target: Record, label: str) -> None:
+        if target.kind != "work":
+            self._check_label(target.parent_id, target.kind, label, exclude_id=target.id)
+            return
+        # Works of different DCCs live in different folders: only one DCC's works clash.
+        dcc = naming.collision_key(target.body.get("dcc", "") or "_")
+        key = naming.collision_key(label)
+        for sibling in self.ctx.index.children(target.parent_id, "work"):
+            if sibling.id == target.id:
+                continue
+            if naming.collision_key(sibling.body.get("dcc", "") or "_") != dcc:
+                continue
+            shown = self.ctx.index.label(sibling.id)
+            try:
+                clash = naming.collision_key(shown) == key
+            except InvalidName:
+                continue
+            if clash:
+                raise NameCollision(
+                    label,
+                    shown,
+                    sibling.id,
+                    f"there is already a {target.body.get('dcc', '')} work named {shown!r} here",
+                )
+
+    def _check_ancestors(self, target: Record) -> None:
+        index = self.ctx.index
+        for ancestor_id in index.lineage(target.id)[1:]:
+            if index.is_deleted(ancestor_id):
+                ancestor = index.get(ancestor_id)
+                raise ParentDeleted(
+                    f"the {ancestor.kind} {index.label(ancestor_id)!r} above it is deleted: "
+                    "restore that first"
+                )
+
+    def _check_restore(self, target: Record) -> None:
+        self._check_ancestors(target)
+        label = self.ctx.index.label(target.id)
+        try:
+            self._check_sibling_label(target, label)
+        except NameCollision as exc:
+            raise NameCollision(
+                exc.name,
+                exc.existing,
+                exc.existing_id,
+                f"a live {target.kind} is already named {exc.existing!r}: rename one of them "
+                "before restoring",
+            ) from None
+
+    def _structure(self, target_id: str) -> Record:
+        target = self.ctx.get(target_id)
+        if target.kind not in STRUCTURE_KINDS:
+            raise WrongKind(
+                f"{target_id} is a {target.kind}; expected a subproject, task or category"
+            )
+        return target
+
+    def rename(self, principal: Principal, target_id: str, label: str) -> Record:
+        """Change the display label. Files on disk keep the name the record was created with."""
+        return self.annotate(principal, target_id, "label", label)
+
+    def delete(self, principal: Principal, target_id: str) -> Record:
+        """Tombstone a record. It and everything under it are hidden; no file is touched."""
+        return self.annotate(principal, target_id, "deleted", True)
+
+    def revive(self, principal: Principal, target_id: str) -> Record:
+        return self.annotate(principal, target_id, "deleted", False)
+
+    def rename_structure(self, principal: Principal, target_id: str, label: str) -> Record:
+        """Rename a subproject, task or category (label only; folders keep their names)."""
+        self._structure(target_id)
+        return self.rename(principal, target_id, label)
+
+    def delete_structure(self, principal: Principal, target_id: str) -> Record:
+        """Delete a subproject, task or category: an annotation, never a file operation."""
+        self._structure(target_id)
+        return self.delete(principal, target_id)
+
+    def restore_structure(self, principal: Principal, target_id: str) -> Record:
+        """Undo a delete. Refused under a deleted parent or when a live sibling took the label."""
+        self._structure(target_id)
+        return self.revive(principal, target_id)
+
+    # Works, work versions and publish versions -----------------------------
+    def _of_kind(self, target_id: str, kinds: tuple[str, ...]) -> Record:
+        target = self.ctx.get(target_id)
+        if target.kind not in kinds:
+            raise WrongKind(f"{target_id} is a {target.kind}; expected a {' or '.join(kinds)}")
+        return target
+
+    def rename_work(self, principal: Principal, work_id: str, label: str) -> Record:
+        """Rename a work: a label annotation. Its folder and files keep the constructed
+        name (``<task>_<category>_<name>``) it was created with."""
+        self._of_kind(work_id, ("work",))
+        return self.rename(principal, work_id, label)
+
+    def delete_work(self, principal: Principal, work_id: str) -> Record:
+        """Delete a work: it, its work versions and its publish leave listings. No file is
+        touched."""
+        self._of_kind(work_id, ("work",))
+        return self.delete(principal, work_id)
+
+    def restore_work(self, principal: Principal, work_id: str) -> Record:
+        self._of_kind(work_id, ("work",))
+        return self.revive(principal, work_id)
+
+    def delete_version(self, principal: Principal, record_id: str) -> Record:
+        """Delete a work version or publish version (an annotation; its files stay)."""
+        self._of_kind(record_id, VERSION_KINDS)
+        return self.delete(principal, record_id)
+
+    def restore_version(self, principal: Principal, record_id: str) -> Record:
+        """Undo a delete. Refused while the work (or anything above it) is deleted."""
+        self._of_kind(record_id, VERSION_KINDS)
+        return self.revive(principal, record_id)
+
+    def add_note(self, principal: Principal, record_id: str, text: str) -> Record:
+        """Edit the notes of a work version or publish version: a ``note`` annotation. Notes
+        are a log, so the earlier text stays readable (``notes_of``)."""
+        self._of_kind(record_id, VERSION_KINDS)
+        if not isinstance(text, str):
+            raise ValueError("notes must be a string")
+        return self.annotate(principal, record_id, "note", text)
+
+    def notes_of(self, principal: Principal, record_id: str) -> list[dict[str, Any]]:
+        """The notes log of a work version or publish version: the notes it was saved with,
+        then every note annotation (by record id, for display only). ``current`` marks the
+        text to show, picked by the annotation rule (docs/schema.md, Annotations)."""
+        self.ctx.authorize(principal, "read", record_id)
+        target = self._of_kind(record_id, VERSION_KINDS)
+        index = self.ctx.index
+        picked = index.current(record_id, "note")
+        out = [
+            {
+                "id": target.id,
+                "text": str(target.body.get("notes") or ""),
+                "author": str(target.body.get("author") or target.created_by),
+                "at": target.created_at,
+                "original": True,
+                "current": picked is None,
+            }
+        ]
+        for note in sorted(index.notes(record_id), key=lambda r: r.id):
+            value = note.body.get("value")
+            out.append(
+                {
+                    "id": note.id,
+                    "text": "" if value is None else str(value),
+                    "author": note.created_by,
+                    "at": note.created_at,
+                    "original": False,
+                    "current": picked is not None and note.id == picked.id,
+                }
+            )
+        return out
+
+    def current_notes(self, record: Record) -> str:
+        """The notes to show: the picked note annotation, else the notes it was saved with."""
+        picked = self.ctx.index.current(record.id, "note")
+        value = record.body.get("notes") if picked is None else picked.body.get("value")
+        return "" if value is None else str(value)
+
+    def set_subproject_type(
+        self, principal: Principal, subproject_id: str, subproject_type: str
+    ) -> Record:
+        """Change a subproject's type (``asset``, ``shot``, ...) with a ``subproject_type``
+        annotation; the record keeps the type it was created with."""
+        return self.annotate(principal, subproject_id, "subproject_type", subproject_type)
+
+
+def _check_type(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise ValueError("subproject_type must be a non-empty string without outer spaces")
+    return value
+
+
+def _check_tracker_value(field: str, value: Any) -> Any:
+    """A tracker link is a JSON object (or null: unlinked) that survives canonical JSON."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+        raise ValueError(f"{field} must be a JSON object or null")
+    try:
+        return json.loads(json.dumps(value, allow_nan=False))
+    except (TypeError, ValueError):
+        raise ValueError(f"{field} must hold only JSON values") from None
+
+
+def _validate_value(field: str, value: Any) -> Any:
+    if field == "deleted":
+        if not isinstance(value, bool):
+            raise ValueError("deleted must be true or false")
+        return value
+    if field == "tag":
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, (list, tuple)) or not all(isinstance(t, str) for t in value):
+            raise ValueError("tag must be a string or a list of strings")
+        return sorted(set(value))
+    if field == "label":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("label must be a non-empty string")
+        return value
+    if field == "subproject_type":
+        return _check_type(value)
+    if field == "ingest":
+        if not isinstance(value, dict) or value.get("state") not in INGEST_STATES:
+            raise ValueError(f"ingest must be an object whose state is one of {INGEST_STATES}")
+        try:
+            return json.loads(json.dumps(value, allow_nan=False))
+        except (TypeError, ValueError):
+            raise ValueError("ingest must hold only JSON values") from None
+    if field == "relay":
+        # The relay's address, or null (or "") to stop using one. Never its secret.
+        if value is None or value == "":
+            return None
+        return check_url(value)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    return value

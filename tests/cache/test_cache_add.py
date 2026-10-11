@@ -1,8 +1,8 @@
 """``LocalCache.add``/``records`` and the ``CacheIndex`` adapter details."""
 
-from tik.cache import LocalCache
-from tik.engine import CacheIndex, ProjectIndex
-from tik.store.memory import MemoryStore
+from tik_manager5.cache import LocalCache
+from tik_manager5.engine import CacheIndex, ProjectIndex
+from tik_manager5.store.memory import MemoryStore
 
 from .helpers import annotate, make
 

@@ -8,8 +8,8 @@ import json
 import pytest
 
 from tests.seat_world import UploadedFile
-from tik.core.errors import PermissionDenied
-from tik.inbox import (
+from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.inbox import (
     SubmissionError,
     SubmittedFile,
     accept,

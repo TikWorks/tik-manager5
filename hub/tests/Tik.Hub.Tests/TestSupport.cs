@@ -24,7 +24,7 @@ public static class Engine
         string? repo = null;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "pyproject.toml")) && Directory.Exists(Path.Combine(dir.FullName, "src", "tik")))
+            if (File.Exists(Path.Combine(dir.FullName, "pyproject.toml")) && Directory.Exists(Path.Combine(dir.FullName, "src", "tik_manager5")))
             {
                 repo = dir.FullName;
                 break;
@@ -140,9 +140,9 @@ public static class Engine
         return new RunningProcess(p, JsonDocument.Parse(ready.Result).RootElement.Clone());
     }
 
-    /// <summary><c>tik ...</c> through <c>tik.cli.main</c>.</summary>
+    /// <summary><c>tik ...</c> through <c>tik_manager5.cli.main</c>.</summary>
     public static string Tik(params string[] args) =>
-        Run(["-c", "import sys; from tik.cli import main; sys.exit(main(sys.argv[1:]))", .. args]);
+        Run(["-c", "import sys; from tik_manager5.cli import main; sys.exit(main(sys.argv[1:]))", .. args]);
 }
 
 /// <summary>A background Python process that stops when its stdin closes (or is killed on dispose).</summary>

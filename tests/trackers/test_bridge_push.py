@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from tests.bridge.conftest import FakeHandler
-from tik.trackers import link_project
 from tik_bridge.session import Session, open_engine
+from tik_manager5.trackers import link_project
 
 from .conftest import sync
 

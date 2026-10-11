@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from tik.cli import main
+from tik_manager5.cli import main
 
 
 def _run(capsys, *argv):

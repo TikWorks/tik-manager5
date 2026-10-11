@@ -1,7 +1,7 @@
 # Copied unchanged from tik_manager4 (tik_manager4/dcc/maya/extract/alembic.py), same author
 # (Arda Kutlu), as a fixture for TM5 compatibility testing. tik_manager4 is published
 # under the GPL-3.0 (see its LICENSE). Do not edit the code below:
-# tests/plugins/test_tm4_adapter.py runs it through tik.plugins.tm4_adapter against a
+# tests/plugins/test_tm4_adapter.py runs it through tik_manager5.plugins.tm4_adapter against a
 # fake maya module.
 """Extract Alembic from Maya scene"""
 

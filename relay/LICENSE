@@ -7,5 +7,5 @@ LGPL-3.0-or-later distribution of the Tik Manager 5 engine and DCC bridge, and
 no license to use, copy, modify or distribute them is granted by that license
 or by their presence in this repository.
 
-The relay uses the LGPL engine (tik.relay.protocol, tik.engine) as a library, and
+The relay uses the LGPL engine (tik_manager5.relay.protocol, tik_manager5.engine) as a library, and
 projects talk to it only over its HTTP protocol (docs/decisions/0004-relay.md).

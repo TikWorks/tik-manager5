@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from tik.sidecar.api import Dispatcher
+from tik_manager5.sidecar.api import Dispatcher
 
 
 def _error(rpc: Dispatcher, method: str, params: dict) -> dict:

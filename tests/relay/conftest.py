@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tik.relay.client import RelayClient
+from tik_manager5.relay.client import RelayClient
 from tik_relay.server import RelayServer, make_server
 
 

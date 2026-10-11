@@ -1,0 +1,217 @@
+"""Workflow files in a project, and which one a publish uses.
+
+Workflows live in the project's metadata folder, one file per workflow::
+
+    <metadata root>/workflows/<name>.json          the workflow (hashed, versioned)
+    <metadata root>/workflows/<name>.layout.json   optional: where a graph editor
+                                                   draws each step; never hashed
+
+Files are written as :meth:`Workflow.dumps` writes them (sorted keys, two-space
+indent, final newline), so they diff cleanly in git and a sync folder.
+
+**Selection.** The ``publish_workflow`` metadata key picks the workflow, with
+TM4's metadata inheritance (project > subprojects > task; a category, work or
+version sees its task's). Its value is a workflow name for every category, or an
+object from category name to workflow name with ``"*"`` for the rest::
+
+    "model_publish"
+    {"Model": "model_publish", "Rig": "rig_publish", "*": "default"}
+
+Unset, or ``"default"``, means ``default.json`` when the project has one, else
+the built-in default (every validator, then every extractor: the publish before
+workflows existed).
+
+Python 3.9 syntax: the DCC bridge imports this package.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from tik_manager5.workflows.model import (
+    DEFAULT_NAME,
+    Problem,
+    Workflow,
+    WorkflowError,
+    check_structure,
+    loads_workflow,
+    valid_name,
+)
+
+__all__ = [
+    "WORKFLOWS_DIR",
+    "WORKFLOW_KEY",
+    "LAYOUT_SUFFIX",
+    "Selection",
+    "WorkflowLibrary",
+    "select_name",
+]
+
+WORKFLOWS_DIR = "workflows"
+WORKFLOW_KEY = "publish_workflow"
+LAYOUT_SUFFIX = ".layout.json"
+
+
+@dataclass(frozen=True)
+class Selection:
+    """Which workflow a category's publishes use, and why."""
+
+    name: str
+    reason: str
+    builtin: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "reason": self.reason, "builtin": self.builtin}
+
+
+def select_name(metadata: Mapping[str, Any] | None, category: str) -> tuple[str, str]:
+    """``(workflow name, reason)`` from resolved metadata and the category's name."""
+    value = (metadata or {}).get(WORKFLOW_KEY)
+    if value is None or value == "":
+        return DEFAULT_NAME, f"{WORKFLOW_KEY} is not set"
+    if isinstance(value, str):
+        return value, f"{WORKFLOW_KEY} is {value!r}"
+    if isinstance(value, Mapping):
+        if category in value:
+            return str(value[category]), f"{WORKFLOW_KEY} names it for {category}"
+        folded = {str(k).casefold(): v for k, v in value.items()}
+        if category.casefold() in folded:
+            return str(folded[category.casefold()]), f"{WORKFLOW_KEY} names it for {category}"
+        if "*" in value:
+            return str(value["*"]), f"{WORKFLOW_KEY} names it for every other category"
+        return DEFAULT_NAME, f"{WORKFLOW_KEY} names no workflow for {category}"
+    raise WorkflowError(
+        f"{WORKFLOW_KEY} must be a workflow name or an object of category: name, not {value!r}"
+    )
+
+
+class WorkflowLibrary:
+    """The workflow files in one folder (``<metadata root>/workflows``)."""
+
+    def __init__(self, directory: Path | str):
+        self.directory = Path(directory)
+
+    @classmethod
+    def for_metadata_root(cls, metadata_root: Path | str) -> WorkflowLibrary:
+        return cls(Path(metadata_root) / WORKFLOWS_DIR)
+
+    def path(self, name: str) -> Path:
+        if not valid_name(name):
+            raise WorkflowError(f"{name!r} is not a workflow name")
+        return self.directory / (f"{name}.json")
+
+    def layout_path(self, name: str) -> Path:
+        return self.directory / (f"{name}{LAYOUT_SUFFIX}")
+
+    def names(self) -> list[str]:
+        """Workflow file names, sorted. Layout files and stray files are left out."""
+        if not self.directory.is_dir():
+            return []
+        out = []
+        for path in self.directory.glob("*.json"):
+            if path.name.endswith(LAYOUT_SUFFIX) or path.name.startswith("."):
+                continue
+            out.append(path.stem)
+        return sorted(out)
+
+    def exists(self, name: str) -> bool:
+        return valid_name(name) and self.path(name).is_file()
+
+    def read(self, name: str) -> tuple[Workflow | None, list[Problem]]:
+        """The workflow in ``<name>.json`` and the problems found reading it and in its
+        graph. Plugins are not checked here (see :func:`tik_manager5.workflows.check_workflow`)."""
+        path = self.path(name)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None, [Problem("not_found", f"no workflow file {path}")]
+        except OSError as exc:
+            return None, [Problem("unreadable", f"cannot read {path}: {exc}")]
+        workflow, problems = loads_workflow(text, str(path))
+        if workflow is None:
+            return None, problems
+        if workflow.name != name:
+            problems.append(
+                Problem(
+                    "name_mismatch",
+                    f"the file is {path.name} but the workflow inside is named {workflow.name!r}",
+                )
+            )
+        problems.extend(check_structure(workflow))
+        if not any(p.is_error for p in problems) and text != workflow.dumps():
+            problems.append(
+                Problem(
+                    "not_canonical",
+                    "not in canonical formatting; `tik workflow format` rewrites it",
+                    severity="warning",
+                )
+            )
+        return workflow, problems
+
+    def load(self, name: str) -> Workflow:
+        """The workflow ``name``. Raises :class:`WorkflowError` listing its errors."""
+        workflow, problems = self.read(name)
+        if workflow is None or any(p.is_error for p in problems):
+            raise WorkflowError(f"workflow {name!r} cannot be used", problems)
+        return workflow
+
+    def write(self, workflow: Workflow, *, overwrite: bool = False) -> Path:
+        """Write ``<name>.json`` in canonical form. Refuses to replace a file unless
+        ``overwrite``; an invalid graph is refused always."""
+        problems = check_structure(workflow)
+        if any(p.is_error for p in problems):
+            raise WorkflowError(f"workflow {workflow.name!r} is not valid", problems)
+        path = self.path(workflow.name)
+        if path.exists() and not overwrite:
+            raise WorkflowError(f"{path} already exists")
+        _write_text(path, workflow.dumps())
+        return path
+
+    def read_layout(self, name: str) -> dict[str, Any] | None:
+        try:
+            data = json.loads(self.layout_path(name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def write_layout(self, name: str, layout: Mapping[str, Any]) -> Path:
+        path = self.layout_path(name)
+        if not valid_name(name):
+            raise WorkflowError(f"{name!r} is not a workflow name")
+        text = json.dumps(dict(layout), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        _write_text(path, text)
+        return path
+
+    def select(self, metadata: Mapping[str, Any] | None, category: str) -> Selection:
+        """Which workflow ``category`` uses under ``metadata``. ``builtin`` means the
+        engine's default (no ``default.json`` here)."""
+        name, reason = select_name(metadata, category)
+        if name == DEFAULT_NAME and not self.exists(DEFAULT_NAME):
+            return Selection(DEFAULT_NAME, reason, builtin=True)
+        if not self.exists(name):
+            where = self.path(name) if valid_name(name) else name
+            raise WorkflowError(
+                f"workflow {name!r} is selected ({reason}) but {where} does not exist"
+            )
+        return Selection(name, reason)
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        os.replace(tmp, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

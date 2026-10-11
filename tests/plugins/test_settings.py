@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from tik.plugins import Extractor, Setting, SettingsWarning, merge_settings
-from tik.plugins.settings import defaults_from_schema
+from tik_manager5.plugins import Extractor, Setting, SettingsWarning, merge_settings
+from tik_manager5.plugins.settings import defaults_from_schema
 
 SCHEMA = {
     "step": 1.0,

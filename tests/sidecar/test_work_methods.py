@@ -6,8 +6,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tik.engine import Engine
-from tik.sidecar.api import Dispatcher
+from tik_manager5.engine import Engine
+from tik_manager5.sidecar.api import Dispatcher
 
 from ..engine.conftest import FakeSceneHandler
 from .conftest import ARDA

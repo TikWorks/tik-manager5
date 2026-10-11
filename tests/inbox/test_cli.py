@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 
 from tests.seat_world import UploadedFile
-from tik.cli import main
-from tik.inbox import SubmittedFile, submit
+from tik_manager5.cli import main
+from tik_manager5.inbox import SubmittedFile, submit
 
 
 def _run(capsys, *argv):

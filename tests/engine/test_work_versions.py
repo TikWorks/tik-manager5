@@ -4,11 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from tik.core.errors import IncrementVersionRequired, PermissionDenied, PointerConflict, StoreBusy
-from tik.engine import Principal, streams
-from tik.engine.errors import DccMismatch
-from tik.engine.work_versions import latest_pointer
-from tik.store.port import ClaimState
+from tik_manager5.core.errors import (
+    IncrementVersionRequired,
+    PermissionDenied,
+    PointerConflict,
+    StoreBusy,
+)
+from tik_manager5.engine import Principal, streams
+from tik_manager5.engine.errors import DccMismatch
+from tik_manager5.engine.work_versions import latest_pointer
+from tik_manager5.store.port import ClaimState
 
 from .conftest import ANIL, FakeSceneHandler
 
@@ -263,7 +268,7 @@ def _touch(path: Path) -> Path:
 
 
 def _fake_work_version(engine, work_id, number):
-    from tik.core.records import Record
+    from tik_manager5.core.records import Record
 
     token = f"tok-{number}"
     engine.store.claim(work_id, number, token, {"user": "x"})
@@ -299,8 +304,8 @@ def test_context_for_path_sees_other_machines(engine, make_engine, shot, tmp_pat
 
 
 def test_work_version_by_scene_path_prefers_exact_case(engine, shot):
-    from tik.core.records import Record
-    from tik.core.scenes import pick_scene_work_version
+    from tik_manager5.core.records import Record
+    from tik_manager5.core.scenes import pick_scene_work_version
 
     def work_version(path, number):
         return Record.new(

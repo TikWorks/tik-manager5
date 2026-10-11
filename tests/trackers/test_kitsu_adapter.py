@@ -7,15 +7,15 @@ import threading
 
 import pytest
 
-from tik.trackers import (
+from tik_manager5.trackers import (
     TrackerAuthError,
     TrackerError,
     TrackerNotFound,
     TrackerUnavailable,
     open_tracker,
 )
-from tik.trackers.credentials import Credentials
-from tik.trackers.kitsu import KitsuTracker
+from tik_manager5.trackers.credentials import Credentials
+from tik_manager5.trackers.kitsu import KitsuTracker
 
 from .fake_kitsu import BOT_TOKEN, LOGIN, PASSWORD
 
