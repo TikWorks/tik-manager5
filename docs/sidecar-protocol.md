@@ -258,7 +258,8 @@ Call first. Params: none. Result:
   },
   dcc?: {                           // only from a sidecar running inside a DCC
     name: string, version: string, pid: number, formats: string[],
-    can_import: boolean, can_reference: boolean
+    can_import: boolean, can_reference: boolean,
+    window_handle: number | null    // the DCC's main window (Windows HWND): the hub's owner
   }
 }
 ```
