@@ -23,17 +23,17 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
-from tik.core.errors import PermissionDenied
-from tik.core.ids import is_id, new_id
-from tik.core.records import Record
-from tik.engine import AllowAllPolicy, Engine, Principal, actor_for, authorize
-from tik.engine.auth import live_assignments
-from tik.engine.index import ProjectIndex
-from tik.engine.seats import SeatPolicy, SeatView
-from tik.inbox import SubmittedFile, list_submissions, submit
-from tik.store.fs import FileStore
 from tik_gateway import tokens
 from tik_gateway.db import GatewayDb, ProjectRow, UploadRow
+from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.ids import is_id, new_id
+from tik_manager5.core.records import Record
+from tik_manager5.engine import AllowAllPolicy, Engine, Principal, actor_for, authorize
+from tik_manager5.engine.auth import live_assignments
+from tik_manager5.engine.index import ProjectIndex
+from tik_manager5.engine.seats import SeatPolicy, SeatView
+from tik_manager5.inbox import SubmittedFile, list_submissions, submit
+from tik_manager5.store.fs import FileStore
 
 __all__ = [
     "SERVICE_PRINCIPAL",

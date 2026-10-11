@@ -1,4 +1,4 @@
-"""The engine claiming numbers through a project's relay (``tik.engine.numbering``)."""
+"""The engine claiming numbers through a project's relay (``tik_manager5.engine.numbering``)."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import socket
 
 import pytest
 
-from tik.engine import Engine, Numbering, Principal
-from tik.engine.errors import WrongKind
-from tik.relay.errors import RelayRejected, RelaySecretMissing, RelayUnreachable
-from tik.relay.local import LocalRelaySettings
-from tik.store.fs.conflicts import claim_filename
-from tik.store.port import ClaimState
+from tik_manager5.engine import Engine, Numbering, Principal
+from tik_manager5.engine.errors import WrongKind
+from tik_manager5.relay.errors import RelayRejected, RelaySecretMissing, RelayUnreachable
+from tik_manager5.relay.local import LocalRelaySettings
+from tik_manager5.store.fs.conflicts import claim_filename
+from tik_manager5.store.port import ClaimState
 
 from ..integration.scenario import FakeSceneHandler, extractor
 

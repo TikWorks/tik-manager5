@@ -55,7 +55,7 @@ print(published.message)
 
 PING = """
 import sys
-from tik.sidecar.client import SidecarClient
+from tik_manager5.sidecar.client import SidecarClient
 client = SidecarClient.from_discovery(sys.argv[1], timeout=20)
 print("engine.ping ->", client.call("engine.ping"))
 hello = client.call("engine.hello")
@@ -221,7 +221,7 @@ def _start_sidecar(smoke: Smoke, run_dir: Path):
         "-E",
         "-s",
         "-m",
-        "tik.sidecar",
+        "tik_manager5.sidecar",
         "--runtime-dir",
         str(run_dir),
         "--idle-timeout",

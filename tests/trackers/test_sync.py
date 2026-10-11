@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from tik.engine import Engine
-from tik.trackers import TrackerNotLinked, require_link, unlink_project
-from tik.trackers.links import project_link, record_link, record_links
+from tik_manager5.engine import Engine
+from tik_manager5.trackers import TrackerNotLinked, require_link, unlink_project
+from tik_manager5.trackers.links import project_link, record_link, record_links
 
 from .conftest import ARDA, make_sync, sync
 

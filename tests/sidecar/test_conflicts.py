@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from tik.engine.errors import NotConflicted
-from tik.sidecar import errors as codes
-from tik.sidecar.errors import InvalidParams, error_for
+from tik_manager5.engine.errors import NotConflicted
+from tik_manager5.sidecar import errors as codes
+from tik_manager5.sidecar.errors import InvalidParams, error_for
 
 
 @pytest.fixture

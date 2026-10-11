@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from tik.commands import dcc as dcc_command
-from tik.integrations import Host, detect
-from tik.integrations.install import find_bridge, install, is_installed, targets, uninstall
+from tik_manager5.commands import dcc as dcc_command
+from tik_manager5.integrations import Host, detect
+from tik_manager5.integrations.install import find_bridge, install, is_installed, targets, uninstall
 
 BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 

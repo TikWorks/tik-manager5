@@ -14,7 +14,7 @@ TARGET is ``win-x64``, ``osx-arm64``, ``osx-x64`` or ``linux-x64``.
 A staged folder (the "home") is what gets installed::
 
     python/        a private CPython 3.13 (python-build-standalone, pinned in python-pins.json)
-    src/tik/       the engine, unpacked from its wheel (src/tik_engine-*.dist-info too)
+    src/tik_manager5/       the engine, unpacked from its wheel (src/tik_engine-*.dist-info too)
     bridge/        the DCC bridge (tik_bridge), found by ``tik dcc install`` beside src/
     hub/           the self-contained hub (Tik.Hub or Tik.Hub.exe); it finds ../python itself
     bin/           tik.cmd (Windows) or tik and tik-hub (macOS, Linux)
@@ -22,9 +22,9 @@ A staged folder (the "home") is what gets installed::
     licenses/      COPYING, COPYING.LESSER, the hub's LICENSE
     VERSION
 
-The private Python gets a ``tik.pth`` pointing at ``../src`` so ``python -m tik.cli`` works
-with no environment variables. Downloads happen only here, at build time; the packages
-make no network calls.
+The private Python gets a ``tik_manager5.pth`` pointing at ``../src`` so
+``python -m tik_manager5.cli`` works with no environment variables. Downloads happen only
+here, at build time; the packages make no network calls.
 """
 
 from __future__ import annotations
@@ -57,11 +57,11 @@ BUNDLE_ID = "io.github.masqu3rad3.tikmanager5"
 
 
 def pep440_version() -> str:
-    """``__version__`` from src/tik/__init__.py: the one version stamp."""
-    text = (REPO / "src" / "tik" / "__init__.py").read_text(encoding="utf-8")
+    """``__version__`` from src/tik_manager5/__init__.py: the one version stamp."""
+    text = (REPO / "src" / "tik_manager5" / "__init__.py").read_text(encoding="utf-8")
     match = re.search(r'^__version__\s*=\s*"([^"]+)"', text, re.MULTILINE)
     if not match:
-        raise SystemExit("no __version__ in src/tik/__init__.py")
+        raise SystemExit("no __version__ in src/tik_manager5/__init__.py")
     return match.group(1)
 
 
@@ -174,14 +174,14 @@ def _write(path: Path, text: str, executable: bool = False, newline: str = "\n")
 TIK_CMD = """@echo off
 rem Tik Manager 5 command line. Uses the Python installed with Tik Manager.
 setlocal
-"%~dp0..\\python\\python.exe" -E -s -m tik.cli %*
+"%~dp0..\\python\\python.exe" -E -s -m tik_manager5.cli %*
 exit /b %ERRORLEVEL%
 """
 
 TIK_SH = """#!/bin/sh
 # Tik Manager 5 command line. Uses the Python installed with Tik Manager.
 HOME_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
-exec "$HOME_DIR/python/bin/python3" -E -s -m tik.cli "$@"
+exec "$HOME_DIR/python/bin/python3" -E -s -m tik_manager5.cli "$@"
 """
 
 TIK_HUB_SH = """#!/bin/sh
@@ -216,7 +216,7 @@ def stage(
     src = out / "src"
     with zipfile.ZipFile(wheel) as archive:
         archive.extractall(src)
-    if not (src / "tik" / "__init__.py").is_file():
+    if not (src / "tik_manager5" / "__init__.py").is_file():
         raise SystemExit(f"{wheel} has no tik package")
     _copy_tree(REPO / "bridge" / "tik_bridge", out / "bridge" / "tik_bridge")
     (out / "wheels").mkdir()
@@ -232,7 +232,7 @@ def stage(
     sp = site_packages(out, target)
     sp.mkdir(parents=True, exist_ok=True)
     rel = os.path.relpath(src, sp).replace("\\", "/")
-    _write(sp / "tik.pth", rel + "\n")
+    _write(sp / "tik_manager5.pth", rel + "\n")
 
     if hub is not None:
         _copy_tree(hub, out / "hub")

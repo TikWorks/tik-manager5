@@ -7,13 +7,13 @@ import shutil
 
 import pytest
 
-from tik.cli import main
-from tik.engine import Engine, Principal
-from tik.engine.publishing import MANIFEST_NAME
-from tik.engine.work_versions import latest_pointer
-from tik.store.fs import FileStore
-from tik.store.fs.conflicts import claim_filename
-from tik.store.fs.names import encode_component
+from tik_manager5.cli import main
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine.publishing import MANIFEST_NAME
+from tik_manager5.engine.work_versions import latest_pointer
+from tik_manager5.store.fs import FileStore
+from tik_manager5.store.fs.conflicts import claim_filename
+from tik_manager5.store.fs.names import encode_component
 
 from .integration.scenario import build
 
@@ -257,7 +257,7 @@ def test_import_tm4_dry_run_through_tik_cli(tmp_path, capsys):
     import shutil
     from pathlib import Path
 
-    from tik.cli import main
+    from tik_manager5.cli import main
 
     src = Path(__file__).parent / "fixtures" / "tm4" / "clean"
     project = tmp_path / "proj"

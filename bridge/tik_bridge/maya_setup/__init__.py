@@ -44,7 +44,7 @@ def bridge_dir() -> str:
 def engine_src_dir() -> Optional[str]:
     """The engine's ``src`` folder when the bridge sits in a TM5 checkout, else None."""
     candidate = os.path.join(os.path.dirname(bridge_dir()), "src")
-    return candidate if os.path.isdir(os.path.join(candidate, "tik")) else None
+    return candidate if os.path.isdir(os.path.join(candidate, "tik_manager5")) else None
 
 
 def module_file_text(module_dir: str, bridge_path: str, engine_path: Optional[str] = None) -> str:

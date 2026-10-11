@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tik.plugins import tm4_adapter
+from tik_manager5.plugins import tm4_adapter
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "tm4_plugins"
 

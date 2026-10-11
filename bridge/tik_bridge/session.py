@@ -15,7 +15,7 @@ Manager 4 names them, are:
   set the scene's fps, frame range and resolution from the project's metadata
   (inherited down to the category's task), then save its first work version.
 - ``publish`` (TM4's Publish Scene): the category's publish workflow (validators
-  and extractors through ``tik.workflows``, decision 0006) when plugins are
+  and extractors through ``tik_manager5.workflows``, decision 0006) when plugins are
   installed, otherwise a copy of the scene, into a two-phase engine publish that
   adds a publish version to the work's publish. The publish version records the
   workflow's name, version, content hash and every step's plugin version.
@@ -68,6 +68,8 @@ __all__ = [
     "OpenByOther",
     "CategoryChoice",
     "find_project_root",
+    "find_hub_command",
+    "launch_hub",
     "open_engine",
 ]
 
@@ -108,6 +110,103 @@ class RemoteEngine:
         )
 
 
+def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
+    """How to start the hub from this bridge, or None when there is no hub to start.
+
+    ``home`` is the folder holding ``bridge/`` (default: this bridge's). Looked up in order:
+    an installed Tik Manager (``<home>/hub/Tik.Hub``, or the macOS app's
+    ``Contents/MacOS/Tik.Hub``), then a source checkout's newest built hub
+    (``hub/src/Tik.Hub/bin/...``), then ``dotnet run`` on that checkout. A build older than
+    the checkout's hub sources is skipped for ``dotnet run`` (which rebuilds it) when
+    ``dotnet`` is installed: a stale hub lacks what this bridge needs. A checkout's hub gets
+    ``--engine-path <home>/src`` so its sidecar runs this engine.
+    """
+    if home is None:
+        home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    exe = "Tik.Hub.exe" if sys.platform.startswith("win") else "Tik.Hub"
+    for candidate in (
+        os.path.join(home, "hub", exe),
+        os.path.join(home, "..", "..", "MacOS", exe),
+    ):
+        if os.path.isfile(candidate):
+            return [os.path.normpath(candidate)]
+    project = os.path.join(home, "hub", "src", "Tik.Hub")
+    if not os.path.isdir(project):
+        return None
+    engine = ["--engine-path", os.path.join(home, "src")]
+    built = []
+    for config in ("Release", "Debug"):
+        bin_dir = os.path.join(project, "bin", config)
+        if not os.path.isdir(bin_dir):
+            continue
+        for framework in os.listdir(bin_dir):
+            path = os.path.join(bin_dir, framework, exe)
+            if os.path.isfile(path):
+                built.append((os.path.getmtime(path), path))
+    dotnet = shutil.which("dotnet")
+    if built:
+        newest_mtime, newest = max(built)
+        if dotnet is None or newest_mtime >= _newest_source_mtime(os.path.join(home, "hub")):
+            return [newest] + engine
+    if dotnet:
+        return [dotnet, "run", "--project", project, "--"] + engine
+    return None
+
+
+def _newest_source_mtime(hub_dir: str) -> float:
+    """When the hub's sources (code, XAML, project files) under ``hub_dir/src`` last changed."""
+    newest = 0.0
+    for name in ("Directory.Build.props",):
+        path = os.path.join(hub_dir, name)
+        if os.path.isfile(path):
+            newest = max(newest, os.path.getmtime(path))
+    for root, dirs, files in os.walk(os.path.join(hub_dir, "src")):
+        dirs[:] = [d for d in dirs if d not in ("bin", "obj")]
+        for name in files:
+            if name.endswith((".cs", ".axaml", ".csproj", ".props")):
+                newest = max(newest, os.path.getmtime(os.path.join(root, name)))
+    return newest
+
+
+def launch_hub(
+    project_root: Optional[str] = None,
+    focus_id: Optional[str] = None,
+    hub_command: Optional[str] = None,
+    hub_finder: Optional[Callable[[], Optional[List[str]]]] = None,
+    launcher: Optional[Callable[[List[str], dict], None]] = None,
+    runtime_dir: Optional[str] = None,
+) -> ActionResult:
+    """Start the hub, on ``project_root`` when given (focused on ``focus_id``), else on its
+    own project picker. ``TIK_HUB_COMMAND`` (or ``hub_command``) wins over ``hub_finder``.
+    ``runtime_dir`` is where a DCC host's discovery file is: the hub attaches to that DCC."""
+    command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
+    if command:
+        args = shlex.split(command, posix=not sys.platform.startswith("win"))
+    else:
+        args = (hub_finder or find_hub_command)() or []
+    if args and runtime_dir:
+        args = list(args) + ["--runtime-dir", runtime_dir]
+    if not args:
+        message = (
+            "Could not find the Tik Manager hub. Install Tik Manager, or set %s to the "
+            "command that starts it." % HUB_ENV
+        )
+        print("tik: " + message)
+        return ActionResult("open_hub", False, message)
+    env = dict(os.environ)
+    env.pop("TIK_PROJECT_ROOT", None)
+    env.pop("TIK_FOCUS_ID", None)
+    if project_root:
+        env["TIK_PROJECT_ROOT"] = str(project_root)
+    if focus_id:
+        env["TIK_FOCUS_ID"] = focus_id
+    try:
+        (launcher or _spawn)(args, env)
+    except Exception as exc:
+        return _failed("open_hub", exc)
+    return ActionResult("open_hub", True, "Opening the hub.")
+
+
 def find_project_root(path: Optional[str]) -> Optional[str]:
     """The nearest folder at or above ``path`` holding a ``.tik`` metadata folder."""
     if not path:
@@ -137,8 +236,8 @@ def open_engine(
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason
-    from tik.engine import Engine, Principal
-    from tik.store.fs import FileStore
+    from tik_manager5.engine import Engine, Principal
+    from tik_manager5.store.fs import FileStore
 
     user = user or os.environ.get("TIK_USER") or getpass.getuser()
     host = socket.gethostname().split(".")[0] or "localhost"
@@ -233,7 +332,7 @@ class ActionResult:
 
 
 def _increment_version_required():
-    from tik.core.errors import IncrementVersionRequired
+    from tik_manager5.core.errors import IncrementVersionRequired
 
     return IncrementVersionRequired
 
@@ -241,11 +340,12 @@ def _increment_version_required():
 class Session:
     """The five panel actions for one DCC handler over one engine.
 
-    ``runner`` is a ``tik.workflows.WorkflowRunner``, a ``tik.plugins.PublishRunner``
-    (run as a workflow runner), or anything with ``context``/``validate``/``extract``
-    (published without workflows). When omitted, a ``WorkflowRunner`` is built from
-    the installed plugins if ``tik.plugins`` imports; with no extractors for this
-    DCC the publish falls back to copying the scene file.
+    ``runner`` is a ``tik_manager5.workflows.WorkflowRunner``, a
+    ``tik_manager5.plugins.PublishRunner`` (run as a workflow runner), or anything with
+    ``context``/``validate``/``extract`` (published without workflows). When omitted, a
+    ``WorkflowRunner`` is built from the installed plugins if ``tik_manager5.plugins``
+    imports; with no extractors for this DCC the publish falls back to copying the scene
+    file.
     """
 
     def __init__(
@@ -255,6 +355,7 @@ class Session:
         runner=None,
         hub_command: Optional[str] = None,
         launcher: Optional[Callable[[List[str], dict], Any]] = None,
+        hub_finder: Optional[Callable[[], Optional[List[str]]]] = None,
     ):
         self.engine = engine
         self.handler = handler
@@ -262,6 +363,7 @@ class Session:
         self._runner_checked = runner is not None
         self.hub_command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
         self._launcher = launcher or _spawn
+        self._hub_finder = hub_finder or find_hub_command
         #: The work this session holds a presence note for.
         self.presence_work: Optional[str] = None
 
@@ -443,7 +545,7 @@ class Session:
             details=self._mismatches(ctx.work_id),
         )
 
-    def increment_version(self, notes: str = "") -> ActionResult:
+    def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
         ctx = self.context()
         if ctx is None:
@@ -452,10 +554,43 @@ class Session:
                 False,
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
-        return self._increment_version(ctx, notes)
+        return self._increment_version(ctx, notes, file_format=file_format)
+
+    def ingest_version(
+        self, work_id: str, notes: str = "", file_format: Optional[str] = None
+    ) -> ActionResult:
+        """TM4's Ingest Version: save the open scene, whatever it is, as the next work version
+        of ``work_id``."""
+        ctx = self.context()
+        try:
+            record = self.engine.new_work_version(
+                work_id,
+                self.handler,
+                notes,
+                derived_from=ctx.work_version_id if ctx is not None else None,
+                file_format=file_format or self._file_format(None),
+            )
+        except Exception as exc:
+            return _failed("ingest_version", exc)
+        self._track(record.parent_id, record.id)
+        return ActionResult(
+            "ingest_version",
+            True,
+            "Saved v%03d." % record.body["number"],
+            work_version=record,
+            details=self._mismatches(work_id),
+        )
+
+    def metadata_mismatches(self, record_id: str) -> List[str]:
+        """What in the open scene differs from ``record_id``'s metadata (TM4's pre-checks)."""
+        return self._mismatches(record_id)
 
     def _increment_version(
-        self, ctx: SessionContext, notes: str, action: str = "increment_version"
+        self,
+        ctx: SessionContext,
+        notes: str,
+        action: str = "increment_version",
+        file_format: Optional[str] = None,
     ):
         try:
             record = self.engine.new_work_version(
@@ -463,7 +598,7 @@ class Session:
                 self.handler,
                 notes,
                 derived_from=ctx.work_version_id,
-                file_format=self._file_format(ctx),
+                file_format=file_format or self._file_format(ctx),
             )
         except Exception as exc:
             return _failed(action, exc)
@@ -556,7 +691,7 @@ class Session:
             return []
 
     def _find_work(self, category_id: str, name: str):
-        from tik.engine import naming
+        from tik_manager5.engine import naming
 
         category = self.engine.get(category_id)
         task = self.engine.get(category.parent_id)
@@ -616,8 +751,8 @@ class Session:
             return self._runner
         self._runner_checked = True
         try:
-            from tik.plugins import PluginRegistry
-            from tik.workflows import WorkflowRunner
+            from tik_manager5.plugins import PluginRegistry
+            from tik_manager5.workflows import WorkflowRunner
         except ImportError:
             return None
         registry = PluginRegistry()
@@ -652,7 +787,7 @@ class Session:
         default). The publish version number is claimed only when the first step that
         writes files runs, so a failed scene check burns no number. A failed run keeps
         its run directory, so the next publish of this work version resumes."""
-        from tik.workflows import RunDir, library_for
+        from tik_manager5.workflows import RunDir, library_for
 
         context = runner.context(
             category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
@@ -725,7 +860,7 @@ class Session:
 
     def _scene_hash(self, ctx) -> Optional[str]:
         """The saved scene's content hash, so unchanged steps can be reused; None if unread."""
-        from tik.workflows.runs import hash_path
+        from tik_manager5.workflows.runs import hash_path
 
         path = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
         try:
@@ -803,22 +938,18 @@ class Session:
             LOG.warning("could not release publish version v%03d: %s", ticket.number, exc)
 
     def open_hub(self) -> ActionResult:
-        """Launch the hub (``TIK_HUB_COMMAND``), focused on the open work version."""
-        if not self.hub_command:
-            message = "The hub is not configured. Set %s to the hub command." % HUB_ENV
-            print("tik: " + message)
-            return ActionResult("open_hub", False, message)
-        args = shlex.split(self.hub_command, posix=not sys.platform.startswith("win"))
-        env = dict(os.environ)
-        env["TIK_PROJECT_ROOT"] = str(self.engine.project_root)
+        """Launch the hub on this project, focused on the open work version.
+
+        ``TIK_HUB_COMMAND`` wins; otherwise ``find_hub_command`` looks for an installed or
+        source-checkout hub."""
         ctx = self.context()
-        if ctx is not None:
-            env["TIK_FOCUS_ID"] = ctx.work_version_id
-        try:
-            self._launcher(args, env)
-        except Exception as exc:
-            return _failed("open_hub", exc)
-        return ActionResult("open_hub", True, "Opening the hub.")
+        return launch_hub(
+            str(self.engine.project_root),
+            ctx.work_version_id if ctx is not None else None,
+            hub_command=self.hub_command or "",
+            hub_finder=self._hub_finder,
+            launcher=self._launcher,
+        )
 
     # -- open ------------------------------------------------------------------------------------
 
@@ -834,7 +965,7 @@ class Session:
 
 
 def _as_workflow_runner(runner):
-    """``runner`` as a ``tik.workflows.WorkflowRunner``: itself, one made from a
+    """``runner`` as a ``tik_manager5.workflows.WorkflowRunner``: itself, one made from a
     ``PublishRunner``, or None for anything else (a duck-typed runner keeps the
     validate / extract flow)."""
     if runner is None:
@@ -842,8 +973,8 @@ def _as_workflow_runner(runner):
     if callable(getattr(runner, "run_workflow", None)):
         return runner
     try:
-        from tik.plugins import PublishRunner
-        from tik.workflows import WorkflowRunner
+        from tik_manager5.plugins import PublishRunner
+        from tik_manager5.workflows import WorkflowRunner
     except ImportError:
         return None
     if isinstance(runner, PublishRunner):

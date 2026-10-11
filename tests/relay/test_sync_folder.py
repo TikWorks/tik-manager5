@@ -15,9 +15,9 @@ import os
 import shutil
 from pathlib import Path
 
-from tik.engine import Engine, Numbering, Principal
-from tik.relay.local import LocalRelaySettings
-from tik.store.fs.conflicts import parse_claim_filename
+from tik_manager5.engine import Engine, Numbering, Principal
+from tik_manager5.relay.local import LocalRelaySettings
+from tik_manager5.store.fs.conflicts import parse_claim_filename
 
 from ..integration.scenario import FakeSceneHandler
 

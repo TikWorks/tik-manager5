@@ -11,6 +11,9 @@
         # three submissions in the studio's inbox, one validated (after build)
     python sample_project.py gateway STATE  # serve that gateway again until stdin closes,
         # after the freelancer pulls (prints {"url": ...} when ready)
+    python sample_project.py maya RUNTIME_DIR  # a stand-in Maya serving the hub from inside
+        # (tik_bridge.dcc_host; needs bridge/ on PYTHONPATH) until stdin closes; prints
+        # {"discovery": ...} when ready
 
 Work versions and publish versions are written in-process, as the DCC panel does: the
 sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
@@ -30,8 +33,8 @@ import threading
 import zlib
 from pathlib import Path
 
-from tik.engine import Engine, Principal
-from tik.plugins import Extractor, ValidationResult, Validator
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.plugins import Extractor, ValidationResult, Validator
 
 ARDA = Principal("arda", "Arda Kutlu", "user")
 ANIL = Principal("anil", "Anil Demir", "user")
@@ -388,8 +391,8 @@ def workflows(root: Path) -> dict:
     """Three workflow files (one clean, one with a warning, one with an error), the shot
     SH0010 selecting ``anim``, Hero's model task picking ``model`` for Model, and a second
     publish of SH0010's animation made by running ``anim`` for real."""
-    from tik.plugins import PluginRegistry
-    from tik.workflows import Workflow, WorkflowRunner, library_for, parse_workflow
+    from tik_manager5.plugins import PluginRegistry
+    from tik_manager5.workflows import Workflow, WorkflowRunner, library_for, parse_workflow
 
     engine = Engine.open(root, ARDA, host="ws-arda")
     library = library_for(engine)
@@ -465,7 +468,7 @@ def workflows(root: Path) -> dict:
 INBOX_PLUGINS = """
 from pathlib import Path
 
-from tik.plugins.api import Extractor, ValidationResult, Validator
+from tik_manager5.plugins.api import Extractor, ValidationResult, Validator
 
 
 class SceneSaved(Validator):
@@ -510,9 +513,9 @@ class FrameRange(Validator):
 
 def _gateway_modules():
     """``tik_gateway`` from the checkout this engine comes from (``<repo>/gateway``)."""
-    import tik
+    import tik_manager5
 
-    gateway = Path(tik.__file__).resolve().parents[2] / "gateway"
+    gateway = Path(tik_manager5.__file__).resolve().parents[2] / "gateway"
     if str(gateway) not in sys.path:
         sys.path.insert(0, str(gateway))
     from tik_gateway.cli import main as gateway_main
@@ -551,9 +554,9 @@ def inbox(root: Path, state: Path) -> dict:
     submit: Jane's first take (validated by the studio here), Bob's take whose cache stops
     short of the shot (fails Validate) and Jane's second take (held). Jane's sandbox is
     pulled, so the hub can open it as her."""
-    from tik.cli import main as tik_main
-    from tik.inbox import validate
-    from tik.seats import GatewayClient, SeatProfiles, decode_invitation
+    from tik_manager5.cli import main as tik_main
+    from tik_manager5.inbox import validate
+    from tik_manager5.seats import GatewayClient, SeatProfiles, decode_invitation
 
     gateway_main, make_server = _gateway_modules()
     state.mkdir(parents=True, exist_ok=True)
@@ -645,8 +648,8 @@ def gateway(state: Path) -> None:
     sandbox catches up with the studio's decisions), say so and serve until stdin closes."""
     from urllib.parse import urlsplit
 
-    from tik.cli import main as tik_main
-    from tik.seats import SeatProfiles
+    from tik_manager5.cli import main as tik_main
+    from tik_manager5.seats import SeatProfiles
 
     _gateway_main, make_server = _gateway_modules()
     os.environ["TIK_SEATS_CONFIG"] = str(state / "seats.json")
@@ -660,6 +663,73 @@ def gateway(state: Path) -> None:
         _stop(server, thread)
 
 
+def maya(runtime_dir: Path) -> None:
+    """A stand-in Maya with the sidecar inside it, as the shelf's Tik Manager button starts it.
+
+    Its scene is a text file; thumbnails are generated PNGs; Import and Reference record
+    what they were given (``maya.log`` beside the discovery file)."""
+    from tik_bridge.dcc_host import DccHost
+    from tik_bridge.handlers.base import DccHandler
+
+    log = runtime_dir / "maya.log"
+
+    class FakeMaya(DccHandler):
+        name = "maya"
+        formats = [".ma", ".mb"]
+        thumbnails_enabled = True
+
+        def __init__(self):
+            self.scene: str | None = None
+            self.modified = False
+            self.hue = 0.6
+
+        def get_dcc_version(self) -> str:
+            return "2025"
+
+        def _save_as(self, abs_path: str) -> str:
+            Path(abs_path).write_text("maya scene\n")
+            self.scene, self.modified = abs_path, False
+            return abs_path
+
+        def _save(self, abs_path: str) -> None:
+            Path(abs_path).write_text("maya scene (saved)\n")
+            self.modified = False
+
+        def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
+            write_png(Path(abs_path), width, height, self.hue)
+            self.hue = (self.hue + 0.05) % 1.0
+            return True
+
+        def open(self, abs_path, force: bool = True) -> None:
+            if self.modified and not force:
+                raise RuntimeError("The scene has unsaved changes.")
+            self.scene, self.modified = str(abs_path), False
+
+        def is_modified(self) -> bool:
+            return self.modified
+
+        def current_scene(self) -> str | None:
+            return self.scene
+
+        def import_scene(self, abs_path: str):
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"import {abs_path}\n")
+            return []
+
+        def reference_scene(self, abs_path: str, namespace: str = "") -> str:
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"reference {abs_path}\n")
+            return "ref"
+
+    host = DccHost(FakeMaya(), runtime_dir=str(runtime_dir), principal=ARDA).start()
+    print(json.dumps({"discovery": host.discovery, "runtime_dir": str(runtime_dir)}), flush=True)
+    try:
+        while sys.stdin.read(4096):
+            pass
+    finally:
+        host.stop()
+
+
 def main(argv: list[str]) -> int:
     commands = {
         "build": 2,
@@ -669,6 +739,7 @@ def main(argv: list[str]) -> int:
         "workflows": 2,
         "inbox": 3,
         "gateway": 2,
+        "maya": 2,
     }
     if not argv or commands.get(argv[0]) != len(argv):
         print(__doc__, file=sys.stderr)
@@ -684,6 +755,8 @@ def main(argv: list[str]) -> int:
         print(json.dumps(inbox(root, Path(argv[2]).resolve())))
     elif argv[0] == "gateway":
         gateway(root)
+    elif argv[0] == "maya":
+        maya(root)
     elif argv[0] == "conflict":
         values = (json.loads(argv[4]), json.loads(argv[5]))
         print(json.dumps(conflict(root, argv[2], argv[3], *values)))

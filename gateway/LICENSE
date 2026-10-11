@@ -7,6 +7,6 @@ LGPL-3.0-or-later distribution of the Tik Manager 5 engine and DCC bridge, and
 no license to use, copy, modify or distribute them is granted by that license
 or by their presence in this repository.
 
-The gateway uses the LGPL engine (tik.engine, tik.inbox, tik.seats.protocol) as a
+The gateway uses the LGPL engine (tik_manager5.engine, tik_manager5.inbox, tik_manager5.seats.protocol) as a
 library, and seats talk to it only over its HTTP protocol
 (docs/decisions/0007-gateway-and-external-seats.md).

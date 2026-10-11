@@ -6,11 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tik.engine import Engine, Principal, actor_for
-from tik.engine.presence import ASSUMED, LIVE, STALE, PresenceTracker
-from tik.store.fs import FileStore
-from tik.store.fs.names import encode_component
-from tik.store.port import Presence
+from tik_manager5.engine import Engine, Principal, actor_for
+from tik_manager5.engine.presence import ASSUMED, LIVE, STALE, PresenceTracker
+from tik_manager5.store.fs import FileStore
+from tik_manager5.store.fs.names import encode_component
+from tik_manager5.store.port import Presence
 
 from .conftest import ANIL, ARDA
 
@@ -159,7 +159,7 @@ def test_heartbeat_opens_an_unopened_work(engine, shot):
 
 
 def test_presence_needs_a_work(engine, shot):
-    from tik.engine.errors import WrongKind
+    from tik_manager5.engine.errors import WrongKind
 
     with pytest.raises(WrongKind):
         engine.open_presence(shot["task"].id)

@@ -1,0 +1,131 @@
+"""The sidecar inside a DCC: the hub attaches to it and drives the scene through dcc.*."""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from tik_bridge.dcc_host import DccHost
+from tik_bridge.session import Session
+from tik_manager5.sidecar.client import SidecarClient, SidecarRpcError
+
+
+@pytest.fixture
+def host(tmp_path, handler):
+    calls = []
+
+    def in_main(fn):
+        calls.append(threading.current_thread().name)
+        return fn()
+
+    def make_session(engine, h):
+        return Session(engine, h, launcher=lambda a, e: None, hub_finder=lambda: None)
+
+    handler.imported = []
+    handler.import_scene = lambda path: handler.imported.append(("import", path))
+    handler.reference_scene = lambda path, namespace="": handler.imported.append(
+        ("reference", path)
+    )
+    started = DccHost(
+        handler, in_main, runtime_dir=str(tmp_path / "rt"), session_factory=make_session
+    ).start()
+    started.main_calls = calls
+    yield started
+    started.stop()
+
+
+def _client(host):
+    return SidecarClient.from_discovery(host.discovery, timeout=10)
+
+
+def test_hello_says_which_dcc(host):
+    client = _client(host)
+    hello = client.call("engine.hello")
+    assert hello["dcc"]["name"] == "maya" and hello["dcc"]["formats"] == [".ma", ".mb"]
+    assert hello["dcc"]["can_import"] and hello["dcc"]["can_reference"]
+    assert "dcc.save_new_work" in hello["capabilities"]["methods"]
+    assert "project.open" in hello["capabilities"]["methods"]  # the whole sidecar is there
+    assert hello["dcc"]["window_handle"] is None  # no owner window: the hub floats free
+
+
+def test_hello_carries_the_dcc_window_for_the_hub_to_sit_on(tmp_path, handler):
+    started = DccHost(handler, runtime_dir=str(tmp_path / "rt"), window_handle=0x2040A).start()
+    try:
+        assert _client(started).call("engine.hello")["dcc"]["window_handle"] == 0x2040A
+    finally:
+        started.stop()
+
+
+def test_save_increment_publish_load_from_the_hub(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    state = client.call("dcc.state", handle=handle)
+    assert state["context"] is None and state["scene"] == ""
+
+    saved = client.call(
+        "dcc.save_new_work",
+        handle=handle,
+        category_id=project["category"].id,
+        name="main",
+        notes="first",
+        file_format=".mb",
+    )
+    assert saved["ok"], saved["message"]
+    assert handler.scene.endswith("anim_Animation_main_v001.mb")
+    assert host.main_calls  # scene work ran through call_in_main
+
+    state = client.call("dcc.state", handle=handle)
+    assert (
+        state["context"]["number"] == 1 and state["context"]["work_name"] == "anim_Animation_main"
+    )
+    assert "SH010" in state["context"]["label"]
+
+    second = client.call("dcc.increment_version", handle=handle, notes="second")
+    assert second["ok"] and handler.scene.endswith("_v002.mb")
+    published = client.call("dcc.publish", handle=handle, notes="pub")
+    assert published["ok"], published["message"]
+    assert published["publish_version_id"]
+
+    loaded = client.call("dcc.load", handle=handle, work_version_id=saved["work_version_id"])
+    assert loaded["ok"] and handler.scene.endswith("_v001.mb")
+
+    done = client.call("dcc.import", handle=handle, path="/tmp/x.ma")
+    assert done["ok"] and handler.imported == [("import", "/tmp/x.ma")]
+    done = client.call("dcc.reference", handle=handle, path="/tmp/y.ma")
+    assert handler.imported[-1] == ("reference", "/tmp/y.ma")
+
+
+def test_increment_outside_a_work_says_why(host, project):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    result = client.call("dcc.increment_version", handle=handle)
+    assert result["ok"] is False and result["message"]
+
+
+def test_wait_wakes_on_scene_change_and_raise(host):
+    client = _client(host)
+    first = client.call("dcc.wait", since=0, timeout_ms=0)
+    seq = first["seq"]
+    threading.Timer(0.1, host.notify).start()
+    woke = client.call("dcc.wait", since=seq, timeout_ms=5000)
+    assert woke["seq"] > seq and woke["raise"] is False
+    host.request_raise()
+    raised = client.call("dcc.wait", since=woke["seq"], timeout_ms=5000)
+    assert raised["raise"] is True
+
+
+def test_bad_params_are_refused(host):
+    with pytest.raises(SidecarRpcError):
+        _client(host).call("dcc.save_new_work", handle="nope")
+
+
+def test_stop_removes_the_discovery_file(tmp_path, handler):
+    host = DccHost(handler, runtime_dir=str(tmp_path / "rt")).start()
+    path = host.discovery
+    assert host.start() is host  # idempotent
+    host.stop()
+    import os
+
+    assert not os.path.exists(path)
+    host.stop()

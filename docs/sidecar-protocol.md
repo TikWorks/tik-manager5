@@ -4,7 +4,7 @@ The sidecar is the TM5 engine running as a helper process beside the hub. The
 hub (C#/Avalonia) talks to it with JSON-RPC 2.0 over HTTP on `127.0.0.1`. This
 document is the whole contract: a client can be written from it alone.
 
-- Engine side: `src/tik/sidecar/` (`api.py` holds the methods, `server.py` the
+- Engine side: `src/tik_manager5/sidecar/` (`api.py` holds the methods, `server.py` the
   HTTP transport). The machine-readable form of the method list is the
   `engine.describe` method.
 - Decision: `docs/decisions/0001-stage-0-defaults.md`, decision 3.
@@ -23,11 +23,11 @@ Launch:
 ```
 tik sidecar [--port 0] [--runtime-dir DIR] [--idle-timeout SECONDS] [--parent-stdin]
             [--principal ID] [--principal-name NAME] [--max-body BYTES] [--log-level LEVEL]
-python -m tik.sidecar ...   # same arguments
+python -m tik_manager5.sidecar ...   # same arguments
 ```
 
-(`tik sidecar` is wired by the CLI calling `tik.sidecar.serve.run(argv)`; until
-then use `python -m tik.sidecar`.)
+(`tik sidecar` is wired by the CLI calling `tik_manager5.sidecar.serve.run(argv)`; until
+then use `python -m tik_manager5.sidecar`.)
 
 | option | default | meaning |
 |---|---|---|
@@ -255,6 +255,11 @@ Call first. Params: none. Result:
     policies: ["allow_all", "grants"],
     in_process_only: ["work_versions.new_work_version", "work_versions.save",
                       "publish_versions.publish"]
+  },
+  dcc?: {                           // only from a sidecar running inside a DCC
+    name: string, version: string, pid: number, formats: string[],
+    can_import: boolean, can_reference: boolean,
+    window_handle: number | null    // the DCC's main window (Windows HWND): the hub's owner
   }
 }
 ```
@@ -399,7 +404,7 @@ the name is empty.
 Needs no open project. The TM5 project is the TM4 project folder itself: the import
 writes TM5 records to `<tm4_path>/.tik` (beside `tikDatabase`) and never changes TM4's
 files; work files and publish files stay where they are. Re-importing brings over only
-what is new (see `src/tik/importers/tm4/importer.py`). The command line equivalent is
+what is new (see `src/tik_manager5/importers/tm4/importer.py`). The command line equivalent is
 `tik import-tm4 <tm4_path> [--dry-run]`.
 
 Shared params: `tm4_path: string` (absolute), `database?: string | null` (TM4's
@@ -526,9 +531,10 @@ crashed mid-save). `work_id: null` checks every work.
 These write scene files and need a live DCC scene handler, so they are not
 exposed to the hub in this phase (`works.create_from_file` only copies a file that
 already exists). The DCC panel runs its own in-process
-`tik.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
+`tik_manager5.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
 Version), `Engine.save` and `Engine.publish` directly. The hub sees the results
-through `events.poll`.
+through `events.poll`. A sidecar running inside a DCC serves them as the
+`dcc.*` methods below.
 
 ### publishes and publish_versions
 
@@ -1257,7 +1263,7 @@ Assignment = {
 ### seat (this machine as an external seat)
 
 For a freelancer's hub: the seats this user joined with `tik seat join`, kept in the user's
-`seats.json` (`tik.seats.local`; never the refresh token in an answer).
+`seats.json` (`tik_manager5.seats.local`; never the refresh token in an answer).
 
 #### `seat.status`
 `{seat?: string | null, check?: boolean}` → `{seats: SeatStatus[]}`. Needs no open project.
@@ -1276,6 +1282,46 @@ SeatStatus = {
                  publish_version_id}[]
 }
 ```
+
+### dcc (a sidecar running inside a DCC)
+
+The DCC's Tik Manager button starts the sidecar inside the DCC
+(`tik_bridge.dcc_host.DccHost`) and opens the hub with `--runtime-dir` pointing at
+its discovery folder, so the hub attaches to it. `engine.hello` then carries `dcc`
+and these methods are served. Scene actions run on the DCC's main thread, under the
+project lock. Each action returns
+`DccResult = {action, ok, message, details: string[], work_version_id?, work_id?,
+publish_version_id?}`; a refused action is `ok: false`, not an RPC error.
+
+#### `dcc.state`
+`{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq}`.
+`context` is null when the open scene is not a work version; otherwise
+`{work_version_id, work_id, category_id, task_id, number, author, mine, frozen, path,
+category, work_name, scene_path, file_format, label}`.
+
+#### `dcc.wait`
+`{since?: integer = 0, timeout_ms?: integer = 25000}` (at most 60000) → `{seq, raise}`.
+Returns when the scene changes (`seq` > `since`), when the DCC asks the hub to come
+to the front (`raise: true`), or on timeout.
+
+#### `dcc.save_new_work`
+`{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Save New
+Work: the open scene becomes v001 of a new work.
+
+#### `dcc.increment_version`, `dcc.publish`
+`{handle, notes?, file_format?}` / `{handle, notes?}` → `DccResult`. Need the open
+scene to be a work version.
+
+#### `dcc.ingest_version`
+`{handle, work_id, notes?, file_format?}` → `DccResult`. The open scene becomes the
+next version of `work_id`.
+
+#### `dcc.load`
+`{handle, work_version_id, force?: boolean = false}` → `DccResult`. Opens the work
+version in the DCC. Without `force`, unsaved changes refuse it.
+
+#### `dcc.import`, `dcc.reference`
+`{handle, path, publish_version_id?}` → `DccResult`.
 
 ### events (live refresh)
 

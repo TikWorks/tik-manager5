@@ -14,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from tik.core.ids import new_id
-from tik.engine import Principal
-from tik.sidecar import errors as codes
-from tik.sidecar.api import Dispatcher, SidecarApi
-from tik.sidecar.client import SidecarClient, SidecarRpcError, SidecarTransportError
-from tik.sidecar.discovery import DISCOVERY_NAME, read_discovery
-from tik.sidecar.serve import run
-from tik.sidecar.server import SidecarServer, is_loopback
+from tik_manager5.core.ids import new_id
+from tik_manager5.engine import Principal
+from tik_manager5.sidecar import errors as codes
+from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.sidecar.client import SidecarClient, SidecarRpcError, SidecarTransportError
+from tik_manager5.sidecar.discovery import DISCOVERY_NAME, read_discovery
+from tik_manager5.sidecar.serve import run
+from tik_manager5.sidecar.server import SidecarServer, is_loopback
 
 POSIX = os.name == "posix"
 
@@ -310,7 +310,7 @@ def test_parent_stdin_closed_exits(tmp_path):
         [
             sys.executable,
             "-m",
-            "tik.sidecar",
+            "tik_manager5.sidecar",
             "--runtime-dir",
             str(runtime),
             "--parent-stdin",
@@ -336,3 +336,23 @@ def test_parent_stdin_closed_exits(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_a_client_that_hangs_up_is_not_reported(server, capsys):
+    """The hub cancelling a request (closing while a dcc.wait long poll is open) must not
+    print a traceback: in a DCC, stderr is its script editor."""
+    for exc in (
+        ConnectionAbortedError(10053, "aborted"),
+        BrokenPipeError(),
+        ConnectionResetError(),
+    ):
+        try:
+            raise exc
+        except OSError:
+            server._httpd.handle_error(None, ("127.0.0.1", 55056))
+    assert capsys.readouterr().err == ""
+    try:
+        raise ValueError("a real bug")
+    except ValueError:
+        server._httpd.handle_error(None, ("127.0.0.1", 55056))
+    assert "a real bug" in capsys.readouterr().err

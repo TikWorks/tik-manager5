@@ -1,6 +1,6 @@
 import pytest
 
-from tik.store.fs.conflicts import ClaimFileName, claim_filename, parse_claim_filename
+from tik_manager5.store.fs.conflicts import ClaimFileName, claim_filename, parse_claim_filename
 
 
 def test_canonical_name():

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tik.trackers import (
+from tik_manager5.trackers import (
     TRACKERS,
     TrackerAuthError,
     TrackerError,
@@ -13,8 +13,8 @@ from tik.trackers import (
     TrackerUnavailable,
     open_tracker,
 )
-from tik.trackers.credentials import Credentials
-from tik.trackers.flow import FlowTracker
+from tik_manager5.trackers.credentials import Credentials
+from tik_manager5.trackers.flow import FlowTracker
 
 from .fake_trackers import FLOW_LOGIN, FLOW_PASSWORD, FLOW_SCRIPT, FLOW_SCRIPT_KEY, FakeFlow
 

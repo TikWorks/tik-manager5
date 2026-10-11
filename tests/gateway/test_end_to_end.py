@@ -9,10 +9,10 @@ import json
 import pytest
 
 from tests.seat_world import PLUGINS
-from tik.cli import main as tik_main
-from tik.engine import Engine, Principal
-from tik.inbox import get_submission
-from tik.seats import GatewayClient, SeatForbidden, SeatProfiles, SeatUnauthorized
+from tik_manager5.cli import main as tik_main
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.inbox import get_submission
+from tik_manager5.seats import GatewayClient, SeatForbidden, SeatProfiles, SeatUnauthorized
 
 from .conftest import run_gateway_cli
 

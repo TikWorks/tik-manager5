@@ -1,8 +1,8 @@
 """``DccHandler``: what the bridge needs from a DCC.
 
 It implements the one handler protocol the engine and the plugins share:
-``tik.plugins.dcc.DccHandler``, which extends the engine's
-``tik.core.dcc.SceneHandler``. The protocol members are ``name``,
+``tik_manager5.plugins.dcc.DccHandler``, which extends the engine's
+``tik_manager5.core.dcc.SceneHandler``. The protocol members are ``name``,
 ``formats``, ``version()``, ``save_as(path) -> str``, ``save(path=None)``,
 ``thumbnail(path, width, height) -> str or None``, ``read_input_stamps()``,
 ``open``, ``is_modified``, ``get_scene_file``, ``preview``, frame ranges,
@@ -133,7 +133,7 @@ class DccHandler:
     def get_dcc_version(self) -> str:
         return ""
 
-    # -- engine save flow (tik.core.dcc.SceneHandler) ---------------------------
+    # -- engine save flow (tik_manager5.core.dcc.SceneHandler) ---------------------------
 
     def save_as(self, path) -> str:
         """Save the open scene to ``path``; return the path actually written."""

@@ -73,11 +73,11 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Name: "{autoprograms}\Tik Manager Hub"; Filename: "{app}\hub\Tik.Hub.exe"; WorkingDir: "{userdocs}"; Comment: "Tik Manager 5 project hub"
 
 [Run]
-Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik.cli dcc install --all"; WorkingDir: "{app}"; StatusMsg: "Installing Tik Manager into the DCCs found on this computer..."; Description: "Install Tik Manager into detected DCCs"; Flags: postinstall runhidden waituntilterminated; Check: not NoDcc
+Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli dcc install --all"; WorkingDir: "{app}"; StatusMsg: "Installing Tik Manager into the DCCs found on this computer..."; Description: "Install Tik Manager into detected DCCs"; Flags: postinstall runhidden waituntilterminated; Check: not NoDcc
 Filename: "{app}\hub\Tik.Hub.exe"; WorkingDir: "{userdocs}"; Description: "Open Tik Manager Hub"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik.cli dcc install --all --uninstall"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "TikDccUninstall"
+Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli dcc install --all --uninstall"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "TikDccUninstall"
 
 [UninstallDelete]
 ; __pycache__ folders and anything else written after installation.

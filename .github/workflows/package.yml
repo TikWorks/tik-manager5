@@ -50,7 +50,7 @@ jobs:
           "TIK_VERSION=$v" >> $env:GITHUB_ENV
           "TIK_VERSION_NUMERIC=$n" >> $env:GITHUB_ENV
           if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$v") {
-            throw "tag $env:GITHUB_REF_NAME does not match src/tik/__init__.py version $v"
+            throw "tag $env:GITHUB_REF_NAME does not match src/tik_manager5/__init__.py version $v"
           }
 
       - name: Cache the pinned Python

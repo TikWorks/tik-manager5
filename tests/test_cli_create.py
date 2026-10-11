@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from tik.cli import main
-from tik.engine import Engine, Principal
+from tik_manager5.cli import main
+from tik_manager5.engine import Engine, Principal
 
 
 def _run(capsys, *argv):

@@ -32,10 +32,21 @@ public partial class MainWindow : Window
         viewModel.PickFile = PickFileAsync;
         viewModel.CopyText = CopyTextAsync;
         viewModel.ApplyTheme = App.ApplyTheme;
+        viewModel.RaiseWindow = BringToFront;
         viewModel.PropertyChanged += OnViewModelChanged;
     }
 
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
+
+    /// <summary>The DCC's shelf asked for the hub: restore it and bring it forward.</summary>
+    private void BringToFront()
+    {
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Topmost = true; // Activate alone may only flash the taskbar entry
+        Activate();
+        Topmost = false;
+    }
 
     /// <summary>The menu the last right-click opened, on the tree or a list (tests read it).</summary>
     public ContextMenu? Menu { get; private set; }

@@ -8,7 +8,7 @@ cost of each change is noted.
 
 ## 1. Open core
 
-The engine (`src/tik`), the DCC bridge (`bridge/tik_bridge`) and the plugin
+The engine (`src/tik_manager5`), the DCC bridge (`bridge/tik_bridge`) and the plugin
 API are LGPL-3.0-or-later. The hub, server, relay and hosted gateway will live
 in separate, proprietary repositories or top-level folders that are not part of
 the LGPL distribution.
@@ -40,7 +40,7 @@ candidates.
 ## Layout
 
 ```
-src/tik/            engine, Python 3.11+, no runtime dependencies, never imports Qt
+src/tik_manager5/            engine, Python 3.11+, no runtime dependencies, never imports Qt
   core/             ids, records, canonical JSON, errors
   store/            store port, in-memory store, file store
   cache/            disposable local index built from event logs

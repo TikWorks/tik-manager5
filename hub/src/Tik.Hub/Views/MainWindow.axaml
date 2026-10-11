@@ -65,6 +65,30 @@
         </StackPanel>
       </Grid>
 
+      <!-- The DCC this hub was opened from (Maya's shelf): its open scene and TM4's work buttons -->
+      <Border x:Name="DccBar" Classes="dccbar" IsVisible="{Binding IsDccAttached}" Margin="0,10,0,0">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Ellipse Classes="dot live" VerticalAlignment="Center" />
+            <TextBlock x:Name="DccTitle" Text="{Binding DccTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </StackPanel>
+          <Button Grid.Column="1" x:Name="DccScene" Classes="link" Padding="4,0" HorizontalAlignment="Left"
+                  Command="{Binding ShowSceneWorkCommand}" ToolTip.Tip="Show the open scene's work version">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <TextBlock x:Name="DccSceneText" Text="{Binding DccSceneText}" FontWeight="SemiBold" VerticalAlignment="Center" />
+              <TextBlock x:Name="DccSceneDetail" Classes="muted small" Text="{Binding DccSceneDetail}" VerticalAlignment="Center"
+                         TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+          </Button>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+            <Button x:Name="IncrementVersionButton" Classes="tool" Content="Increment Version" Command="{Binding IncrementVersionCommand}"
+                    ToolTip.Tip="Save the open work as its next work version (TM4's Increment Version)" />
+            <Button x:Name="PublishSceneButton" Classes="primary" Content="Publish Scene" Command="{Binding PublishSceneCommand}"
+                    ToolTip.Tip="Validate, extract and publish the open work version (TM4's Publish Scene)" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
       <!-- A freelancer's seat sandbox: who they work as, and the states of their submissions -->
       <Border x:Name="SeatBanner" Classes="seatbanner" IsVisible="{Binding IsSeatSandbox}" Margin="0,10,0,0">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
@@ -312,9 +336,17 @@
                 <TextBlock Classes="muted small" Text="{Binding CategoryBreadcrumb}" />
                 <TextBlock Classes="h1" Text="{Binding CategoryTitle}" />
               </StackPanel>
-              <Button Grid.Column="1" x:Name="NewWorkFromFileButton" Classes="tool" VerticalAlignment="Bottom"
-                      Content="+ Work from File" Command="{Binding NewWorkFromFileCommand}"
-                      ToolTip.Tip="New Work from File: copy a file in as v001 of a new work (TM4's create work from path)" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Bottom">
+                <Button x:Name="SaveNewWorkButton" Classes="primary" Content="Save New Work" Command="{Binding SaveNewWorkCommand}"
+                        IsVisible="{Binding IsDccAttached}"
+                        ToolTip.Tip="Save the open scene as v001 of a new work in this category (TM4's Save New Work)" />
+                <Button x:Name="IngestVersionButton" Classes="tool" Content="Ingest Version" Command="{Binding IngestVersionCommand}"
+                        IsVisible="{Binding IsDccAttached}"
+                        ToolTip.Tip="Save the open scene as the next work version of the selected work (TM4's Ingest Version)" />
+                <Button x:Name="NewWorkFromFileButton" Classes="tool"
+                        Content="+ Work from File" Command="{Binding NewWorkFromFileCommand}"
+                        ToolTip.Tip="New Work from File: copy a file in as v001 of a new work (TM4's create work from path)" />
+              </StackPanel>
             </Grid>
             <StackPanel Grid.Row="1" Spacing="6">
               <Border x:Name="CategoryConflict" Classes="warningbox" IsVisible="{Binding CurrentCategory.HasConflict, FallbackValue=False}">
@@ -616,6 +648,18 @@
                         Content="Promote" Command="{Binding PromoteCommand}"
                         ToolTip.Tip="Mark it as the approved one; consumers that follow promoted get it (TM4's Promote)" />
                 <Button Grid.Column="2" Content="Open folder" Command="{Binding RevealPublishVersionCommand}" />
+              </Grid>
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsDccAttached}">
+                <Button x:Name="ImportPublishButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding ImportPublishCommand}" IsVisible="{Binding CanImportIntoDcc}"
+                        ToolTip.Tip="Import this publish version into the open scene (TM4's Import)">
+                  <TextBlock Text="{Binding DccDisplayName, StringFormat='Import into {0}'}" />
+                </Button>
+                <Button Grid.Column="1" x:Name="ReferencePublishButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Command="{Binding ReferencePublishCommand}" IsVisible="{Binding CanReferenceIntoDcc}"
+                        ToolTip.Tip="Reference this publish version in the open scene (TM4's Reference)">
+                  <TextBlock Text="{Binding DccDisplayName, StringFormat='Reference in {0}'}" />
+                </Button>
               </Grid>
               <StackPanel Spacing="6">
                 <Grid ColumnDefinitions="*,Auto">
@@ -1111,6 +1155,25 @@
                     <Border Classes="chip" Padding="10,7" CornerRadius="8">
                       <TextBlock x:Name="DialogOutcome" Text="{Binding Outcome}" TextWrapping="Wrap" Classes="small" />
                     </Border>
+                  </StackPanel>
+                </DataTemplate>
+
+                <DataTemplate DataType="vm:DccActionDialogViewModel">
+                  <StackPanel Spacing="12">
+                    <TextBlock x:Name="DccDialogWhere" Classes="muted small" Text="{Binding Where}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="5" IsVisible="{Binding AsksName}">
+                      <TextBlock Classes="section" Text="NAME" />
+                      <TextBox x:Name="DialogName" Text="{Binding Name}" Watermark="e.g. main, blocking, fx" />
+                      <TextBlock x:Name="DccDialogWorkName" Classes="muted small" Text="{Binding WorkName}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="5">
+                      <TextBlock Classes="section" Text="NOTES" />
+                      <TextBox x:Name="DialogNotes" Text="{Binding Notes}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="90" />
+                    </StackPanel>
+                    <StackPanel Spacing="5" IsVisible="{Binding AsksFormat}">
+                      <TextBlock Classes="section" Text="FILE FORMAT" />
+                      <ComboBox x:Name="DccDialogFormat" ItemsSource="{Binding Formats}" SelectedItem="{Binding FileFormat}" MinWidth="120" />
+                    </StackPanel>
                   </StackPanel>
                 </DataTemplate>
 

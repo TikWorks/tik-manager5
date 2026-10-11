@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from tik.plugins import PluginRegistry, Validator
+from tik_manager5.plugins import PluginRegistry, Validator
 
 GOOD = """
-from tik.plugins import Extractor, ValidationResult, Validator
+from tik_manager5.plugins import Extractor, ValidationResult, Validator
 
 class Clean(Validator):
     dcc = "maya"
@@ -31,7 +31,7 @@ class _Helper:  # not a plugin, ignored
 """
 
 ANY_DCC = """
-from tik.plugins import ValidationResult, Validator
+from tik_manager5.plugins import ValidationResult, Validator
 
 class Naming(Validator):
     def check(self, context):
@@ -82,7 +82,7 @@ def test_broken_plugin_is_isolated(tmp_path, write_plugin):
     write_plugin(
         "d_bad_decl.py",
         """
-        from tik.plugins import ValidationResult, Validator
+        from tik_manager5.plugins import ValidationResult, Validator
 
         class FromTheFuture(Validator):
             api_version = 99
@@ -133,7 +133,7 @@ def _dist(tmp_path, entry_points: str):
 def test_discovers_plugins_via_entry_points(tmp_path, monkeypatch):
     site = _dist(
         tmp_path,
-        "[tik.plugins]\n"
+        "[tik_manager5.plugins]\n"
         "module = studio_ep_plugins\n"
         "single = studio_ep_plugins:Clean\n"
         "factory = studio_ep_plugins:make\n"
@@ -151,7 +151,7 @@ def make():
 """
     )
     monkeypatch.syspath_prepend(str(site))
-    assert any(ep.name == "factory" for ep in metadata.entry_points(group="tik.plugins"))
+    assert any(ep.name == "factory" for ep in metadata.entry_points(group="tik_manager5.plugins"))
 
     reg = PluginRegistry()
     reg.load_entry_points()

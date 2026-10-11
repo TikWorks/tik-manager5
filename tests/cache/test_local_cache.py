@@ -7,8 +7,8 @@ import threading
 import pytest
 
 from tests.cache.helpers import FlakyStore, annotate, make, snapshot
-from tik.cache import CACHE_SCHEMA_VERSION, AnnotationRef, LocalCache, pick_annotation
-from tik.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.cache import CACHE_SCHEMA_VERSION, AnnotationRef, LocalCache, pick_annotation
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 
 @pytest.fixture
@@ -137,7 +137,7 @@ def test_not_found_is_retried_then_given_up(tmp_path, store, caplog):
     store.hidden.discard(lagging.id)  # the sync tool caught up
     summary = cache.refresh()
     assert (summary.new_records, summary.pending) == (1, 1)
-    with caplog.at_level(logging.WARNING, logger="tik.cache.local"):
+    with caplog.at_level(logging.WARNING, logger="tik_manager5.cache.local"):
         summary = cache.refresh()
     assert (summary.pending, summary.dropped) == (0, 1)
     assert lost.id in caplog.text

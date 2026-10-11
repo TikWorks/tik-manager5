@@ -16,6 +16,7 @@ public sealed partial class MainWindowViewModel
     /// <summary>The category whose works are listed (null when none is).</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(NewWorkFromFileCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SaveNewWorkCommand))]
     private TreeItemViewModel? _currentCategory;
 
     /// <summary>Set by the view: shows a file picker, returns the chosen path or null.</summary>
@@ -45,6 +46,9 @@ public sealed partial class MainWindowViewModel
         EditPublishVersionNotesCommand.NotifyCanExecuteChanged();
         DeletePublishVersionCommand.NotifyCanExecuteChanged();
         RestorePublishVersionCommand.NotifyCanExecuteChanged();
+        IngestVersionCommand.NotifyCanExecuteChanged();
+        ImportPublishCommand.NotifyCanExecuteChanged();
+        ReferencePublishCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(IsSelectedWorkVersionDeleted));
         OnPropertyChanged(nameof(IsSelectedPublishVersionDeleted));
     }

@@ -1,4 +1,5 @@
-"""ProjectIndex and LocalCache resolve annotations by the same rule (tik.core.annotations)."""
+"""ProjectIndex and LocalCache resolve annotations by the same rule
+(tik_manager5.core.annotations)."""
 
 from __future__ import annotations
 
@@ -7,16 +8,16 @@ from dataclasses import replace
 
 import pytest
 
-from tik.cache import LocalCache
-from tik.core.annotations import (
+from tik_manager5.cache import LocalCache
+from tik_manager5.core.annotations import (
     AnnotationRef,
     annotation_actor,
     pick_annotation,
     resolve_annotations,
 )
-from tik.core.records import Record
-from tik.engine import CacheIndex, Engine, Principal, ProjectIndex, actor_for
-from tik.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.core.records import Record
+from tik_manager5.engine import CacheIndex, Engine, Principal, ProjectIndex, actor_for
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 FIELDS = ("label", "status", "deleted", "subproject_type", "note", "tag", "metadata.fps")
 

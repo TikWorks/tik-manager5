@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from tik.engine import Principal
-from tik.sidecar.api import Dispatcher, SidecarApi
-from tik.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.engine import Principal
+from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 ARDA = Principal("arda", "Arda", "user")
 

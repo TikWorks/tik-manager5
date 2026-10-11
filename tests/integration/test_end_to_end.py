@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from tik.core.errors import IncrementVersionRequired
-from tik.engine import CacheIndex, Engine, ProjectIndex
-from tik.engine.publishing import MANIFEST_NAME, live_pointer, promoted_pointer
-from tik.engine.work_versions import latest_pointer
-from tik.store.fs import FileStore
-from tik.store.fs.names import encode_component
-from tik.store.port import ClaimState
+from tik_manager5.core.errors import IncrementVersionRequired
+from tik_manager5.engine import CacheIndex, Engine, ProjectIndex
+from tik_manager5.engine.publishing import MANIFEST_NAME, live_pointer, promoted_pointer
+from tik_manager5.engine.work_versions import latest_pointer
+from tik_manager5.store.fs import FileStore
+from tik_manager5.store.fs.names import encode_component
+from tik_manager5.store.port import ClaimState
 
 from .scenario import ANIL, FakeSceneHandler, answers, build, close, open_engine
 

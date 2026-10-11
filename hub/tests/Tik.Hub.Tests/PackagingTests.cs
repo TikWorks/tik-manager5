@@ -28,7 +28,7 @@ public sealed class PackagingTests
         Directory.CreateDirectory(hub);
         Assert.Null(SidecarOptions.BundledPython(hub, windows));
 
-        Directory.CreateDirectory(Path.Combine(home, "src", "tik"));
+        Directory.CreateDirectory(Path.Combine(home, "src", "tik_manager5"));
         var python = windows
             ? Path.Combine(home, "python", "python.exe")
             : Path.Combine(home, "python", "bin", "python3");
@@ -46,7 +46,7 @@ public sealed class PackagingTests
         var macos = Path.Combine(contents, "MacOS");
         var home = Path.Combine(contents, "Resources", "tik");
         Directory.CreateDirectory(macos);
-        Directory.CreateDirectory(Path.Combine(home, "src", "tik"));
+        Directory.CreateDirectory(Path.Combine(home, "src", "tik_manager5"));
         Directory.CreateDirectory(Path.Combine(home, "python", "bin"));
         File.WriteAllText(Path.Combine(home, "python", "bin", "python3"), "");
         Assert.Equal(
@@ -57,7 +57,7 @@ public sealed class PackagingTests
     [Fact]
     public void Hub_version_comes_from_the_engine_version_stamp()
     {
-        var init = File.ReadAllText(Path.Combine(RepoRoot(), "src", "tik", "__init__.py"));
+        var init = File.ReadAllText(Path.Combine(RepoRoot(), "src", "tik_manager5", "__init__.py"));
         var pythonVersion = Regex.Match(init, "__version__\\s*=\\s*\"([^\"]+)\"").Groups[1].Value;
         // 5.0.0.dev0 -> 5.0.0-dev0
         var expected = Regex.Replace(pythonVersion, "^(\\d+\\.\\d+\\.\\d+)[.-]?(.+)$", "$1-$2");

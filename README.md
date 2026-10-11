@@ -37,7 +37,7 @@ assigned to them, and their publishes wait in the studio's inbox until accepted
 
 | Path | What it is | License |
 |---|---|---|
-| `src/tik/` | The engine: records, the file store, save and publish rules. Python 3.11+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
+| `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.11+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
 | `hub/` | The desktop hub (C#, Avalonia): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Talks to the engine through the sidecar. | Proprietary, see `hub/LICENSE` |
 | `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | Proprietary, see `relay/LICENSE` |
@@ -90,7 +90,7 @@ dotnet run --project hub/src/Tik.Hub -- [PROJECT_ROOT] [--python PATH]
 dotnet test hub/Tik.Hub.sln
 ```
 
-The hub starts the sidecar (`python -m tik.sidecar`, see `docs/sidecar-protocol.md`) or
+The hub starts the sidecar (`python -m tik_manager5.sidecar`, see `docs/sidecar-protocol.md`) or
 attaches to one that is already running. Python is taken from `--python`, then the hub
 settings, then `TIK_PYTHON`, then the Python an installer put beside the hub, then
 `python3` / `python`. `--smoke PROJECT_ROOT` opens the project through the sidecar without a

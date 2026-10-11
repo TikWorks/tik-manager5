@@ -11,10 +11,10 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tik.core.ids import new_id
-from tik.relay import protocol
-from tik.relay.client import RelayClient, check_url
-from tik.relay.errors import RelayRefused, RelayRejected, RelayUnreachable
+from tik_manager5.core.ids import new_id
+from tik_manager5.relay import protocol
+from tik_manager5.relay.client import RelayClient, check_url
+from tik_manager5.relay.errors import RelayRefused, RelayRejected, RelayUnreachable
 from tik_relay.server import RelayDb
 
 from .conftest import start_relay

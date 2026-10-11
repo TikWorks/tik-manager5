@@ -15,7 +15,54 @@ public sealed record Hello(
     string Platform,
     int Pid,
     string Host,
-    Principal Principal);
+    Principal Principal,
+    DccInfo? Dcc = null);
+
+// A sidecar served from inside a DCC (bridge/tik_bridge/dcc_host.py): engine.hello names the
+// DCC, and dcc.* acts on its open scene.
+
+/// <summary>The DCC a sidecar runs inside.</summary>
+public sealed record DccInfo(
+    string Name,
+    string Version,
+    int Pid,
+    List<string> Formats,
+    bool CanImport,
+    bool CanReference,
+    long? WindowHandle = null);
+
+/// <summary>Where the DCC's open scene sits in the project.</summary>
+public sealed record DccContext(
+    string WorkVersionId,
+    string WorkId,
+    string CategoryId,
+    string TaskId,
+    int Number,
+    string Author,
+    bool Mine,
+    bool Frozen,
+    List<string> Path,
+    string Category,
+    string WorkName,
+    string ScenePath,
+    string FileFormat,
+    string Label);
+
+/// <summary>dcc.state: the open scene (empty when untitled) and its context (null outside a work).</summary>
+public sealed record DccState(DccInfo Dcc, string Scene, bool Modified, DccContext? Context, int Seq);
+
+/// <summary>What a dcc.* action did. Details list each validation and extract step.</summary>
+public sealed record DccResult(
+    string Action,
+    bool Ok,
+    string Message,
+    List<string> Details,
+    string? WorkVersionId,
+    string? WorkId,
+    string? PublishVersionId);
+
+/// <summary>dcc.wait: the scene's change counter, and whether the DCC asked the hub to come to the front.</summary>
+public sealed record DccWait(int Seq, bool Raise);
 
 public sealed record OpenProjectResult(
     string Handle,

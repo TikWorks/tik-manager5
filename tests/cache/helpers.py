@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from tik.core.errors import RecordNotFound, RecordNotReady
-from tik.core.records import Record
-from tik.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.core.errors import RecordNotFound, RecordNotReady
+from tik_manager5.core.records import Record
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 
 def write(store: MemoryStore, record: Record, *, event: bool = True) -> Record:

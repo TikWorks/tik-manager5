@@ -369,6 +369,26 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task Open_in_dcc_does_not_open_a_scene_in_another_maya_version()
+    {
+        // Saved with Maya 2025; only 2024 and 2026 are installed. Before, the hub opened it in
+        // the newest Maya it found, and an older Maya hangs on a newer scene.
+        using var tmp = new TempDir();
+        var scene = tmp.Sub("main_v003.ma");
+        File.WriteAllText(scene, "maya scene");
+        var v3 = _api.WorkVersions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);
+        _api.Locations[v3.Record.Id] = new WorkVersionLocation(v3.Record.Id, _main.Id, 3, "a/main_v003.ma", scene);
+        var fs = new FakeFileSystem("/usr/autodesk/maya2024/bin/maya", "/usr/autodesk/maya2026/bin/maya");
+        var vm = Vm(resolver: new DccResolver(new Dictionary<string, string>(), fs, HostOs.Linux, _ => null));
+        await vm.OpenProjectAsync("/jobs/demo");
+        await vm.RevealWorkAsync(_main.Id);
+        await vm.OpenInDccCommand.ExecuteAsync(null);
+        Assert.Empty(_started);
+        Assert.Contains("saved with Maya 2025, which was not found (found: maya2024, maya2026)", vm.Error);
+        Assert.Contains("dcc_executables.maya", vm.Error);
+    }
+
+    [Fact]
     public async Task Open_in_dcc_refuses_a_missing_scene_file()
     {
         var v3 = _api.WorkVersions[_main.Id].Single(v => v.Record.BodyInt("number") == 3);

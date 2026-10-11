@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tik.plugins import (
+from tik_manager5.plugins import (
     Extractor,
     PluginFailure,
     PluginRegistry,
@@ -15,7 +15,7 @@ from tik.plugins import (
     ValidationResult,
     Validator,
 )
-from tik.workflows import (
+from tik_manager5.workflows import (
     Condition,
     RunDir,
     Step,

@@ -1,9 +1,9 @@
 import pytest
 
-from tik.cache import LocalCache
-from tik.core.records import Record
-from tik.engine import CacheIndex, IndexPort, Principal, ProjectIndex, actor_for
-from tik.engine.errors import InvalidName, NameCollision, WrongKind
+from tik_manager5.cache import LocalCache
+from tik_manager5.core.records import Record
+from tik_manager5.engine import CacheIndex, IndexPort, Principal, ProjectIndex, actor_for
+from tik_manager5.engine.errors import InvalidName, NameCollision, WrongKind
 
 from .conftest import ANIL
 

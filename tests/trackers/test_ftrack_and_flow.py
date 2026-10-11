@@ -12,15 +12,15 @@ from typing import Any
 
 import pytest
 
-from tik.cli import main
-from tik.core.annotations import tracker_field
-from tik.engine import Engine
-from tik.sidecar.api import Dispatcher, SidecarApi
-from tik.trackers import link_project, open_tracker, require_link
-from tik.trackers.credentials import Credentials, load_credentials, save_credentials
-from tik.trackers.links import record_link, record_links
-from tik.trackers.push import pending_publish_versions, push_pending
-from tik.trackers.sync import Sync
+from tik_manager5.cli import main
+from tik_manager5.core.annotations import tracker_field
+from tik_manager5.engine import Engine
+from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.trackers import link_project, open_tracker, require_link
+from tik_manager5.trackers.credentials import Credentials, load_credentials, save_credentials
+from tik_manager5.trackers.links import record_link, record_links
+from tik_manager5.trackers.push import pending_publish_versions, push_pending
+from tik_manager5.trackers.sync import Sync
 
 from .conftest import ARDA
 from .fake_trackers import (
@@ -201,7 +201,7 @@ def _marker(engine, record_id, name):
 def test_a_publish_posts_a_version_a_note_and_the_status(linked_to, tracked):
     link = require_link(linked_to, tracked.name)
     port = open_tracker(tracked.name, link.url)
-    from tik.trackers import pick_status
+    from tik_manager5.trackers import pick_status
 
     status = pick_status(port, tracked.status[0])
     assert status == tracked.status[1]

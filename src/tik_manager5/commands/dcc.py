@@ -1,0 +1,126 @@
+"""``tik dcc list`` and ``tik dcc install``: find the DCCs on this computer and install the
+Tik Manager integration into them.
+
+``tik dcc list [--json]`` shows each Maya, Houdini, Nuke and Blender found, its version, the
+Python it embeds, whether that Python is new enough, where it was found and whether the
+integration is installed.
+
+``tik dcc install --all`` installs into every DCC found; ``tik dcc install maya nuke`` into
+the ones named (even when they were not found, for Maya and Nuke whose user folders do not
+depend on a version). ``--uninstall`` removes what it wrote; with ``--all`` it cleans every
+DCC's user folders. Running it twice changes nothing. No network, no admin rights: only
+the current user's DCC settings folders are written.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+
+from tik_manager5.commands._common import CommandError
+from tik_manager5.integrations import DCCS, Host, detect
+from tik_manager5.integrations.install import (
+    engine_path_for_dccs,
+    find_bridge,
+    install,
+    is_installed,
+    uninstall,
+)
+
+
+def register(subparsers) -> None:
+    parser = subparsers.add_parser(
+        "dcc",
+        help="find installed DCCs and install the Tik Manager integration into them",
+        description=__doc__.split("\n\n", 1)[1] if __doc__ else None,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="dcc_command", metavar="<list|install>")
+
+    listing = sub.add_parser("list", help="show the DCCs found on this computer")
+    listing.add_argument("--json", action="store_true", help="print JSON")
+    listing.set_defaults(func=run_list)
+
+    installing = sub.add_parser(
+        "install", help="install (or with --uninstall remove) the integration"
+    )
+    installing.add_argument("names", nargs="*", metavar="NAME", help=f"any of {', '.join(DCCS)}")
+    installing.add_argument("--all", action="store_true", help="every DCC found")
+    installing.add_argument(
+        "--uninstall", action="store_true", help="remove the integration instead"
+    )
+    installing.add_argument("--json", action="store_true", help="print JSON")
+    installing.set_defaults(func=run_install)
+    parser.set_defaults(func=lambda args: _help(parser))
+
+
+def _help(parser: argparse.ArgumentParser) -> int:
+    parser.print_help()
+    return 0
+
+
+def run_list(args: argparse.Namespace, host: Host | None = None) -> int:
+    host = host or Host.current()
+    found = detect(host)
+    if args.json:
+        rows = []
+        for item in found:
+            row = item.to_json()
+            row["integration_installed"] = is_installed(host, item)
+            rows.append(row)
+        print(json.dumps({"system": host.system, "dccs": rows}, indent=2))
+        return 0
+    if not found:
+        print("No Maya, Houdini, Nuke or Blender found.")
+        print("Set TIK_MAYA_EXE (and so on) to an executable if one is installed elsewhere.")
+        return 0
+    rows = [("DCC", "Python", "Runs Tik", "Integration", "Found in", "Executable")]
+    for item in found:
+        if item.python:
+            python = item.python + ("" if item.python_from == "files" else " (typical)")
+        else:
+            python = "?"
+        runs = {True: "yes", False: "no, needs 3.11+", None: "?"}[item.supported]
+        installed = "installed" if is_installed(host, item) else "-"
+        rows.append((item.label, python, runs, installed, item.source, str(item.executable)))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]) - 1)]
+    for row in rows:
+        cells = [cell.ljust(widths[i]) for i, cell in enumerate(row[:-1])]
+        print("  ".join(cells + [row[-1]]).rstrip())
+    return 0
+
+
+def run_install(args: argparse.Namespace, host: Host | None = None) -> int:
+    host = host or Host.current()
+    names = [n.lower() for n in args.names]
+    unknown = [n for n in names if n not in DCCS]
+    if unknown:
+        raise CommandError(f"unknown DCC {', '.join(unknown)}; expected any of {', '.join(DCCS)}")
+    if not names and not args.all:
+        raise CommandError("name the DCCs to install into, or pass --all", code=2)
+    found = detect(host)
+    if args.uninstall:
+        dccs = names or list(DCCS)
+        try:
+            bridge = find_bridge(dict(host.env))
+        except LookupError:
+            bridge = None
+        actions = uninstall(host, dccs, found, bridge)
+    else:
+        try:
+            bridge = find_bridge(dict(host.env))
+        except LookupError as exc:
+            raise CommandError(str(exc)) from exc
+        dccs = names or [d for d in DCCS if any(i.dcc == d for i in found)]
+        actions = install(host, dccs, found, bridge, engine_path_for_dccs())
+    if args.json:
+        print(json.dumps({"actions": [a.to_json() for a in actions]}, indent=2))
+    elif not actions:
+        print("No Maya, Houdini, Nuke or Blender found; nothing to do.")
+    else:
+        for action in actions:
+            detail = ", ".join(action.paths) if action.paths else action.note
+            print(f"{action.label}: {action.status}" + (f" ({detail})" if detail else ""))
+        if not args.uninstall and any(a.status == "installed" for a in actions):
+            print("Restart the DCCs to load Tik Manager.")
+    return 0 if all(a.ok for a in actions) else 1

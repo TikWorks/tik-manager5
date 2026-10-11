@@ -6,12 +6,12 @@ import json
 
 import pytest
 
-from tik.core.errors import IncrementVersionRequired, PermissionDenied
-from tik.core.ids import new_id
-from tik.engine import Principal
-from tik.sidecar import errors as codes
-from tik.sidecar.api import REGISTRY, Dispatcher, Method, SidecarApi
-from tik.sidecar.errors import InvalidParams, MethodNotFound, UnknownHandle, error_for
+from tik_manager5.core.errors import IncrementVersionRequired, PermissionDenied
+from tik_manager5.core.ids import new_id
+from tik_manager5.engine import Principal
+from tik_manager5.sidecar import errors as codes
+from tik_manager5.sidecar.api import REGISTRY, Dispatcher, Method, SidecarApi
+from tik_manager5.sidecar.errors import InvalidParams, MethodNotFound, UnknownHandle, error_for
 
 from ..engine.conftest import FakeSceneHandler
 

@@ -31,7 +31,7 @@ TM5's New Project made an empty project: TM4's templates were not part of it.
 
 ## Decision
 
-**Templates are data; applying one writes ordinary records.** `tik.engine.templates` reads
+**Templates are data; applying one writes ordinary records.** `tik_manager5.engine.templates` reads
 templates and applies one through the engine's normal calls: `set_metadata` for the
 project's values, `create_subproject` breadth first (with `set_metadata` for each one's
 values), `create_task` for the tasks, then the `main` task. No store operation was added and

@@ -1,8 +1,8 @@
 import pytest
 
-from tik.core.errors import PermissionDenied
-from tik.engine import AllowAllPolicy, GrantPolicy, Principal, authorize
-from tik.engine.auth import capability_for
+from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.engine import AllowAllPolicy, GrantPolicy, Principal, authorize
+from tik_manager5.engine.auth import capability_for
 
 from .conftest import FakeSceneHandler
 

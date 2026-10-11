@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tik.plugins import (
+from tik_manager5.plugins import (
     ExtractedElement,
     Extractor,
     FilesystemTransport,

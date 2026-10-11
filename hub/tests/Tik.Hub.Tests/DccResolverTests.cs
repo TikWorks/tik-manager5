@@ -53,7 +53,35 @@ public sealed class DccResolverTests
             @"C:\Program Files\Autodesk\Maya2025\bin\maya.exe");
         var resolver = new DccResolver(null, fs, HostOs.Windows, Env());
         Assert.Equal(@"C:\Program Files\Autodesk\Maya2024\bin\maya.exe", resolver.Resolve("maya", "2024")!.Path);
-        Assert.Equal(@"C:\Program Files\Autodesk\Maya2025\bin\maya.exe", resolver.Resolve("maya", "2019")!.Path);
+        // Maya 2025 may not read a Maya 2019 scene the way 2019 did, and an older Maya hangs on
+        // a newer scene: a version that is not installed resolves to nothing.
+        Assert.Null(resolver.Resolve("maya", "2019"));
+        Assert.Null(resolver.Resolve("maya", "2027"));
+    }
+
+    [Fact]
+    public void Maya_is_found_on_any_fixed_drive_with_or_without_the_Autodesk_folder()
+    {
+        // Arda's PC: Maya 2026 under C:\Program Files\Autodesk, Maya 2027 in D:\Program Files\Maya2027.
+        var fs = new FakeFileSystem(
+            @"C:\Program Files\Autodesk\Maya2026\bin\maya.exe",
+            @"D:\Program Files\Maya2027\bin\maya.exe");
+        var resolver = new DccResolver(null, fs, HostOs.Windows, Env(("ProgramFiles", @"C:\Program Files")), ["C:", "D:"]);
+        Assert.Equal(@"D:\Program Files\Maya2027\bin\maya.exe", resolver.Resolve("maya", "2027")!.Path);
+        Assert.Equal(@"C:\Program Files\Autodesk\Maya2026\bin\maya.exe", resolver.Resolve("maya", "2026")!.Path);
+        Assert.Equal(@"D:\Program Files\Maya2027\bin\maya.exe", resolver.Resolve("maya")!.Path);
+        Assert.Equal(2, resolver.Installed("maya").Count);
+    }
+
+    [Fact]
+    public void A_missing_minor_version_falls_back_within_the_same_major()
+    {
+        var fs = new FakeFileSystem(
+            @"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe",
+            @"C:\Program Files\Blender Foundation\Blender 3.6\blender.exe");
+        var resolver = new DccResolver(null, fs, HostOs.Windows, Env());
+        Assert.Equal(@"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe", resolver.Resolve("blender", "4.2.1")!.Path);
+        Assert.Null(resolver.Resolve("blender", "5.0"));
     }
 
     [Fact]

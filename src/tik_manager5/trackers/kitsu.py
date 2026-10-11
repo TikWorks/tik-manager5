@@ -1,0 +1,387 @@
+"""Kitsu (CGWire) over its REST API with ``urllib``: no gazu, no requests.
+
+TM4 drives Kitsu through gazu (``management/kitsu/main.py``). The engine stays dependency
+free, so this adapter calls the same routes gazu calls:
+
+==========================================  ================================================
+route                                       used for
+==========================================  ================================================
+``POST /api/auth/login``                    log in with login (email) and password
+``GET  /api/auth/authenticated``            check a token, who am I
+``GET  /api/data/projects``                 projects to link (with ``/data/project-status``)
+``GET  /api/data/projects/<id>``            the linked project
+``GET  /api/data/projects/<id>/asset-types``  asset types (TM4: subprojects under Assets)
+``GET  /api/data/projects/<id>/assets``     assets (TM4: tasks)
+``GET  /api/data/projects/<id>/episodes``   episodes (subprojects under Shots)
+``GET  /api/data/projects/<id>/sequences``  sequences (subprojects)
+``GET  /api/data/projects/<id>/shots``      shots (tasks)
+``GET  /api/data/projects/<id>/task-types`` task types (category names)
+``GET  /api/data/tasks?project_id=<id>``    tasks (categories)
+``GET  /api/data/task-status``              status names and ids
+``GET  /api/data/tasks/<id>``               a task's current status
+``POST /api/actions/tasks/<id>/comment``    the publish comment (and status change)
+==========================================  ================================================
+
+Every request sends ``Authorization: Bearer <token>``. A login with a password is renewed
+once when a token expires mid-session.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from typing import Any
+
+from tik_manager5 import __version__
+from tik_manager5.trackers.credentials import Credentials, normalize_url
+from tik_manager5.trackers.port import (
+    PostedComment,
+    TrackerAuthError,
+    TrackerEntity,
+    TrackerError,
+    TrackerNotFound,
+    TrackerProject,
+    TrackerSnapshot,
+    TrackerTask,
+    TrackerUnavailable,
+    TrackerUser,
+)
+
+__all__ = ["KitsuTracker", "METADATA_PAIRING"]
+
+#: Kitsu's entity ``data`` keys -> TM4's metadata keys (TM4's ``metadata_pairing``).
+METADATA_PAIRING = {"frame_in": "start_frame", "frame_out": "end_frame", "fps": "fps"}
+
+DEFAULT_TIMEOUT = 15.0
+
+Opener = Callable[..., Any]
+
+
+class _Refused(TrackerError):
+    """Kitsu answered a request with a 4xx other than 401/403/404."""
+
+
+class KitsuTracker:
+    name = "kitsu"
+    label = "Kitsu"
+
+    def __init__(
+        self,
+        url: str,
+        credentials: Credentials,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+        opener: Opener | None = None,
+    ):
+        if not url or "://" not in url:
+            raise TrackerError(
+                f"{url!r} is not a Kitsu address; use e.g. https://kitsu.example.com"
+            )
+        self.url = normalize_url(url)
+        self.api = self.url + "/api"
+        self.credentials = credentials
+        self.timeout = timeout
+        self._open = opener or urllib.request.urlopen
+        self._token = credentials.token or ""
+        self._user: TrackerUser | None = None
+        self._status_names: dict[str, str] | None = None
+
+    # Transport ------------------------------------------------------------------------
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: Any = None,
+        *,
+        query: dict[str, str] | None = None,
+        auth: bool = True,
+        retry: bool = True,
+    ) -> Any:
+        url = f"{self.api}/{path.lstrip('/')}"
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {"Accept": "application/json", "User-Agent": f"tik-manager5/{__version__}"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if auth:
+            if not self._token:
+                self._login()
+            headers["Authorization"] = f"Bearer {self._token}"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with self._open(request, timeout=self.timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            detail = _error_text(exc)
+            if exc.code in (401, 422) and auth:
+                if retry and self.credentials.password and not self.credentials.token:
+                    self._token = ""  # an expired session: log in again once
+                    return self._request(method, path, body, query=query, retry=False)
+                raise TrackerAuthError(
+                    f"Kitsu at {self.url} refused the login ({detail}). Log in again."
+                ) from None
+            if exc.code in (401, 403):
+                raise TrackerAuthError(f"Kitsu at {self.url} refused: {detail}") from None
+            if exc.code == 404:
+                raise TrackerNotFound(f"Kitsu has no {path} ({detail})") from None
+            if exc.code >= 500:
+                raise TrackerUnavailable(
+                    f"Kitsu at {self.url} failed ({exc.code}: {detail}); try again later"
+                ) from None
+            raise _Refused(f"Kitsu refused {method} {path} ({exc.code}: {detail})") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise TrackerUnavailable(
+                f"Could not reach Kitsu at {self.url}: {reason}. Check the address and that "
+                "the server is up."
+            ) from None
+        if not raw:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise TrackerError(
+                f"{self.url} did not answer like a Kitsu server (not JSON). Is it the right "
+                "address?"
+            ) from None
+
+    def _login(self) -> None:
+        creds = self.credentials
+        if creds.token:
+            self._token = creds.token
+            return
+        if not creds.usable:
+            raise TrackerAuthError(
+                f"No Kitsu login for {self.url}. Log in from the hub (Project Settings > "
+                "Production tracker), run `tik tracker login`, or set TIK_KITSU_LOGIN and "
+                "TIK_KITSU_PASSWORD (or TIK_KITSU_TOKEN)."
+            )
+        try:
+            answer = self._request(
+                "POST",
+                "auth/login",
+                {"email": creds.login, "password": creds.password},
+                auth=False,
+            )
+        except TrackerNotFound:
+            raise TrackerError(
+                f"{self.url} has no Kitsu login page; is it a Kitsu address?"
+            ) from None
+        except (TrackerAuthError, _Refused):
+            raise TrackerAuthError(
+                f"Kitsu at {self.url} refused the login for {creds.login}: wrong login or password?"
+            ) from None
+        if not isinstance(answer, dict) or not answer.get("access_token"):
+            raise TrackerAuthError(
+                f"Kitsu at {self.url} refused the login for {creds.login}: wrong login or password?"
+            )
+        self._token = str(answer["access_token"])
+        user = answer.get("user")
+        if isinstance(user, dict):
+            self._user = _user(user)
+
+    def _get_list(self, path: str, **query: str) -> list[dict[str, Any]]:
+        found = self._request("GET", path, query=query or None)
+        if not isinstance(found, list):
+            raise TrackerError(f"Kitsu answered {path} with something that is not a list")
+        return [item for item in found if isinstance(item, dict)]
+
+    # The port ---------------------------------------------------------------------------
+    def connect(self) -> TrackerUser:
+        if self.credentials.token or not self._token:
+            self._login()
+        if self._user is None or self.credentials.token:
+            answer = self._request("GET", "auth/authenticated")
+            user = answer.get("user") if isinstance(answer, dict) else None
+            if not isinstance(answer, dict) or not answer.get("authenticated") or not user:
+                raise TrackerAuthError(f"Kitsu at {self.url} did not accept the token")
+            self._user = _user(user)
+        return self._user
+
+    def projects(self) -> list[TrackerProject]:
+        statuses = {
+            s.get("id"): str(s.get("name") or "") for s in self._get_list("data/project-status")
+        }
+        found = [
+            TrackerProject(
+                str(p["id"]), str(p.get("name") or ""), statuses.get(p.get("project_status_id"), "")
+            )
+            for p in self._get_list("data/projects")
+            if p.get("id")
+        ]
+        return sorted(found, key=lambda p: (p.name.casefold(), p.id))
+
+    def project(self, project_id: str) -> TrackerProject:
+        found = self._request("GET", f"data/projects/{_part(project_id)}")
+        if not isinstance(found, dict) or not found.get("id"):
+            raise TrackerNotFound(f"Kitsu has no project {project_id}")
+        return TrackerProject(str(found["id"]), str(found.get("name") or ""))
+
+    def pull(self, project_id: str) -> TrackerSnapshot:
+        project = self.project(project_id)
+        pid = _part(project.id)
+        entities: list[TrackerEntity] = []
+        types = self._get_list(f"data/projects/{pid}/asset-types")
+        for asset_type in types:
+            entities.append(TrackerEntity(str(asset_type["id"]), "asset_type", _name(asset_type)))
+        for asset in self._get_list(f"data/projects/{pid}/assets"):
+            entities.append(_entity(asset, "asset", asset.get("entity_type_id")))
+        for episode in self._get_list(f"data/projects/{pid}/episodes"):
+            entities.append(_entity(episode, "episode", None))
+        for sequence in self._get_list(f"data/projects/{pid}/sequences"):
+            entities.append(_entity(sequence, "sequence", sequence.get("parent_id")))
+        for shot in self._get_list(f"data/projects/{pid}/shots"):
+            entities.append(_entity(shot, "shot", shot.get("parent_id")))
+        task_types = {
+            t.get("id"): t for t in self._get_list(f"data/projects/{pid}/task-types") if t.get("id")
+        }
+        statuses = self._statuses_by_id()
+        tasks = []
+        for task in self._get_list("data/tasks", project_id=project.id):
+            task_type = task_types.get(task.get("task_type_id")) or {}
+            name = str(
+                task_type.get("name") or task.get("task_type_name") or task.get("name") or ""
+            )
+            if not task.get("id") or not task.get("entity_id") or not name:
+                continue
+            tasks.append(
+                TrackerTask(
+                    str(task["id"]),
+                    str(task["entity_id"]),
+                    name,
+                    statuses.get(task.get("task_status_id"), ""),
+                    _int(task_type.get("priority")),
+                )
+            )
+        tasks.sort(key=lambda t: (t.entity_id, t.order, t.name.casefold(), t.id))
+        return TrackerSnapshot(project, tuple(entities), tuple(tasks))
+
+    def _statuses_by_id(self) -> dict[str, str]:
+        if self._status_names is None:
+            self._status_names = {
+                str(s["id"]): str(s.get("name") or s.get("short_name") or "")
+                for s in self._get_list("data/task-status")
+                if s.get("id")
+            }
+        return self._status_names
+
+    def statuses(self) -> list[str]:
+        """Status names an artist may set, as TM4's Kitsu publish dialog offers them."""
+        found = self._get_list("data/task-status")
+        return [
+            str(s.get("name")) for s in found if s.get("name") and s.get("is_artist_allowed", True)
+        ]
+
+    def resolve_status(self, text: str) -> str | None:
+        """The name of the artist status whose name or short name is ``text``."""
+        wanted = text.strip().casefold()
+        for status in self._get_list("data/task-status"):
+            names = {
+                str(status.get("name") or "").casefold(),
+                str(status.get("short_name") or "").casefold(),
+            }
+            if wanted in names and status.get("name") and status.get("is_artist_allowed", True):
+                return str(status["name"])
+        return None
+
+    def _status_id(self, name: str) -> str:
+        wanted = name.strip().casefold()
+        for status in self._get_list("data/task-status"):
+            names = {
+                str(status.get("name") or "").casefold(),
+                str(status.get("short_name") or "").casefold(),
+            }
+            if wanted in names and status.get("id"):
+                return str(status["id"])
+        raise TrackerError(f"Kitsu has no task status {name!r}")
+
+    def post_publish(
+        self,
+        task_id: str,
+        text: str,
+        status: str | None = None,
+        *,
+        work: str = "",
+        version: int | None = None,
+    ) -> PostedComment:
+        """A comment on the task (Kitsu has no version to make for it): ``work`` and
+        ``version`` are already in ``text``."""
+        task = self._request("GET", f"data/tasks/{_part(task_id)}")
+        if not isinstance(task, dict) or not task.get("id"):
+            raise TrackerNotFound(f"Kitsu has no task {task_id}")
+        status_id = self._status_id(status) if status else str(task.get("task_status_id") or "")
+        comment = self._request(
+            "POST",
+            f"actions/tasks/{_part(task_id)}/comment",
+            {"task_status_id": status_id, "comment": text},
+        )
+        if not isinstance(comment, dict) or not comment.get("id"):
+            raise TrackerError("Kitsu did not return the new comment")
+        status_name = self._statuses_by_id().get(status_id, status or "")
+        return PostedComment(str(comment["id"]), task_id, status_name)
+
+
+def _error_text(exc: urllib.error.HTTPError) -> str:
+    try:
+        body = json.loads(exc.read().decode("utf-8"))
+    except (ValueError, OSError, UnicodeDecodeError):
+        body = None
+    if isinstance(body, dict):
+        message = body.get("message") or body.get("error")
+        if isinstance(message, str) and message:
+            return message
+    return f"HTTP {exc.code}"
+
+
+def _part(value: str) -> str:
+    return urllib.parse.quote(str(value), safe="")
+
+
+def _name(item: dict[str, Any]) -> str:
+    return str(item.get("name") or "").strip()
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _user(item: dict[str, Any]) -> TrackerUser:
+    name = (
+        item.get("full_name")
+        or " ".join(str(item.get(k) or "") for k in ("first_name", "last_name")).strip()
+    )
+    return TrackerUser(
+        str(item.get("id") or ""),
+        str(name or item.get("email") or ""),
+        str(item.get("email") or ""),
+    )
+
+
+def _metadata(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key, tm4_key in METADATA_PAIRING.items():
+        value = data.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        out[tm4_key] = value
+    return out
+
+
+def _entity(item: dict[str, Any], entity: str, parent_id: Any) -> TrackerEntity:
+    return TrackerEntity(
+        str(item["id"]),
+        entity,
+        _name(item),
+        str(parent_id) if parent_id else None,
+        bool(item.get("canceled")),
+        _metadata(item.get("data")),
+    )

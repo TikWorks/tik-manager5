@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 
 from tests.seat_world import UploadedFile
-from tik.cli import main as tik_main
-from tik.engine import Principal
-from tik.inbox import SubmittedFile, submit
-from tik.sidecar.api import Dispatcher, SidecarApi
-from tik.sidecar.errors import INBOX_ERROR
+from tik_manager5.cli import main as tik_main
+from tik_manager5.engine import Principal
+from tik_manager5.inbox import SubmittedFile, submit
+from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.sidecar.errors import INBOX_ERROR
 
 
 @pytest.fixture

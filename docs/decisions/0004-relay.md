@@ -9,7 +9,7 @@ Version numbers are claimed with an exclusive create of a claim file
 across machines. On a sync folder (Dropbox, Google Drive, OneDrive, Syncthing) it is not:
 each machine creates the file in its own copy, both succeed, and the sync tool later keeps
 one and renames the other to a "conflicted copy". The store already detects those copies
-(`tik.store.fs.conflicts`), but by then two artists have both saved `v006`.
+(`tik_manager5.store.fs.conflicts`), but by then two artists have both saved `v006`.
 
 The roadmap's Phase 2 starts with "the relay: a tiny online service that hands out version
 numbers from one place, so remote teams on Dropbox stop getting two v006 files. It never
@@ -32,7 +32,7 @@ returns the same number and burns nothing; the client retries lost connections t
 **How a project uses it.** A `relay` annotation on the project record names the relay's
 address (`tik relay use ROOT --url ...`). It is a write-once record like every other change,
 so the latest change wins (decision 0003) and every machine follows once the project folder
-has synced. The engine (`tik.engine.numbering`) then gets each number from the relay and
+has synced. The engine (`tik_manager5.engine.numbering`) then gets each number from the relay and
 still writes the claim file with that number, so the folder layout, the claim states and
 every reader are unchanged. Projects without the annotation claim exactly as before.
 
@@ -90,9 +90,9 @@ it. Stream and project ids are UUIDs that mean nothing without the project folde
 Decision 0001 put "the hub, server, relay and hosted gateway" outside the LGPL distribution,
 so the service is in the top-level `relay/` folder (package `tik_relay`, proprietary, see
 `relay/LICENSE`), like `hub/`. It is run with `python relay/run_relay.py`. What every
-project machine needs stays in the LGPL engine: the client (`tik.relay.client`), the wire
-format (`tik.relay.protocol`), this machine's secrets (`tik.relay.local`), the numbering in
-`tik.engine.numbering` and the `tik relay use|status|offline|disable` commands. The relay is
+project machine needs stays in the LGPL engine: the client (`tik_manager5.relay.client`), the wire
+format (`tik_manager5.relay.protocol`), this machine's secrets (`tik_manager5.relay.local`), the numbering in
+`tik_manager5.engine.numbering` and the `tik relay use|status|offline|disable` commands. The relay is
 not in the installers; studios run it from the source folder for now.
 
 ## Consequences

@@ -6,11 +6,11 @@ import secrets
 
 import pytest
 
-from tik.core.errors import ClaimCollision
-from tik.core.ids import new_id
-from tik.core.records import Record
-from tik.store.fs import FileStore
-from tik.store.port import ClaimState
+from tik_manager5.core.errors import ClaimCollision
+from tik_manager5.core.ids import new_id
+from tik_manager5.core.records import Record
+from tik_manager5.store.fs import FileStore
+from tik_manager5.store.port import ClaimState
 
 WORKERS = 8
 SAVES = 25
@@ -103,7 +103,7 @@ def test_parallel_pointer_swaps(tmp_path):
 
 
 def _swapper(root: str, actor: str, start) -> None:
-    from tik.core.errors import PointerConflict
+    from tik_manager5.core.errors import PointerConflict
 
     store = FileStore(root, actor)
     start.wait()

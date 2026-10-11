@@ -789,6 +789,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelectedWork))]
+    [NotifyCanExecuteChangedFor(nameof(IngestVersionCommand))]
     private WorkViewModel? _selectedWork;
 
     public bool HasSelectedWork => SelectedWork is not null;
@@ -1052,6 +1053,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
     }
 
+    /// <summary>
+    /// Why no executable opens a <paramref name="dcc"/> scene: the version the scene was saved
+    /// with is not installed (naming the ones that are), or the DCC is not found at all.
+    /// </summary>
+    private string DccNotFound(string dcc, string? dccVersion)
+    {
+        var name = Display.DccName(dcc);
+        var where = $"Set its executable under Settings (dcc_executables.{dcc} in {_settings.FilePath ?? HubSettings.DefaultPath()}).";
+        var installed = _resolver.Installed(dcc);
+        if (installed.Count > 0 && !string.IsNullOrWhiteSpace(dccVersion))
+        {
+            var found = string.Join(", ", installed.Select(InstallFolderName));
+            return $"This work version was saved with {name} {dccVersion}, which was not found (found: {found}). {where}";
+        }
+        return $"{name} was not found. {where}";
+    }
+
+    /// <summary>"Maya2027" for <c>D:\Program Files\Maya2027\bin\maya.exe</c>, on any OS.</summary>
+    private static string InstallFolderName(string exe)
+    {
+        var parts = exe.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 3 ? parts[^3] : exe;
+    }
+
     // Actions --------------------------------------------------------------------------------
     private bool CanActOnWorkVersion() => SelectedWorkVersion is not null;
 
@@ -1062,6 +1087,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         var work = SelectedWork;
         if (version is null || work is null)
             return;
+        if (LoadsInAttachedDcc(work))
+        {
+            await LoadInDccAsync(work, version);
+            return;
+        }
         Error = "";
         try
         {
@@ -1080,7 +1110,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             var exe = _resolver.Resolve(dcc, version.DccVersion);
             if (exe is null)
             {
-                Error = $"{Display.DccName(dcc)} was not found. Set its executable under Settings (dcc_executables.{dcc} in {_settings.FilePath ?? HubSettings.DefaultPath()}).";
+                Error = DccNotFound(dcc, version.DccVersion);
                 return;
             }
             _start(Launcher.OpenInDcc(exe, location.AbsPath, ProjectRoot));

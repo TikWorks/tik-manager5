@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from tik.cache import LocalCache
-from tik.engine import Engine, Principal, actor_for
-from tik.store.memory import MemoryBackend, MemoryStore
+from tik_manager5.cache import LocalCache
+from tik_manager5.engine import Engine, Principal, actor_for
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 ARDA = Principal("arda", "Arda", "user")
 ANIL = Principal("anil", "Anil", "user")

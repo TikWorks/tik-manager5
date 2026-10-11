@@ -1,15 +1,27 @@
-"""The Tik Manager menu and shelf in Maya, from TM4's ``tik_manager_setup.py``.
+"""The Tik Manager menu and shelf in Maya, in the shape of TM4's ``tik_manager_setup.py``.
 
-TM4 loaded a MEL shelf file with icons; this builds the shelf with
-``cmds.shelfButton`` so it needs no extra files, and uses text labels over
-Maya's stock Python icon. Both installers are idempotent.
+Three shelf buttons, as TM4 had: Tik Manager (the hub, attached to this Maya), New Version
+and Publish Scene. The menu has the same three, then Re-create Shelf. TM4 loaded a MEL
+shelf file; this builds the shelf with ``cmds.shelfButton`` and the icons in ``icons/``.
+Both installers are idempotent, and a shelf or menu left by an earlier build (different
+buttons) is rebuilt.
 
 Python 3.9 syntax.
 """
 
 from __future__ import annotations
 
-__all__ = ["MENU_NAME", "SHELF_NAME", "ITEMS", "install", "install_menu", "install_shelf"]
+import os
+
+__all__ = [
+    "MENU_NAME",
+    "SHELF_NAME",
+    "ITEMS",
+    "icon_path",
+    "install",
+    "install_menu",
+    "install_shelf",
+]
 
 MENU_NAME = "TikManager5"
 MENU_LABEL = "Tik Manager"
@@ -17,14 +29,20 @@ SHELF_NAME = "TikManager5"
 
 _LAUNCH = "from tik_bridge.maya_setup import launch\n"
 
-#: (label, short shelf label, python command)
+#: (label, icon file in icons/, python command), in TM4's order.
 ITEMS = (
-    ("Panel", "Tik", _LAUNCH + "launch.show_panel()"),
-    ("Save", "Save", _LAUNCH + "launch.run_action('save')"),
-    ("Increment Version", "IncV", _LAUNCH + "launch.run_action('increment_version')"),
-    ("Publish Scene", "Pub", _LAUNCH + "launch.run_action('publish')"),
-    ("Hub", "Hub", _LAUNCH + "launch.run_action('open_hub')"),
+    ("Tik Manager", "tik_hub.png", _LAUNCH + "launch.show_hub()"),
+    ("New Version", "tik_new_version.png", _LAUNCH + "launch.run_action('increment_version')"),
+    ("Publish Scene", "tik_publish.png", _LAUNCH + "launch.run_action('publish')"),
 )
+
+_RECREATE = "from tik_bridge.maya_setup import menu\nmenu.install_shelf(reset=True)"
+
+
+def icon_path(name: str) -> str:
+    """An icon from ``icons/``, with forward slashes for Maya."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(here, "icons", name).replace("\\", "/")
 
 
 def install() -> None:
@@ -37,38 +55,50 @@ def install_menu(reset: bool = False) -> str:
 
     main_window = mel.eval("$tmpVar=$gMainWindow")
     if cmds.menu(MENU_NAME, exists=True):
-        if not reset:
+        labels = [
+            cmds.menuItem(item, query=True, label=True)
+            for item in cmds.menu(MENU_NAME, query=True, itemArray=True) or []
+            if not cmds.menuItem(item, query=True, divider=True)
+        ]
+        if not reset and labels == [label for label, _, _ in ITEMS] + ["Re-create Shelf"]:
             return MENU_NAME
         cmds.deleteUI(MENU_NAME, menu=True)
     menu = cmds.menu(MENU_NAME, label=MENU_LABEL, parent=main_window, tearOff=True)
-    for label, _short, command in ITEMS:
+    for label, _icon, command in ITEMS:
         cmds.menuItem(label=label, command=command, sourceType="python", parent=menu)
     cmds.menuItem(divider=True, parent=menu)
-    cmds.menuItem(
-        label="Re-create Shelf",
-        command="from tik_bridge.maya_setup import menu\nmenu.install_shelf(reset=True)",
-        sourceType="python",
-        parent=menu,
-    )
+    cmds.menuItem(label="Re-create Shelf", command=_RECREATE, sourceType="python", parent=menu)
     return menu
 
 
 def install_shelf(reset: bool = False) -> str:
     from maya import cmds, mel
 
+    if cmds.about(batch=True):
+        return ""
     top = mel.eval("$tmpVar=$gShelfTopLevel")
     if cmds.shelfLayout(SHELF_NAME, exists=True):
-        if not reset:
+        buttons = cmds.shelfLayout(SHELF_NAME, query=True, childArray=True) or []
+        current = [
+            (
+                cmds.shelfButton(b, query=True, annotation=True),
+                cmds.shelfButton(b, query=True, image=True),
+            )
+            for b in buttons
+            if cmds.shelfButton(b, exists=True)
+        ]
+        wanted = [(label, icon_path(image)) for label, image, _ in ITEMS]
+        if not reset and current == wanted:
             return SHELF_NAME
         cmds.deleteUI(SHELF_NAME, layout=True)
     shelf = cmds.shelfLayout(SHELF_NAME, parent=top)
-    for label, short, command in ITEMS:
+    for label, image, command in ITEMS:
         cmds.shelfButton(
             parent=shelf,
+            annotation=label,
             label=label,
-            annotation="Tik Manager: " + label,
-            image="pythonFamily.png",
-            imageOverlayLabel=short,
+            image=icon_path(image),
+            image1=icon_path(image),
             command=command,
             sourceType="python",
         )

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from tik.engine import Engine, Principal
-from tik.engine.work_versions import latest_pointer
-from tik.store.port import ClaimState
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine.work_versions import latest_pointer
+from tik_manager5.store.port import ClaimState
 
 from .scenario import FakeSceneHandler, extractor
 

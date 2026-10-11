@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 from pathlib import Path
 
@@ -184,7 +185,7 @@ class _Outcome:
 
 
 class FakeRunner:
-    """Duck-types tik.plugins.PublishRunner: context / validate / extract."""
+    """Duck-types tik_manager5.plugins.PublishRunner: context / validate / extract."""
 
     def __init__(self, scene_ok=True, package_ok=True):
         self.scene_ok = scene_ok
@@ -235,7 +236,7 @@ def test_failed_validation_claims_nothing(project, handler):
 
 
 def test_real_plugin_runner_when_installed(project, handler):
-    plugins = pytest.importorskip("tik.plugins")
+    plugins = pytest.importorskip("tik_manager5.plugins")
     registry = plugins.PluginRegistry()
 
     class SceneCopy(plugins.Extractor):
@@ -263,7 +264,11 @@ def test_open_hub(session, project):
     launched = []
     session._launcher = lambda args, env: launched.append((args, env))
     session.hub_command = None
+    session._hub_finder = lambda: None
     assert not session.open_hub().ok
+    session._hub_finder = lambda: ["/opt/tik/hub/Tik.Hub"]
+    assert session.open_hub().ok
+    assert launched.pop()[0] == ["/opt/tik/hub/Tik.Hub"]
     session.hub_command = "tik hub --dock"
     start(session, project)
     assert session.open_hub().ok
@@ -271,6 +276,40 @@ def test_open_hub(session, project):
     assert args == ["tik", "hub", "--dock"]
     assert env["TIK_FOCUS_ID"] == session.context().work_version_id
     assert env["TIK_PROJECT_ROOT"] == str(project["root"])
+
+
+def test_find_hub_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+    assert session_mod.find_hub_command(str(tmp_path)) is None
+    exe = "Tik.Hub.exe" if session_mod.sys.platform.startswith("win") else "Tik.Hub"
+    project = tmp_path / "hub" / "src" / "Tik.Hub"
+    project.mkdir(parents=True)
+    assert session_mod.find_hub_command(str(tmp_path)) is None
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: "/usr/bin/dotnet")
+    assert session_mod.find_hub_command(str(tmp_path)) == [
+        "/usr/bin/dotnet",
+        "run",
+        "--project",
+        str(project),
+        "--",
+        "--engine-path",
+        str(tmp_path / "src"),
+    ]
+    built = project / "bin" / "Debug" / "net10.0" / exe
+    built.parent.mkdir(parents=True)
+    built.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)
+    # Hub sources newer than the build: dotnet run rebuilds it rather than start a stale hub.
+    source = project / "ViewModels" / "Dcc.cs"
+    source.parent.mkdir()
+    source.write_text("")
+    os.utime(built, (1_000_000, 1_000_000))
+    assert session_mod.find_hub_command(str(tmp_path))[:2] == ["/usr/bin/dotnet", "run"]
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)  # nothing better
+    installed = tmp_path / "hub" / exe
+    installed.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) == [str(installed)]
 
 
 def test_open_work_version(session, project, handler):
@@ -461,10 +500,10 @@ def test_failed_extraction_releases_the_publish(project, handler, mode):
 
 
 def test_bridge_handlers_satisfy_the_shared_protocol(handler):
-    from tik.core.dcc import SceneHandler
-    from tik.plugins import DccHandler as PluginDccHandler
     from tik_bridge.handlers.maya import MayaHandler
     from tik_bridge.handlers.standalone import StandaloneHandler
+    from tik_manager5.core.dcc import SceneHandler
+    from tik_manager5.plugins import DccHandler as PluginDccHandler
 
     for h in (handler, MayaHandler(), StandaloneHandler(launch=False)):
         assert isinstance(h, SceneHandler)
@@ -556,7 +595,7 @@ WF_STATE: dict = {}
 
 
 def _workflow_plugins():
-    from tik import plugins
+    from tik_manager5 import plugins
 
     class Ngons(plugins.Validator):
         name = "ngons_wf"
@@ -598,7 +637,7 @@ def _workflow_plugins():
 
 @pytest.fixture
 def wf_session(project, handler):
-    from tik.workflows import WorkflowRunner
+    from tik_manager5.workflows import WorkflowRunner
 
     WF_CALLS.clear()
     WF_STATE.clear()
@@ -609,7 +648,7 @@ def wf_session(project, handler):
 
 
 def test_publish_uses_the_selected_workflow(wf_session, project):
-    from tik.workflows import Step, Workflow, library_for
+    from tik_manager5.workflows import Step, Workflow, library_for
 
     engine = project["engine"]
     library = library_for(engine)

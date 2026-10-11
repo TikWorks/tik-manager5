@@ -5,8 +5,8 @@ import time
 import pytest
 
 from tests.cache.helpers import annotate, make
-from tik.cache import LocalCache
-from tik.store.memory import MemoryStore
+from tik_manager5.cache import LocalCache
+from tik_manager5.store.memory import MemoryStore
 
 SHOTS = 200
 TASKS_PER_SHOT = 4

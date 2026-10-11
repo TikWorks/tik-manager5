@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from tik.core.records import Record
+from tik_manager5.core.records import Record
 
 from .conftest import ANIL
 
@@ -110,10 +110,10 @@ def test_notes_stay_a_log(make_engine, shot):
 
 
 def test_cache_index_lists_every_annotation_of_a_field(tmp_path):
-    from tik.cache import LocalCache
-    from tik.engine import Engine, Principal, actor_for
-    from tik.engine.cache_index import CacheIndex
-    from tik.store.memory import MemoryBackend, MemoryStore
+    from tik_manager5.cache import LocalCache
+    from tik_manager5.engine import Engine, Principal, actor_for
+    from tik_manager5.engine.cache_index import CacheIndex
+    from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
     arda = Principal("arda")
     store = MemoryStore(actor_for(arda, "ws"), MemoryBackend())

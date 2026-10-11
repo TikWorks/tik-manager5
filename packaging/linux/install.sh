@@ -40,7 +40,7 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 SRC=$(cd "$(dirname "$0")" && pwd -P)
-if [ ! -x "$SRC/python/bin/python3" ] || [ ! -d "$SRC/src/tik" ]; then
+if [ ! -x "$SRC/python/bin/python3" ] || [ ! -d "$SRC/src/tik_manager5" ]; then
     echo "install.sh: run it from the unpacked Tik Manager 5 folder" >&2
     exit 1
 fi

@@ -6,7 +6,7 @@ targeted), and how it ended (status and outcome). File reads are logged like eve
 else. The audit log is append-only.
 
 HTTPS: give ``--tls-cert`` and ``--tls-key`` (the standard library's ``ssl``), or put a
-reverse proxy in front. The protocol is in ``tik.seats.protocol``.
+reverse proxy in front. The protocol is in ``tik_manager5.seats.protocol``.
 """
 
 from __future__ import annotations
@@ -21,17 +21,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from tik.core.errors import (
+from tik_gateway.db import GatewayDb
+from tik_gateway.service import GatewayError, GatewayService, Session, Settings
+from tik_manager5.core.errors import (
     ClaimCollision,
     IncrementVersionRequired,
     PermissionDenied,
     RecordExists,
     TikError,
 )
-from tik.engine.errors import NameCollision
-from tik.seats import protocol
-from tik_gateway.db import GatewayDb
-from tik_gateway.service import GatewayError, GatewayService, Session, Settings
+from tik_manager5.engine.errors import NameCollision
+from tik_manager5.seats import protocol
 
 __all__ = ["GatewayServer", "make_server"]
 

@@ -10,10 +10,10 @@ import socket
 
 import pytest
 
-from tik.engine import Engine, Principal
-from tik.trackers import link_project, open_tracker, require_link
-from tik.trackers.credentials import env_names, save_credentials
-from tik.trackers.sync import Sync
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.trackers import link_project, open_tracker, require_link
+from tik_manager5.trackers.credentials import env_names, save_credentials
+from tik_manager5.trackers.sync import Sync
 
 from .fake_kitsu import LOGIN, PASSWORD, FakeKitsu
 

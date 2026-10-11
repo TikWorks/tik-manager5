@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from tik.sidecar import errors as codes
-from tik.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.sidecar import errors as codes
+from tik_manager5.sidecar.api import Dispatcher, SidecarApi
 
 from .conftest import ARDA
 from .fake_kitsu import LOGIN, PASSWORD

@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from tik.core.records import Record
-from tik.engine import Engine, Principal
-from tik.engine.seats import SeatPolicy
-from tik.store.fs import FileStore
+from tik_manager5.core.records import Record
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine.seats import SeatPolicy
+from tik_manager5.store.fs import FileStore
 
 ARDA = Principal("arda", "Arda", "user")
 
@@ -110,7 +110,7 @@ def studio(tmp_path) -> Studio:
 PLUGINS = """
 from pathlib import Path
 
-from tik.plugins.api import Extractor, ValidationResult, Validator
+from tik_manager5.plugins.api import Extractor, ValidationResult, Validator
 
 
 class SceneNotEmpty(Validator):

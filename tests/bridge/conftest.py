@@ -85,4 +85,6 @@ def handler():
 
 @pytest.fixture
 def session(project, handler):
-    return Session(project["engine"], handler, launcher=lambda args, env: None)
+    return Session(
+        project["engine"], handler, launcher=lambda args, env: None, hub_finder=lambda: None
+    )

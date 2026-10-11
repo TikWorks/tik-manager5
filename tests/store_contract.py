@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from tik.core.errors import (
+from tik_manager5.core.errors import (
     ClaimAlreadyRecorded,
     ClaimCollision,
     ClaimNotOwned,
@@ -16,9 +16,9 @@ from tik.core.errors import (
     RecordExists,
     RecordNotFound,
 )
-from tik.core.ids import new_id
-from tik.core.records import Record
-from tik.store.port import ClaimState, Presence, StorePort
+from tik_manager5.core.ids import new_id
+from tik_manager5.core.records import Record
+from tik_manager5.store.port import ClaimState, Presence, StorePort
 
 
 class StoreContract:

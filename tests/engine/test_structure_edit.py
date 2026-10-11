@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tik.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
+from tik_manager5.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
 
 from .conftest import ANIL
 

@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from tik.engine.errors import (
+from tik_manager5.engine.errors import (
     NameCollision,
     ParentDeleted,
     PublishError,
     SourceFileError,
     WrongKind,
 )
-from tik.engine.works import dcc_for_file
+from tik_manager5.engine.works import dcc_for_file
 
 
 @pytest.fixture
