@@ -48,13 +48,16 @@ def engine_src_dir() -> Optional[str]:
 
 
 def module_file_text(module_dir: str, bridge_path: str, engine_path: Optional[str] = None) -> str:
-    """The content of a Maya ``.mod`` file with absolute paths."""
+    """The content of a Maya ``.mod`` file with absolute paths.
+
+    Absolute paths take ``+=``; ``+:=`` would resolve them against the module root.
+    """
     lines = [
         "+ %s %s %s" % (MODULE_NAME, MODULE_VERSION, module_dir),
-        "PYTHONPATH+:=%s" % bridge_path,
+        "PYTHONPATH+=%s" % bridge_path,
     ]
     if engine_path:
-        lines.append("PYTHONPATH+:=%s" % engine_path)
+        lines.append("PYTHONPATH+=%s" % engine_path)
     return "\n".join(line.replace("\\", "/") for line in lines) + "\n"
 
 
