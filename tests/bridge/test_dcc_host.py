@@ -46,6 +46,15 @@ def test_hello_says_which_dcc(host):
     assert hello["dcc"]["can_import"] and hello["dcc"]["can_reference"]
     assert "dcc.save_new_work" in hello["capabilities"]["methods"]
     assert "project.open" in hello["capabilities"]["methods"]  # the whole sidecar is there
+    assert hello["dcc"]["window_handle"] is None  # no owner window: the hub floats free
+
+
+def test_hello_carries_the_dcc_window_for_the_hub_to_sit_on(tmp_path, handler):
+    started = DccHost(handler, runtime_dir=str(tmp_path / "rt"), window_handle=0x2040A).start()
+    try:
+        assert _client(started).call("engine.hello")["dcc"]["window_handle"] == 0x2040A
+    finally:
+        started.stop()
 
 
 def test_save_increment_publish_load_from_the_hub(host, project, handler):

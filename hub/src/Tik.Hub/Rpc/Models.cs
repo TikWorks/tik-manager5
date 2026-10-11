@@ -28,7 +28,8 @@ public sealed record DccInfo(
     int Pid,
     List<string> Formats,
     bool CanImport,
-    bool CanReference);
+    bool CanReference,
+    long? WindowHandle = null);
 
 /// <summary>Where the DCC's open scene sits in the project.</summary>
 public sealed record DccContext(

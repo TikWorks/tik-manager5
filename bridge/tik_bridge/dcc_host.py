@@ -83,12 +83,16 @@ class DccHost:
         runtime_dir: Optional[str] = None,
         session_factory: Optional[Callable[[Any, Any], Session]] = None,
         principal=None,
+        window_handle: Optional[int] = None,
     ):
         self.handler = handler
         self._call_in_main = call_in_main or (lambda fn: fn())
         self._runtime_dir = runtime_dir
         self._session_factory = session_factory or (lambda engine, h: Session(engine, h))
         self._principal = principal
+        #: The DCC's main window (a Windows HWND): the hub makes it its owner window, so the
+        #: hub stays in front of the DCC.
+        self.window_handle = window_handle
         self._sessions: Dict[str, Session] = {}
         self._changed = threading.Condition()
         self._seq = 0
@@ -203,6 +207,7 @@ class DccHost:
             "formats": list(getattr(handler, "formats", []) or []),
             "can_import": hasattr(handler, "import_scene"),
             "can_reference": hasattr(handler, "reference_scene"),
+            "window_handle": self.window_handle,
         }
 
     def state(self, handle: Optional[str]) -> Dict[str, Any]:

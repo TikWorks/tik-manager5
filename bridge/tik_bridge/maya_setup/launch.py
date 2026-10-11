@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 
 from tik_bridge.handlers.maya import MayaHandler
 from tik_bridge.session import (
@@ -59,13 +60,30 @@ def host():
     from tik_bridge.dcc_host import DccHost
 
     try:
-        started = DccHost(MayaHandler(), maya.utils.executeInMainThreadWithResult).start()
+        handler = MayaHandler()
+        started = DccHost(
+            handler,
+            maya.utils.executeInMainThreadWithResult,
+            window_handle=_main_window_handle(handler),
+        ).start()
     except (ImportError, SyntaxError, EngineUnavailable) as exc:
         _tell("Tik Manager needs Maya 2025 or newer (Python 3.11+) for now: %s" % exc)
         return None
     _STATE["host"] = started
     _watch_scene(started)
     return started
+
+
+def _main_window_handle(handler):
+    """Maya's main window HWND on Windows (the hub's owner window), else None."""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        window = handler.main_window()
+        return int(window.winId()) if window is not None else None
+    except Exception as exc:  # the hub then opens as a free window
+        print("Tik Manager: could not find Maya's main window: %s" % exc)
+        return None
 
 
 def _watch_scene(started) -> None:

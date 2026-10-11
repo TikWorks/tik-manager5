@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 from pathlib import Path
 
@@ -298,6 +299,14 @@ def test_find_hub_command(tmp_path, monkeypatch):
     built.parent.mkdir(parents=True)
     built.write_text("")
     assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)
+    # Hub sources newer than the build: dotnet run rebuilds it rather than start a stale hub.
+    source = project / "ViewModels" / "Dcc.cs"
+    source.parent.mkdir()
+    source.write_text("")
+    os.utime(built, (1_000_000, 1_000_000))
+    assert session_mod.find_hub_command(str(tmp_path))[:2] == ["/usr/bin/dotnet", "run"]
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)  # nothing better
     installed = tmp_path / "hub" / exe
     installed.write_text("")
     assert session_mod.find_hub_command(str(tmp_path)) == [str(installed)]

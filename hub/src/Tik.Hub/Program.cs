@@ -67,7 +67,11 @@ internal static class Program
                 // Opened from a DCC's shelf: the sidecar runs inside it and the DCC bar shows.
                 await viewModel.AttachDccAsync(f => Dispatcher.UIThread.InvokeAsync(f));
                 if (viewModel.Dcc is { } dcc)
+                {
                     window.Title = $"Tik Manager 5 - {Display.DccName(dcc.Name)}";
+                    if (dcc.WindowHandle is { } owner)
+                        WindowOwner.Set(window, owner);
+                }
                 if (!string.IsNullOrEmpty(project))
                 {
                     viewModel.ProjectPathInput = project;

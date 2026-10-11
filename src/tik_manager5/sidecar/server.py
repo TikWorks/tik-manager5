@@ -25,6 +25,7 @@ import ipaddress
 import json
 import logging
 import secrets
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -57,6 +58,15 @@ class _HTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
     sidecar: SidecarServer
+
+    def handle_error(self, request, client_address) -> None:
+        # The client gave up on a request (the hub closed, or cancelled a long poll): nothing
+        # to report. socketserver would print a traceback to stderr, which in a DCC is its
+        # script editor.
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            LOG.debug("client %s dropped the connection", client_address)
+            return
+        super().handle_error(request, client_address)
 
 
 class _Handler(BaseHTTPRequestHandler):

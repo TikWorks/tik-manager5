@@ -115,9 +115,11 @@ def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
 
     ``home`` is the folder holding ``bridge/`` (default: this bridge's). Looked up in order:
     an installed Tik Manager (``<home>/hub/Tik.Hub``, or the macOS app's
-    ``Contents/MacOS/Tik.Hub``), then a source checkout's built hub
-    (``hub/src/Tik.Hub/bin/...``), then ``dotnet run`` on that checkout. A checkout's hub
-    gets ``--engine-path <home>/src`` so its sidecar runs this engine.
+    ``Contents/MacOS/Tik.Hub``), then a source checkout's newest built hub
+    (``hub/src/Tik.Hub/bin/...``), then ``dotnet run`` on that checkout. A build older than
+    the checkout's hub sources is skipped for ``dotnet run`` (which rebuilds it) when
+    ``dotnet`` is installed: a stale hub lacks what this bridge needs. A checkout's hub gets
+    ``--engine-path <home>/src`` so its sidecar runs this engine.
     """
     if home is None:
         home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -141,12 +143,29 @@ def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
             path = os.path.join(bin_dir, framework, exe)
             if os.path.isfile(path):
                 built.append((os.path.getmtime(path), path))
-    if built:
-        return [max(built)[1]] + engine
     dotnet = shutil.which("dotnet")
+    if built:
+        newest_mtime, newest = max(built)
+        if dotnet is None or newest_mtime >= _newest_source_mtime(os.path.join(home, "hub")):
+            return [newest] + engine
     if dotnet:
         return [dotnet, "run", "--project", project, "--"] + engine
     return None
+
+
+def _newest_source_mtime(hub_dir: str) -> float:
+    """When the hub's sources (code, XAML, project files) under ``hub_dir/src`` last changed."""
+    newest = 0.0
+    for name in ("Directory.Build.props",):
+        path = os.path.join(hub_dir, name)
+        if os.path.isfile(path):
+            newest = max(newest, os.path.getmtime(path))
+    for root, dirs, files in os.walk(os.path.join(hub_dir, "src")):
+        dirs[:] = [d for d in dirs if d not in ("bin", "obj")]
+        for name in files:
+            if name.endswith((".cs", ".axaml", ".csproj", ".props")):
+                newest = max(newest, os.path.getmtime(os.path.join(root, name)))
+    return newest
 
 
 def launch_hub(

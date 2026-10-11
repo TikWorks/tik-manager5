@@ -15,8 +15,10 @@ public sealed record DccExecutable(string Dcc, string Path, string Source);
 
 /// <summary>
 /// Finds the executable for a DCC: the settings file first, then <c>TIK_&lt;DCC&gt;_EXE</c>, then
-/// the usual install folders (the version matching the scene's <c>dcc_version</c> when present,
-/// else the newest), then PATH.
+/// the usual install folders on every fixed drive (the version matching the scene's
+/// <c>dcc_version</c> when present, else the newest), then PATH. A scene saved by a version
+/// that is not installed resolves to nothing rather than to another major version, which may
+/// not read it (Maya 2026 hangs on a Maya 2027 scene).
 /// </summary>
 public sealed partial class DccResolver
 {
@@ -26,17 +28,40 @@ public sealed partial class DccResolver
     private readonly HostOs _os;
     private readonly Func<string, string?> _env;
     private readonly IReadOnlyDictionary<string, string> _configured;
+    private readonly IReadOnlyList<string> _drives;
 
     public DccResolver(
         IReadOnlyDictionary<string, string>? configured = null,
         IFileSystem? fs = null,
         HostOs? os = null,
-        Func<string, string?>? env = null)
+        Func<string, string?>? env = null,
+        IEnumerable<string>? drives = null)
     {
         _configured = configured ?? new Dictionary<string, string>();
         _fs = fs ?? RealFileSystem.Instance;
         _os = os ?? CurrentOs();
         _env = env ?? Environment.GetEnvironmentVariable;
+        _drives = (drives ?? (fs is null && _os == HostOs.Windows ? FixedDrives() : [])).ToList();
+    }
+
+    /// <summary>"C:", "D:", ...: the fixed drives that are ready.</summary>
+    private static IEnumerable<string> FixedDrives()
+    {
+        try
+        {
+            return DriveInfo.GetDrives()
+                .Where(d => d.DriveType == DriveType.Fixed && d.IsReady)
+                .Select(d => d.Name.TrimEnd('\\', '/'))
+                .ToList();
+        }
+        catch (IOException)
+        {
+            return [];
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     public static HostOs CurrentOs() =>
@@ -83,7 +108,10 @@ public sealed partial class DccResolver
 
         var installed = InstallCandidates(dcc).ToList();
         if (installed.Count > 0)
-            return new DccExecutable(dcc, PickVersion(installed, preferredVersion), "install folder");
+        {
+            var picked = PickVersion(installed, preferredVersion);
+            return picked is null ? null : new DccExecutable(dcc, picked, "install folder");
+        }
 
         foreach (var name in PathNames(dcc))
         {
@@ -98,22 +126,44 @@ public sealed partial class DccResolver
     public static IReadOnlyList<string> OpenArguments(string dcc, string scene) =>
         dcc == "maya" ? ["-file", scene] : [scene];
 
-    /// <summary>Install-folder patterns per DCC for this OS. A <c>*</c> may appear in any segment.</summary>
+    /// <summary>The installed executables of a DCC that the install folders hold (not PATH).</summary>
+    public IReadOnlyList<string> Installed(string dcc) => InstallCandidates(dcc.ToLowerInvariant()).ToList();
+
+    /// <summary>
+    /// Install-folder patterns per DCC for this OS. A <c>*</c> may appear in any segment. On
+    /// Windows: <c>%ProgramFiles%</c>, then <c>Program Files</c> on every fixed drive, each both
+    /// with and without the vendor folder (Maya installs to <c>D:\Program Files\Maya2027</c>
+    /// as well as <c>C:\Program Files\Autodesk\Maya2026</c>).
+    /// </summary>
     public IReadOnlyList<string> Patterns(string dcc)
     {
-        var pf = _env("ProgramFiles");
-        if (string.IsNullOrEmpty(pf))
-            pf = @"C:\Program Files";
+        if (_os == HostOs.Windows)
+        {
+            var pf = _env("ProgramFiles");
+            if (string.IsNullOrEmpty(pf))
+                pf = @"C:\Program Files";
+            var roots = new[] { pf }
+                .Concat(_drives.Select(d => d.TrimEnd('\\', '/') + @"\Program Files"))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            return roots.SelectMany(root => dcc switch
+            {
+                "maya" => new[] { $@"{root}\Autodesk\Maya*\bin\maya.exe", $@"{root}\Maya*\bin\maya.exe" },
+                "houdini" => new[]
+                {
+                    $@"{root}\Side Effects Software\Houdini*\bin\houdinifx.exe",
+                    $@"{root}\Side Effects Software\Houdini*\bin\houdini.exe",
+                },
+                "nuke" => new[] { $@"{root}\Nuke*\Nuke*.exe" },
+                "blender" => new[]
+                {
+                    $@"{root}\Blender Foundation\Blender*\blender.exe",
+                    $@"{root}\Blender*\blender.exe",
+                },
+                _ => Array.Empty<string>(),
+            }).ToList();
+        }
         return (_os, dcc) switch
         {
-            (HostOs.Windows, "maya") => [$@"{pf}\Autodesk\Maya*\bin\maya.exe"],
-            (HostOs.Windows, "houdini") =>
-            [
-                $@"{pf}\Side Effects Software\Houdini*\bin\houdinifx.exe",
-                $@"{pf}\Side Effects Software\Houdini*\bin\houdini.exe",
-            ],
-            (HostOs.Windows, "nuke") => [$@"{pf}\Nuke*\Nuke*.exe"],
-            (HostOs.Windows, "blender") => [$@"{pf}\Blender Foundation\Blender*\blender.exe"],
             (HostOs.MacOS, "maya") => ["/Applications/Autodesk/maya*/Maya.app/Contents/bin/maya"],
             (HostOs.MacOS, "houdini") =>
             [
@@ -139,18 +189,18 @@ public sealed partial class DccResolver
 
     private IEnumerable<string> InstallCandidates(string dcc)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // One executable per install folder: the first pattern that matches it wins
+        // (houdinifx over houdini in the same bin folder).
+        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pattern in Patterns(dcc))
         {
             foreach (var path in Glob(pattern))
             {
                 if (IsLibrary(path))
                     continue;
-                if (seen.Add(path))
+                if (folders.Add(path[..Math.Max(0, path.LastIndexOfAny(['/', '\\']))]))
                     yield return path;
             }
-            if (seen.Count > 0)
-                yield break; // the first pattern that matches wins (houdinifx over houdini)
         }
     }
 
@@ -198,17 +248,22 @@ public sealed partial class DccResolver
 
     /// <summary>
     /// The candidate matching <paramref name="preferredVersion"/> when there is one, else the
-    /// newest by the numbers in its path (Maya2025 over Maya2024, Houdini 20.5.278 over 20.0.625).
+    /// newest of the same major version (Blender 4.3 for a 4.2.1 scene), else null: another
+    /// major version may not read the scene. With no preferred version, the newest by the
+    /// numbers in its path (Maya2025 over Maya2024, Houdini 20.5.278 over 20.0.625).
     /// </summary>
-    public static string PickVersion(IReadOnlyList<string> candidates, string? preferredVersion)
+    public static string? PickVersion(IReadOnlyList<string> candidates, string? preferredVersion)
     {
         IEnumerable<string> pool = candidates;
         var wanted = (preferredVersion ?? "").Trim();
         if (wanted.Length > 0)
         {
             var matching = candidates.Where(c => c.Contains(wanted, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matching.Count > 0)
-                pool = matching;
+            if (matching.Count == 0 && Numbers().Match(wanted) is { Success: true } major)
+                matching = candidates.Where(c => VersionKey(c).FirstOrDefault().ToString() == major.Value).ToList();
+            if (matching.Count == 0)
+                return null;
+            pool = matching;
         }
         return pool.OrderByDescending(VersionKey, VersionComparer.Instance).ThenBy(c => c, StringComparer.Ordinal).First();
     }

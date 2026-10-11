@@ -336,3 +336,23 @@ def test_parent_stdin_closed_exits(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_a_client_that_hangs_up_is_not_reported(server, capsys):
+    """The hub cancelling a request (closing while a dcc.wait long poll is open) must not
+    print a traceback: in a DCC, stderr is its script editor."""
+    for exc in (
+        ConnectionAbortedError(10053, "aborted"),
+        BrokenPipeError(),
+        ConnectionResetError(),
+    ):
+        try:
+            raise exc
+        except OSError:
+            server._httpd.handle_error(None, ("127.0.0.1", 55056))
+    assert capsys.readouterr().err == ""
+    try:
+        raise ValueError("a real bug")
+    except ValueError:
+        server._httpd.handle_error(None, ("127.0.0.1", 55056))
+    assert "a real bug" in capsys.readouterr().err
