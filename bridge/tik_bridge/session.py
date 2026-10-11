@@ -68,6 +68,8 @@ __all__ = [
     "OpenByOther",
     "CategoryChoice",
     "find_project_root",
+    "find_hub_command",
+    "launch_hub",
     "open_engine",
 ]
 
@@ -106,6 +108,80 @@ class RemoteEngine:
             "The sidecar connection for older DCC Pythons is not built yet."
             % (ENGINE_MIN_PYTHON + _python())
         )
+
+
+def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
+    """How to start the hub from this bridge, or None when there is no hub to start.
+
+    ``home`` is the folder holding ``bridge/`` (default: this bridge's). Looked up in order:
+    an installed Tik Manager (``<home>/hub/Tik.Hub``, or the macOS app's
+    ``Contents/MacOS/Tik.Hub``), then a source checkout's built hub
+    (``hub/src/Tik.Hub/bin/...``), then ``dotnet run`` on that checkout. A checkout's hub
+    gets ``--engine-path <home>/src`` so its sidecar runs this engine.
+    """
+    if home is None:
+        home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    exe = "Tik.Hub.exe" if sys.platform.startswith("win") else "Tik.Hub"
+    for candidate in (
+        os.path.join(home, "hub", exe),
+        os.path.join(home, "..", "..", "MacOS", exe),
+    ):
+        if os.path.isfile(candidate):
+            return [os.path.normpath(candidate)]
+    project = os.path.join(home, "hub", "src", "Tik.Hub")
+    if not os.path.isdir(project):
+        return None
+    engine = ["--engine-path", os.path.join(home, "src")]
+    built = []
+    for config in ("Release", "Debug"):
+        bin_dir = os.path.join(project, "bin", config)
+        if not os.path.isdir(bin_dir):
+            continue
+        for framework in os.listdir(bin_dir):
+            path = os.path.join(bin_dir, framework, exe)
+            if os.path.isfile(path):
+                built.append((os.path.getmtime(path), path))
+    if built:
+        return [max(built)[1]] + engine
+    dotnet = shutil.which("dotnet")
+    if dotnet:
+        return [dotnet, "run", "--project", project, "--"] + engine
+    return None
+
+
+def launch_hub(
+    project_root: Optional[str] = None,
+    focus_id: Optional[str] = None,
+    hub_command: Optional[str] = None,
+    hub_finder: Optional[Callable[[], Optional[List[str]]]] = None,
+    launcher: Optional[Callable[[List[str], dict], None]] = None,
+) -> ActionResult:
+    """Start the hub, on ``project_root`` when given (focused on ``focus_id``), else on its
+    own project picker. ``TIK_HUB_COMMAND`` (or ``hub_command``) wins over ``hub_finder``."""
+    command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
+    if command:
+        args = shlex.split(command, posix=not sys.platform.startswith("win"))
+    else:
+        args = (hub_finder or find_hub_command)() or []
+    if not args:
+        message = (
+            "Could not find the Tik Manager hub. Install Tik Manager, or set %s to the "
+            "command that starts it." % HUB_ENV
+        )
+        print("tik: " + message)
+        return ActionResult("open_hub", False, message)
+    env = dict(os.environ)
+    env.pop("TIK_PROJECT_ROOT", None)
+    env.pop("TIK_FOCUS_ID", None)
+    if project_root:
+        env["TIK_PROJECT_ROOT"] = str(project_root)
+    if focus_id:
+        env["TIK_FOCUS_ID"] = focus_id
+    try:
+        (launcher or _spawn)(args, env)
+    except Exception as exc:
+        return _failed("open_hub", exc)
+    return ActionResult("open_hub", True, "Opening the hub.")
 
 
 def find_project_root(path: Optional[str]) -> Optional[str]:
@@ -255,6 +331,7 @@ class Session:
         runner=None,
         hub_command: Optional[str] = None,
         launcher: Optional[Callable[[List[str], dict], Any]] = None,
+        hub_finder: Optional[Callable[[], Optional[List[str]]]] = None,
     ):
         self.engine = engine
         self.handler = handler
@@ -262,6 +339,7 @@ class Session:
         self._runner_checked = runner is not None
         self.hub_command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
         self._launcher = launcher or _spawn
+        self._hub_finder = hub_finder or find_hub_command
         #: The work this session holds a presence note for.
         self.presence_work: Optional[str] = None
 
@@ -443,7 +521,7 @@ class Session:
             details=self._mismatches(ctx.work_id),
         )
 
-    def increment_version(self, notes: str = "") -> ActionResult:
+    def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
         ctx = self.context()
         if ctx is None:
@@ -452,10 +530,43 @@ class Session:
                 False,
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
-        return self._increment_version(ctx, notes)
+        return self._increment_version(ctx, notes, file_format=file_format)
+
+    def ingest_version(
+        self, work_id: str, notes: str = "", file_format: Optional[str] = None
+    ) -> ActionResult:
+        """TM4's Ingest Version: save the open scene, whatever it is, as the next work version
+        of ``work_id``."""
+        ctx = self.context()
+        try:
+            record = self.engine.new_work_version(
+                work_id,
+                self.handler,
+                notes,
+                derived_from=ctx.work_version_id if ctx is not None else None,
+                file_format=file_format or self._file_format(None),
+            )
+        except Exception as exc:
+            return _failed("ingest_version", exc)
+        self._track(record.parent_id, record.id)
+        return ActionResult(
+            "ingest_version",
+            True,
+            "Saved v%03d." % record.body["number"],
+            work_version=record,
+            details=self._mismatches(work_id),
+        )
+
+    def metadata_mismatches(self, record_id: str) -> List[str]:
+        """What in the open scene differs from ``record_id``'s metadata (TM4's pre-checks)."""
+        return self._mismatches(record_id)
 
     def _increment_version(
-        self, ctx: SessionContext, notes: str, action: str = "increment_version"
+        self,
+        ctx: SessionContext,
+        notes: str,
+        action: str = "increment_version",
+        file_format: Optional[str] = None,
     ):
         try:
             record = self.engine.new_work_version(
@@ -463,7 +574,7 @@ class Session:
                 self.handler,
                 notes,
                 derived_from=ctx.work_version_id,
-                file_format=self._file_format(ctx),
+                file_format=file_format or self._file_format(ctx),
             )
         except Exception as exc:
             return _failed(action, exc)
@@ -803,22 +914,18 @@ class Session:
             LOG.warning("could not release publish version v%03d: %s", ticket.number, exc)
 
     def open_hub(self) -> ActionResult:
-        """Launch the hub (``TIK_HUB_COMMAND``), focused on the open work version."""
-        if not self.hub_command:
-            message = "The hub is not configured. Set %s to the hub command." % HUB_ENV
-            print("tik: " + message)
-            return ActionResult("open_hub", False, message)
-        args = shlex.split(self.hub_command, posix=not sys.platform.startswith("win"))
-        env = dict(os.environ)
-        env["TIK_PROJECT_ROOT"] = str(self.engine.project_root)
+        """Launch the hub on this project, focused on the open work version.
+
+        ``TIK_HUB_COMMAND`` wins; otherwise ``find_hub_command`` looks for an installed or
+        source-checkout hub."""
         ctx = self.context()
-        if ctx is not None:
-            env["TIK_FOCUS_ID"] = ctx.work_version_id
-        try:
-            self._launcher(args, env)
-        except Exception as exc:
-            return _failed("open_hub", exc)
-        return ActionResult("open_hub", True, "Opening the hub.")
+        return launch_hub(
+            str(self.engine.project_root),
+            ctx.work_version_id if ctx is not None else None,
+            hub_command=self.hub_command or "",
+            hub_finder=self._hub_finder,
+            launcher=self._launcher,
+        )
 
     # -- open ------------------------------------------------------------------------------------
 

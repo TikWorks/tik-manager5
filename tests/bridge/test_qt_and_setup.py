@@ -113,7 +113,7 @@ def test_panel_smoke(session, project, handler):
     session.hub_command = None
     panel.run("open_hub")
     assert not panel.last_result.ok
-    assert "not configured" in panel.status.text()
+    assert "Could not find the Tik Manager hub" in panel.status.text()
     assert "Animation" in panel.context_label.text()  # a failed action keeps the context
 
     # Presence: the timer heartbeats, closing the panel clears the note.
@@ -168,5 +168,44 @@ def test_maya_module_file(tmp_path):
 def test_maya_menu_items_are_python():
     from tik_bridge.maya_setup import menu
 
-    for _label, _short, command in menu.ITEMS:
+    for _label, command in menu.ITEMS:
         compile(command, "<menu>", "exec")
+    assert [label for label, _ in menu.ITEMS][:3] == ["Main UI", "New Version", "Publish Scene"]
+    for _note, image, command in menu.SHELF_ITEMS:
+        assert os.path.isfile(menu.icon_path(image))
+        compile(command, "<shelf>", "exec")
+
+
+def test_maya_actions_run_on_the_main_window(monkeypatch, project, handler):
+    """The shelf's New Version and Publish run the main window's own actions, and with no
+    project they open the window instead."""
+    from tik_bridge.maya_setup import launch
+
+    calls = []
+
+    class Window:
+        session = None
+
+        def on_increment_version(self):
+            calls.append("increment")
+
+        def on_publish_scene(self):
+            calls.append("publish")
+
+        def on_open_hub(self):
+            calls.append("hub")
+
+        def on_new_work(self):
+            calls.append("new")
+
+    window = Window()
+    monkeypatch.setattr(launch, "main_ui", lambda show=True: window if not show else "shown")
+    assert launch.run_action("publish") == "shown"
+    assert launch.run_action("open_hub") is None and calls == ["hub"]
+    window.session = object()
+    launch.run_action("increment_version")
+    launch.run_action("save")
+    launch.run_action("publish")
+    assert calls == ["hub", "increment", "increment", "publish"]
+    with pytest.raises(ValueError):
+        launch.run_action("nope")
