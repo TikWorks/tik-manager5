@@ -263,7 +263,11 @@ def test_open_hub(session, project):
     launched = []
     session._launcher = lambda args, env: launched.append((args, env))
     session.hub_command = None
+    session._hub_finder = lambda: None
     assert not session.open_hub().ok
+    session._hub_finder = lambda: ["/opt/tik/hub/Tik.Hub"]
+    assert session.open_hub().ok
+    assert launched.pop()[0] == ["/opt/tik/hub/Tik.Hub"]
     session.hub_command = "tik hub --dock"
     start(session, project)
     assert session.open_hub().ok
@@ -271,6 +275,32 @@ def test_open_hub(session, project):
     assert args == ["tik", "hub", "--dock"]
     assert env["TIK_FOCUS_ID"] == session.context().work_version_id
     assert env["TIK_PROJECT_ROOT"] == str(project["root"])
+
+
+def test_find_hub_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+    assert session_mod.find_hub_command(str(tmp_path)) is None
+    exe = "Tik.Hub.exe" if session_mod.sys.platform.startswith("win") else "Tik.Hub"
+    project = tmp_path / "hub" / "src" / "Tik.Hub"
+    project.mkdir(parents=True)
+    assert session_mod.find_hub_command(str(tmp_path)) is None
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: "/usr/bin/dotnet")
+    assert session_mod.find_hub_command(str(tmp_path)) == [
+        "/usr/bin/dotnet",
+        "run",
+        "--project",
+        str(project),
+        "--",
+        "--engine-path",
+        str(tmp_path / "src"),
+    ]
+    built = project / "bin" / "Debug" / "net10.0" / exe
+    built.parent.mkdir(parents=True)
+    built.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)
+    installed = tmp_path / "hub" / exe
+    installed.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) == [str(installed)]
 
 
 def test_open_work_version(session, project, handler):

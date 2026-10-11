@@ -397,4 +397,44 @@ public sealed class SidecarHubApi : IHubApi
         _connection = null;
         _connectLock.Dispose();
     }
+
+    // The DCC this sidecar runs inside -------------------------------------------------------
+    public async Task<DccInfo?> DccAsync(CancellationToken ct = default) => (await ConnectAsync(ct).ConfigureAwait(false)).Dcc;
+
+    public async Task<DccState> DccStateAsync(CancellationToken ct = default)
+    {
+        await ConnectAsync(ct).ConfigureAwait(false);
+        return await _connection!.Client.CallAsync<DccState>("dcc.state", new { handle = _handle }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("dcc.state returned nothing");
+    }
+
+    public async Task<DccWait> DccWaitAsync(int since, int waitMs, CancellationToken ct = default)
+    {
+        await ConnectAsync(ct).ConfigureAwait(false);
+        return await _connection!.Client.CallAsync<DccWait>("dcc.wait", new { since, timeoutMs = waitMs }, ct).ConfigureAwait(false)
+            ?? throw new SidecarException("dcc.wait returned nothing");
+    }
+
+    private Task<DccResult> DccRunAsync(string method, Func<string, object> parameters, CancellationToken ct) =>
+        RunAsync(async (c, h) =>
+            await c.CallAsync<DccResult>(method, parameters(h), ct).ConfigureAwait(false)
+            ?? throw new SidecarException($"{method} returned nothing"), ct);
+
+    public Task<DccResult> DccSaveNewWorkAsync(string categoryId, string name, string notes, string? fileFormat, CancellationToken ct = default) =>
+        DccRunAsync("dcc.save_new_work", h => new { handle = h, categoryId, name, notes, fileFormat }, ct);
+
+    public Task<DccResult> DccIncrementVersionAsync(string notes, string? fileFormat, CancellationToken ct = default) =>
+        DccRunAsync("dcc.increment_version", h => new { handle = h, notes, fileFormat }, ct);
+
+    public Task<DccResult> DccIngestVersionAsync(string workId, string notes, string? fileFormat, CancellationToken ct = default) =>
+        DccRunAsync("dcc.ingest_version", h => new { handle = h, workId, notes, fileFormat }, ct);
+
+    public Task<DccResult> DccPublishAsync(string notes, CancellationToken ct = default) =>
+        DccRunAsync("dcc.publish", h => new { handle = h, notes }, ct);
+
+    public Task<DccResult> DccLoadAsync(string workVersionId, bool force, CancellationToken ct = default) =>
+        DccRunAsync("dcc.load", h => new { handle = h, workVersionId, force }, ct);
+
+    public Task<DccResult> DccIngestAsync(string path, string? publishVersionId, bool reference, CancellationToken ct = default) =>
+        DccRunAsync(reference ? "dcc.reference" : "dcc.import", h => new { handle = h, path, publishVersionId }, ct);
 }

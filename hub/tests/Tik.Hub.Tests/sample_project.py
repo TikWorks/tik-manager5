@@ -11,6 +11,9 @@
         # three submissions in the studio's inbox, one validated (after build)
     python sample_project.py gateway STATE  # serve that gateway again until stdin closes,
         # after the freelancer pulls (prints {"url": ...} when ready)
+    python sample_project.py maya RUNTIME_DIR  # a stand-in Maya serving the hub from inside
+        # (tik_bridge.dcc_host; needs bridge/ on PYTHONPATH) until stdin closes; prints
+        # {"discovery": ...} when ready
 
 Work versions and publish versions are written in-process, as the DCC panel does: the
 sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
@@ -660,6 +663,73 @@ def gateway(state: Path) -> None:
         _stop(server, thread)
 
 
+def maya(runtime_dir: Path) -> None:
+    """A stand-in Maya with the sidecar inside it, as the shelf's Tik Manager button starts it.
+
+    Its scene is a text file; thumbnails are generated PNGs; Import and Reference record
+    what they were given (``maya.log`` beside the discovery file)."""
+    from tik_bridge.dcc_host import DccHost
+    from tik_bridge.handlers.base import DccHandler
+
+    log = runtime_dir / "maya.log"
+
+    class FakeMaya(DccHandler):
+        name = "maya"
+        formats = [".ma", ".mb"]
+        thumbnails_enabled = True
+
+        def __init__(self):
+            self.scene: str | None = None
+            self.modified = False
+            self.hue = 0.6
+
+        def get_dcc_version(self) -> str:
+            return "2025"
+
+        def _save_as(self, abs_path: str) -> str:
+            Path(abs_path).write_text("maya scene\n")
+            self.scene, self.modified = abs_path, False
+            return abs_path
+
+        def _save(self, abs_path: str) -> None:
+            Path(abs_path).write_text("maya scene (saved)\n")
+            self.modified = False
+
+        def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
+            write_png(Path(abs_path), width, height, self.hue)
+            self.hue = (self.hue + 0.05) % 1.0
+            return True
+
+        def open(self, abs_path, force: bool = True) -> None:
+            if self.modified and not force:
+                raise RuntimeError("The scene has unsaved changes.")
+            self.scene, self.modified = str(abs_path), False
+
+        def is_modified(self) -> bool:
+            return self.modified
+
+        def current_scene(self) -> str | None:
+            return self.scene
+
+        def import_scene(self, abs_path: str):
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"import {abs_path}\n")
+            return []
+
+        def reference_scene(self, abs_path: str, namespace: str = "") -> str:
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"reference {abs_path}\n")
+            return "ref"
+
+    host = DccHost(FakeMaya(), runtime_dir=str(runtime_dir), principal=ARDA).start()
+    print(json.dumps({"discovery": host.discovery, "runtime_dir": str(runtime_dir)}), flush=True)
+    try:
+        while sys.stdin.read(4096):
+            pass
+    finally:
+        host.stop()
+
+
 def main(argv: list[str]) -> int:
     commands = {
         "build": 2,
@@ -669,6 +739,7 @@ def main(argv: list[str]) -> int:
         "workflows": 2,
         "inbox": 3,
         "gateway": 2,
+        "maya": 2,
     }
     if not argv or commands.get(argv[0]) != len(argv):
         print(__doc__, file=sys.stderr)
@@ -684,6 +755,8 @@ def main(argv: list[str]) -> int:
         print(json.dumps(inbox(root, Path(argv[2]).resolve())))
     elif argv[0] == "gateway":
         gateway(root)
+    elif argv[0] == "maya":
+        maya(root)
     elif argv[0] == "conflict":
         values = (json.loads(argv[4]), json.loads(argv[5]))
         print(json.dumps(conflict(root, argv[2], argv[3], *values)))

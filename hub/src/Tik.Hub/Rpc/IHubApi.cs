@@ -199,4 +199,38 @@ public interface IHubApi : IAsyncDisposable
     /// machines). Returns true when something changed.
     /// </summary>
     Task<bool> WaitForChangesAsync(int waitMs, CancellationToken ct = default);
+
+    // The DCC this hub is attached to (a sidecar served from inside Maya...): null when the hub
+    // runs on its own. The dcc.* calls act on that DCC's open scene, on its main thread.
+
+    /// <summary>The DCC the sidecar runs inside, or null. Connects first.</summary>
+    Task<DccInfo?> DccAsync(CancellationToken ct = default) => Task.FromResult<DccInfo?>(null);
+
+    Task<DccState> DccStateAsync(CancellationToken ct = default) => throw new NotSupportedException("not attached to a DCC");
+
+    /// <summary>Long poll: returns once the scene changed after <paramref name="since"/>, the DCC asked to raise the hub, or the wait ran out.</summary>
+    Task<DccWait> DccWaitAsync(int since, int waitMs, CancellationToken ct = default) => throw new NotSupportedException("not attached to a DCC");
+
+    /// <summary>TM4's Save New Work: the open scene becomes v001 of a new work in the category.</summary>
+    Task<DccResult> DccSaveNewWorkAsync(string categoryId, string name, string notes, string? fileFormat, CancellationToken ct = default) =>
+        throw new NotSupportedException("not attached to a DCC");
+
+    /// <summary>TM4's Increment Version on the open work.</summary>
+    Task<DccResult> DccIncrementVersionAsync(string notes, string? fileFormat, CancellationToken ct = default) =>
+        throw new NotSupportedException("not attached to a DCC");
+
+    /// <summary>TM4's Ingest Version: the open scene becomes the next work version of <paramref name="workId"/>.</summary>
+    Task<DccResult> DccIngestVersionAsync(string workId, string notes, string? fileFormat, CancellationToken ct = default) =>
+        throw new NotSupportedException("not attached to a DCC");
+
+    /// <summary>TM4's Publish Scene on the open work version.</summary>
+    Task<DccResult> DccPublishAsync(string notes, CancellationToken ct = default) => throw new NotSupportedException("not attached to a DCC");
+
+    /// <summary>TM4's Load; <paramref name="force"/> drops the scene's unsaved changes.</summary>
+    Task<DccResult> DccLoadAsync(string workVersionId, bool force, CancellationToken ct = default) =>
+        throw new NotSupportedException("not attached to a DCC");
+
+    /// <summary>TM4's Import or Reference of a file (a publish version's element) into the open scene.</summary>
+    Task<DccResult> DccIngestAsync(string path, string? publishVersionId, bool reference, CancellationToken ct = default) =>
+        throw new NotSupportedException("not attached to a DCC");
 }

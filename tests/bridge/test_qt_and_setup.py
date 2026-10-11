@@ -113,7 +113,7 @@ def test_panel_smoke(session, project, handler):
     session.hub_command = None
     panel.run("open_hub")
     assert not panel.last_result.ok
-    assert "not configured" in panel.status.text()
+    assert "Could not find the Tik Manager hub" in panel.status.text()
     assert "Animation" in panel.context_label.text()  # a failed action keeps the context
 
     # Presence: the timer heartbeats, closing the panel clears the note.
@@ -168,5 +168,7 @@ def test_maya_module_file(tmp_path):
 def test_maya_menu_items_are_python():
     from tik_bridge.maya_setup import menu
 
-    for _label, _short, command in menu.ITEMS:
+    assert [label for label, _, _ in menu.ITEMS] == ["Tik Manager", "New Version", "Publish Scene"]
+    for _label, image, command in menu.ITEMS:
+        assert os.path.isfile(menu.icon_path(image))
         compile(command, "<menu>", "exec")

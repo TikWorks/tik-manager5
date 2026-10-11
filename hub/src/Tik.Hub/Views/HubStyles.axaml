@@ -263,6 +263,15 @@
     <Setter Property="Foreground" Value="{DynamicResource HubDanger}" />
   </Style>
 
+  <!-- The DCC this hub is attached to (opened from Maya's shelf) -->
+  <Style Selector="Border.dccbar">
+    <Setter Property="Background" Value="{DynamicResource HubSurfaceAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HubBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="12,6" />
+  </Style>
+
   <!-- External seats: the freelancer's banner and the inbox's validation report -->
   <Style Selector="Border.seatbanner">
     <Setter Property="Background" Value="{DynamicResource HubAccentSoft}" />

@@ -80,6 +80,7 @@ public sealed partial class MainWindowViewModel
     {
         OnPropertyChanged(nameof(ShowInbox));
         OpenInboxCommand.NotifyCanExecuteChanged();
+        OnProjectOpenChangedForDcc();
     }
 
     /// <summary>Count what waits in the inbox. A failure (an older sidecar) only hides the count.</summary>

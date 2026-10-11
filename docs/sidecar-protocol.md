@@ -255,6 +255,10 @@ Call first. Params: none. Result:
     policies: ["allow_all", "grants"],
     in_process_only: ["work_versions.new_work_version", "work_versions.save",
                       "publish_versions.publish"]
+  },
+  dcc?: {                           // only from a sidecar running inside a DCC
+    name: string, version: string, pid: number, formats: string[],
+    can_import: boolean, can_reference: boolean
   }
 }
 ```
@@ -528,7 +532,8 @@ exposed to the hub in this phase (`works.create_from_file` only copies a file th
 already exists). The DCC panel runs its own in-process
 `tik.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
 Version), `Engine.save` and `Engine.publish` directly. The hub sees the results
-through `events.poll`.
+through `events.poll`. A sidecar running inside a DCC serves them as the
+`dcc.*` methods below.
 
 ### publishes and publish_versions
 
@@ -1276,6 +1281,46 @@ SeatStatus = {
                  publish_version_id}[]
 }
 ```
+
+### dcc (a sidecar running inside a DCC)
+
+The DCC's Tik Manager button starts the sidecar inside the DCC
+(`tik_bridge.dcc_host.DccHost`) and opens the hub with `--runtime-dir` pointing at
+its discovery folder, so the hub attaches to it. `engine.hello` then carries `dcc`
+and these methods are served. Scene actions run on the DCC's main thread, under the
+project lock. Each action returns
+`DccResult = {action, ok, message, details: string[], work_version_id?, work_id?,
+publish_version_id?}`; a refused action is `ok: false`, not an RPC error.
+
+#### `dcc.state`
+`{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq}`.
+`context` is null when the open scene is not a work version; otherwise
+`{work_version_id, work_id, category_id, task_id, number, author, mine, frozen, path,
+category, work_name, scene_path, file_format, label}`.
+
+#### `dcc.wait`
+`{since?: integer = 0, timeout_ms?: integer = 25000}` (at most 60000) → `{seq, raise}`.
+Returns when the scene changes (`seq` > `since`), when the DCC asks the hub to come
+to the front (`raise: true`), or on timeout.
+
+#### `dcc.save_new_work`
+`{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Save New
+Work: the open scene becomes v001 of a new work.
+
+#### `dcc.increment_version`, `dcc.publish`
+`{handle, notes?, file_format?}` / `{handle, notes?}` → `DccResult`. Need the open
+scene to be a work version.
+
+#### `dcc.ingest_version`
+`{handle, work_id, notes?, file_format?}` → `DccResult`. The open scene becomes the
+next version of `work_id`.
+
+#### `dcc.load`
+`{handle, work_version_id, force?: boolean = false}` → `DccResult`. Opens the work
+version in the DCC. Without `force`, unsaved changes refuse it.
+
+#### `dcc.import`, `dcc.reference`
+`{handle, path, publish_version_id?}` → `DccResult`.
 
 ### events (live refresh)
 

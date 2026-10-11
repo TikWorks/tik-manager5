@@ -114,6 +114,9 @@ public sealed class SidecarConnection : IAsyncDisposable
 {
     public const int ProtocolVersion = 2;
 
+    /// <summary>How long a call to a sidecar inside a DCC may take (a publish runs there).</summary>
+    public static readonly TimeSpan DccCallTimeout = TimeSpan.FromMinutes(30);
+
     private readonly Process? _process;
     private readonly StringBuilder _stderr;
 
@@ -166,6 +169,12 @@ public sealed class SidecarConnection : IAsyncDisposable
             var hello = await client.CallAsync<Hello>("engine.hello", null, ct).ConfigureAwait(false);
             if (hello is null || hello.ProtocolVersion != ProtocolVersion)
                 throw new SidecarException("protocol mismatch");
+            if (hello.Dcc is not null)
+            {
+                // A DCC's publish (validate, extract, copy) can take minutes.
+                client.Dispose();
+                client = new SidecarClient(info.Port, info.Token, DccCallTimeout);
+            }
             return new SidecarConnection(client, hello, null, new StringBuilder());
         }
         catch (Exception ex) when (ex is SidecarException or OperationCanceledException)

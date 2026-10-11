@@ -1,0 +1,364 @@
+"""Serve the hub from inside a DCC: the hub is the one UI, the DCC does the scene work.
+
+The DCC runs the same sidecar the hub otherwise launches for itself (``tik.sidecar``), on a
+background thread, with ``dcc.*`` methods added. The hub that the DCC's shelf starts
+attaches to it through a discovery file in this host's own runtime folder
+(``Tik.Hub --runtime-dir <folder>``), finds ``dcc`` in ``engine.hello`` and shows the work
+buttons: Save New Work, Increment Version, Ingest Version, Publish, and Load / Import /
+Reference in this DCC.
+
+Scene calls run on the DCC's main thread through ``call_in_main`` (Maya:
+``maya.utils.executeInMainThreadWithResult``). ``dcc.wait`` is a long poll the hub keeps
+open: it returns when the scene changes (``notify``) or when the shelf asks the hub to come
+to the front (``request_raise``).
+
+Needs the engine, so Python 3.11+ at run time; Python 3.9 syntax like the rest of the
+bridge (``tik.sidecar`` is imported when the host starts, not at import).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import threading
+from typing import Any, Callable, Dict, Optional
+
+from tik_bridge.session import ActionResult, Session
+
+__all__ = ["DccHost", "DCC_METHODS", "result_dict", "runtime_dir_for"]
+
+#: The ``dcc.*`` method names, in the order ``engine.describe`` lists them.
+DCC_METHODS = (
+    "dcc.state",
+    "dcc.wait",
+    "dcc.save_new_work",
+    "dcc.increment_version",
+    "dcc.ingest_version",
+    "dcc.publish",
+    "dcc.load",
+    "dcc.import",
+    "dcc.reference",
+)
+
+#: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
+MAX_WAIT_MS = 60000
+
+
+def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
+    """This DCC process's own runtime folder: a standalone hub never attaches to it by
+    accident, and two Mayas never share one."""
+    from tik.sidecar.discovery import discovery_path
+
+    base = os.path.dirname(str(discovery_path()))
+    return os.path.join(base, "dcc", "%s-%d" % (dcc or "dcc", pid or os.getpid()))
+
+
+def result_dict(result: ActionResult) -> Dict[str, Any]:
+    """An ``ActionResult`` as JSON for the hub."""
+    work_version = result.work_version
+    publish_version = result.publish_version
+    return {
+        "action": result.action,
+        "ok": bool(result.ok),
+        "message": result.message,
+        "details": list(result.details),
+        "work_version_id": getattr(work_version, "id", None),
+        "work_id": getattr(work_version, "parent_id", None),
+        "publish_version_id": getattr(publish_version, "id", None),
+    }
+
+
+class DccHost:
+    """The sidecar inside a DCC, serving ``dcc.*`` for ``handler``.
+
+    ``call_in_main(fn)`` runs ``fn`` on the DCC's main thread and returns its result
+    (default: call it here). ``session_factory(engine, handler)`` makes the ``Session``
+    the actions run through (tests pass one with a fake launcher).
+    """
+
+    def __init__(
+        self,
+        handler,
+        call_in_main: Optional[Callable[[Callable[[], Any]], Any]] = None,
+        runtime_dir: Optional[str] = None,
+        session_factory: Optional[Callable[[Any, Any], Session]] = None,
+        principal=None,
+    ):
+        self.handler = handler
+        self._call_in_main = call_in_main or (lambda fn: fn())
+        self._runtime_dir = runtime_dir
+        self._session_factory = session_factory or (lambda engine, h: Session(engine, h))
+        self._principal = principal
+        self._sessions: Dict[str, Session] = {}
+        self._changed = threading.Condition()
+        self._seq = 0
+        self._raise_seq = 0
+        self.api = None
+        self.server = None
+        self.discovery = None
+
+    # -- life ----------------------------------------------------------------------------
+
+    @property
+    def running(self) -> bool:
+        return self.server is not None
+
+    @property
+    def runtime_dir(self) -> str:
+        if self._runtime_dir is None:
+            self._runtime_dir = runtime_dir_for(self.handler.name)
+        return self._runtime_dir
+
+    def start(self) -> "DccHost":
+        """Listen on 127.0.0.1 and write the discovery file. Idempotent."""
+        if self.server is not None:
+            return self
+        from datetime import datetime, timezone
+
+        from tik import __version__
+        from tik.sidecar.api import PROTOCOL_VERSION, Dispatcher, SidecarApi
+        from tik.sidecar.discovery import write_discovery
+        from tik.sidecar.server import SidecarServer
+
+        api = SidecarApi(self._principal)
+        server = SidecarServer(Dispatcher(api, self.registry()))
+        info = {
+            "pid": os.getpid(),
+            "port": server.port,
+            "token": server.token,
+            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "version": __version__,
+            "protocol_version": PROTOCOL_VERSION,
+            "dcc": self.handler.name,
+        }
+        try:
+            self.discovery = str(write_discovery(self.runtime_dir, info))
+        except BaseException:
+            server.close()
+            raise
+        server.start()
+        self.api, self.server = api, server
+        return self
+
+    def stop(self) -> None:
+        if self.server is None:
+            return
+        from pathlib import Path
+
+        from tik.sidecar.discovery import remove_discovery
+
+        server, self.server = self.server, None
+        server.close()
+        if self.discovery:
+            remove_discovery(Path(self.discovery), server.token)
+        for session in self._sessions.values():
+            session.close()
+        self._sessions.clear()
+        self.api.close_all()
+        with self._changed:
+            self._changed.notify_all()
+
+    # -- telling the hub -----------------------------------------------------------------
+
+    def notify(self) -> None:
+        """The scene changed (opened, saved, new): wake the hub's ``dcc.wait``."""
+        with self._changed:
+            self._seq += 1
+            self._changed.notify_all()
+
+    def request_raise(self) -> None:
+        """Ask the attached hub to come to the front (the shelf's Tik Manager button)."""
+        with self._changed:
+            self._seq += 1
+            self._raise_seq = self._seq
+            self._changed.notify_all()
+
+    def wait(self, since: int, timeout_ms: int) -> Dict[str, Any]:
+        timeout = max(0, min(int(timeout_ms), MAX_WAIT_MS)) / 1000.0
+        with self._changed:
+            if self._seq <= since and self.server is not None:
+                self._changed.wait(timeout)
+            seq, raised = self._seq, self._raise_seq > since
+        return {"seq": seq, "raise": raised}
+
+    # -- state ---------------------------------------------------------------------------
+
+    def session(self, handle: str) -> Session:
+        session = self._sessions.get(handle)
+        if session is None:
+            project = self.api.project(handle)
+            session = self._sessions[handle] = self._session_factory(project.engine, self.handler)
+        return session
+
+    def info(self) -> Dict[str, Any]:
+        handler = self.handler
+        try:
+            version = handler.get_dcc_version()
+        except Exception:  # the DCC may not answer from this thread; the name is enough
+            version = ""
+        return {
+            "name": handler.name,
+            "version": str(version or ""),
+            "pid": os.getpid(),
+            "formats": list(getattr(handler, "formats", []) or []),
+            "can_import": hasattr(handler, "import_scene"),
+            "can_reference": hasattr(handler, "reference_scene"),
+        }
+
+    def state(self, handle: Optional[str]) -> Dict[str, Any]:
+        def read():
+            scene = self.handler.current_scene()
+            try:
+                modified = bool(self.handler.is_modified())
+            except Exception:
+                modified = False
+            ctx = None
+            if handle:
+                found = self.session(handle).context()
+                if found is not None:
+                    ctx = dataclasses.asdict(found)
+                    ctx["open_by"] = [o.text for o in found.open_by]
+                    ctx["label"] = found.long_label
+            return {"scene": scene or "", "modified": modified, "context": ctx}
+
+        out = self._call_in_main(read)
+        out.update({"dcc": self.info(), "seq": self._seq})
+        return out
+
+    # -- actions -------------------------------------------------------------------------
+
+    def run(self, handle: str, action: Callable[[Session], ActionResult]) -> Dict[str, Any]:
+        """Run one scene action on the main thread, then wake the hub."""
+        session = self.session(handle)
+        project = self.api.project(handle)
+        with project.lock:
+            result = self._call_in_main(lambda: action(session))
+        self.notify()
+        return result_dict(result)
+
+    def ingest(self, handle: str, path: str, mode: str, publish_version_id=None) -> Dict[str, Any]:
+        """Import or reference a file (an element of a publish version, usually)."""
+        handler = self.handler
+        engine = self.api.project(handle).engine
+
+        def act() -> ActionResult:
+            try:
+                if publish_version_id and hasattr(handler, "ingest"):
+                    number = int(engine.index.get(publish_version_id).body.get("number", 0))
+                    handler.ingest(path, publish_version_id, number, mode=mode)
+                elif mode == "reference":
+                    handler.reference_scene(path)
+                else:
+                    handler.import_scene(path)
+            except Exception as exc:  # the DCC's own error, shown in the hub
+                return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
+            verb = "Referenced" if mode == "reference" else "Imported"
+            return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(path)))
+
+        with self.api.project(handle).lock:
+            result = self._call_in_main(act)
+        self.notify()
+        return result_dict(result)
+
+    # -- the methods -----------------------------------------------------------------------
+
+    def registry(self) -> Dict[str, Any]:
+        """The sidecar's methods with ``engine.hello`` saying which DCC this is, plus ``dcc.*``."""
+        from tik.sidecar import api as sidecar
+
+        Param, Method = sidecar.Param, sidecar.Method
+        handle = sidecar.HANDLE
+        optional_handle = Param("handle", "string", required=False, nullable=True)
+        notes = Param("notes", "string", required=False, default="")
+        file_format = Param("file_format", "string", required=False, nullable=True)
+        registry = dict(sidecar.REGISTRY)
+        host = self
+
+        def hello(api, p):
+            out = sidecar.REGISTRY["engine.hello"].func(api, p)
+            out["dcc"] = host.info()
+            out["capabilities"]["methods"] = sorted(registry)
+            return out
+
+        def add(name: str, summary: str, func, params=(), result="DccResult"):
+            registry[name] = Method(name, func, tuple(params), result, summary)
+
+        add("engine.hello", sidecar.REGISTRY["engine.hello"].summary, hello, result="Hello & {dcc}")
+        add(
+            "dcc.state",
+            "The DCC, its open scene and where that scene sits in the project (null outside it).",
+            lambda api, p: host.state(p["handle"]),
+            (optional_handle,),
+            "DccState",
+        )
+        add(
+            "dcc.wait",
+            "Long poll: returns when the scene changed after seq `since`, or the DCC asked the "
+            "hub to come to the front (raise), or after timeout_ms.",
+            lambda api, p: host.wait(p["since"], p["timeout_ms"]),
+            (
+                Param("since", "integer", required=False, default=0),
+                Param("timeout_ms", "integer", required=False, default=25000),
+            ),
+            "{seq, raise}",
+        )
+        add(
+            "dcc.save_new_work",
+            "TM4's Save New Work: save the open scene as v001 of a new work in a category.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.new_work(
+                    p["category_id"], p["name"], p["notes"], file_format=p["file_format"]
+                ),
+            ),
+            (handle, Param("category_id", "id"), Param("name", "string"), notes, file_format),
+        )
+        add(
+            "dcc.increment_version",
+            "TM4's Increment Version: save the open work's scene as its next work version.",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.increment_version(p["notes"], file_format=p["file_format"])
+            ),
+            (handle, notes, file_format),
+        )
+        add(
+            "dcc.ingest_version",
+            "TM4's Ingest Version: save the open scene as the next work version of another work.",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.ingest_version(p["work_id"], p["notes"], p["file_format"])
+            ),
+            (handle, Param("work_id", "id"), notes, file_format),
+        )
+        add(
+            "dcc.publish",
+            "TM4's Publish Scene: validate, extract and publish the open work version.",
+            lambda api, p: host.run(p["handle"], lambda s: s.publish(p["notes"])),
+            (handle, notes),
+        )
+        add(
+            "dcc.load",
+            "TM4's Load: open a work version's scene in this DCC (force: drop unsaved changes).",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.open_work_version(p["work_version_id"], force=p["force"])
+            ),
+            (
+                handle,
+                Param("work_version_id", "id"),
+                Param("force", "boolean", required=False, default=False),
+            ),
+        )
+        for mode in ("import", "reference"):
+            add(
+                "dcc." + mode,
+                "TM4's %s: bring a file (a publish version's element) into the open scene."
+                % mode.title(),
+                lambda api, p, mode=mode: host.ingest(
+                    p["handle"], p["path"], mode, p["publish_version_id"]
+                ),
+                (
+                    handle,
+                    Param("path", "string"),
+                    Param("publish_version_id", "id", required=False, nullable=True),
+                ),
+            )
+        return registry

@@ -64,6 +64,10 @@ internal static class Program
             App.ApplyTheme(settings.Theme);
             window.Opened += async (_, _) =>
             {
+                // Opened from a DCC's shelf: the sidecar runs inside it and the DCC bar shows.
+                await viewModel.AttachDccAsync(f => Dispatcher.UIThread.InvokeAsync(f));
+                if (viewModel.Dcc is { } dcc)
+                    window.Title = $"Tik Manager 5 - {Display.DccName(dcc.Name)}";
                 if (!string.IsNullOrEmpty(project))
                 {
                     viewModel.ProjectPathInput = project;
@@ -72,7 +76,11 @@ internal static class Program
                 }
                 viewModel.StartLiveUpdates(f => Dispatcher.UIThread.InvokeAsync(f));
             };
-            window.Closed += async (_, _) => await viewModel.DisposeAsync();
+            window.Closed += async (_, _) =>
+            {
+                viewModel.StopDcc();
+                await viewModel.DisposeAsync();
+            };
             return window;
         };
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);

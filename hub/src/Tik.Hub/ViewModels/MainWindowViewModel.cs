@@ -789,6 +789,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelectedWork))]
+    [NotifyCanExecuteChangedFor(nameof(IngestVersionCommand))]
     private WorkViewModel? _selectedWork;
 
     public bool HasSelectedWork => SelectedWork is not null;
@@ -1062,6 +1063,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         var work = SelectedWork;
         if (version is null || work is null)
             return;
+        if (LoadsInAttachedDcc(work))
+        {
+            await LoadInDccAsync(work, version);
+            return;
+        }
         Error = "";
         try
         {
