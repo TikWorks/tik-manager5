@@ -152,8 +152,8 @@ def test_maya_module_file(tmp_path):
     text = maya_setup.module_file_text("C:\\tik\\module", "C:\\tik\\bridge", "C:\\tik\\src")
     assert text.splitlines() == [
         "+ tik_bridge 5.0.0 C:/tik/module",
-        "PYTHONPATH+:=C:/tik/bridge",
-        "PYTHONPATH+:=C:/tik/src",
+        "PYTHONPATH+=C:/tik/bridge",
+        "PYTHONPATH+=C:/tik/src",
     ]
     written = maya_setup.install_module(str(tmp_path / "modules"))
     content = Path(written).read_text()

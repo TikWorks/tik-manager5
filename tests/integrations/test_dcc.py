@@ -226,7 +226,7 @@ def test_install_and_uninstall(tmp_path, system):
     bridge_posix = str(BRIDGE).replace("\\", "/")
     engine_posix = engine.replace("\\", "/")
     mod = files["maya"][0].read_text()
-    assert f"PYTHONPATH+:={bridge_posix}" in mod and f"PYTHONPATH+:={engine_posix}" in mod
+    assert f"PYTHONPATH+={bridge_posix}" in mod and f"PYTHONPATH+={engine_posix}" in mod
     package = json.loads(files["houdini"][0].read_text())
     assert package["env"][0]["PYTHONPATH"]["value"] == [bridge_posix, engine_posix]
     init_text = nuke_init.read_text()
