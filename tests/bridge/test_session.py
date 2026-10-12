@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
 from pathlib import Path
 
@@ -280,34 +279,40 @@ def test_open_hub(session, project):
 
 def test_find_hub_command(tmp_path, monkeypatch):
     monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(session_mod.sys, "executable", str(tmp_path / "maya" / "maya.exe"))
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
     assert session_mod.find_hub_command(str(tmp_path)) is None
-    exe = "Tik.Hub.exe" if session_mod.sys.platform.startswith("win") else "Tik.Hub"
-    project = tmp_path / "hub" / "src" / "Tik.Hub"
-    project.mkdir(parents=True)
-    assert session_mod.find_hub_command(str(tmp_path)) is None
-    monkeypatch.setattr(session_mod.shutil, "which", lambda name: "/usr/bin/dotnet")
-    assert session_mod.find_hub_command(str(tmp_path)) == [
-        "/usr/bin/dotnet",
-        "run",
-        "--project",
-        str(project),
-        "--",
-        "--engine-path",
-        str(tmp_path / "src"),
-    ]
-    built = project / "bin" / "Debug" / "net10.0" / exe
-    built.parent.mkdir(parents=True)
-    built.write_text("")
-    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)
-    # Hub sources newer than the build: dotnet run rebuilds it rather than start a stale hub.
-    source = project / "ViewModels" / "Dcc.cs"
-    source.parent.mkdir()
-    source.write_text("")
-    os.utime(built, (1_000_000, 1_000_000))
-    assert session_mod.find_hub_command(str(tmp_path))[:2] == ["/usr/bin/dotnet", "run"]
+    script = tmp_path / "hub" / "run_hub.py"
+    script.parent.mkdir()
+    script.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) is None  # no Python for it
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert session_mod.find_hub_command(str(tmp_path)) == ["/usr/bin/python3", str(script)]
+    # Inside Maya: mayapy beside maya.exe (it ships PySide6).
+    mayapy = (
+        tmp_path
+        / "maya"
+        / ("mayapy.exe" if session_mod.sys.platform.startswith("win") else "mayapy")
+    )
+    mayapy.parent.mkdir()
+    mayapy.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) == [str(mayapy), str(script)]
+    # Tik Manager's bundled Python wins over the DCC's.
+    bundled = tmp_path / "python" / "python.exe"
+    bundled.parent.mkdir()
+    bundled.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(bundled)
+    chosen = tmp_path / "venv-python"
+    chosen.write_text("")
+    monkeypatch.setenv("TIK_HUB_PYTHON", str(chosen))
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(chosen)
+
+
+def test_find_hub_command_falls_back_to_a_frozen_hub(tmp_path, monkeypatch):
     monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
-    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)  # nothing better
+    exe = "Tik.Hub.exe" if session_mod.sys.platform.startswith("win") else "Tik.Hub"
     installed = tmp_path / "hub" / exe
+    installed.parent.mkdir()
     installed.write_text("")
     assert session_mod.find_hub_command(str(tmp_path)) == [str(installed)]
 

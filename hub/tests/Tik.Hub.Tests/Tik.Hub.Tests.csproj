@@ -23,6 +23,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="sample_project.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\pytests\sample_project.py" Link="sample_project.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

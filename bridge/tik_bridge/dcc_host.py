@@ -3,7 +3,7 @@
 The DCC runs the same sidecar the hub otherwise launches for itself (``tik_manager5.sidecar``), on a
 background thread, with ``dcc.*`` methods added. The hub that the DCC's shelf starts
 attaches to it through a discovery file in this host's own runtime folder
-(``Tik.Hub --runtime-dir <folder>``), finds ``dcc`` in ``engine.hello`` and shows the work
+(``run_hub.py --runtime-dir <folder>``), finds ``dcc`` in ``engine.hello`` and shows the work
 buttons: Save New Work, Increment Version, Ingest Version, Publish, and Load / Import /
 Reference in this DCC.
 

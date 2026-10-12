@@ -283,7 +283,7 @@ versions, thumbnails and publishes, and can then act as an artist's Maya on one 
 `C:\tik-manager5`, after the two "every time" lines from Step 4:
 
 ```
-python hub\tests\Tik.Hub.Tests\sample_project.py build C:\TikTest\Demo
+python hub\pytests\sample_project.py build C:\TikTest\Demo
 dotnet run --project hub\src\Tik.Hub -- C:\TikTest\Demo --python C:\tik-manager5\.venv\Scripts\python.exe
 ```
 
@@ -291,7 +291,7 @@ The first line prints ids; `anim_work_id` is the work `anim_Animation_main`. Wit
 still open, run this in the first window, using that id:
 
 ```
-python hub\tests\Tik.Hub.Tests\sample_project.py dcc C:\TikTest\Demo ANIM_WORK_ID
+python hub\pytests\sample_project.py dcc C:\TikTest\Demo ANIM_WORK_ID
 ```
 
 That is what Maya's **Increment Version** and two **Publish Scene** clicks would do. The
@@ -516,8 +516,8 @@ a practice project with a real gateway and two freelancers who already submitted
 Command Prompt (after the two "every time" lines from Step 4):
 
 ```
-python hub\tests\Tik.Hub.Tests\sample_project.py build C:\TikTest\Inbox
-python hub\tests\Tik.Hub.Tests\sample_project.py inbox C:\TikTest\Inbox C:\TikTest\InboxGateway
+python hub\pytests\sample_project.py build C:\TikTest\Inbox
+python hub\pytests\sample_project.py inbox C:\TikTest\Inbox C:\TikTest\InboxGateway
 dotnet run --project hub\src\Tik.Hub -- C:\TikTest\Inbox --python C:\tik-manager5\.venv\Scripts\python.exe
 ```
 
@@ -540,7 +540,7 @@ Now be Jane, the freelancer. Keep the hub open or close it. In a second Command 
 two "every time" lines first) start her studio's gateway and leave the window open:
 
 ```
-python hub\tests\Tik.Hub.Tests\sample_project.py gateway C:\TikTest\InboxGateway
+python hub\pytests\sample_project.py gateway C:\TikTest\InboxGateway
 ```
 
 In a third Command Prompt (the two "every time" lines first), open Jane's sandbox as her:

@@ -29,8 +29,8 @@ path = "src/tik_manager5/__init__.py"
 packages = ["src/tik_manager5"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src", "bridge", "relay", "gateway"]
+testpaths = ["tests", "hub/pytests"]
+pythonpath = ["src", "bridge", "relay", "gateway", "hub"]
 addopts = "-ra"
 markers = [
     "slow: long-running concurrency or scale tests",
@@ -40,7 +40,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "bridge", "relay", "gateway", "tests"]
+src = ["src", "bridge", "relay", "gateway", "hub", "tests"]
 # Verbatim copies of TM4 plugins, kept byte-identical to the originals on purpose.
 extend-exclude = ["tests/fixtures/tm4_plugins"]
 

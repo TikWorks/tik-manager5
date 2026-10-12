@@ -1,0 +1,304 @@
+"""The left pane: the project's subprojects, tasks and categories, with the buttons that
+create, rename, delete and restore them."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygon
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+)
+
+from tik_manager5_hub import theme
+from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.display import resized
+
+__all__ = ["TreePanel", "NODE_ROLE"]
+
+NODE_ROLE = Qt.ItemDataRole.UserRole + 1
+STRUCTURE_KINDS = ("subproject", "task", "category")
+
+
+class _NodeDelegate(QStyledItemDelegate):
+    """Draws a kind glyph, the label, and the subproject type in muted text."""
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt's name
+        size = super().sizeHint(option, index)
+        return QSize(size.width() + 60, max(size.height(), 28))
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        node: dict[str, Any] = index.data(NODE_ROLE) or {}
+        palette = theme.current()
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else None
+        if style is not None:
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = option.rect
+        deleted = bool(node.get("deleted"))
+        accent = QColor(palette.stale if deleted else palette.accent)
+        cx, cy = rect.left() + 10, rect.center().y()
+        kind = node.get("kind")
+        if kind == "subproject":
+            if node.get("type") in ("shot", "sequence", "episode", "season"):
+                painter.setBrush(accent)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawPolygon(
+                    QPolygon([QPoint(cx - 4, cy - 5), QPoint(cx + 5, cy), QPoint(cx - 4, cy + 5)])
+                )
+            else:
+                painter.setPen(QPen(accent, 1.4))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(cx - 4, cy - 4, 8, 8)
+                painter.fillRect(cx - 2, cy - 2, 4, 4, accent)
+        elif kind == "task":
+            painter.setBrush(accent)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(cx - 4, cy - 4, 8, 8)
+        else:
+            painter.setPen(QPen(accent, 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(cx - 4, cy - 4, 8, 8)
+
+        x = rect.left() + 24
+        font = QFont(option.font)
+        if deleted:
+            font.setStrikeOut(True)
+        painter.setFont(font)
+        painter.setPen(QColor(palette.muted if deleted else palette.text))
+        label = str(node.get("label") or node.get("name") or "")
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(label)
+        painter.drawText(
+            QRect(x, rect.top(), rect.right() - x, rect.height()),
+            Qt.AlignmentFlag.AlignVCenter,
+            label,
+        )
+        extra = node.get("type") if kind == "subproject" else ""
+        if deleted:
+            extra = (extra + "  deleted").strip()
+        if node.get("conflicts"):
+            extra = (extra + "  conflict").strip()
+        if extra:
+            small = resized(option.font, -2)
+            painter.setFont(small)
+            painter.setPen(QColor(palette.warning if node.get("conflicts") else palette.muted))
+            painter.drawText(
+                QRect(
+                    x + width + 8, rect.top(), max(0, rect.right() - x - width - 8), rect.height()
+                ),
+                Qt.AlignmentFlag.AlignVCenter,
+                extra,
+            )
+        painter.restore()
+
+
+class TreePanel(QFrame):
+    """``node_selected(node or None)`` fires when the selection changes."""
+
+    node_selected = Signal(object)
+    new_subproject = Signal(object)
+    new_task = Signal(object)
+    new_category = Signal(object)
+    edit_node = Signal(object)
+    delete_node = Signal(object)
+    restore_node = Signal(object)
+    show_deleted_changed = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        set_role(self, "panel")
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self._items: dict[str, QTreeWidgetItem] = {}
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 14, 12, 12)
+        layout.setSpacing(8)
+        title = QLabel("SUB-PROJECTS AND TASKS")
+        set_role(title, "section")
+        layout.addWidget(title)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
+        self.add_subproject_button = QPushButton("+ Subproject")
+        self.add_task_button = QPushButton("+ Task")
+        self.edit_button = QPushButton("Edit")
+        self.delete_button = QPushButton("Delete")
+        for button in (
+            self.add_subproject_button,
+            self.add_task_button,
+            self.edit_button,
+            self.delete_button,
+        ):
+            set_role(button, "small")
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        self.add_subproject_button.clicked.connect(
+            lambda: self.new_subproject.emit(self.selected_node() or self.root_node())
+        )
+        self.add_task_button.clicked.connect(lambda: self.new_task.emit(self.selected_node()))
+        self.edit_button.clicked.connect(lambda: self._emit_selected(self.edit_node))
+        self.delete_button.clicked.connect(self._delete_or_restore)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setIndentation(16)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setItemDelegate(_NodeDelegate(self.tree))
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._context_menu)
+        self.tree.itemSelectionChanged.connect(self._on_selection)
+        layout.addWidget(self.tree, 1)
+
+        self.show_deleted = QCheckBox("Show deleted")
+        self.show_deleted.toggled.connect(self.show_deleted_changed.emit)
+        layout.addWidget(self.show_deleted)
+        self._update_buttons()
+
+    # -- data ----------------------------------------------------------------------------
+
+    def root_node(self) -> dict[str, Any] | None:
+        return next((n for n in self.nodes.values() if n["kind"] == "project"), None)
+
+    def set_nodes(self, nodes: list[dict[str, Any]], select: str | None = None) -> None:
+        """Show ``nodes`` (``project.tree``), keeping expansion and the selection."""
+        expanded = {i for i, item in self._items.items() if item.isExpanded()}
+        first_fill = not self._items
+        selected = select or (self.selected_node() or {}).get("id")
+        self.nodes = {n["id"]: n for n in nodes}
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        self._items = {}
+        root = self.root_node()
+        children: dict[str | None, list[dict[str, Any]]] = {}
+        for node in nodes:
+            if node["kind"] in STRUCTURE_KINDS:
+                children.setdefault(node["parent_id"], []).append(node)
+
+        def order(n: dict[str, Any]):
+            # Subprojects first, then tasks; categories keep their creation order (ids
+            # are time-ordered), as TM4 listed them.
+            rank = STRUCTURE_KINDS.index(n["kind"])
+            key = n["id"] if n["kind"] == "category" else str(n.get("label", "")).lower()
+            return (rank, key)
+
+        def add(parent_item, parent_id):
+            for node in sorted(children.get(parent_id, []), key=order):
+                item = QTreeWidgetItem([str(node.get("label", ""))])
+                item.setData(0, NODE_ROLE, node)
+                if parent_item is None:
+                    self.tree.addTopLevelItem(item)
+                else:
+                    parent_item.addChild(item)
+                self._items[node["id"]] = item
+                add(item, node["id"])
+
+        add(None, root["id"] if root else None)
+        for node_id, item in self._items.items():
+            kind = self.nodes[node_id]["kind"]
+            item.setExpanded(node_id in expanded or (first_fill and kind == "subproject"))
+        self.tree.blockSignals(False)
+        if selected and selected in self._items:
+            self.select(selected, emit=False)
+        self._update_buttons()
+        self.node_selected.emit(self.selected_node())
+
+    def select(self, node_id: str, emit: bool = True) -> None:
+        item = self._items.get(node_id)
+        if item is None:
+            return
+        parent = item.parent()
+        while parent is not None:
+            parent.setExpanded(True)
+            parent = parent.parent()
+        if not emit:
+            self.tree.blockSignals(True)
+        self.tree.setCurrentItem(item)
+        self.tree.scrollToItem(item)
+        if not emit:
+            self.tree.blockSignals(False)
+            self._update_buttons()
+
+    def selected_node(self) -> dict[str, Any] | None:
+        items = self.tree.selectedItems()
+        return items[0].data(0, NODE_ROLE) if items else None
+
+    def path_of(self, node_id: str | None) -> list[dict[str, Any]]:
+        """The nodes from the top subproject down to ``node_id``."""
+        out = []
+        current = self.nodes.get(node_id or "")
+        while current is not None and current["kind"] != "project":
+            out.append(current)
+            current = self.nodes.get(current.get("parent_id") or "")
+        return list(reversed(out))
+
+    # -- events --------------------------------------------------------------------------
+
+    def _on_selection(self) -> None:
+        self._update_buttons()
+        self.node_selected.emit(self.selected_node())
+
+    def _update_buttons(self) -> None:
+        node = self.selected_node()
+        has_project = self.root_node() is not None
+        self.add_subproject_button.setEnabled(
+            has_project and (node is None or node["kind"] == "subproject")
+        )
+        self.add_task_button.setEnabled(
+            has_project and node is not None and node["kind"] == "subproject"
+        )
+        self.edit_button.setEnabled(node is not None)
+        self.delete_button.setEnabled(node is not None)
+        self.delete_button.setText("Restore" if node and node.get("deleted") else "Delete")
+
+    def _emit_selected(self, signal) -> None:
+        node = self.selected_node()
+        if node is not None:
+            signal.emit(node)
+
+    def _delete_or_restore(self) -> None:
+        node = self.selected_node()
+        if node is None:
+            return
+        (self.restore_node if node.get("deleted") else self.delete_node).emit(node)
+
+    def _context_menu(self, pos) -> None:
+        item = self.tree.itemAt(pos)
+        node = item.data(0, NODE_ROLE) if item else None
+        if item is not None:
+            self.tree.setCurrentItem(item)
+        menu = QMenu(self)
+        kind = node["kind"] if node else None
+        if node is None or kind == "subproject":
+            target = node or self.root_node()
+            menu.addAction("New subproject...", lambda: self.new_subproject.emit(target))
+        if kind == "subproject":
+            menu.addAction("New task...", lambda: self.new_task.emit(node))
+        if kind == "task":
+            menu.addAction("New category...", lambda: self.new_category.emit(node))
+        if node is not None:
+            menu.addSeparator()
+            menu.addAction("Edit...", lambda: self.edit_node.emit(node))
+            if node.get("deleted"):
+                menu.addAction("Restore", lambda: self.restore_node.emit(node))
+            else:
+                menu.addAction("Delete...", lambda: self.delete_node.emit(node))
+        if not menu.isEmpty():
+            menu.exec(self.tree.viewport().mapToGlobal(pos))

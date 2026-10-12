@@ -69,6 +69,7 @@ __all__ = [
     "CategoryChoice",
     "find_project_root",
     "find_hub_command",
+    "find_hub_python",
     "launch_hub",
     "open_engine",
 ]
@@ -113,16 +114,18 @@ class RemoteEngine:
 def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
     """How to start the hub from this bridge, or None when there is no hub to start.
 
-    ``home`` is the folder holding ``bridge/`` (default: this bridge's). Looked up in order:
-    an installed Tik Manager (``<home>/hub/Tik.Hub``, or the macOS app's
-    ``Contents/MacOS/Tik.Hub``), then a source checkout's newest built hub
-    (``hub/src/Tik.Hub/bin/...``), then ``dotnet run`` on that checkout. A build older than
-    the checkout's hub sources is skipped for ``dotnet run`` (which rebuilds it) when
-    ``dotnet`` is installed: a stale hub lacks what this bridge needs. A checkout's hub gets
-    ``--engine-path <home>/src`` so its sidecar runs this engine.
+    ``home`` is the folder holding ``bridge/`` (default: this bridge's). The hub is
+    ``<home>/hub/run_hub.py`` (PySide6), run with the first Python found by
+    ``find_hub_python``. Without a Python for it, an installed frozen hub
+    (``<home>/hub/Tik.Hub``) is the fallback.
     """
     if home is None:
         home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    script = os.path.join(home, "hub", "run_hub.py")
+    if os.path.isfile(script):
+        python = find_hub_python(home)
+        if python:
+            return [python, os.path.normpath(script)]
     exe = "Tik.Hub.exe" if sys.platform.startswith("win") else "Tik.Hub"
     for candidate in (
         os.path.join(home, "hub", exe),
@@ -130,42 +133,36 @@ def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
     ):
         if os.path.isfile(candidate):
             return [os.path.normpath(candidate)]
-    project = os.path.join(home, "hub", "src", "Tik.Hub")
-    if not os.path.isdir(project):
-        return None
-    engine = ["--engine-path", os.path.join(home, "src")]
-    built = []
-    for config in ("Release", "Debug"):
-        bin_dir = os.path.join(project, "bin", config)
-        if not os.path.isdir(bin_dir):
-            continue
-        for framework in os.listdir(bin_dir):
-            path = os.path.join(bin_dir, framework, exe)
-            if os.path.isfile(path):
-                built.append((os.path.getmtime(path), path))
-    dotnet = shutil.which("dotnet")
-    if built:
-        newest_mtime, newest = max(built)
-        if dotnet is None or newest_mtime >= _newest_source_mtime(os.path.join(home, "hub")):
-            return [newest] + engine
-    if dotnet:
-        return [dotnet, "run", "--project", project, "--"] + engine
     return None
 
 
-def _newest_source_mtime(hub_dir: str) -> float:
-    """When the hub's sources (code, XAML, project files) under ``hub_dir/src`` last changed."""
-    newest = 0.0
-    for name in ("Directory.Build.props",):
-        path = os.path.join(hub_dir, name)
-        if os.path.isfile(path):
-            newest = max(newest, os.path.getmtime(path))
-    for root, dirs, files in os.walk(os.path.join(hub_dir, "src")):
-        dirs[:] = [d for d in dirs if d not in ("bin", "obj")]
-        for name in files:
-            if name.endswith((".cs", ".axaml", ".csproj", ".props")):
-                newest = max(newest, os.path.getmtime(os.path.join(root, name)))
-    return newest
+def find_hub_python(home: str) -> Optional[str]:
+    """A Python to run the hub with: ``TIK_HUB_PYTHON``, then Tik Manager's bundled Python
+    (``<home>/python``), then the DCC's own (``mayapy`` beside ``maya.exe``), then this
+    process's Python, then ``python3`` on PATH. The hub needs Python 3.11+ with PySide6;
+    a Python that lacks them reports so when the hub starts."""
+    windows = sys.platform.startswith("win")
+    candidates = [os.environ.get("TIK_HUB_PYTHON", "")]
+    bundled = os.path.join(home, "python")
+    candidates += [
+        os.path.join(bundled, "python.exe"),
+        os.path.join(bundled, "bin", "python3"),
+    ]
+    here = os.path.dirname(sys.executable or "")
+    candidates += [
+        os.path.join(here, "mayapy.exe" if windows else "mayapy"),
+    ]
+    name = os.path.basename(sys.executable or "").lower()
+    if name.startswith("python") or name.startswith("mayapy"):
+        candidates.append(sys.executable)
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return os.path.normpath(candidate)
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
 
 
 def launch_hub(

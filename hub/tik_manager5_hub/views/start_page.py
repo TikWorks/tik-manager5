@@ -1,0 +1,93 @@
+"""What the hub shows before a project is open: open a project folder, or a recent one."""
+
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub.theme import set_role
+
+__all__ = ["StartPage"]
+
+
+class StartPage(QWidget):
+    open_folder_requested = Signal()
+    open_recent_requested = Signal(str)
+    forget_recent_requested = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.addStretch(1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        card = QFrame()
+        set_role(card, "panel")
+        card.setFixedWidth(560)
+        row.addWidget(card)
+        row.addStretch(1)
+        outer.addLayout(row)
+        outer.addStretch(2)
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(28, 26, 28, 24)
+        layout.setSpacing(10)
+        title = QLabel("Open a project")
+        set_role(title, "hero")
+        layout.addWidget(title)
+        hint = QLabel(
+            "Pick the folder of a Tik Manager project (the one holding the .tik folder), "
+            "or one you opened before."
+        )
+        hint.setWordWrap(True)
+        set_role(hint, "muted")
+        layout.addWidget(hint)
+        self.open_button = QPushButton("Open project folder...")
+        set_role(self.open_button, "primary")
+        self.open_button.clicked.connect(self.open_folder_requested.emit)
+        layout.addWidget(self.open_button)
+
+        self.recent_title = QLabel("RECENT PROJECTS")
+        set_role(self.recent_title, "section")
+        layout.addSpacing(8)
+        layout.addWidget(self.recent_title)
+        self.recent = QListWidget()
+        self.recent.setMinimumHeight(140)
+        self.recent.itemActivated.connect(
+            lambda item: self.open_recent_requested.emit(item.data(Qt.ItemDataRole.UserRole))
+        )
+        self.recent.itemClicked.connect(
+            lambda item: self.open_recent_requested.emit(item.data(Qt.ItemDataRole.UserRole))
+        )
+        layout.addWidget(self.recent)
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        layout.addWidget(self.problem)
+
+    def set_recent(self, roots: list[str]) -> None:
+        self.recent.clear()
+        for root in roots:
+            name = os.path.basename(os.path.normpath(root)) or root
+            item = QListWidgetItem(f"{name}\n{root}")
+            item.setData(Qt.ItemDataRole.UserRole, root)
+            item.setToolTip(root)
+            self.recent.addItem(item)
+        self.recent_title.setVisible(bool(roots))
+        self.recent.setVisible(bool(roots))
+
+    def set_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))

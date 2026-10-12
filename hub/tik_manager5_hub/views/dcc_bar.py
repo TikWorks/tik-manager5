@@ -1,0 +1,88 @@
+"""The bar that shows when the hub was opened from a DCC: the DCC, its open scene, and
+TM4's scene buttons that run inside it (Increment Version, Publish Scene)."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
+
+from tik_manager5_hub.dccs import display_name
+from tik_manager5_hub.theme import set_role
+
+__all__ = ["DccBar", "scene_text"]
+
+
+def scene_text(state: dict[str, Any] | None) -> tuple[str, str]:
+    """``("anim_Layout_blocking v002", "Sequences / SEQ010 / ...")`` for a ``dcc.state``."""
+    if not state:
+        return "", ""
+    modified = " (unsaved changes)" if state.get("modified") else ""
+    ctx = state.get("context")
+    if ctx:
+        number = ctx.get("number")
+        name = ctx.get("work_name") or ctx.get("label") or ""
+        title = f"{name} v{number:03d}" if isinstance(number, int) else str(name)
+        path = [str(p) for p in ctx.get("path") or []]
+        if ctx.get("category"):
+            path.append(str(ctx["category"]))
+        return title + modified, " / ".join(path)
+    scene = state.get("scene") or ""
+    title = os.path.basename(scene) if scene else "Untitled scene"
+    return (
+        title + modified,
+        "Not a work yet: pick a category and Save New Work, or pick a work and Ingest Version.",
+    )
+
+
+class DccBar(QFrame):
+    increment_requested = Signal()
+    publish_requested = Signal()
+    show_scene_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        set_role(self, "dccbar")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 8, 10, 8)
+        layout.setSpacing(10)
+        self.dot = QLabel("●")
+        set_role(self.dot, "live")
+        self.name = QLabel("")
+        set_role(self.name, "appname")
+        self.scene = QPushButton("")
+        set_role(self.scene, "ghost")
+        self.scene.setToolTip("Show the open scene's work version in the lists")
+        self.scene.clicked.connect(self.show_scene_requested.emit)
+        self.detail = QLabel("")
+        set_role(self.detail, "muted")
+        layout.addWidget(self.dot)
+        layout.addWidget(self.name)
+        layout.addWidget(self.scene)
+        layout.addWidget(self.detail, 1)
+        self.increment = QPushButton("Increment Version")
+        self.increment.clicked.connect(self.increment_requested.emit)
+        self.publish = QPushButton("Publish Scene")
+        set_role(self.publish, "primary")
+        self.publish.clicked.connect(self.publish_requested.emit)
+        layout.addWidget(self.increment)
+        layout.addWidget(self.publish)
+        self.state: dict[str, Any] | None = None
+
+    def set_dcc(self, dcc: dict[str, Any]) -> None:
+        self.name.setText(f"{display_name(dcc.get('name'))} {dcc.get('version') or ''}".strip())
+
+    def set_state(self, state: dict[str, Any] | None, *, busy: bool = False) -> None:
+        self.state = state
+        title, detail = scene_text(state)
+        self.scene.setText(title)
+        self.detail.setText(detail)
+        is_work = bool(state and state.get("context"))
+        self.scene.setEnabled(is_work)
+        self.increment.setEnabled(is_work and not busy)
+        self.publish.setEnabled(is_work and not busy)
+        tip = "" if is_work else "Open or save a work version first."
+        self.increment.setToolTip(tip or "Save the open scene as the next work version.")
+        self.publish.setToolTip(tip or "Validate, extract and publish the open work version.")

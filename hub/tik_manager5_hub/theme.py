@@ -1,0 +1,225 @@
+"""The hub's dark and light themes: one palette each and one style sheet for both.
+
+Widgets opt into a look with a ``role`` property (``primary``, ``ghost``, ``danger``,
+``panel``, ``section``, ``muted``, ``title``...); the style sheet does the rest, so no widget
+hard-codes a colour.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QGuiApplication, QPalette
+from PySide6.QtWidgets import QApplication, QWidget
+
+__all__ = ["DARK", "LIGHT", "Palette", "apply_theme", "current", "resolve_theme", "set_role"]
+
+
+class Palette(dict):
+    def __getattr__(self, name: str) -> str:
+        return self[name]
+
+
+DARK = Palette(
+    background="#14161B",
+    surface="#1B1E25",
+    surface_alt="#232732",
+    hover="#2A2F3B",
+    border="#2C313D",
+    text="#E7E9EF",
+    muted="#8A92A4",
+    accent="#6E9BFF",
+    accent_soft="#26335A",
+    on_accent="#0E1320",
+    live="#3FB950",
+    live_soft="#1C3324",
+    assumed="#D9A441",
+    stale="#5F6676",
+    danger="#F2555A",
+    danger_soft="#3A1F24",
+    thumb="#262B36",
+    promoted="#E3B341",
+    promoted_soft="#3A3020",
+    warning="#F0A22E",
+    warning_soft="#3B2D17",
+)
+
+LIGHT = Palette(
+    background="#F3F4F7",
+    surface="#FFFFFF",
+    surface_alt="#F1F3F7",
+    hover="#EAEDF3",
+    border="#E0E3EA",
+    text="#1B2130",
+    muted="#687084",
+    accent="#3867F0",
+    accent_soft="#E4EBFF",
+    on_accent="#FFFFFF",
+    live="#1F9D3A",
+    live_soft="#E3F5E7",
+    assumed="#C08410",
+    stale="#A2A8B5",
+    danger="#D93A40",
+    danger_soft="#FDECEC",
+    thumb="#E6E9F0",
+    promoted="#A86A00",
+    promoted_soft="#FFF3D6",
+    warning="#C77700",
+    warning_soft="#FFF0D9",
+)
+
+_current = {"palette": DARK, "name": "dark"}
+
+
+def current() -> Palette:
+    return _current["palette"]
+
+
+def resolve_theme(name: str) -> str:
+    """``dark`` or ``light`` for a setting of ``system``, ``dark`` or ``light``."""
+    if name in ("dark", "light"):
+        return name
+    hints = QGuiApplication.styleHints()
+    scheme = hints.colorScheme() if hints is not None else Qt.ColorScheme.Unknown
+    return "light" if scheme == Qt.ColorScheme.Light else "dark"
+
+
+def set_role(widget: QWidget, role: str) -> QWidget:
+    """Give ``widget`` a style role and re-polish it."""
+    widget.setProperty("role", role)
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    return widget
+
+
+STYLE = """
+* {{ font-size: 13px; }}
+QWidget {{ color: {text}; background: transparent; }}
+QMainWindow, QDialog, QWidget#HubRoot {{ background: {background}; }}
+QToolTip {{ background: {surface_alt}; color: {text}; border: 1px solid {border};
+           padding: 4px 6px; }}
+
+QFrame[role="panel"] {{ background: {surface}; border: 1px solid {border};
+                       border-radius: 10px; }}
+QFrame[role="bar"] {{ background: {surface}; border-bottom: 1px solid {border}; }}
+QFrame[role="dccbar"] {{ background: {surface_alt}; border: 1px solid {border};
+                        border-radius: 8px; }}
+QFrame[role="card"] {{ background: {surface_alt}; border: 1px solid {border};
+                      border-radius: 8px; }}
+QFrame[role="banner"] {{ background: {warning_soft}; border: 1px solid {warning};
+                        border-radius: 8px; }}
+QFrame[role="error"] {{ background: {danger_soft}; border: 1px solid {danger};
+                       border-radius: 8px; }}
+QFrame[role="thumb"], QLabel[role="thumb"] {{ background: {thumb}; border-radius: 8px;
+                                              color: {muted}; }}
+
+QLabel[role="section"] {{ color: {muted}; font-size: 11px; font-weight: 600;
+                         letter-spacing: 1px; }}
+QLabel[role="muted"] {{ color: {muted}; }}
+QLabel[role="title"] {{ font-size: 20px; font-weight: 600; }}
+QLabel[role="hero"] {{ font-size: 24px; font-weight: 700; }}
+QLabel[role="appname"] {{ font-size: 14px; font-weight: 700; }}
+QLabel[role="logo"] {{ background: {accent}; color: {on_accent}; border-radius: 7px;
+                      font-weight: 800; font-size: 12px; }}
+QLabel[role="live"] {{ color: {live}; }}
+QLabel[role="danger"] {{ color: {danger}; }}
+QLabel[role="warning"] {{ color: {warning}; }}
+QLabel[role="badge"] {{ color: {accent}; background: {accent_soft}; border-radius: 4px;
+                       padding: 1px 6px; font-size: 11px; font-weight: 600; }}
+QLabel[role="badge-live"] {{ color: {live}; background: {live_soft}; border-radius: 4px;
+                            padding: 1px 6px; font-size: 11px; font-weight: 600; }}
+QLabel[role="badge-promoted"] {{ color: {promoted}; background: {promoted_soft};
+                                border-radius: 4px; padding: 1px 6px; font-size: 11px;
+                                font-weight: 600; }}
+QLabel[role="badge-deleted"] {{ color: {danger}; background: {danger_soft};
+                               border-radius: 4px; padding: 1px 6px; font-size: 11px;
+                               font-weight: 600; }}
+QLabel[role="mono"] {{ font-family: "JetBrains Mono", "Cascadia Mono", Consolas, Menlo,
+                      monospace; font-size: 12px; color: {muted}; }}
+
+QPushButton {{ background: {surface_alt}; border: 1px solid {border}; border-radius: 6px;
+              padding: 5px 10px; }}
+QPushButton[role="small"] {{ padding: 3px 8px; }}
+QPushButton:hover {{ background: {hover}; }}
+QPushButton:disabled {{ color: {stale}; }}
+QPushButton[role="primary"] {{ background: {accent}; color: {on_accent}; border: none;
+                              font-weight: 600; }}
+QPushButton[role="primary"]:hover {{ background: {accent}; }}
+QPushButton[role="primary"]:disabled {{ background: {accent_soft}; color: {muted}; }}
+QPushButton[role="danger"] {{ background: {danger}; color: white; border: none;
+                             font-weight: 600; }}
+QPushButton[role="ghost"] {{ background: transparent; border: none; color: {muted};
+                            padding: 5px 10px; }}
+QPushButton[role="ghost"]:hover {{ color: {text}; background: {hover}; }}
+QPushButton[role="ghost"]::menu-indicator {{ image: none; width: 0; }}
+QPushButton[role="tab"] {{ background: transparent; border: none; border-radius: 0;
+                          padding: 6px 4px; margin-right: 14px; color: {muted};
+                          font-size: 14px; border-bottom: 2px solid transparent; }}
+QPushButton[role="tab"]:checked {{ color: {text}; border-bottom: 2px solid {accent}; }}
+
+QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {{ background: {surface_alt};
+    border: 1px solid {border}; border-radius: 6px; padding: 5px 8px;
+    selection-background-color: {accent}; selection-color: {on_accent}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
+    border: 1px solid {accent}; }}
+QLineEdit[role="search"] {{ border-radius: 8px; padding: 6px 10px; }}
+QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border};
+                              selection-background-color: {accent_soft};
+                              selection-color: {text}; }}
+
+QTreeView, QListView, QListWidget, QTreeWidget {{ background: transparent; border: none;
+    outline: 0; show-decoration-selected: 1; }}
+QTreeView::item, QListView::item {{ padding: 4px 4px; border-radius: 6px; }}
+QTreeView::item:hover, QListView::item:hover {{ background: {hover}; }}
+QTreeView::item:selected, QListView::item:selected {{ background: {accent_soft};
+                                                     color: {text}; }}
+
+QMenu {{ background: {surface}; border: 1px solid {border}; padding: 4px; }}
+QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {accent_soft}; }}
+QMenu::item:disabled {{ color: {stale}; }}
+QMenu::separator {{ height: 1px; background: {border}; margin: 4px 6px; }}
+
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {border};
+                       border-radius: 4px; background: {surface_alt}; }}
+QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+
+QScrollBar:vertical {{ width: 10px; background: transparent; margin: 2px; }}
+QScrollBar:horizontal {{ height: 10px; background: transparent; margin: 2px; }}
+QScrollBar::handle {{ background: {border}; border-radius: 4px; min-height: 24px;
+                     min-width: 24px; }}
+QScrollBar::handle:hover {{ background: {stale}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QSplitter::handle {{ background: transparent; }}
+QStatusBar {{ background: {surface}; border-top: 1px solid {border}; color: {muted}; }}
+QStatusBar::item {{ border: none; }}
+"""
+
+
+def apply_theme(app: QApplication, setting: str) -> str:
+    """Apply ``setting`` (system, dark or light) to ``app``; returns dark or light."""
+    name = resolve_theme(setting)
+    palette = DARK if name == "dark" else LIGHT
+    _current.update(palette=palette, name=name)
+    qt_palette = QPalette()
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+        qt_palette.setColor(group, QPalette.ColorRole.Window, QColor(palette.background))
+        qt_palette.setColor(group, QPalette.ColorRole.Base, QColor(palette.surface))
+        qt_palette.setColor(group, QPalette.ColorRole.AlternateBase, QColor(palette.surface_alt))
+        qt_palette.setColor(group, QPalette.ColorRole.Text, QColor(palette.text))
+        qt_palette.setColor(group, QPalette.ColorRole.WindowText, QColor(palette.text))
+        qt_palette.setColor(group, QPalette.ColorRole.ButtonText, QColor(palette.text))
+        qt_palette.setColor(group, QPalette.ColorRole.Button, QColor(palette.surface_alt))
+        qt_palette.setColor(group, QPalette.ColorRole.Highlight, QColor(palette.accent_soft))
+        qt_palette.setColor(group, QPalette.ColorRole.HighlightedText, QColor(palette.text))
+        qt_palette.setColor(group, QPalette.ColorRole.PlaceholderText, QColor(palette.muted))
+    qt_palette.setColor(
+        QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(palette.stale)
+    )
+    qt_palette.setColor(
+        QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(palette.stale)
+    )
+    app.setPalette(qt_palette)
+    app.setStyleSheet(STYLE.format(**palette))
+    return name

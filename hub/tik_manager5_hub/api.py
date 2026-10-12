@@ -1,0 +1,134 @@
+"""How the hub talks to the engine: the sidecar's methods, in this process or in a DCC.
+
+The hub opened on its own runs the sidecar's ``Dispatcher`` in this process, so every call
+is a plain function call into the engine. The hub opened from a DCC's shelf talks to the
+sidecar that DCC runs (``tik_bridge.dcc_host``) over localhost HTTP, because scene work
+(save, publish, load) must run inside the DCC. Both answer the same methods with the same
+JSON, so the rest of the hub never knows which one it has.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+__all__ = ["HubApi", "HubError", "connect_dcc", "local_api"]
+
+
+class HubError(Exception):
+    """A call failed. ``type`` is the engine's error type name (``NameCollision``...)."""
+
+    def __init__(self, message: str, type_name: str = "", data: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.message = message
+        self.type = type_name
+        self.data = dict(data or {})
+
+
+Transport = Callable[[str, dict[str, Any]], Any]
+
+
+class HubApi:
+    """The sidecar's methods plus the handle of the open project.
+
+    ``call("work_versions.details", work_id=...)`` adds the open project's ``handle``
+    when the method takes one and it was not given.
+    """
+
+    def __init__(self, transport: Transport, *, remote: bool = False):
+        self._transport = transport
+        self.remote = remote
+        self.handle: str | None = None
+        self.project: dict[str, Any] | None = None
+        self.dcc: dict[str, Any] | None = None
+        self._lock = threading.Lock()
+
+    # -- calls ---------------------------------------------------------------------------
+
+    def raw(self, method: str, **params: Any) -> Any:
+        """Call ``method`` with exactly ``params``."""
+        return self._transport(method, params)
+
+    def call(self, method: str, **params: Any) -> Any:
+        """Call ``method`` on the open project."""
+        if "handle" not in params:
+            if self.handle is None:
+                raise HubError("No project is open.", "NoProject")
+            params["handle"] = self.handle
+        return self._transport(method, params)
+
+    # -- project -------------------------------------------------------------------------
+
+    @property
+    def is_open(self) -> bool:
+        return self.handle is not None
+
+    @property
+    def project_root(self) -> str:
+        return str((self.project or {}).get("project_root", ""))
+
+    def open_project(self, root: str) -> dict[str, Any]:
+        """Open ``root`` (closing the project open before) and return ``project.open``."""
+        opened = self.raw("project.open", project_root=str(Path(root)))
+        self.close_project()
+        with self._lock:
+            self.handle = opened["handle"]
+            self.project = opened
+        return opened
+
+    def close_project(self) -> None:
+        with self._lock:
+            handle, self.handle, self.project = self.handle, None, None
+        if handle is not None:
+            try:
+                self.raw("project.close", handle=handle)
+            except HubError:
+                pass
+
+    def hello(self) -> dict[str, Any]:
+        hello = self.raw("engine.hello")
+        self.dcc = hello.get("dcc") if isinstance(hello, dict) else None
+        return hello
+
+
+def local_api(principal=None) -> HubApi:
+    """The engine in this process."""
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+    from tik_manager5.sidecar.errors import error_for
+
+    dispatcher = Dispatcher(SidecarApi(principal))
+
+    def transport(method: str, params: dict[str, Any]) -> Any:
+        try:
+            return dispatcher.call(method, params)
+        except Exception as exc:
+            mapped = error_for(exc)
+            if mapped is None:
+                raise
+            data = mapped.get("data") or {}
+            raise HubError(
+                str(mapped.get("message", exc)), str(data.get("type", "")), data
+            ) from exc
+
+    return HubApi(transport)
+
+
+def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
+    """The sidecar a DCC serves, found through the discovery file in ``runtime_dir``."""
+    from tik_manager5.sidecar.client import SidecarClient, SidecarRpcError, SidecarTransportError
+
+    client = SidecarClient.from_discovery(runtime_dir, timeout=timeout)
+
+    def transport(method: str, params: dict[str, Any]) -> Any:
+        try:
+            return client.call(method, params)
+        except SidecarRpcError as exc:
+            raise HubError(exc.message, exc.type, exc.data) from exc
+        except SidecarTransportError as exc:
+            raise HubError(f"The DCC stopped answering ({exc.message}).", "DccUnreachable") from exc
+
+    api = HubApi(transport, remote=True)
+    api.hello()
+    return api
