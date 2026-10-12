@@ -6,6 +6,7 @@ engine's own CI jobs) every hub test is skipped.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -15,11 +16,9 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-pytest.importorskip("PySide6.QtWidgets", reason="the hub's tests need PySide6")
-pytest.importorskip("pytestqt", reason="the hub's tests need pytest-qt")
-
-from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
-from PySide6.QtWidgets import QDialog  # noqa: E402
+if not all(importlib.util.find_spec(name) for name in ("PySide6", "pytestqt")):
+    # A skip raised here would be a collection error; ignoring the files skips them cleanly.
+    collect_ignore_glob = ["test_*.py"]
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -117,10 +116,13 @@ class DialogDriver:
     """
 
     def __init__(self, monkeypatch):
+        from PySide6.QtCore import QEventLoop, QTimer
+        from PySide6.QtWidgets import QDialog
+
         from tik_manager5_hub.views import dialogs
 
         self.answers: list[dict | None] = []
-        self.seen: list[QDialog] = []
+        self.seen: list = []
         driver = self
 
         def fake_exec(dialog):
