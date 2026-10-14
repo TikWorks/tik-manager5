@@ -26,6 +26,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -199,16 +200,25 @@ class FileStore:
         return Record.from_dict(data)
 
     def iter_records(self, kind: str | None = None) -> Iterator[Record]:
+        # One file per record: on a share each read waits on the network, so reads run
+        # side by side in batches. Order is still listing order.
         base = self._root / "records"
-        for month in _listdir(base):
-            for shard in _listdir(base / month):
-                folder = base / month / shard
-                for name in _listdir(folder):
-                    if not name.endswith(".json"):
-                        continue
-                    try:
-                        raw = atomic.read_bytes_shared(folder / name)
-                    except (FileNotFoundError, NotADirectoryError):
+        folders = [
+            base / month / shard for month in _listdir(base) for shard in _listdir(base / month)
+        ]
+        if not folders:
+            return
+        with ThreadPoolExecutor(max_workers=_READERS, thread_name_prefix="tik-read") as pool:
+            paths = [
+                folder / name
+                for folder, names in zip(folders, pool.map(_listdir, folders), strict=True)
+                for name in names
+                if name.endswith(".json")
+            ]
+            for start in range(0, len(paths), _READ_BATCH):
+                batch = paths[start : start + _READ_BATCH]
+                for raw in pool.map(_read_or_none, batch):
+                    if raw is None:
                         continue
                     data = _load_json(raw)
                     if not isinstance(data, dict):
@@ -580,6 +590,18 @@ class FileStore:
             if isinstance(doc, dict):
                 out.append(presence_from_doc(scope_id, actor, doc))
         return out
+
+
+#: Reads in flight at once when scanning every record (``iter_records``).
+_READERS = 16
+_READ_BATCH = 512
+
+
+def _read_or_none(path: Path) -> bytes | None:
+    try:
+        return atomic.read_bytes_shared(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
 
 
 def _listdir(folder: Path) -> list[str]:

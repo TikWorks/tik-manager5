@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QPixmap
+from PySide6.QtGui import QFont
 
 from tik_manager5_hub.dccs import display_name
 
@@ -18,7 +16,6 @@ __all__ = [
     "local_time",
     "open_by_text",
     "resized",
-    "thumbnail",
     "version_meta",
 ]
 
@@ -104,36 +101,3 @@ def version_meta(record: dict[str, Any], dcc: str | None = None) -> str:
     tail = " ".join(p for p in (fmt, version) if p)
     parts.append(tail)
     return "  ·  ".join(p for p in parts if p)
-
-
-_PIXMAPS: dict[tuple[str, float, int, int], QPixmap] = {}
-
-
-def thumbnail(path: str | None, width: int, height: int) -> QPixmap | None:
-    """``path`` scaled to fill ``width`` x ``height`` (cropped), cached; None without one."""
-    if not path:
-        return None
-    try:
-        stamp = os.path.getmtime(path)
-    except OSError:
-        return None
-    key = (path, stamp, width, height)
-    cached = _PIXMAPS.get(key)
-    if cached is not None:
-        return cached
-    source = QPixmap(path)
-    if source.isNull():
-        return None
-    scaled = source.scaled(
-        width,
-        height,
-        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-        Qt.TransformationMode.SmoothTransformation,
-    )
-    x = max(0, (scaled.width() - width) // 2)
-    y = max(0, (scaled.height() - height) // 2)
-    cropped = scaled.copy(x, y, width, height)
-    if len(_PIXMAPS) > 400:
-        _PIXMAPS.clear()
-    _PIXMAPS[key] = cropped
-    return cropped

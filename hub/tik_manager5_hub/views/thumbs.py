@@ -16,7 +16,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 
-from PySide6.QtCore import QObject, QRect, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QRect, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
 __all__ = ["Thumbnails", "thumbnails"]
@@ -26,7 +26,18 @@ _MISSING = object()
 
 def _load(path: str, width: int, height: int) -> QImage | None:
     """``path`` scaled to fill width x height and centre-cropped; None when unreadable."""
-    reader = QImageReader(path)
+    # Read the bytes in Python, which lets other threads run while the share answers.
+    # Qt's own file reads hold the interpreter lock, so on a share every thumbnail
+    # opened that way froze the window for the length of the network round trip.
+    try:
+        with open(path, "rb") as stream:
+            data = QByteArray(stream.read())
+    except OSError:
+        return None
+    buffer = QBuffer()
+    buffer.setData(data)
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
     size = reader.size()
     if size.isValid() and size.width() > 0 and size.height() > 0:
         # Decode straight at the target size: much less work for big frames.

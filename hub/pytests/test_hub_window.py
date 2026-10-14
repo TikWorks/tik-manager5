@@ -22,6 +22,7 @@ def test_starts_on_the_project_picker(window):
 
 def test_a_folder_without_tik_is_refused(window, tmp_path):
     assert not window.open_project(str(tmp_path))
+    window.settle()
     assert "no .tik folder" in window.start_page.problem.text()
     assert window.stack.currentIndex() == 0
 

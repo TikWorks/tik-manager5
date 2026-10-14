@@ -3,8 +3,11 @@ left, and never losing a project because its drive was not there for a moment.""
 
 from __future__ import annotations
 
+import os
 import shutil
+import threading
 
+import pytest
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QDropEvent
 
@@ -82,6 +85,7 @@ def test_a_missing_drive_keeps_the_project(window, settings, project, tmp_path):
     gone = str(tmp_path / "V_drive_not_connected" / "show")
     settings.remember_project(gone)
     assert not window.open_project(gone)
+    window.settle()
     assert "Cannot reach" in window.last_problem
     assert gone in settings.recent_projects and root in settings.recent_projects
 
@@ -128,6 +132,7 @@ def test_thumbnails_load_off_the_ui_thread(qtbot, window, project):
 
     root, info = project
     window.open_project(str(root))
+    window.settle()
     window.reveal(info["anim_category_id"], info["anim_work_id"])
     window.settle()
     path = window.works_panel.selected_version()["thumbnail_path"]
@@ -139,3 +144,32 @@ def test_thumbnails_load_off_the_ui_thread(qtbot, window, project):
     assert pixmap is not None and (pixmap.width(), pixmap.height()) == (112, 64)
     assert thumbs.get(str(root / "nope.png"), 112, 64) is None
     qtbot.waitUntil(lambda: thumbs.missing(str(root / "nope.png"), 112, 64))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+def test_a_slow_thumbnail_read_lets_other_threads_run(qtbot, tmp_path):
+    """On a share a read waits on the network; the window's thread must keep running.
+    A named pipe stands in for the slow file: its read waits until a Python thread
+    writes, which only happens if the loader let go of the interpreter."""
+    from PySide6.QtGui import QImage
+
+    from tik_manager5_hub.views.thumbs import _load
+
+    image = QImage(480, 270, QImage.Format.Format_RGB32)
+    image.fill(0x336699)
+    image.save(str(tmp_path / "frame.png"))
+    png = (tmp_path / "frame.png").read_bytes()
+    pipe = tmp_path / "slow.png"
+    os.mkfifo(pipe)
+
+    def write():
+        with open(pipe, "wb") as stream:
+            stream.write(png)
+
+    writer = threading.Thread(target=write, daemon=True)
+    loaded = []
+    reader = threading.Thread(target=lambda: loaded.append(_load(str(pipe), 112, 64)), daemon=True)
+    reader.start()
+    writer.start()
+    reader.join(10)
+    assert loaded and loaded[0] is not None and loaded[0].width() == 112

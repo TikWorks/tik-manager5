@@ -192,6 +192,8 @@ def _list(delegate) -> QListWidget:
     view.setItemDelegate(delegate)
     view.setMouseTracking(True)
     view.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+    # Rows paint to the list's width (long text is cut), so never scroll sideways.
+    view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     view.setSpacing(0)
     return view

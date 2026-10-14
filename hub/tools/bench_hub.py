@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     step("select the oldest version", pick_old)
     step("publish tab", lambda: window.works_panel.set_tab(WorksPanel.PUBLISH, True))
     step("works tab", lambda: window.works_panel.set_tab(WorksPanel.WORKS, True))
-    step("refresh", window.reload)
+    step("refresh", window.refresh)
 
     print(f"\n{'step':28} {'UI blocked':>11} {'done':>9} {'file calls':>11}")
     for name, blocked, done, calls in rows:

@@ -23,6 +23,7 @@ def maya_window(qtbot, settings, fake_maya, project):
     win.show()
     win.attach_dcc()
     assert win.open_project(str(project[0]))
+    win.settle()
     yield win, project[1], fake_maya
     win.background.shutdown()
     api.close_project()

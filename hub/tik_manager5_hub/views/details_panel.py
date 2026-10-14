@@ -33,9 +33,18 @@ __all__ = ["DetailsPanel"]
 PREVIEW_W, PREVIEW_H = 366, 206
 
 
+def _breakable_path(path: str) -> str:
+    """``path`` with a zero-width space after each separator, so it wraps at folders."""
+    return path.replace("\\", "\\\u200b").replace("/", "/\u200b")
+
+
 def _label(text: str, role: str = "", wrap: bool = True) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(wrap)
+    if wrap:
+        # A wrapped label is as narrow as the panel lets it be; one long word (a path,
+        # a link in the notes) must never push the panel wider than the window.
+        label.setMinimumWidth(1)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     if role:
         set_role(label, role)
@@ -89,6 +98,7 @@ class DetailsPanel(QFrame):
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview.setFixedHeight(PREVIEW_H)
         preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        preview.setMinimumWidth(1)  # the image scales down with a narrow panel
         set_role(preview, "thumb")
         preview.setText(fallback)
         self._preview_label, self._preview_path = preview, path
@@ -174,7 +184,7 @@ class DetailsPanel(QFrame):
         copy = QPushButton("Copy path")
         copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(scene))
         self._section("Scene file", copy)
-        path = _label(scene or "(missing)", "mono")
+        path = _label(_breakable_path(scene) if scene else "(missing)", "mono")
         self.body.addWidget(path)
         if scene and not version.get("scene_exists"):
             self.body.addWidget(_label("The scene file is missing on disk.", "danger"))

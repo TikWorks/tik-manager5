@@ -63,6 +63,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.works: list[dict[str, Any]] = []
         self.presence: dict[str, list[dict[str, Any]]] = {}
         self._versions_token = 0
+        self._open_token = 0
+        self._tree_token = 0
         self.last_problem = ""
         self._presence_token = 0
         self._event_poller: Poller | None = None
@@ -152,7 +154,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.search_results.hide()
 
         self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.clicked.connect(self.reload)
+        self.refresh_button.clicked.connect(self.refresh)
         projects = QPushButton("Projects")
         self.projects_menu = QMenu(projects)
         self.projects_menu.aboutToShow.connect(self._fill_projects_menu)
@@ -181,7 +183,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details = DetailsPanel()
         self.tree_panel.setMinimumWidth(240)
         self.works_panel.setMinimumWidth(420)
-        self.details.setMinimumWidth(320)
+        self.details.setMinimumWidth(280)
         split.addWidget(self.tree_panel)
         split.addWidget(self.works_panel)
         split.addWidget(self.details)
@@ -266,9 +268,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         dialog.exec()
 
     def open_project(self, root: str, focus: str | None = None) -> bool:
-        """Open ``root`` and show it where it was left. False (and ``last_problem``) when
-        it cannot be opened; the project stays in the recent list either way, since a
-        share that is slow to connect after login is not a deleted project."""
+        """Start opening ``root``; it shows where it was left once read. False (and
+        ``last_problem``) when it is plainly not a reachable project; a failure while
+        reading shows on the start page. The project stays in the recent list either way,
+        since a share that is slow to connect after login is not a deleted project."""
         self.remember_selection()
         if not os.path.isdir(os.path.join(root, ".tik")):
             problem = (
@@ -281,15 +284,46 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.start_page.set_problem(problem)
             self.set_status(problem, error=True)
             return False
-        try:
-            opened = self.api.open_project(root)
-        except HubError as exc:
-            self.last_problem = exc.message
-            self.start_page.set_problem(exc.message)
-            self.fail(exc, "Could not open the project")
-            return False
+        # Opening reads the project's new events (all of them the first time on this
+        # machine), so it runs off the UI thread; the start page says what is happening.
+        self.stop_live_updates()
+        if self.api.is_open:
+            self.close_project()
+        self._open_token += 1
+        token = self._open_token
+        name = os.path.basename(os.path.normpath(root)) or root
         self.last_problem = ""
         self.start_page.set_problem("")
+        self.start_page.set_opening(f"Opening {name}...")
+        self.set_status(f"Opening {name}...")
+        include_deleted = self.tree_panel.show_deleted.isChecked()
+
+        def work():
+            opened = self.api.open_project(root)
+            tree = self.api.call("project.tree", include_deleted=include_deleted)
+            return opened, tree["nodes"]
+
+        def done(result):
+            if token != self._open_token:
+                return
+            self.start_page.set_opening("")
+            self._show_opened(root, focus, *result)
+
+        def failed(exc):
+            if token != self._open_token:
+                return
+            self.start_page.set_opening("")
+            message = exc.message if isinstance(exc, HubError) else str(exc)
+            self.last_problem = message
+            self.start_page.set_problem(message)
+            self.fail(exc, "Could not open the project")
+
+        self.background.run(work, done, failed)
+        return True
+
+    def _show_opened(
+        self, root: str, focus: str | None, opened: dict[str, Any], nodes: list[dict]
+    ) -> None:
         self.settings.remember_project(root)
         self.settings.save()
         self.start_page.set_recent(self.settings.recent_projects)
@@ -298,7 +332,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self._project_name = name or os.path.basename(os.path.normpath(root))
         self.tree_panel.nodes = {}
         self._update_project_ui()
-        self.reload()
+        self.nodes = nodes
+        self.tree_panel.set_nodes(self.nodes)
         self.set_status(f"Opened {self._project_name}")
         if focus:
             self.focus_record(focus)
@@ -306,7 +341,6 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.restore_selection()
         self.start_live_updates()
         self.refresh_dcc_state()
-        return True
 
     def remember_selection(self) -> None:
         """Note what the open project shows, so it opens there next time."""
@@ -377,6 +411,33 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.fail(exc, "Could not read the project")
             return
         self.tree_panel.set_nodes(self.nodes)
+
+    def refresh(self) -> None:
+        """Refresh: read the tree again off the UI thread, keeping every selection."""
+        if not self.api.is_open:
+            return
+        self._tree_token += 1
+        token, root = self._tree_token, self.api.project_root
+        include_deleted = self.tree_panel.show_deleted.isChecked()
+        self.refresh_button.setEnabled(False)
+        self.set_status("Refreshing...")
+
+        def done(result):
+            self.refresh_button.setEnabled(self.api.is_open)
+            if token != self._tree_token or self.api.project_root != root:
+                return
+            self.nodes = result["nodes"]
+            self.tree_panel.set_nodes(self.nodes)
+            self.set_status("")
+
+        def failed(exc):
+            self.refresh_button.setEnabled(self.api.is_open)
+            if token == self._tree_token:
+                self.fail(exc, "Could not read the project")
+
+        self.background.run(
+            lambda: self.api.call("project.tree", include_deleted=include_deleted), done, failed
+        )
 
     def reload_views_only(self) -> None:
         for view in (self.tree_panel.tree, self.works_panel.works, self.works_panel.versions):
