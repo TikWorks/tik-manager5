@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tik_manager5.core.metadata import is_metadata_field
+from tik_manager5.core.settings import is_setting_field
 
 __all__ = [
     "ANNOTATION_FIELDS",
@@ -97,8 +98,14 @@ def tracker_field(name: str) -> str:
 
 def is_annotation_field(field: object) -> bool:
     """One of ``ANNOTATION_FIELDS``, ``metadata.<key>`` (one metadata value; see
-    ``tik_manager5.core.metadata``) or ``tracker.<name>`` (a production tracker link)."""
-    return field in ANNOTATION_FIELDS or is_metadata_field(field) or is_tracker_field(field)
+    ``tik_manager5.core.metadata``), ``tracker.<name>`` (a production tracker link) or
+    ``setting.<section>.<key>`` (a project or studio setting; ``tik_manager5.core.settings``)."""
+    return (
+        field in ANNOTATION_FIELDS
+        or is_metadata_field(field)
+        or is_tracker_field(field)
+        or is_setting_field(field)
+    )
 
 
 @dataclass(frozen=True)

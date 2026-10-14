@@ -45,6 +45,15 @@ def sample(*args: str) -> dict:
     return json.loads(out) if out.strip() else {}
 
 
+@pytest.fixture(autouse=True)
+def _private_user_settings(tmp_path_factory, monkeypatch):
+    """Engine settings: a user settings file of our own and no studio folder."""
+    path = tmp_path_factory.mktemp("user-settings") / "settings.json"
+    monkeypatch.setenv("TIK_USER_SETTINGS", str(path))
+    monkeypatch.delenv("TIK_STUDIO", raising=False)
+    monkeypatch.setenv("TIK_USER_TEMPLATES", str(tmp_path_factory.mktemp("user-templates")))
+
+
 @pytest.fixture(scope="session")
 def sample_template(tmp_path_factory) -> tuple[Path, dict]:
     """The sample project, built once; tests copy it."""

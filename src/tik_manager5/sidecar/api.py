@@ -1907,9 +1907,10 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 # Families registered by their own modules: inbox.* and seat.* (external seats'
 # submissions, this machine's seats), project.check_new / project.create and tm4.*
-# (making a project before one is open), tracker.* (production trackers) and workflows.*
-# (publish workflows).
+# (making a project before one is open), settings.* (user, project and studio settings),
+# tracker.* (production trackers) and workflows.* (publish workflows).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
+from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401
 from tik_manager5.sidecar import trackers as _trackers  # noqa: E402, F401
 from tik_manager5.sidecar import workflows as _workflows  # noqa: E402, F401

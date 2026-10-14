@@ -1,0 +1,255 @@
+"""Settings at user, project and studio scope (decision 0011).
+
+Every test runs on both index implementations (the ``index_kind`` fixture).
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tik_manager5.core import settings as st
+from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.engine import Engine, GrantPolicy, actor_for
+from tik_manager5.engine.errors import InvalidMetadata, WrongKind
+from tik_manager5.engine.settings import (
+    STUDIO_RECORD_ID,
+    Studio,
+    UserSettings,
+    resolve,
+    studio_folder,
+    user_settings_path,
+)
+from tik_manager5.store.memory import MemoryStore
+
+from .conftest import ANIL, ARDA
+
+
+@pytest.fixture
+def studio_dir(tmp_path_factory):
+    """A studio folder the user picked in their settings."""
+    folder = tmp_path_factory.mktemp("studio")
+    UserSettings.load().set("general", "studio_folder", str(folder))
+    return folder
+
+
+# Declarations and checks -------------------------------------------------------------------
+def test_fields_name_a_section_and_a_key():
+    assert st.field_for("preview", "codec") == "setting.preview.codec"
+    assert st.split_field("setting.categories.Look.Dev") == ("categories", "Look.Dev")
+    assert st.split_field("setting.preview") is None
+    assert st.split_field("metadata.fps") is None
+    with pytest.raises(st.InvalidSetting):
+        st.field_for("nope", "x")
+
+
+def test_values_are_checked_by_their_declaration_and_scope():
+    assert st.check_value("preview", "thumbnail_resolution", [320, 180.0], "project") == [320, 180]
+    assert st.check_value("preview", "format", "image", "studio") == "image"
+    with pytest.raises(st.InvalidSetting, match="one of"):
+        st.check_value("preview", "format", "gif", "project")
+    with pytest.raises(st.InvalidSetting, match="no setting"):
+        st.check_value("preview", "made_up", 1, "project")
+    # Viewers are this person's; preview settings are the project's or the studio's.
+    with pytest.raises(st.InvalidSetting, match="not the project"):
+        st.check_value("viewers", "usd_viewer", "usdview", "project")
+    with pytest.raises(st.InvalidSetting, match="not the user"):
+        st.check_value("preview", "codec", "h264", "user")
+
+
+def test_definitions_are_checked():
+    assert st.check_value("categories", "Groom", {"type": "asset"}, "studio") == {
+        "type": "asset",
+        "archived": False,
+    }
+    with pytest.raises(st.InvalidSetting, match="type"):
+        st.check_value("categories", "Groom", {"type": "fx"}, "studio")
+    with pytest.raises(st.InvalidSetting):
+        st.check_value("categories", "Bad/Name", {"type": ""}, "studio")
+    combo = {"type": "combo", "enum": ["day", "night"], "default": "day"}
+    assert st.check_value("metadata", "look", combo, "project") == combo
+    with pytest.raises(st.InvalidSetting, match="choices"):
+        st.check_value("metadata", "look", {"type": "combo"}, "project")
+    with pytest.raises(st.InvalidSetting, match="default"):
+        st.check_value("metadata", "frames", {"type": "integer", "default": "x"}, "project")
+
+
+# User --------------------------------------------------------------------------------------
+def test_user_settings_round_trip_and_drop_bad_values(tmp_path):
+    path = tmp_path / "settings.json"
+    user = UserSettings.load(path)
+    user.set("viewers", "usd_viewer", "/opt/usd/bin/usdview")
+    user.set("general", "studio_folder", "/mnt/studio")
+    assert UserSettings.load(path).get("viewers", "usd_viewer") == "/opt/usd/bin/usdview"
+    user.unset("viewers", "usd_viewer")
+    assert UserSettings.load(path).get("viewers", "usd_viewer") is None
+
+    path.write_text(json.dumps({"viewers": {"usd_viewer": 3}, "preview": {"codec": "x"}}))
+    assert UserSettings.load(path).values == {}
+    assert user_settings_path().name == "settings.json"
+    assert studio_folder(UserSettings.load(path)) is None
+
+
+def test_studio_folder_falls_back_to_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("TIK_STUDIO", str(tmp_path))
+    assert studio_folder() == tmp_path
+    UserSettings.load().set("general", "studio_folder", str(tmp_path / "mine"))
+    assert studio_folder() == tmp_path / "mine"
+
+
+# Project -----------------------------------------------------------------------------------
+def test_a_project_setting_is_an_annotation_and_unsetting_inherits(engine, shot):
+    item = engine.settings().item("preview", "codec")
+    assert (item.value, item.source) == ("png", "default")
+
+    ann = engine.set_setting("preview", "codec", "h264")
+    assert (ann.kind, ann.parent_id, ann.body["field"]) == (
+        "annotation",
+        shot["project"].id,
+        "setting.preview.codec",
+    )
+    item = engine.settings().item("preview", "codec")
+    assert (item.value, item.source, item.scopes) == ("h264", "project", {"project": "h264"})
+
+    engine.set_setting("preview", "codec", None)
+    assert engine.settings().item("preview", "codec").source == "default"
+    with pytest.raises(st.InvalidSetting):
+        engine.set_setting("preview", "crf_value", "high")
+
+
+def test_settings_live_on_the_project_or_the_studio_only(engine, shot):
+    with pytest.raises(WrongKind):
+        engine.annotate(shot["task"].id, "setting.preview.codec", "h264")
+
+
+def test_setting_needs_configure(make_engine, engine, shot):
+    p = shot["project"].id
+    engine.create_principal(p, "Anil")
+    engine.create_grant(p, ANIL.id, p, ["read_meta", "publish"])
+    anil = make_engine(ANIL, policy=GrantPolicy(engine.store))
+    with pytest.raises(PermissionDenied):
+        anil.set_setting("preview", "codec", "h264")
+
+
+def test_concurrent_project_settings_are_flagged(make_engine, engine, shot):
+    other = make_engine(ANIL)
+    other.refresh()
+    with pytest.MonkeyPatch.context() as offline:
+        for eng in (engine, other):  # neither sees the other's change
+            offline.setattr(eng.ctx.index, "refresh", lambda: None)
+        engine.set_setting("preview", "codec", "h264")
+        other.set_setting("preview", "codec", "prores")
+    engine.refresh()
+    item = engine.settings().item("preview", "codec")
+    assert item.conflicted == ("project",)
+    engine.set_setting("preview", "codec", item.value)  # seen both: settled
+    assert engine.settings().item("preview", "codec").conflicted == ()
+
+
+def test_thumbnails_follow_the_preview_setting(engine, shot):
+    assert engine.work_versions.thumbnail_resolution() == (220, 124)
+    engine.set_setting("preview", "thumbnail_resolution", [480, 270])
+    assert engine.work_versions.thumbnail_resolution() == (480, 270)
+
+
+# Studio ------------------------------------------------------------------------------------
+def test_the_studio_is_a_store_of_its_own_with_one_record(studio_dir):
+    first = Studio(studio_dir, ARDA, host="ws1")
+    second = Studio(studio_dir, ANIL, host="ws2")
+    assert first.values("preview") == {} and not first.exists
+    a = first.ensure()
+    b = second.ensure()
+    assert a.id == b.id == STUDIO_RECORD_ID and a.kind == "studio"
+    assert (studio_dir / ".tik-studio").is_dir()
+    assert not (studio_dir / ".tik").exists()  # not a project
+    second.set("preview", "codec", "h264")
+    first.max_age = 0
+    assert first.values("preview") == {"codec": "h264"}
+    with pytest.raises(st.InvalidSetting):
+        first.set("viewers", "usd_viewer", "usdview")
+
+
+def test_a_project_inherits_the_studio_and_overrides_it(studio_dir, engine, shot):
+    studio = engine.studio()
+    assert studio is not None and studio.folder == studio_dir
+    studio.max_age = 0
+    studio.set("preview", "codec", "h264")
+    studio.set("preview", "crf_value", 18)
+    engine.set_setting("preview", "codec", "prores")
+
+    resolved = engine.settings()
+    codec = resolved.item("preview", "codec")
+    assert (codec.value, codec.source) == ("prores", "project")
+    assert codec.scopes == {"project": "prores", "studio": "h264"}
+    assert codec.inherited_for("project") == ("h264", "studio")
+    crf = resolved.item("preview", "crf_value")
+    assert (crf.value, crf.source) == (18, "studio")
+    assert resolved.where["studio"] == {"folder": str(studio_dir), "exists": True}
+    assert resolved.where["project"]["name"] == "Demo"
+    assert engine.ctx.shared_setting("preview", "crf_value") == 18
+
+
+def test_categories_merge_name_by_name(studio_dir, engine, shot):
+    studio = engine.studio()
+    studio.max_age = 0
+    studio.set("categories", "Groom", {"type": "asset"})
+    engine.set_setting("categories", "Fx", {"type": "shot", "archived": True})
+    engine.set_setting("categories", "Edit", {"type": ""})
+
+    resolved = engine.settings()
+    names = resolved.categories()
+    assert names[:4] == ["Model", "Assembly", "LookDev", "Rig"]  # TM4's order first
+    assert "Fx" not in names and "Garbage" not in names  # archived
+    assert names[-2:] == ["Groom", "Edit"]  # the studio's, then the project's
+    assert "Groom" in resolved.categories("asset") and "Groom" not in resolved.categories("shot")
+    assert "Edit" in resolved.categories("shot") and "Edit" in resolved.categories("asset")
+    assert resolved.item("categories", "Groom").source == "studio"
+
+
+def test_metadata_definitions_type_metadata(studio_dir, engine, shot):
+    studio = engine.studio()
+    studio.max_age = 0
+    studio.set("metadata", "look", {"type": "combo", "enum": ["day", "night"], "default": "day"})
+    engine.set_setting("metadata", "fps", {"type": "integer", "default": 25})
+
+    task = shot["task"].id
+    engine.set_metadata(task, "look", "night")
+    with pytest.raises(InvalidMetadata, match="day, night"):
+        engine.set_metadata(task, "look", "dusk")
+    with pytest.raises(InvalidMetadata, match="whole number"):
+        engine.set_metadata(task, "fps", 23.976)
+    resolved = engine.metadata(task)
+    assert resolved.item("look").defined
+    assert resolved.definitions["fps"].type == "integer"
+
+    items = engine.settings().section("metadata")
+    assert items["look"]["enum"] == ["day", "night"]
+    assert items["start_frame"] == {"type": "integer", "default": 1001}  # TM4's
+
+
+def test_an_unreachable_studio_never_breaks_the_project(engine, shot, tmp_path):
+    engine._studio_auto, engine._studio = False, Studio(tmp_path / "offline" / "share", ARDA)
+    assert engine.ctx.shared_setting("preview", "codec") == "png"
+    engine.set_metadata(shot["task"].id, "fps", 25)
+    assert engine.settings().item("preview", "codec").source == "default"
+
+
+def test_resolve_without_a_project(studio_dir):
+    studio = Studio(studio_dir, ARDA, max_age=0)
+    studio.set("preview", "codec", "h264")
+    resolved = resolve(studio=studio)
+    assert resolved.where["project"] is None
+    assert resolved.get("preview", "codec") == "h264"
+    assert resolved.get("general", "studio_folder") == str(studio_dir)
+    assert resolved.item("general", "studio_folder").source == "user"
+    names = [s["name"] for s in resolved.to_dict()["sections"]]
+    assert names == ["general", "viewers", "preview", "categories", "metadata"]
+
+
+def test_engine_without_studio(backend, tmp_path, studio_dir):
+    store = MemoryStore(actor_for(ARDA, "ws"), backend)
+    engine = Engine(store, tmp_path, ARDA, studio=None)
+    engine.create_project("Demo")
+    assert engine.studio() is None
+    assert engine.settings().where["studio"] is None

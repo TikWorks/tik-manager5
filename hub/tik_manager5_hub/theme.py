@@ -180,11 +180,11 @@ QPushButton[role="tab"] {{ background: transparent; border: none; border-radius:
                           font-size: 14px; border-bottom: 2px solid transparent; }}
 QPushButton[role="tab"]:checked {{ color: {text}; border-bottom: 2px solid {accent}; }}
 
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {{ background: {surface_alt};
-    border: 1px solid {border}; border-radius: 6px; padding: 5px 8px;
-    selection-background-color: {accent}; selection-color: {on_accent}; }}
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
-    border: 1px solid {contrast}; }}
+QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+    background: {surface_alt}; border: 1px solid {border}; border-radius: 6px;
+    padding: 5px 8px; selection-background-color: {accent}; selection-color: {on_accent}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus,
+QDoubleSpinBox:focus {{ border: 1px solid {contrast}; }}
 QLineEdit[role="search"] {{ border-radius: 8px; padding: 6px 10px; }}
 QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border};
                               selection-background-color: {accent_soft};
@@ -196,6 +196,13 @@ QTreeView::item, QListView::item {{ padding: 4px 4px; border-radius: 6px; }}
 QTreeView::item:hover, QListView::item:hover {{ background: {hover}; }}
 QTreeView::item:selected, QListView::item:selected {{ background: {accent_soft};
                                                      color: {text}; }}
+
+QTableView {{ background: transparent; border: 1px solid {border}; border-radius: 8px;
+             gridline-color: {border}; }}
+QHeaderView::section {{ background: {surface_alt}; color: {muted}; border: none;
+                       border-bottom: 1px solid {border}; padding: 5px 8px;
+                       font-size: 11px; font-weight: 600; }}
+QTableCornerButton::section {{ background: {surface_alt}; border: none; }}
 
 QMenu {{ background: {surface}; border: 1px solid {border}; padding: 4px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}

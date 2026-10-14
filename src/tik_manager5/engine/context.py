@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,33 @@ class EngineContext:
     host: str = field(default_factory=socket.gethostname)
     #: Claims numbers: with claim files alone, or through the project's relay.
     numbering: Numbering = field(default_factory=Numbering)
+    #: The studio whose settings the project inherits (``tik_manager5.engine.settings.Studio``),
+    #: looked up when first needed; None when there is no studio folder.
+    studio: Callable[[], Any] = field(default=lambda: None)
+
+    def project_id(self) -> str | None:
+        projects = self.index.records("project")
+        return projects[0].id if projects else None
+
+    def shared_setting(self, section: str, key: str) -> Any:
+        """A project or studio setting (``tik_manager5.core.settings``): the project's value,
+        else the studio's, else the built-in default. A studio folder that cannot be read
+        right now gives the default, never an error."""
+        from tik_manager5.core import settings as st
+
+        definition = st.section(section).key(key)
+        default = definition.default if definition is not None else None
+        project_id = self.project_id()
+        if project_id is not None:
+            value = self.index.value(project_id, st.field_for(section, key))
+            if value is not None:
+                return value
+        try:
+            studio = self.studio()
+            value = studio.values(section).get(key) if studio is not None else None
+        except OSError:
+            value = None
+        return default if value is None else value
 
     def claim_next(
         self,

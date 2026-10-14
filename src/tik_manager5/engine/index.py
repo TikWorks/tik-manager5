@@ -114,6 +114,12 @@ class IndexPort(Protocol):
         latest of them may be null (unset): resolve each with ``value``."""
         ...
 
+    def annotated_fields(self, target_id: str, prefix: str) -> list[str]:
+        """Fields starting with ``prefix`` that have at least one annotation on the target,
+        sorted (``setting.preview.`` lists a project's preview settings). The latest of
+        them may be null: resolve each with ``value``."""
+        ...
+
     def label(self, record_id: str) -> str: ...
 
     def status(self, record_id: str) -> str | None: ...
@@ -377,6 +383,11 @@ class ProjectIndex:
         with self._lock:
             fields = list(self._annotations.get(target_id, {}))
         return sorted(k for k in map(key_of, fields) if k is not None)
+
+    def annotated_fields(self, target_id: str, prefix: str) -> list[str]:
+        with self._lock:
+            fields = list(self._annotations.get(target_id, {}))
+        return sorted(f for f in fields if f.startswith(prefix))
 
     # Work versions and publish versions --------------------------------
     def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:

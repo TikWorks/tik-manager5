@@ -70,6 +70,7 @@ ACTIONS: dict[str, str] = {
     "annotate.deleted": "configure",
     "annotate.subproject_type": "configure",
     "annotate.metadata": "configure",
+    "annotate.setting": "configure",
     "annotate.relay": "configure",
     # Linking the project, subprojects, tasks and categories to a production tracker.
     "annotate.tracker": "configure",

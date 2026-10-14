@@ -32,6 +32,7 @@ from tik_manager5_hub.dccs import (
     display_name,
     normalise_dcc,
     open_in_dcc,
+    open_with_viewer,
     reveal,
 )
 from tik_manager5_hub.owner import set_owner
@@ -124,14 +125,48 @@ class CategoryPicker(QWidget):
         return out
 
 
-def _presets(subproject_type: str | None) -> tuple[list[str], list[str]]:
-    """Category presets and the ones ticked by default, for a subproject's type."""
-    if (subproject_type or "") in SHOT_TYPES:
-        return [*SHOT_CATEGORIES, *ASSET_CATEGORIES], ["Layout", "Animation", "Lighting", "Comp"]
-    return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
+def _presets(
+    subproject_type: str | None, categories: dict[str, Any] | None = None
+) -> tuple[list[str], list[str]]:
+    """Category presets and the ones ticked by default, for a subproject's type.
+
+    ``categories`` are the project's category definitions (Settings > Categories:
+    ``{name: {type, archived}}``). As in TM4's New Task, the live ones of the subproject's
+    kind (asset or shot) and those for any task come ticked; the other kind's are offered
+    unticked. Without definitions, TM4's defaults.
+    """
+    kind = "shot" if (subproject_type or "") in SHOT_TYPES else "asset"
+    if categories is None:
+        if kind == "shot":
+            return [*SHOT_CATEGORIES, *ASSET_CATEGORIES], [
+                "Layout",
+                "Animation",
+                "Lighting",
+                "Comp",
+            ]
+        return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
+    live = [
+        (name, (value or {}).get("type", ""))
+        for name, value in categories.items()
+        if isinstance(value, dict) and not value.get("archived")
+    ]
+    ticked = [name for name, t in live if t in (kind, "")]
+    rest = [name for name, t in live if t not in (kind, "")]
+    return [*ticked, *rest], ticked
 
 
 class StructureActions:
+    def category_definitions(self: MainWindow) -> dict[str, Any] | None:
+        """The open project's categories (Settings > Categories), or None when they cannot
+        be read (an older DCC sidecar): New Task then offers TM4's."""
+        try:
+            resolved = self.api.raw("settings.get", handle=self.api.handle)
+        except HubError:
+            return None
+        return {
+            i["key"]: i["value"] for i in resolved.get("items", []) if i["section"] == "categories"
+        }
+
     def connect_structure_signals(self: MainWindow) -> None:
         tree = self.tree_panel
         tree.new_subproject.connect(self.new_subproject)
@@ -174,7 +209,7 @@ class StructureActions:
             return
         dialog = FormDialog(self, "New Task", self._where(parent), action="Create")
         dialog.add_text("name", "Name", placeholder="model, anim, light...")
-        presets, ticked = _presets(parent.get("type"))
+        presets, ticked = _presets(parent.get("type"), self.category_definitions())
         dialog._label("Categories")
         picker = CategoryPicker(presets, ticked)
         dialog.add_widget(picker)
@@ -230,7 +265,7 @@ class StructureActions:
                 if n["kind"] == "category" and n["parent_id"] == node["id"]
             ]
             parent = next((n for n in self.nodes if n["id"] == node.get("parent_id")), None)
-            presets, _ticked = _presets((parent or {}).get("type"))
+            presets, _ticked = _presets((parent or {}).get("type"), self.category_definitions())
             dialog._label("Categories")
             picker = CategoryPicker(presets, (), existing)
             dialog.add_widget(picker)
@@ -292,6 +327,21 @@ class StructureActions:
 
 
 class VersionActions:
+    def view_file(self: MainWindow, path: str) -> None:
+        """Open a published file in the viewer the user set for its type (Settings >
+        Viewers), else in the program the system opens it with."""
+        from tik_manager5.engine.settings import UserSettings
+
+        if not path or not os.path.exists(path):
+            self.set_status("The file is missing on disk.", error=True)
+            return
+        try:
+            used = open_with_viewer(path, UserSettings.load().values.get("viewers", {}))
+        except OSError as exc:
+            self.fail(exc, "Could not open the viewer")
+            return
+        self.set_status(f"Opened {os.path.basename(path)} with {used}")
+
     def reveal_path(self: MainWindow, path: str) -> None:
         if not path:
             return
@@ -328,8 +378,8 @@ class VersionActions:
         if exe is None:
             wanted = f"{display_name(dcc)} {body.get('dcc_version') or ''}".strip()
             self.set_status(
-                f"{wanted} is not installed here. Set its path under dcc_executables in the "
-                "hub settings, or TIK_" + dcc.upper() + "_EXE.",
+                f"{wanted} is not installed here. Set its path in Settings > DCC "
+                "Applications, or TIK_" + dcc.upper() + "_EXE.",
                 error=True,
             )
             return

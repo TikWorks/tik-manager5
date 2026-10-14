@@ -1,6 +1,7 @@
 """Finding DCC executables, starting them on a scene, and revealing files.
 
-``DccResolver.resolve("maya", "2027")`` looks, in order, at the settings file, then
+``DccResolver.resolve("maya", "2027")`` looks, in order, at the paths set in the hub's
+Settings (one per version, ``"maya@2027"``, then one for any version, ``"maya"``), then
 ``TIK_<DCC>_EXE``, then the usual install folders on every fixed drive (the version that
 saved the scene when given, else the newest), then PATH. A scene saved by a version that is
 not installed resolves to nothing rather than to another major version, which may not read
@@ -20,13 +21,19 @@ from dataclasses import dataclass
 
 __all__ = [
     "DISPLAY_NAMES",
+    "KNOWN_DCCS",
     "DccExecutable",
     "DccResolver",
     "dcc_for_file",
     "display_name",
+    "executable_key",
     "normalise_dcc",
     "open_in_dcc",
+    "open_with_viewer",
     "reveal",
+    "split_executable_key",
+    "version_in_path",
+    "viewer_for",
 ]
 
 KNOWN_DCCS = ("maya", "houdini", "nuke", "blender")
@@ -111,6 +118,22 @@ class DccResolver:
 
     def resolve(self, dcc: str, preferred_version: str | None = None) -> DccExecutable | None:
         dcc = dcc.lower()
+        versioned = {
+            version: path
+            for key, path in self.configured.items()
+            for name, version in [split_executable_key(key)]
+            if name == dcc and version and self._exists(path)
+        }
+        if versioned:
+            wanted = (preferred_version or "").strip()
+            if wanted:
+                picked = pick_version(list(versioned), wanted)
+                if picked:
+                    return DccExecutable(dcc, versioned[picked], "settings")
+            elif not self.configured.get(dcc):
+                newest = pick_version(list(versioned), None)
+                if newest:
+                    return DccExecutable(dcc, versioned[newest], "settings")
         configured = self.configured.get(dcc)
         if configured and self._exists(configured):
             return DccExecutable(dcc, configured, "settings")
@@ -193,6 +216,30 @@ class DccResolver:
         return None
 
 
+def executable_key(dcc: str, version: str = "") -> str:
+    """The ``dcc_executables`` key of a DCC's path: ``maya@2027``, or ``maya`` for any
+    version."""
+    version = version.strip()
+    return f"{dcc.lower()}@{version}" if version else dcc.lower()
+
+
+def split_executable_key(key: str) -> tuple[str, str]:
+    """(dcc, version) of a ``dcc_executables`` key; version "" for any."""
+    name, _sep, version = key.partition("@")
+    return name.strip().lower(), version.strip()
+
+
+def version_in_path(path: str) -> str:
+    """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
+    20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2. "" when it names none."""
+    parts = re.split(r"[\\/]", path)
+    for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
+        match = re.search(r"(\d+(?:\.\d+)*(?:v\d+)?)", part)
+        if match and part.lower().startswith(("maya", "houdini", "hfs", "nuke", "blender")):
+            return match.group(1)
+    return ""
+
+
 def _path_names(dcc: str) -> list[str]:
     return {"houdini": ["houdinifx", "houdini"], "nuke": ["Nuke", "nuke"]}.get(dcc, [dcc])
 
@@ -230,6 +277,60 @@ def open_in_dcc(exe: DccExecutable, scene: str, project_root: str) -> subprocess
         env=env,
         cwd=folder if os.path.isdir(folder) else None,
     )
+
+
+#: File extension -> the user's ``viewers`` setting that opens it (TM4's viewer executables).
+_VIEWERS = {
+    ".abc": "alembic_viewer",
+    ".usd": "usd_viewer",
+    ".usda": "usd_viewer",
+    ".usdc": "usd_viewer",
+    ".usdz": "usd_viewer",
+    ".fbx": "fbx_viewer",
+    ".mov": "video_player",
+    ".mp4": "video_player",
+    ".avi": "video_player",
+    ".mkv": "video_player",
+    ".webm": "video_player",
+}
+_IMAGES = {".exr", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".dpx", ".tga", ".hdr", ".bmp"}
+
+
+def viewer_for(path: str) -> str | None:
+    """The ``viewers`` key for a file: an image is a sequence when its name has a frame
+    number or the path is a folder of images. None when no viewer setting covers it."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in _VIEWERS:
+        return _VIEWERS[ext]
+    if ext in _IMAGES:
+        name = os.path.basename(path)
+        is_sequence = bool(re.search(r"(#+|%0\d+d|\$F\d*|[._]\d{3,}\.)", name))
+        return "sequence_viewer" if is_sequence else "image_viewer"
+    if os.path.isdir(path):
+        try:
+            names = os.listdir(path)
+        except OSError:
+            return None
+        images = [n for n in names if os.path.splitext(n)[1].lower() in _IMAGES]
+        return "sequence_viewer" if len(images) > 1 else None
+    return None
+
+
+def open_with_viewer(path: str, viewers: Mapping[str, str]) -> str:
+    """Open ``path`` with the viewer the user set for its type, else with the program the
+    system opens it with. Returns what opened it (for the status line)."""
+    key = viewer_for(path)
+    exe = str(viewers.get(key) or "").strip() if key else ""
+    if exe:
+        subprocess.Popen([exe, path], cwd=os.path.dirname(path) or None)
+        return os.path.basename(exe)
+    if sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+    return "the system viewer"
 
 
 def reveal(path: str) -> None:

@@ -59,6 +59,8 @@ class DetailsPanel(QFrame):
     edit_notes_requested = Signal(object)
     import_requested = Signal(object, bool)
     set_live_requested = Signal(object)
+    #: Open a published file in the viewer set for its type (Settings > Viewers).
+    view_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -245,6 +247,13 @@ class DetailsPanel(QFrame):
                 _label(name + ("  (entry)" if element.get("entry") else ""), wrap=False), 1
             )
             row.addWidget(_label(human_size(element.get("size")), "muted", wrap=False))
+            path = str(element.get("abs_path") or "")
+            view = QPushButton("View")
+            set_role(view, "small")
+            view.setToolTip("Open it in the viewer set for its type in Settings > Viewers")
+            view.setEnabled(bool(path) and element.get("exists", True) is not False)
+            view.clicked.connect(lambda _=False, p=path: self.view_requested.emit(p))
+            row.addWidget(view)
             self.body.addLayout(row)
             if not element.get("exists", True):
                 self.body.addWidget(_label("Missing on disk.", "danger"))

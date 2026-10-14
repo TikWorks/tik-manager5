@@ -41,3 +41,11 @@ def _private_templates(tmp_path_factory, monkeypatch):
 def _private_project_caches(tmp_path_factory, monkeypatch):
     """Project index caches go to a temporary folder, not the user's cache."""
     monkeypatch.setenv("TIK_CACHE_DIR", str(tmp_path_factory.mktemp("project-caches")))
+
+
+@pytest.fixture(autouse=True)
+def _private_user_settings(tmp_path_factory, monkeypatch):
+    """Settings: a user settings file of our own and no studio folder."""
+    path = tmp_path_factory.mktemp("user-settings") / "settings.json"
+    monkeypatch.setenv("TIK_USER_SETTINGS", str(path))
+    monkeypatch.delenv("TIK_STUDIO", raising=False)

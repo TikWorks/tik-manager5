@@ -942,6 +942,57 @@ WorkHit = {
 scene file is `path` (absolute). Null when the file is outside the project,
 unknown or its work version is deleted.
 
+### settings (user, project and studio settings)
+
+What Tik Manager 4's Settings dialog holds, at three scopes, nearest first: **user** (this
+person on this machine, a JSON file), **project** (`setting.<section>.<key>` annotations on
+the project record) and **studio** (the same annotations on the studio record in the studio
+folder's own store, `<studio folder>/.tik-studio`), then the built-in default (decision 0011,
+docs/schema.md, Settings). Every method works with no project open: `handle` is optional and
+nullable, and without it the project scope is left out.
+
+#### `settings.get`
+`{handle?}` → `ResolvedSettings`.
+
+```ts
+ResolvedSettings = {
+  where: {user: string,                                  // the user settings file
+          project: {id: Id, name: string} | null,
+          studio: {folder: string, exists: boolean} | null},   // exists: has a .tik-studio store yet
+  sections: {name: string, label: string, help: string,
+             scopes: ("user" | "project" | "studio")[],   // where its settings are set
+             definitions: boolean,                        // keys are names a studio adds (categories, metadata)
+             keys: {key, type, default, label, help, choices?}[]}[],   // fixed keys (definitions: [])
+  items: SettingItem[]
+}
+SettingItem = {
+  section: string, key: string, value: any,
+  source: "user" | "project" | "studio" | "default",       // the nearest scope that sets it
+  scopes: {user?: any, project?: any, studio?: any},       // what each scope sets
+  default: any, type: string, text?: string,               // text: fixed keys, as parse_text reads it
+  conflicted: ("project" | "studio")[]                     // concurrent edits at that scope
+}
+```
+
+Sections: `general` (user: `studio_folder`, `user_templates`), `viewers` (user: the
+programs that open Alembic, USD, FBX, image, sequence and video files), `preview` (project or
+studio: TM4's preview settings, `thumbnail_resolution` included), `categories` (project or
+studio definitions: `{name: {type: "" | "asset" | "shot", archived: boolean}}`, TM4's order
+first) and `metadata` (project or studio definitions: `{key: {type, default, enum?}}`, typing
+`metadata.set`).
+
+#### `settings.set`
+`{handle?, scope, section, key, value}` → `ResolvedSettings`. A null `value` unsets the key at
+that scope, so it inherits again. A project or studio value is one annotation (needs
+`configure`); a user value rewrites the user's file. `InvalidSetting` (-32007) for an unknown
+section or key, a scope the section is not set at, or a wrong value; `InvalidParams` for the
+project scope with no `handle`, or the studio scope with no studio folder.
+
+#### `settings.apply`
+`{handle?, changes: {scope, section, key, value}[]}` → `ResolvedSettings`. The changes in order,
+as the Settings window's Apply sends them. A failing change stops the rest; the earlier ones
+stay.
+
 ### relay
 
 A project may claim its version numbers through a relay (`docs/decisions/0004-relay.md`):
