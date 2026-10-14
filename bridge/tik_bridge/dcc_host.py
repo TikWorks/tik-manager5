@@ -35,6 +35,9 @@ DCC_METHODS = (
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
+    "dcc.validate",
+    "dcc.fix",
+    "dcc.select",
     "dcc.load",
     "dcc.import",
     "dcc.reference",
@@ -65,6 +68,7 @@ def result_dict(result: ActionResult) -> Dict[str, Any]:
         "work_version_id": getattr(work_version, "id", None),
         "work_id": getattr(work_version, "parent_id", None),
         "publish_version_id": getattr(publish_version, "id", None),
+        "checks": [dict(c) for c in getattr(result, "checks", None) or []],
     }
 
 
@@ -235,13 +239,17 @@ class DccHost:
 
     # -- actions -------------------------------------------------------------------------
 
-    def run(self, handle: str, action: Callable[[Session], ActionResult]) -> Dict[str, Any]:
-        """Run one scene action on the main thread, then wake the hub."""
+    def run(
+        self, handle: str, action: Callable[[Session], ActionResult], notify: bool = True
+    ) -> Dict[str, Any]:
+        """Run one scene action on the main thread, then wake the hub (unless the action
+        changes nothing the hub shows, like a check)."""
         session = self.session(handle)
         project = self.api.project(handle)
         with project.lock:
             result = self._call_in_main(lambda: action(session))
-        self.notify()
+        if notify:
+            self.notify()
         return result_dict(result)
 
     def ingest(self, handle: str, path: str, mode: str, publish_version_id=None) -> Dict[str, Any]:
@@ -339,9 +347,33 @@ class DccHost:
         )
         add(
             "dcc.publish",
-            "TM4's Publish Scene: validate, extract and publish the open work version.",
-            lambda api, p: host.run(p["handle"], lambda s: s.publish(p["notes"])),
-            (handle, notes),
+            "TM4's Publish Scene: validate, extract and publish the open work version. "
+            "`ignore` is {validator: reason} for failed checks the artist chose to ignore; "
+            "every check's result is recorded on the publish version.",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.publish(p["notes"], ignore=p["ignore"] or {})
+            ),
+            (handle, notes, Param("ignore", "object", required=False, nullable=True)),
+        )
+        plugin = Param("plugin", "string")
+        add(
+            "dcc.validate",
+            "Run the open work version's scene validators (or just `plugin`) without "
+            "publishing; each result is in `checks`.",
+            lambda api, p: host.run(p["handle"], lambda s: s.validate(p["plugin"]), False),
+            (handle, Param("plugin", "string", required=False, nullable=True)),
+        )
+        add(
+            "dcc.fix",
+            "Run a validator's Fix on what it last found; `checks` holds its new result.",
+            lambda api, p: host.run(p["handle"], lambda s: s.fix(p["plugin"])),
+            (handle, plugin),
+        )
+        add(
+            "dcc.select",
+            "Select in the scene what a validator last found.",
+            lambda api, p: host.run(p["handle"], lambda s: s.select(p["plugin"]), False),
+            (handle, plugin),
         )
         add(
             "dcc.load",

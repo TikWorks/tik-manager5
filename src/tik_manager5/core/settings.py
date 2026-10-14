@@ -76,6 +76,10 @@ TM4_CATEGORIES: dict[str, str] = {
 
 #: A category's type: what TM4's New Task offers it for. "" offers it everywhere.
 CATEGORY_TYPES = ("", "asset", "shot")
+#: A category's publish contract (decision 0012), as TM4's category definitions hold it:
+#: the validators a publish of the category must run and the extracts it writes, in order,
+#: by plugin name. A category without them runs every loaded plugin.
+CATEGORY_PLUGIN_LISTS = ("validations", "extracts")
 
 _SECTION_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
@@ -375,7 +379,7 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
         raise InvalidSetting(str(exc)) from None
     if not isinstance(value, Mapping):
         raise InvalidSetting(f"category {name}: give {{type, archived}}")
-    unknown = sorted(set(value) - {"type", "archived"})
+    unknown = sorted(set(value) - {"type", "archived", *CATEGORY_PLUGIN_LISTS})
     if unknown:
         raise InvalidSetting(f"category {name}: unknown fields {', '.join(unknown)}")
     kind = value.get("type", "")
@@ -384,7 +388,15 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
     archived = value.get("archived", False)
     if not isinstance(archived, bool):
         raise InvalidSetting(f"category {name}: archived must be true or false")
-    return {"type": kind, "archived": archived}
+    out: dict[str, Any] = {"type": kind, "archived": archived}
+    for field_name in CATEGORY_PLUGIN_LISTS:
+        if field_name not in value:
+            continue
+        names = value[field_name]
+        if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+            raise InvalidSetting(f"category {name}: {field_name} must be a list of plugin names")
+        out[field_name] = list(dict.fromkeys(names))
+    return out
 
 
 def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:

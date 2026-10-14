@@ -54,10 +54,21 @@ SHOT_TYPES = ("shot", "sequence", "episode", "season")
 
 
 def _ok(result: Any) -> Any:
-    """A DCC action's result, or HubError when the DCC said it failed."""
+    """A DCC action's result, or HubError when the DCC said it failed. The DCC's details
+    (each validator's message, plugins that did not load) follow the message, one per
+    line, so the artist sees why."""
     if isinstance(result, dict) and result.get("ok") is False:
-        raise HubError(str(result.get("message") or "The DCC could not do it."), "DccRefused")
+        message = str(result.get("message") or "The DCC could not do it.")
+        details = [str(d) for d in result.get("details") or [] if d]
+        if details:
+            message += "\n" + "\n".join(f"\u2022 {d}" for d in details)
+        raise HubError(message, "DccRefused", result)
     return result
+
+
+def scene_details(result: dict[str, Any]) -> str:
+    """A DCC action's details as a tooltip, one per line."""
+    return "\n".join(str(d) for d in result.get("details") or [] if d)
 
 
 class CategoryPicker(QWidget):
@@ -787,6 +798,7 @@ class DccActions:
         elif result.get("work_id"):
             self.reveal_work(result["work_id"], result.get("work_version_id"))
         self.set_status(result.get("message") or status)
+        self.status_text.setToolTip(scene_details(result))
 
     def save_new_work(self: MainWindow) -> None:
         category = self.selected_category()

@@ -129,3 +129,21 @@ def test_stop_removes_the_discovery_file(tmp_path, handler):
 
     assert not os.path.exists(path)
     host.stop()
+
+
+def test_checks_and_ignore_reasons_over_rpc(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )["ok"]
+    project["engine"].set_setting(
+        "categories", "Animation", {"type": "shot", "validations": ["turtle"]}
+    )
+    checked = client.call("dcc.validate", handle=handle)
+    assert checked["checks"][0]["state"] == "unavailable" and checked["ok"]
+    refused = client.call("dcc.fix", handle=handle, plugin="turtle")
+    assert refused["ok"] is False
+    published = client.call("dcc.publish", handle=handle, ignore={})
+    assert published["ok"], published["message"]
+    assert published["checks"] == []

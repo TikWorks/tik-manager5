@@ -46,6 +46,7 @@ from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, WrongKind
+from tik_manager5.engine.gates import check_validations
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -205,6 +206,8 @@ class Publishing:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+        required: Iterable[str] = (),
     ) -> Record:
         """Hash the package, write its manifest and publish version record, move ``live``.
 
@@ -219,8 +222,14 @@ class Publishing:
         studio's inbox (``tik_manager5.inbox``): ``{id, submitted_by, ...}``. It is recorded as
         ``body.submission`` and the publish version's ``author`` is the seat that made it;
         ``created_by`` stays whoever accepted it.
+
+        ``validations`` are the validators' results and ``required`` the validators the
+        work's category requires; :func:`tik_manager5.engine.gates.check_validations` refuses
+        the commit (``PublishGateError``) before anything is written when they do not
+        allow it, and the results are recorded as ``body.validations``.
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
+        checked = check_validations(validations, required)
         publish = self.ctx.get(ticket.publish_id, "publish")
         work_version = self.ctx.get(ticket.work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
@@ -248,6 +257,8 @@ class Publishing:
         }
         if workflow is not None:
             body["workflow"] = _workflow_provenance(workflow)
+        if validations is not None or checked:
+            body["validations"] = checked
         if provenance is not None:
             body["submission"] = provenance
         manifest = {
@@ -278,6 +289,8 @@ class Publishing:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+        required: Iterable[str] = (),
     ) -> Record:
         """``prepare_publish`` then ``commit_publish``; returns the publish version.
 
@@ -296,6 +309,8 @@ class Publishing:
                 notes,
                 workflow=workflow,
                 submission=submission,
+                validations=validations,
+                required=required,
             )
         except BaseException as exc:
             if not self._has_record(ticket):

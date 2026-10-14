@@ -57,7 +57,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
     "ENGINE_MIN_PYTHON",
@@ -66,6 +66,7 @@ __all__ = [
     "RemoteEngine",
     "Session",
     "SessionContext",
+    "check_entry",
     "OpenByOther",
     "CategoryChoice",
     "find_project_root",
@@ -364,6 +365,8 @@ class ActionResult:
     increment_reason: Optional[str] = None
     details: List[str] = dataclasses.field(default_factory=list)
     error: Optional[BaseException] = None
+    #: For ``validate``, ``fix`` and ``select``: one entry per validator (``check_entry``).
+    checks: List[dict] = dataclasses.field(default_factory=list)
 
     @property
     def fell_back(self) -> bool:
@@ -409,6 +412,8 @@ class Session:
         self._hub_finder = hub_finder or find_hub_command
         #: The work this session holds a presence note for.
         self.presence_work: Optional[str] = None
+        #: The last result of each validator ``validate`` ran: ``fix`` and ``select`` use it.
+        self._checked: dict = {}
 
     # -- context ------------------------------------------------------------------------
 
@@ -751,9 +756,15 @@ class Session:
                 return work
         return None
 
-    def publish(self, notes: str = "", ignore: Sequence[str] = ()) -> ActionResult:
+    def publish(
+        self, notes: str = "", ignore: Union[Mapping[str, str], Sequence[str]] = ()
+    ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
-        publish. Unsaved changes are saved first (maybe as Increment Version)."""
+        publish. Unsaved changes are saved first (maybe as Increment Version).
+
+        ``ignore`` is ``{validator: reason}``: the failed validators the artist chose to
+        ignore, and why. The engine refuses an ignore without a reason, and records every
+        validator's result on the publish version (decision 0012)."""
         ctx = self.context()
         if ctx is None:
             return ActionResult(
@@ -761,6 +772,15 @@ class Session:
                 False,
                 "Save this scene as a Tik Manager work version before publishing.",
             )
+        reasons = _ignore_reasons(ignore)
+        missing = sorted(name for name, reason in reasons.items() if not reason)
+        if missing:
+            return ActionResult(
+                "publish",
+                False,
+                "Say why %s may be ignored; nothing was published." % ", ".join(missing),
+            )
+        ignore = list(reasons)
         details = []
         if self.handler.is_modified():
             saved = self.save(notes)
@@ -775,9 +795,9 @@ class Session:
         try:
             workflow_runner = _as_workflow_runner(runner)
             if workflow_runner is not None:
-                result = self._publish_with_workflow(workflow_runner, ctx, notes, ignore, details)
+                result = self._publish_with_workflow(workflow_runner, ctx, notes, reasons, details)
             elif runner is not None:
-                result = self._publish_with_runner(runner, ctx, notes, ignore, details)
+                result = self._publish_with_runner(runner, ctx, notes, reasons, details)
             else:
                 result = self._publish_scene_copy(ctx, notes)
         except Exception as exc:
@@ -824,6 +844,137 @@ class Session:
         self._runner = WorkflowRunner(registry, dcc, dcc_handler=self.handler)
         return self._runner
 
+    # -- checks --------------------------------------------------------------------------
+
+    def validator_names(self, ctx=None) -> List[str]:
+        """The scene validators a publish of the open work version runs, in order: the
+        category's ``validations`` when it lists them, else every validator enabled by
+        default here."""
+        ctx = ctx or self.context()
+        if ctx is not None:
+            listed = self.engine.required_validations(ctx.work_version_id)
+            if listed:
+                return listed
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        if registry is None:
+            return []
+        return [
+            info.name
+            for info in registry.plugins("validator", runner.dcc)
+            if info.plugin.enabled_by_default and getattr(info.plugin, "target", "scene") == "scene"
+        ]
+
+    def validate(self, plugin: Optional[str] = None) -> ActionResult:
+        """Run one scene validator, or all of them, without publishing (the publish
+        window's Validate). Each result is in ``checks``."""
+        ctx = self.context()
+        if ctx is None:
+            return ActionResult(
+                "validate", False, "Save this scene as a Tik Manager work version first."
+            )
+        names = [plugin] if plugin else self.validator_names(ctx)
+        runner = self._plugin_runner()
+        context = None
+        if runner is not None:
+            context = runner.context(
+                category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+            )
+        checks = [self._check(runner, context, name) for name in names]
+        failed = [c["label"] for c in checks if c["state"] == "failed"]
+        if not checks:
+            message = "No validators run here."
+        elif failed:
+            message = "%d of %d checks failed: %s." % (len(failed), len(checks), ", ".join(failed))
+        else:
+            message = "All %d checks passed." % len(checks)
+        result = ActionResult("validate", not failed, message, checks=checks)
+        result.details = list(self.plugin_errors)
+        return result
+
+    def fix(self, plugin: str) -> ActionResult:
+        """Run a validator's fix on what it last found, then report its new result."""
+        return self._act_on_check("fix", plugin)
+
+    def select(self, plugin: str) -> ActionResult:
+        """Select in the scene what a validator last found."""
+        return self._act_on_check("select", plugin)
+
+    def _act_on_check(self, action: str, plugin: str) -> ActionResult:
+        found = self._checked.get(plugin)
+        if found is None:
+            checked = self.validate(plugin)
+            found = self._checked.get(plugin)
+            if found is None:  # not loaded here, or it crashed
+                checks = checked.checks or [check_entry(plugin, plugin, "unavailable")]
+                why = checks[0]["message"] or "Nothing to %s." % action
+                return ActionResult(
+                    action, False, "%s: %s" % (checks[0]["label"], why), checks=checks
+                )
+        entry, result = dict(found[0]), found[1]
+        call = getattr(result, action, None)
+        if call is None:
+            verb = "fix" if action == "fix" else "select what it found"
+            return ActionResult(
+                action, False, "%s cannot %s." % (entry["label"], verb), checks=[entry]
+            )
+        try:
+            outcome = call()
+        except Exception as exc:
+            return _failed(action, exc)
+        if action == "select":
+            return ActionResult(action, True, "Selected what %s found." % entry["label"])
+        runner, context = found[2], found[3]
+        checked = self._check(runner, context, plugin, outcome)
+        ok = checked["state"] != "failed"
+        message = "%s %s: %s" % (
+            checked["label"],
+            "fixed" if ok else "still fails",
+            checked["message"] or checked["state"],
+        )
+        return ActionResult(action, ok, message, checks=[checked])
+
+    def _check(self, runner, context, name: str, result=None) -> dict:
+        """Run validator ``name`` (or take ``result``) and remember it for fix and select."""
+        info = None
+        registry = getattr(runner, "registry", None)
+        if registry is not None:
+            try:
+                info = registry.get("validator", name, runner.dcc)
+            except KeyError:
+                info = None
+        if info is None:
+            self._checked.pop(name, None)
+            return check_entry(
+                name,
+                name,
+                "unavailable",
+                "Not available in %s." % self.handler.name,
+                ignorable=True,
+            )
+        if result is None:
+            try:
+                plugin = info.plugin()
+                configure = getattr(runner, "_configure", None)
+                result = plugin.run(configure(plugin, context, None) if configure else context)
+            except Exception as exc:  # a crashing check reads as failed, never as passed
+                self._checked.pop(name, None)
+                return check_entry(name, info.label, "failed", "%s: %s" % (type(exc).__name__, exc))
+        state = getattr(result.state, "value", result.state)
+        entry = check_entry(
+            name,
+            info.label,
+            str(state),
+            result.message,
+            items=list(result.items),
+            ignorable=bool(result.ignorable),
+            fixable=result.fix is not None,
+            selectable=result.select is not None,
+            version=getattr(info, "version", ""),
+        )
+        self._checked[name] = (entry, result, runner, context)
+        return entry
+
     def _publish_scene_copy(self, ctx, notes):
         source = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
 
@@ -832,7 +983,17 @@ class Session:
             shutil.copy2(source, target)
             return [("scene", target)]
 
-        record = self.engine.publish(ctx.work_version_id, extract, "scene", notes=notes)
+        # No plugin is loaded here: the category's validators are recorded as unavailable.
+        required = self.engine.required_validations(ctx.work_version_id)
+        validations = [
+            _validation_entry(
+                name, name, "", "", "unavailable", "No validators are loaded.", True, False, {}
+            )
+            for name in required
+        ]
+        record = self.engine.publish(
+            ctx.work_version_id, extract, "scene", notes=notes, validations=validations or None
+        )
         return ActionResult(
             "publish",
             True,
@@ -841,7 +1002,7 @@ class Session:
             publish_version=record,
         )
 
-    def _publish_with_workflow(self, runner, ctx, notes, ignore, out):
+    def _publish_with_workflow(self, runner, ctx, notes, reasons, out):
         """Publish through the category's workflow (``publish_workflow`` metadata, else the
         default). The publish version number is claimed only when the first step that
         writes files runs, so a failed scene check burns no number. A failed run keeps
@@ -867,7 +1028,7 @@ class Session:
                 workflow,
                 context,
                 prepare=prepare,
-                ignore=ignore,
+                ignore=list(reasons),
                 run_dir=run_dir,
                 scene_hash=self._scene_hash(ctx),
             )
@@ -905,9 +1066,14 @@ class Session:
         elements = [(role, path) for role, path in result.elements]
         roles = [role for role, _path in elements]
         entry = "scene" if "scene" in roles else roles[0]
-        record = self.engine.commit_publish(
-            ticket, elements, entry, notes=notes, workflow=result.provenance()
+        validations = _workflow_validations(
+            runner, result, reasons, self.engine.required_validations(ctx.work_version_id)
         )
+        record = self._commit(
+            ticket, elements, entry, notes, workflow=result.provenance(), validations=validations
+        )
+        if isinstance(record, ActionResult):
+            return record
         run_dir.remove()
         return ActionResult(
             "publish",
@@ -927,7 +1093,8 @@ class Session:
         except OSError:
             return None
 
-    def _publish_with_runner(self, runner, ctx, notes, ignore, out):
+    def _publish_with_runner(self, runner, ctx, notes, reasons, out):
+        ignore = list(reasons)
         context = runner.context(
             category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
         )
@@ -954,7 +1121,11 @@ class Session:
             )
         roles = [role for role, _path in elements]
         entry = "scene" if "scene" in roles else roles[0]
-        record = self.engine.commit_publish(ticket, elements, entry, notes=notes)
+        record = self._commit(
+            ticket, elements, entry, notes, validations=_report_validations(report, reasons)
+        )
+        if isinstance(record, ActionResult):
+            return record
         return ActionResult(
             "publish",
             True,
@@ -962,6 +1133,21 @@ class Session:
             % (ctx.work_name, record.body["number"], ctx.number),
             publish_version=record,
         )
+
+    def _commit(self, ticket, elements, entry, notes, **extra):
+        """Commit the prepared publish; when the engine refuses it (a publish gate), the
+        publish version is released and the refusal comes back as a failed result."""
+        from tik_manager5.engine.gates import PublishGateError
+
+        try:
+            return self.engine.commit_publish(ticket, elements, entry, notes=notes, **extra)
+        except PublishGateError as exc:
+            self._abandon(ticket, str(exc))
+            return ActionResult(
+                "publish",
+                False,
+                "%s; publish version v%03d was released unpublished." % (exc, ticket.number),
+            )
 
     def _extract(self, runner, ticket, context, ignore, out):
         """Run the extractors and the package validators into the prepared publish version.
@@ -1021,6 +1207,134 @@ class Session:
             return _failed("open", exc)
         self._track(opened.work_id, opened.work_version_id)
         return ActionResult("open", True, "Opened v%03d." % opened.number)
+
+
+def check_entry(
+    plugin,
+    label,
+    state,
+    message="",
+    items=(),
+    ignorable=True,
+    fixable=False,
+    selectable=False,
+    version="",
+) -> dict:
+    """One validator's result as the hub's publish window shows it."""
+    return {
+        "plugin": plugin,
+        "label": label or plugin,
+        "version": str(version or ""),
+        "state": state,
+        "message": message or "",
+        "items": [str(i) for i in items],
+        "ignorable": bool(ignorable),
+        "fixable": bool(fixable),
+        "selectable": bool(selectable),
+    }
+
+
+def _ignore_reasons(ignore) -> dict:
+    """``{validator: reason}`` from a mapping, or from bare names (no reason given)."""
+    if isinstance(ignore, Mapping):
+        return {str(k): str(v or "").strip() for k, v in ignore.items()}
+    return {str(name): "" for name in ignore or ()}
+
+
+def _validation_entry(plugin, label, version, target, state, message, ignorable, ignored, reasons):
+    entry = {
+        "plugin": plugin,
+        "label": label or plugin,
+        "version": version or "",
+        "target": target or "scene",
+        "state": state,
+        "message": message or "",
+        "ignorable": bool(ignorable),
+        "ignored": bool(ignored),
+    }
+    if ignored:
+        entry["reason"] = reasons.get(plugin, "")
+    return entry
+
+
+def _workflow_validations(runner, result, reasons, required) -> list:
+    """Every validator step's result as the engine records it, then the category's required
+    validators that were not steps: ``not_run`` when loaded here, else ``unavailable``."""
+    registry = getattr(runner, "registry", None)
+    dcc = getattr(runner, "dcc", None)
+
+    def info(name):
+        try:
+            return registry.get("validator", name, dcc)
+        except (AttributeError, KeyError):
+            return None
+
+    ran = {r.step: r for r in result.steps}
+    entries = []
+    seen = set()
+    for step in result.provenance()["steps"]:
+        if step.get("kind") != "validator" or step["plugin"] in seen:
+            continue
+        name = step["plugin"]
+        seen.add(name)
+        found = info(name)
+        outcome = ran.get(step["id"])
+        state = outcome.state if outcome is not None else "not_run"
+        if state not in ("ok", "warning", "failed", "skipped"):
+            state = "not_run"
+        validation = getattr(outcome, "validation", None)
+        ignorable = (
+            validation.ignorable
+            if validation is not None
+            else getattr(getattr(found, "plugin", None), "ignorable", True)
+        )
+        entries.append(
+            _validation_entry(
+                name,
+                getattr(found, "label", name),
+                step.get("version"),
+                getattr(outcome, "target", ""),
+                state,
+                getattr(outcome, "message", ""),
+                ignorable,
+                bool(getattr(outcome, "ignored", False)),
+                reasons,
+            )
+        )
+    for name in required:
+        if name in seen:
+            continue
+        seen.add(name)
+        found = info(name)
+        state = "not_run" if found is not None else "unavailable"
+        message = "" if found is not None else "Not available in %s." % (dcc or "this DCC")
+        label = getattr(found, "label", name)
+        entries.append(_validation_entry(name, label, "", "", state, message, True, False, {}))
+    return entries
+
+
+def _report_validations(report, reasons) -> list:
+    """A duck-typed runner's validation report as the engine records it."""
+    ignored = set(getattr(report, "ignored", ()) or ())
+    entries = []
+    for item in getattr(report, "results", None) or []:
+        name = getattr(item, "plugin", "") or "validator"
+        state = getattr(getattr(item, "state", None), "value", getattr(item, "state", "ok"))
+        ignorable = getattr(item, "ignorable", True)
+        entries.append(
+            _validation_entry(
+                name,
+                name,
+                "",
+                "scene",
+                str(state),
+                getattr(item, "message", ""),
+                ignorable,
+                ignorable and name in ignored,
+                reasons,
+            )
+        )
+    return entries
 
 
 def _as_workflow_runner(runner):

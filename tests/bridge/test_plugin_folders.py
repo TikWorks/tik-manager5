@@ -101,6 +101,85 @@ def test_a_plugin_that_does_not_load_is_said(plugins, project, handler):
     assert "broken.py" in line and "does_not_exist" in line
 
 
+IGNORABLE_CHECK = """
+from tik_manager5.plugins import Validator, ValidationResult
+
+class Ngons(Validator):
+    name = "ngons"
+    label = "N-gons"
+    dcc = "maya"
+    version = "3"
+
+    def check(self, context):
+        return ValidationResult.failed("2 meshes have n-gons.", items=["a", "b"])
+"""
+
+
+def test_ignoring_needs_a_reason_and_is_recorded(plugins, project, handler):
+    _write(project["root"] / ".tik" / "plugins" / "maya" / "ngons.py", IGNORABLE_CHECK)
+    session = _session(project, handler)
+    _start(session, project)
+    assert "Validation failed" in session.publish().message
+    refused = session.publish(ignore=["ngons"])
+    assert not refused.ok and "Say why ngons may be ignored" in refused.message
+    result = session.publish(ignore={"ngons": "blocking pass, fixed in the rig"})
+    assert result.ok, (result.message, result.details)
+    recorded = {v["plugin"]: v for v in result.publish_version.body["validations"]}
+    assert recorded["ngons"] == {
+        "plugin": "ngons",
+        "label": "N-gons",
+        "version": "3",
+        "target": "scene",
+        "state": "failed",
+        "message": "2 meshes have n-gons.",
+        "ignorable": True,
+        "ignored": True,
+        "reason": "blocking pass, fixed in the rig",
+    }
+    assert recorded["no_todo"]["state"] == "ok" and not recorded["no_todo"]["ignored"]
+    assert recorded["scene_saved"]["label"] == "Scene Saved"
+
+
+def test_the_categorys_required_validators(plugins, project, handler):
+    engine = project["engine"]
+    engine.set_setting(
+        "categories", "Animation", {"type": "shot", "validations": ["no_todo", "turtle"]}
+    )
+    session = _session(project, handler)
+    _start(session, project)
+    result = session.publish()
+    assert result.ok, result.message
+    recorded = {v["plugin"]: v for v in result.publish_version.body["validations"]}
+    assert recorded["turtle"]["state"] == "unavailable"
+    assert recorded["no_todo"]["state"] == "ok"
+
+
+OFF_BY_DEFAULT = """
+from tik_manager5.plugins import Validator, ValidationResult
+
+class Turtle(Validator):
+    name = "turtle"
+    dcc = "maya"
+    enabled_by_default = False
+
+    def check(self, context):
+        return ValidationResult.ok()
+"""
+
+
+def test_a_required_validator_that_did_not_run_refuses(plugins, project, handler):
+    _write(project["root"] / ".tik" / "plugins" / "maya" / "turtle.py", OFF_BY_DEFAULT)
+    engine = project["engine"]
+    engine.set_setting("categories", "Animation", {"type": "shot", "validations": ["turtle"]})
+    session = _session(project, handler)
+    _start(session, project)
+    result = session.publish()
+    assert not result.ok
+    assert "Turtle is required by the category and did not run" in result.message
+    assert "released unpublished" in result.message
+    assert not engine.index.records("publish_version")
+
+
 def test_no_plugins_keeps_the_scene_copy(project, handler):
     session = _session(project, handler)
     _start(session, project)

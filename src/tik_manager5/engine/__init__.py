@@ -536,10 +536,13 @@ class Engine:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
     ) -> Record:
         """Commit a prepared publish. ``workflow`` is the publish workflow's provenance
         (``tik_manager5.workflows.WorkflowRunResult.provenance()``), recorded on the publish
-        version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``)."""
+        version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``);
+        ``validations`` the validators' results, checked against the category's required
+        validators (``tik_manager5.engine.gates``) and recorded."""
         record = self.publishing.commit_publish(
             ticket,
             self.principal,
@@ -549,6 +552,8 @@ class Engine:
             notes,
             workflow=workflow,
             submission=submission,
+            validations=validations,
+            required=self.required_validations(ticket.work_version_id),
         )
         self._after_publish(record)
         return record
@@ -562,8 +567,10 @@ class Engine:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
     ) -> Record:
-        """Publish a work version into its work's publish; returns the publish version."""
+        """Publish a work version into its work's publish; returns the publish version.
+        ``validations`` as for :meth:`commit_publish`."""
         record = self.publishing.publish(
             work_version_id,
             self.principal,
@@ -573,9 +580,25 @@ class Engine:
             notes,
             workflow=workflow,
             submission=submission,
+            validations=validations,
+            required=self.required_validations(work_version_id),
         )
         self._after_publish(record)
         return record
+
+    def category_definition(self, work_version_id: str) -> dict[str, Any]:
+        """The definition of the category a work version is published under (its type,
+        ``validations`` and ``extracts``), from the project's, studio's or default
+        categories; {} for a category nobody defined."""
+        work_version = self.ctx.get(work_version_id, "work_version")
+        work = self.ctx.get(work_version.parent_id or "", "work")
+        category = self.ctx.work_path_names(work)[2]
+        found = self.settings().section("categories").get(category)
+        return dict(found) if isinstance(found, Mapping) else {}
+
+    def required_validations(self, work_version_id: str) -> list[str]:
+        """The validators a publish of this work version must show results for."""
+        return list(self.category_definition(work_version_id).get("validations") or [])
 
     def _after_publish(self, record: Record) -> None:
         self.publish_messages = []

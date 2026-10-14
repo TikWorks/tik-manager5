@@ -1370,7 +1370,16 @@ its discovery folder, so the hub attaches to it. `engine.hello` then carries `dc
 and these methods are served. Scene actions run on the DCC's main thread, under the
 project lock. Each action returns
 `DccResult = {action, ok, message, details: string[], work_version_id?, work_id?,
-publish_version_id?}`; a refused action is `ok: false`, not an RPC error.
+publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an RPC error.
+
+```ts
+Check = {                               // one validator's result (dcc.validate, fix, select)
+  plugin: string, label: string, version: string,
+  state: "ok" | "warning" | "failed" | "unavailable",
+  message: string, items: string[],     // what it found (node names, say)
+  ignorable: boolean, fixable: boolean, selectable: boolean
+}
+```
 
 #### `dcc.state`
 `{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq}`.
@@ -1387,9 +1396,29 @@ to the front (`raise: true`), or on timeout.
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Save New
 Work: the open scene becomes v001 of a new work.
 
-#### `dcc.increment_version`, `dcc.publish`
-`{handle, notes?, file_format?}` / `{handle, notes?}` → `DccResult`. Need the open
-scene to be a work version.
+#### `dcc.increment_version`
+`{handle, notes?, file_format?}` → `DccResult`. Needs the open scene to be a work
+version.
+
+#### `dcc.publish`
+`{handle, notes?, ignore?: {[validator: string]: string} | null}` → `DccResult`. Validates,
+extracts and publishes the open work version. `ignore` names the failed checks the
+artist chose to ignore, each with the reason; an ignore without a reason refuses the
+publish. Every check's result, ignored ones with their reason, is recorded on the
+publish version (`validations`, decision 0012); the engine refuses the commit when a
+check failed and was not ignored, or a validator the category lists did not run.
+
+#### `dcc.validate`
+`{handle, plugin?: string | null}` → `DccResult` with `checks`. Runs the scene
+validators a publish would (the category's `validations` when it lists them, else
+every validator enabled by default here), or just `plugin`, without publishing.
+`ok` is false when a check failed. A validator the category lists that is not
+loaded in this DCC is `unavailable`.
+
+#### `dcc.fix`, `dcc.select`
+`{handle, plugin}` → `DccResult`. Runs the validator's Fix on what it last found
+(`checks` holds the new result) or selects those items in the scene. A validator
+without a Fix or Select says so with `ok: false`.
 
 #### `dcc.ingest_version`
 `{handle, work_id, notes?, file_format?}` → `DccResult`. The open scene becomes the

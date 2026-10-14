@@ -99,3 +99,21 @@ def test_load_and_import(maya_window, qtbot):
     log = runtime / "maya.log"
     qtbot.waitUntil(lambda: log.exists() and "reference" in log.read_text(), timeout=10000)
     assert log.read_text().strip().endswith("hero.abc")
+
+
+def test_a_refused_scene_action_shows_why():
+    from tik_manager5_hub.actions import _ok, scene_details
+    from tik_manager5_hub.api import HubError
+
+    refused = {
+        "ok": False,
+        "message": "Validation failed; nothing was published.",
+        "details": ["no_todo: The scene still says TODO.", ""],
+    }
+    with pytest.raises(HubError) as info:
+        _ok(refused)
+    assert info.value.message == (
+        "Validation failed; nothing was published.\n• no_todo: The scene still says TODO."
+    )
+    assert info.value.data["details"][0].startswith("no_todo")
+    assert scene_details({"details": ["a", "b"]}) == "a\nb"
