@@ -87,8 +87,8 @@ class _WorkDelegate(_RowDelegate):
         self._background(painter, option, index)
         rect = option.rect
         badge = QRect(rect.left() + 8, rect.center().y() - 15, 30, 30)
-        _rounded(painter, badge, 6, QColor(palette.accent_soft))
-        painter.setPen(QColor(palette.accent))
+        _rounded(painter, badge, 6, QColor(palette.contrast_soft))
+        painter.setPen(QColor(palette.contrast))
         painter.setFont(self._font(option, -2, bold=True))
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
         x = badge.right() + 10

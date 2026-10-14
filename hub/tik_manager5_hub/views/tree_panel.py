@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygon
+from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -25,15 +25,19 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub import theme
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import resized
+from tik_manager5_hub.views.icons import subproject_pixmap
 
 __all__ = ["TreePanel", "NODE_ROLE"]
 
 NODE_ROLE = Qt.ItemDataRole.UserRole + 1
 STRUCTURE_KINDS = ("subproject", "task", "category")
+#: Subproject icons' size in the tree, in logical pixels.
+_ICON = 16
 
 
 class _NodeDelegate(QStyledItemDelegate):
-    """Draws a kind glyph, the label, and the subproject type in muted text."""
+    """Draws a subproject's TM4 icon (or a task's or category's glyph), the label, and the
+    subproject type in muted text."""
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt's name
         size = super().sizeHint(option, index)
@@ -56,17 +60,9 @@ class _NodeDelegate(QStyledItemDelegate):
         cx, cy = rect.left() + 10, rect.center().y()
         kind = node.get("kind")
         if kind == "subproject":
-            if node.get("type") in ("shot", "sequence", "episode", "season"):
-                painter.setBrush(accent)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.drawPolygon(
-                    QPolygon([QPoint(cx - 4, cy - 5), QPoint(cx + 5, cy), QPoint(cx - 4, cy + 5)])
-                )
-            else:
-                painter.setPen(QPen(accent, 1.4))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRect(cx - 4, cy - 4, 8, 8)
-                painter.fillRect(cx - 2, cy - 2, 4, 4, accent)
+            ratio = opt.widget.devicePixelRatioF() if opt.widget else 1.0
+            icon = subproject_pixmap(node.get("type"), _ICON, deleted, ratio)
+            painter.drawPixmap(cx - _ICON // 2, cy - _ICON // 2, icon)
         elif kind == "task":
             painter.setBrush(accent)
             painter.setPen(Qt.PenStyle.NoPen)

@@ -96,3 +96,24 @@ def test_smoke_opens_the_project(project, capsys):
     assert main(["--smoke", str(project[0])]) == 0
     out = capsys.readouterr().out
     assert "records in the tree" in out and "smoke ok" in out
+
+
+def test_subproject_icons_follow_tm4(qtbot):
+    from tik_manager5_hub.views.icons import icon_kind, subproject_pixmap
+
+    assert [icon_kind(t) for t in ("asset", "prop", "sequence", "season", "shot")] == [
+        "asset",
+        "asset",
+        "sequence",
+        "episode",
+        "shot",
+    ]
+    assert icon_kind("global") == icon_kind("") == icon_kind(None) == icon_kind("build")
+    assert icon_kind("Shot") == "shot"
+    live = subproject_pixmap("shot", 16, ratio=2.0)
+    assert (live.width(), live.devicePixelRatio()) == (32, 2.0)
+    ghost = subproject_pixmap("shot", 16, deleted=True, ratio=2.0)
+    assert live.toImage() != ghost.toImage()
+    # The cut-outs are transparent: the reel's top hole shows the panel behind it.
+    image = live.toImage()
+    assert image.pixelColor(15, 5).alpha() == 0 and image.pixelColor(15, 12).alpha() == 255

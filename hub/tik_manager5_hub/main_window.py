@@ -598,7 +598,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         number = int((record.get("body") or {}).get("number") or 0)
         badges = []
         if detail.get("published"):
-            badges.append(("published", "accent", "accent_soft"))
+            badges.append(("published", "contrast", "contrast_soft"))
         if detail.get("deleted"):
             badges.append(("deleted", "danger", "danger_soft"))
         if detail.get("conflicts"):
