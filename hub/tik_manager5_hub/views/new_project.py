@@ -1,0 +1,624 @@
+"""New Project, Save as Template and Import TM4 Project.
+
+New Project makes a project folder from one of TM4's structure templates (Empty, Simple,
+Asset, Asset-Shot, Asset-Sequence) or a studio's or the user's own, and sets TM4's project
+settings as project metadata. The folder is checked as the name is typed. Import TM4 Project
+previews what a TM4 project folder would bring over (and every problem found) before the
+import runs; the import itself runs in the sidecar and is polled here.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub.api import HubError
+from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.dialogs import FormDialog
+
+__all__ = ["ImportTM4Dialog", "NewProjectDialog", "save_as_template"]
+
+#: TM4's project settings New Project asks for, as (metadata key, label, placeholder).
+PROJECT_SETTINGS = (
+    ("fps", "Frame rate", "25"),
+    ("resolution", "Resolution", "1920x1080"),
+    ("start_frame", "Start frame", "1001"),
+    ("end_frame", "End frame", "1100"),
+)
+
+#: How a TM5 record kind reads in the import preview.
+KIND_WORDS = {
+    "subproject": ("subproject", "Subprojects"),
+    "task": ("task", "Tasks"),
+    "category": ("category", "Categories"),
+    "work": ("work", "Works"),
+    "work_version": ("work version", "Work versions"),
+    "publish": ("publish", "Publishes"),
+    "publish_version": ("publish version", "Publish versions"),
+    "principal": ("person", "People"),
+}
+
+
+def _section(text: str) -> QLabel:
+    label = QLabel(text.upper())
+    set_role(label, "section")
+    return label
+
+
+def _muted(text: str = "", wrap: bool = True) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(wrap)
+    set_role(label, "muted")
+    return label
+
+
+def _counted(count: int, kind: str) -> str:
+    one, many = KIND_WORDS.get(kind, (kind, kind + "s"))
+    return f"{count} {one if count == 1 else many.lower()}"
+
+
+class _Dialog(QDialog):
+    """The shared frame: a title, a body and Cancel / main button, with a problem line."""
+
+    def __init__(self, parent, title: str, action: str):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 18)
+        outer.setSpacing(8)
+        heading = QLabel(title)
+        set_role(heading, "title")
+        outer.addWidget(heading)
+        self.body = QVBoxLayout()
+        self.body.setSpacing(6)
+        outer.addLayout(self.body, 1)
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        outer.addWidget(self.problem)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self.reject)
+        self.ok_button = QPushButton(action)
+        set_role(self.ok_button, "primary")
+        self.ok_button.setDefault(True)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.ok_button)
+        outer.addSpacing(4)
+        outer.addLayout(buttons)
+
+    def show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+
+# New Project -------------------------------------------------------------------------------
+class NewProjectDialog(_Dialog):
+    """``created`` holds ``project.create``'s answer after Create Project."""
+
+    def __init__(self, api, parent_folder: str = "", parent=None):
+        super().__init__(parent, "New Project", "Create Project")
+        self.api = api
+        self.created: dict[str, Any] | None = None
+        self.templates: list[dict[str, Any]] = []
+        self.setMinimumWidth(760)
+        self.body.addWidget(
+            _muted(
+                "A project is a folder named after it. Pick the structure it starts with: "
+                "TM4's templates, or your studio's."
+            )
+        )
+        self.body.addWidget(_section("Project name"))
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("e.g. Spring Short")
+        self.body.addWidget(self.name)
+        self.body.addWidget(_section("Goes in"))
+        row = QHBoxLayout()
+        self.parent_folder = QLineEdit(parent_folder)
+        self.parent_folder.setPlaceholderText("The folder your projects live in")
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(self._browse)
+        row.addWidget(self.parent_folder, 1)
+        row.addWidget(browse)
+        self.body.addLayout(row)
+        card = QFrame()
+        set_role(card, "card")
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(10, 6, 10, 6)
+        inner.setSpacing(0)
+        inner.addWidget(_muted("PROJECT FOLDER"))
+        self.folder = QLabel("")
+        self.folder.setWordWrap(True)
+        self.folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        inner.addWidget(self.folder)
+        self.body.addWidget(card)
+
+        self.body.addWidget(_section("Structure"))
+        structure = QHBoxLayout()
+        self.template_list = QListWidget()
+        self.template_list.setFixedWidth(250)
+        self.template_list.currentRowChanged.connect(self._show_template)
+        structure.addWidget(self.template_list)
+        preview = QFrame()
+        set_role(preview, "card")
+        side = QVBoxLayout(preview)
+        side.setContentsMargins(12, 8, 12, 8)
+        side.setSpacing(4)
+        self.template_name = QLabel("")
+        font = self.template_name.font()
+        font.setBold(True)
+        self.template_name.setFont(font)
+        self.template_description = _muted()
+        self.template_settings = QLabel("")
+        side.addWidget(self.template_name)
+        side.addWidget(self.template_description)
+        side.addWidget(self.template_settings)
+        side.addWidget(_section("Creates"))
+        self.preview = QTreeWidget()
+        self.preview.setHeaderHidden(True)
+        self.preview.setColumnCount(3)
+        self.preview.setRootIsDecorated(True)
+        self.preview.setMinimumHeight(220)
+        self.preview.setFrameShape(QFrame.Shape.NoFrame)
+        side.addWidget(self.preview, 1)
+        structure.addWidget(preview, 1)
+        self.body.addLayout(structure)
+
+        self.body.addWidget(_section("Project settings (optional)"))
+        self.body.addWidget(
+            _muted(
+                "TM4's project settings, set as project metadata: every subproject and task "
+                "inherits them. Leave a box empty to set nothing; Project Metadata changes "
+                "them later."
+            )
+        )
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        self.settings: dict[str, QLineEdit] = {}
+        for column, (key, label, placeholder) in enumerate(PROJECT_SETTINGS):
+            grid.addWidget(_muted(label, wrap=False), 0, column)
+            edit = QLineEdit()
+            edit.setPlaceholderText(placeholder)
+            self.settings[key] = edit
+            grid.addWidget(edit, 1, column)
+        self.body.addLayout(grid)
+
+        self.name.textChanged.connect(self.recheck)
+        self.parent_folder.textChanged.connect(self.recheck)
+        self.ok_button.clicked.connect(self.create)
+        self._load_templates()
+        self.recheck()
+
+    # -- templates -----------------------------------------------------------------------
+
+    def _load_templates(self) -> None:
+        try:
+            found = self.api.raw("project.templates")
+        except HubError as exc:
+            self.show_problem(f"Could not read the structure templates: {exc.message}")
+            return
+        self.templates = found.get("templates", [])
+        default = found.get("default")
+        for template in self.templates:
+            item = QListWidgetItem(f"{template['name']}\n{template.get('summary', '')}")
+            tip = template.get("source") or "Tik Manager 4's template"
+            item.setToolTip(f"{template.get('description', '')}\n{tip}".strip())
+            self.template_list.addItem(item)
+        if self.templates:
+            self.template_list.setCurrentRow(0)
+            self.select_template(default or "")
+        problems = found.get("problems") or []
+        if problems:
+            self.template_description.setToolTip(
+                "\n".join(str(p.get("message", p)) for p in problems)
+            )
+
+    def selected_template(self) -> dict[str, Any] | None:
+        row = self.template_list.currentRow()
+        return self.templates[row] if 0 <= row < len(self.templates) else None
+
+    def select_template(self, name: str) -> None:
+        for row, template in enumerate(self.templates):
+            if name in (template["id"], template["name"]):
+                self.template_list.setCurrentRow(row)
+
+    def _show_template(self, _row: int) -> None:
+        template = self.selected_template()
+        self.preview.clear()
+        if template is None:
+            return
+        self.template_name.setText(template["name"])
+        self.template_description.setText(template.get("description", ""))
+        metadata = template.get("metadata") or {}
+        bits = [metadata[k] for k in ("resolution",) if metadata.get(k)]
+        if metadata.get("fps"):
+            bits.append(f"{metadata['fps']} fps")
+        if metadata.get("mode"):
+            bits.append(f"mode {metadata['mode']}")
+        self.template_settings.setText(" · ".join(bits))
+        self.template_settings.setVisible(bool(bits))
+        # The template's values start in the boxes, as TM4's New Project showed them.
+        for key, edit in self.settings.items():
+            edit.setText(str(metadata.get(key, "")))
+        parents: dict[int, QTreeWidgetItem] = {}
+        for row in template.get("preview", []):
+            depth = int(row.get("depth", 0))
+            if row["kind"] == "subproject":
+                meta = row.get("metadata") or {}
+                extra = f"mode {meta['mode']}" if meta.get("mode") else ""
+                item = QTreeWidgetItem([row["name"], row.get("type", ""), extra])
+            else:
+                categories = row.get("categories") or []
+                extra = (
+                    f"{len(categories)} categories: {', '.join(categories)}" if categories else ""
+                )
+                item = QTreeWidgetItem([row["name"], "task", extra])
+                item.setToolTip(2, extra)
+            parent = parents.get(depth - 1)
+            if parent is None:
+                self.preview.addTopLevelItem(item)
+            else:
+                parent.addChild(item)
+            parents[depth] = item
+            for deeper in [d for d in parents if d > depth]:
+                parents.pop(deeper)
+        if not template.get("preview"):
+            self.preview.addTopLevelItem(QTreeWidgetItem(["Nothing: an empty project"]))
+        self.preview.expandAll()
+        for column in range(3):
+            self.preview.resizeColumnToContents(column)
+
+    # -- checking and creating -----------------------------------------------------------
+
+    def _browse(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self, "Where the project goes", self.parent_folder.text()
+        )
+        if folder:
+            self.parent_folder.setText(folder)
+
+    def check(self) -> dict[str, Any] | None:
+        """``project.check_new`` for what is typed, or None when nothing is typed yet."""
+        name, parent = self.name.text().strip(), self.parent_folder.text().strip()
+        if not name or not parent:
+            return None
+        try:
+            return self.api.raw("project.check_new", parent_folder=parent, name=name)
+        except HubError as exc:
+            return {"ok": False, "problem": exc.message, "project_root": None}
+
+    def recheck(self, *_args) -> None:
+        checked = self.check()
+        if checked is None:
+            self.folder.setText("Type a name and pick where it goes.")
+            self.ok_button.setEnabled(False)
+            self.show_problem("")
+            return
+        root = checked.get("project_root") or ""
+        if checked.get("renamed"):
+            root += f"   (the folder is named {checked.get('folder_name')})"
+        self.folder.setText(root)
+        self.ok_button.setEnabled(bool(checked.get("ok")))
+        self.show_problem("" if checked.get("ok") else str(checked.get("problem") or ""))
+
+    def create(self) -> None:
+        if not self.ok_button.isEnabled():
+            return
+        template = self.selected_template()
+        metadata = {key: edit.text().strip() for key, edit in self.settings.items()}
+        self.ok_button.setEnabled(False)
+        self.setCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.created = self.api.raw(
+                "project.create",
+                parent_folder=self.parent_folder.text().strip(),
+                name=self.name.text().strip(),
+                template=template["id"] if template else None,
+                metadata=metadata,
+            )
+        except HubError as exc:
+            self.show_problem(exc.message)
+            self.ok_button.setEnabled(True)
+            return
+        finally:
+            self.unsetCursor()
+        self.accept()
+
+
+# Save as Template --------------------------------------------------------------------------
+def save_as_template(window) -> str | None:
+    """TM4's Set Project as A Structure Template, for the open project. The status line to
+    show afterwards, or None when cancelled."""
+    project = getattr(window, "_project_name", "") or "the project"
+    dialog = FormDialog(
+        window,
+        "Save as Template",
+        f"Saves the subprojects of {project} (names, types and their metadata) and its "
+        "project metadata as a structure template. New Project offers it from then on.",
+        action="Save",
+    )
+    dialog.add_text("name", "Template name", f"{project} structure", "e.g. Studio Show")
+    dialog.add_text("description", "Description", "", "One line, shown in New Project")
+    overwrite = dialog.add_check("overwrite", "Replace a template with the same name")
+    dialog.add_hint(
+        "hint",
+        "Tasks are not kept, as in TM4: a project made from it gets the main task with every "
+        "category.",
+    )
+    dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+    dialog.apply = lambda d: window.api.call(
+        "project.save_template",
+        name=d.value("name").strip(),
+        description=d.value("description").strip(),
+        overwrite=overwrite.isChecked(),
+    )
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return None
+    path = (dialog.result_value or {}).get("path", "")
+    return f"Saved the template {dialog.value('name').strip()} to {path}"
+
+
+# Import TM4 Project ------------------------------------------------------------------------
+class ImportTM4Dialog(_Dialog):
+    """Preview, then import. ``imported`` holds the finished job's status after Import;
+    ``project_root`` is where the TM5 project is (the TM4 folder itself)."""
+
+    POLL_MS = 150
+
+    def __init__(self, api, folder: str = "", parent=None):
+        super().__init__(parent, "Import TM4 Project", "Import")
+        self.api = api
+        self.preview_result: dict[str, Any] | None = None
+        self.imported: dict[str, Any] | None = None
+        self.project_root = ""
+        self._job: str | None = None
+        self.setMinimumWidth(700)
+        self.body.addWidget(_section("TM4 project folder"))
+        row = QHBoxLayout()
+        self.folder = QLineEdit(folder)
+        self.folder.setPlaceholderText("The folder holding tikDatabase")
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(self._browse)
+        self.preview_button = QPushButton("Preview")
+        self.preview_button.clicked.connect(self.run_preview)
+        row.addWidget(self.folder, 1)
+        row.addWidget(browse)
+        row.addWidget(self.preview_button)
+        self.body.addLayout(row)
+        self.body.addWidget(
+            _muted(
+                "The TM5 project is the same folder: its records go to .tik inside it and "
+                "TM4's files are never changed. Importing again later brings over only "
+                "what is new."
+            )
+        )
+        self.summary = QLabel("")
+        self.summary.setWordWrap(True)
+        font = self.summary.font()
+        font.setBold(True)
+        self.summary.setFont(font)
+        self.body.addWidget(self.summary)
+        self.tiles = QGridLayout()
+        self.tiles.setSpacing(8)
+        self.body.addLayout(self.tiles)
+        self.problems_title = _section("")
+        self.body.addWidget(self.problems_title)
+        self.problems = QScrollArea()
+        self.problems.setWidgetResizable(True)
+        self.problems.setFrameShape(QFrame.Shape.NoFrame)
+        self.problems.setMinimumHeight(200)
+        self.problem_rows = QVBoxLayout()
+        holder = QWidget()
+        holder.setLayout(self.problem_rows)
+        self.problems.setWidget(holder)
+        self.body.addWidget(self.problems, 1)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.hide()
+        self.body.addWidget(self.progress)
+        self.progress_text = _muted()
+        self.progress_text.hide()
+        self.body.addWidget(self.progress_text)
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.POLL_MS)
+        self._timer.timeout.connect(self.poll)
+        self.ok_button.clicked.connect(self.start_import)
+        self.folder.textChanged.connect(self._folder_changed)
+        self.folder.returnPressed.connect(self.run_preview)
+        self._folder_changed()
+
+    def _browse(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "TM4 project folder", self.folder.text())
+        if folder:
+            self.folder.setText(folder)
+            self.run_preview()
+
+    def _folder_changed(self, *_args) -> None:
+        self.preview_result = None
+        self.ok_button.setEnabled(False)
+        self.preview_button.setEnabled(bool(self.folder.text().strip()))
+
+    def _clear(self) -> None:
+        for layout in (self.tiles, self.problem_rows):
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+                elif item.layout() is not None:
+                    inner = item.layout()
+                    while inner.count():
+                        w = inner.takeAt(0).widget()
+                        if w is not None:
+                            w.deleteLater()
+        self.summary.setText("")
+        self.problems_title.setText("")
+        self.problems.setVisible(False)
+
+    def run_preview(self) -> bool:
+        """``tm4.preview``: what an import would bring over. True when it can import."""
+        self._clear()
+        self.show_problem("")
+        try:
+            result = self.api.raw("tm4.preview", tm4_path=self.folder.text().strip())
+        except HubError as exc:
+            self.show_problem(exc.message)
+            self.ok_button.setEnabled(False)
+            return False
+        self.preview_result = result
+        to_create = result.get("to_create") or {}
+        found = result.get("found") or {}
+        parts = [_counted(to_create[k], k) for k in KIND_WORDS if to_create.get(k)]
+        if parts:
+            listed = ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
+            self.summary.setText(f"“{result['project_name']}” will be imported with {listed}.")
+        if result.get("skipped_existing"):
+            self.summary.setText(
+                self.summary.text()
+                + f" {result['skipped_existing']} records are already imported and stay as "
+                "they are."
+            )
+        for i, kind in enumerate(k for k in KIND_WORDS if to_create.get(k)):
+            tile = QFrame()
+            set_role(tile, "card")
+            tile.setMinimumWidth(130)
+            inner = QVBoxLayout(tile)
+            inner.setContentsMargins(10, 6, 10, 6)
+            inner.setSpacing(0)
+            number = QLabel(str(to_create[kind]))
+            set_role(number, "title")
+            inner.addWidget(number)
+            inner.addWidget(_muted(KIND_WORDS[kind][1], wrap=False))
+            if kind in found and found[kind] != to_create[kind]:
+                inner.addWidget(_muted(f"{found[kind]} in TM4", wrap=False))
+            self.tiles.addWidget(tile, i // 4, i % 4)
+        problems = result.get("problems") or []
+        errors, warnings = result.get("errors", 0), result.get("warnings", 0)
+        if problems:
+            words = []
+            if errors:
+                words.append(f"{errors} problem{'s' if errors != 1 else ''} left out")
+            if warnings:
+                words.append(f"{warnings} warning{'s' if warnings != 1 else ''}")
+            self.problems_title.setText(", ".join(words).upper())
+            for problem in problems:
+                self.problem_rows.addLayout(self._problem_row(problem))
+            self.problem_rows.addStretch(1)
+            self.problems.setVisible(True)
+        if not result.get("can_import"):
+            self.show_problem(str(result.get("blocked") or "This folder cannot be imported."))
+        self.ok_button.setEnabled(bool(result.get("can_import")))
+        return bool(result.get("can_import"))
+
+    @staticmethod
+    def _problem_row(problem: dict[str, Any]) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        error = problem.get("severity") == "error"
+        badge = QLabel("left out" if error else "warning")
+        set_role(badge, "badge-deleted" if error else "badge-promoted")
+        badge.setAlignment(Qt.AlignmentFlag.AlignTop)
+        row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(0)
+        message = QLabel(str(problem.get("message", "")))
+        message.setWordWrap(True)
+        message.setMinimumWidth(1)
+        text.addWidget(message)
+        if problem.get("path"):
+            path = _muted(str(problem["path"]))
+            path.setMinimumWidth(1)
+            text.addWidget(path)
+        row.addLayout(text, 1)
+        return row
+
+    def start_import(self) -> None:
+        if not self.ok_button.isEnabled():
+            return
+        self.ok_button.setEnabled(False)
+        self.preview_button.setEnabled(False)
+        self.folder.setEnabled(False)
+        self.show_problem("")
+        try:
+            status = self.api.raw("tm4.import", tm4_path=self.folder.text().strip())
+        except HubError as exc:
+            self.show_problem(exc.message)
+            self.folder.setEnabled(True)
+            self.preview_button.setEnabled(True)
+            return
+        self._job = status["job"]
+        self.project_root = status.get("project_root") or self.folder.text().strip()
+        self.progress.show()
+        self.progress_text.show()
+        self._show_progress(status)
+        self._timer.start()
+
+    def _show_progress(self, status: dict[str, Any]) -> None:
+        total, done = int(status.get("total") or 0), int(status.get("done") or 0)
+        self.progress.setRange(0, max(total, 1) if total else 0)
+        self.progress.setValue(done)
+        self.progress_text.setText(
+            f"Importing: {done} of {total} records" if total else "Reading the TM4 project..."
+        )
+
+    def poll(self) -> None:
+        if self._job is None:
+            return
+        try:
+            status = self.api.raw("tm4.import_status", job=self._job)
+        except HubError as exc:
+            self._timer.stop()
+            self.show_problem(exc.message)
+            return
+        self._show_progress(status)
+        if status.get("state") == "running":
+            return
+        self._timer.stop()
+        if status.get("state") == "failed":
+            error = status.get("error") or {}
+            self.show_problem(str(error.get("message") or "The import stopped."))
+            self.folder.setEnabled(True)
+            self.preview_button.setEnabled(True)
+            return
+        self.imported = status
+        self.accept()
+
+    def wait(self, timeout_s: float = 60.0) -> bool:
+        """Poll until the import finishes (tests and scripts)."""
+        import time
+
+        end = time.monotonic() + timeout_s
+        while self._timer.isActive() and time.monotonic() < end:
+            time.sleep(0.05)
+            self.poll()
+        return self.imported is not None
+
+    def summary_text(self) -> str:
+        created = (self.imported or {}).get("created") or {}
+        parts = [_counted(n, k) for k, n in created.items() if n]
+        name = os.path.basename(os.path.normpath(self.project_root))
+        return f"Imported {name}: {', '.join(parts) or 'nothing new'}"
