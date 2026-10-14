@@ -1,6 +1,6 @@
 """Smoke-test an installed Tik Manager 5 (standard library only; any Python 3.9+ runs it).
 
-    python packaging/smoke.py --home INSTALL_DIR [--hub HUB_EXE] [--work DIR]
+    python packaging/smoke.py --home INSTALL_DIR [--work DIR]
         [--transcript FILE] [--summary FILE] [--skip-hub]
 
 ``INSTALL_DIR`` is the folder an installer filled (it holds ``python/``, ``src/``,
@@ -11,8 +11,8 @@
 3. a first save and a publish through the DCC bridge (the standalone handler, as a DCC
    panel would do it), then ``tik verify`` and ``tik info``;
 4. ``tik sidecar`` starts and answers ``engine.ping``;
-5. the hub's ``--smoke`` attaches to that sidecar, then starts its own from the bundled
-   Python (``--no-attach``);
+5. the hub's ``--smoke`` on the bundled Python opens the project and builds its window
+   off screen (PySide6 included);
 6. ``tik dcc list`` (and ``--json``).
 
 Each command and its output go to ``--transcript``; a Markdown table to ``--summary``
@@ -116,7 +116,6 @@ def _quote(arg: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--home", type=Path, required=True)
-    parser.add_argument("--hub", type=Path, help="default: HOME/hub/Tik.Hub(.exe)")
     parser.add_argument("--work", type=Path, help="scratch folder (default: a temp folder)")
     parser.add_argument("--transcript", type=Path)
     parser.add_argument("--summary", type=Path)
@@ -129,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     work.mkdir(parents=True, exist_ok=True)
     project = work / "SmokeShow"
     run_dir = work / "run"
-    hub = args.hub or home / "hub" / ("Tik.Hub.exe" if smoke.windows else "Tik.Hub")
+    hub = [str(smoke.python), "-E", "-s", str(home / "hub" / "run_hub.py")]
     version = (home / "VERSION").read_text().strip() if (home / "VERSION").is_file() else ""
     smoke.write(f"Tik Manager 5 smoke test of {home} (version {version or '?'})\n")
 
@@ -161,12 +160,6 @@ def main(argv: list[str] | None = None) -> int:
             [str(smoke.python), "-E", "-s", "-c", PING, str(discovery)],
             expect="engine.ping",
         )
-        if not args.skip_hub:
-            smoke.run(
-                "hub --smoke (attached to the sidecar)",
-                [str(hub), "--smoke", str(project), "--runtime-dir", str(run_dir)],
-                expect="smoke ok",
-            )
         smoke.run(
             "sidecar shuts down",
             [str(smoke.python), "-E", "-s", "-c", PING, str(discovery), "shutdown"],
@@ -177,15 +170,8 @@ def main(argv: list[str] | None = None) -> int:
             sidecar.kill()
     if not args.skip_hub:
         smoke.run(
-            "hub --smoke (starts the bundled Python)",
-            [
-                str(hub),
-                "--smoke",
-                str(project),
-                "--runtime-dir",
-                str(work / "run-hub"),
-                "--no-attach",
-            ],
+            "hub --smoke (bundled Python and PySide6)",
+            [*hub, "--smoke", str(project)],
             expect="smoke ok",
         )
     smoke.run("tik dcc list", smoke.tik_cmd("dcc", "list"))

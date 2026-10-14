@@ -94,4 +94,5 @@ def test_smoke_opens_the_project(project, capsys):
     from tik_manager5_hub.app import main
 
     assert main(["--smoke", str(project[0])]) == 0
-    assert "records in the tree" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "records in the tree" in out and "smoke ok" in out

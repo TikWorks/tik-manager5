@@ -6,7 +6,7 @@
 ; The staged folder comes from `python packaging/build.py stage win-x64 ...`.
 ;
 ; Per-user by default: no admin rights, installs to %LOCALAPPDATA%\Programs\TikManager5,
-; puts bin\ (tik.cmd) on the user's PATH and adds "Tik Manager Hub" to the Start menu.
+; puts bin\ (tik.cmd, tik-hub.cmd) on the user's PATH and adds "Tik Manager Hub" to the Start menu.
 ; /ALLUSERS installs for everyone (needs admin). Two clicks: Install, then Finish (which by
 ; default installs into the detected DCCs and opens the hub). Silent:
 ;   TikManager5-<version>-win-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER
@@ -56,7 +56,7 @@ ChangesEnvironment=yes
 CloseApplications=yes
 SetupLogging=yes
 UninstallDisplayName=Tik Manager 5
-UninstallDisplayIcon={app}\hub\Tik.Hub.exe
+UninstallDisplayIcon={app}\python\pythonw.exe
 #ifdef Sign
 ; ISCC /Stiksign="signtool.exe sign /f cert.pfx /p ... /fd sha256 /tr <timestamp url> /td sha256 $f"
 SignTool=tiksign
@@ -70,11 +70,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Tik Manager Hub"; Filename: "{app}\hub\Tik.Hub.exe"; WorkingDir: "{userdocs}"; Comment: "Tik Manager 5 project hub"
+; pythonw.exe: the hub starts without a console window.
+Name: "{autoprograms}\Tik Manager Hub"; Filename: "{app}\python\pythonw.exe"; Parameters: "-E -s ""{app}\hub\run_hub.py"""; WorkingDir: "{userdocs}"; Comment: "Tik Manager 5 project hub"
 
 [Run]
 Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli dcc install --all"; WorkingDir: "{app}"; StatusMsg: "Installing Tik Manager into the DCCs found on this computer..."; Description: "Install Tik Manager into detected DCCs"; Flags: postinstall runhidden waituntilterminated; Check: not NoDcc
-Filename: "{app}\hub\Tik.Hub.exe"; WorkingDir: "{userdocs}"; Description: "Open Tik Manager Hub"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\python\pythonw.exe"; Parameters: "-E -s ""{app}\hub\run_hub.py"""; WorkingDir: "{userdocs}"; Description: "Open Tik Manager Hub"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli dcc install --all --uninstall"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "TikDccUninstall"

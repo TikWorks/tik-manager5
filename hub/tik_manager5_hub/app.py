@@ -46,6 +46,25 @@ def smoke(project: str | None) -> int:
             return 1
         nodes = api.call("project.tree")["nodes"]
         print(f"opened {opened['project_root']}: {len(nodes)} records in the tree")
+    # Build the main window off screen, so a broken Qt install fails here and not on a desk.
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import __version__ as pyside_version
+    from PySide6.QtWidgets import QApplication
+
+    from tik_manager5_hub.main_window import MainWindow
+    from tik_manager5_hub.settings import HubSettings
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    with tempfile.TemporaryDirectory() as scratch:
+        settings = HubSettings.load(os.path.join(scratch, "hub.json"))
+        window = MainWindow(api, settings, live_updates=False)
+        window.background.shutdown()
+        window.deleteLater()
+    app.processEvents()
+    print(f"main window built with PySide6 {pyside_version}")
+    print("smoke ok")
     return 0
 
 

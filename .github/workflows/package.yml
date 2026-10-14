@@ -1,10 +1,10 @@
 name: Package
 
 # Builds the installers, installs each one on a clean runner and smoke-tests it:
-#   Windows: Inno Setup installer (per-user, no admin), Python + engine + bridge + hub
-#   macOS:   .dmg per architecture with "TikManager.app" (hub + Python + engine + bridge)
+#   Windows: Inno Setup installer (per-user, no admin), Python + PySide6 + engine + bridge + hub
+#   macOS:   .dmg per architecture with "TikManager.app" (the same, in one app bundle)
 #   Linux:   tar.gz with install.sh
-# Downloads happen only here, at build time (the pinned Python, NuGet packages, Inno Setup).
+# Downloads happen only here, at build time (the pinned Python and PySide6, Inno Setup).
 # The packages themselves make no network calls.
 #
 # Signing runs only when the secrets exist (forks and PRs from forks build unsigned):
@@ -23,8 +23,6 @@ permissions:
   contents: read
 
 env:
-  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-  DOTNET_NOLOGO: "1"
   PYTHONUTF8: "1"
 
 jobs:
@@ -38,9 +36,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
 
       - name: Version stamp
         shell: pwsh
@@ -65,8 +60,14 @@ jobs:
       - name: Build the engine wheel
         run: python -m pip wheel . --no-deps -w build/dist
 
-      - name: Publish the hub (self-contained, single file)
-        run: dotnet publish hub/src/Tik.Hub/Tik.Hub.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o build/hub-win-x64
+      - name: Cache the pinned PySide6
+        uses: actions/cache@v4
+        with:
+          path: build/qt-win-x64
+          key: qt-win-x64-${{ hashFiles('packaging/python-pins.json') }}
+
+      - name: Download the pinned PySide6 (SHA-256 checked)
+        run: python packaging/build.py fetch-qt win-x64 --out build/qt-win-x64
 
       - name: Prepare code signing
         if: env.HAS_WINDOWS_CERT == 'true'
@@ -81,20 +82,11 @@ jobs:
           "SIGN_PFX=$pfx" >> $env:GITHUB_ENV
           "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
 
-      - name: Sign the hub
-        if: env.HAS_WINDOWS_CERT == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: |
-          & $env:SIGNTOOL sign /f $env:SIGN_PFX /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 build/hub-win-x64/Tik.Hub.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-
       - name: Stage the install folder
         shell: pwsh
         run: |
           $wheel = (Get-Item build/dist/*.whl).FullName
-          python packaging/build.py stage win-x64 --out build/stage-win-x64 --wheel $wheel --hub build/hub-win-x64 --python-archive build/python-win-x64.tar.gz
+          python packaging/build.py stage win-x64 --out build/stage-win-x64 --wheel $wheel --qt-wheels build/qt-win-x64 --python-archive build/python-win-x64.tar.gz
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -127,7 +119,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:HAS_WINDOWS_CERT -eq 'true') {
-            "**Windows:** installer, uninstaller and hub signed with the WINDOWS_CERT_PFX certificate." >> $env:GITHUB_STEP_SUMMARY
+            "**Windows:** installer and uninstaller signed with the WINDOWS_CERT_PFX certificate." >> $env:GITHUB_STEP_SUMMARY
           } else {
             "**Windows:** unsigned build (no WINDOWS_CERT_PFX secret). SmartScreen shows 'Windows protected your PC': More info > Run anyway." >> $env:GITHUB_STEP_SUMMARY
           }
@@ -181,7 +173,7 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           New-Item -ItemType Directory -Force build/shots | Out-Null
           $project = (Resolve-Path build/smoke/SmokeShow).Path
-          $p = Start-Process -PassThru -FilePath "$env:TIK_HOME\hub\Tik.Hub.exe" -ArgumentList "`"$project`""
+          $p = Start-Process -PassThru -FilePath "$env:TIK_HOME\python\pythonw.exe" -ArgumentList '-E', '-s', "`"$env:TIK_HOME\hub\run_hub.py`"", "`"$project`""
           Start-Sleep -Seconds 25
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
@@ -235,9 +227,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
 
       - name: Version stamp
         run: echo "TIK_VERSION=$(python packaging/build.py version)" >> "$GITHUB_ENV"
@@ -254,12 +243,18 @@ jobs:
       - name: Build the engine wheel
         run: python -m pip wheel . --no-deps -w build/dist
 
-      - name: Publish the hub (self-contained)
-        run: dotnet publish hub/src/Tik.Hub/Tik.Hub.csproj -c Release -r ${{ matrix.rid }} --self-contained -p:PublishSingleFile=true -p:DebugType=none -o build/hub-${{ matrix.rid }}
+      - name: Cache the pinned PySide6
+        uses: actions/cache@v4
+        with:
+          path: build/qt-${{ matrix.rid }}
+          key: qt-${{ matrix.rid }}-${{ hashFiles('packaging/python-pins.json') }}
+
+      - name: Download the pinned PySide6 (SHA-256 checked)
+        run: python packaging/build.py fetch-qt ${{ matrix.rid }} --out build/qt-${{ matrix.rid }}
 
       - name: Stage and make TikManager.app
         run: |
-          python packaging/build.py stage ${{ matrix.rid }} --out build/stage --wheel build/dist/*.whl --hub build/hub-${{ matrix.rid }} --python-archive build/python-${{ matrix.rid }}.tar.gz
+          python packaging/build.py stage ${{ matrix.rid }} --out build/stage --wheel build/dist/*.whl --qt-wheels build/qt-${{ matrix.rid }} --python-archive build/python-${{ matrix.rid }}.tar.gz
           python packaging/build.py macos-app --stage build/stage --out build/app
 
       - name: Import the signing certificate
@@ -336,7 +331,7 @@ jobs:
           cp -R "$MOUNT/TikManager.app" "$HOME/Applications/"
           hdiutil detach "$MOUNT"
           APP="$HOME/Applications/TikManager.app"
-          python packaging/smoke.py --home "$APP/Contents/Resources/tik" --hub "$APP/Contents/MacOS/Tik.Hub" --work build/smoke --transcript build/smoke-macos.txt --summary "$GITHUB_STEP_SUMMARY"
+          python packaging/smoke.py --home "$APP/Contents/Resources/tik" --work build/smoke --transcript build/smoke-macos.txt --summary "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always() && matrix.smoke
@@ -353,9 +348,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
 
       - name: Version stamp
         run: echo "TIK_VERSION=$(python packaging/build.py version)" >> "$GITHUB_ENV"
@@ -372,12 +364,18 @@ jobs:
       - name: Build the engine wheel
         run: python -m pip wheel . --no-deps -w build/dist
 
-      - name: Publish the hub (self-contained, single file)
-        run: dotnet publish hub/src/Tik.Hub/Tik.Hub.csproj -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o build/hub-linux-x64
+      - name: Cache the pinned PySide6
+        uses: actions/cache@v4
+        with:
+          path: build/qt-linux-x64
+          key: qt-linux-x64-${{ hashFiles('packaging/python-pins.json') }}
+
+      - name: Download the pinned PySide6 (SHA-256 checked)
+        run: python packaging/build.py fetch-qt linux-x64 --out build/qt-linux-x64
 
       - name: Stage and pack
         run: |
-          python packaging/build.py stage linux-x64 --out build/stage --wheel build/dist/*.whl --hub build/hub-linux-x64 --python-archive build/python-linux-x64.tar.gz
+          python packaging/build.py stage linux-x64 --out build/stage --wheel build/dist/*.whl --qt-wheels build/qt-linux-x64 --python-archive build/python-linux-x64.tar.gz
           python packaging/build.py linux-tarball --stage build/stage --out build/installers
           cd build/installers && sha256sum *.tar.gz > "tik-manager5-${TIK_VERSION}-linux-x64.tar.gz.sha256"
           echo "**Linux:** tar.gz (not signed; check it against the .sha256 file)." >> "$GITHUB_STEP_SUMMARY"
@@ -403,6 +401,9 @@ jobs:
           test -f "$HOME/.config/blender/4.2/scripts/addons/tik_manager5.py"
           test -x "$HOME/.local/bin/tik"
           test -f "$HOME/.local/share/applications/tik-manager5-hub.desktop"
+
+      - name: Qt's runtime libraries (a desktop has them; the runner may not)
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
 
       - name: Smoke test the installed copy
         run: python packaging/smoke.py --home "$HOME/.local/share/tik-manager5" --work build/smoke --transcript build/smoke-linux.txt --summary "$GITHUB_STEP_SUMMARY"

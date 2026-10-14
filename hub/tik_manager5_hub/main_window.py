@@ -59,6 +59,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.settings = settings
         self.background = background or Background()
         self.live_updates = live_updates
+        self._project_name = ""
         self.nodes: list[dict[str, Any]] = []
         self.works: list[dict[str, Any]] = []
         self.presence: dict[str, list[dict[str, Any]]] = {}
@@ -386,7 +387,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def _update_project_ui(self) -> None:
         is_open = self.api.is_open
         self.stack.setCurrentIndex(1 if is_open else 0)
-        self.project_label.setText(getattr(self, "_project_name", "") if is_open else "")
+        self.project_label.setText(self._project_name if is_open else "")
         self.refresh_button.setEnabled(is_open)
         self.search.setEnabled(is_open)
         title = "Tik Manager 5"

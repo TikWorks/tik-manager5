@@ -2,7 +2,7 @@
 
 Tik Manager 5 installs without admin rights and without a network connection, so it also
 works in locked-down studios. Each package carries its own Python, the engine, the DCC
-integration and the hub. You do not need to install Python or .NET first.
+integration and the hub. You do not need to install Python or Qt first.
 
 ## Where to get it
 
@@ -266,15 +266,16 @@ something is wrong (see `tik verify --help`).
 
 | Folder | What |
 |---|---|
-| `python/` | CPython 3.13 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), the same build on all three systems, pinned by SHA-256 in `packaging/python-pins.json` |
+| `python/` | CPython 3.13 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), the same build on all three systems, with PySide6 (QtCore, QtGui, QtWidgets) for the hub; both pinned by SHA-256 in `packaging/python-pins.json` |
 | `src/` | the engine (`tik`), unpacked from its wheel |
 | `bridge/` | the DCC integration (`tik_bridge`) |
-| `hub/` | the hub, self-contained (.NET included) |
-| `bin/` | `tik` (and `tik-hub` on macOS and Linux) |
-| `wheels/` | the engine wheel, for installing into another Python 3.11+ with pip |
+| `hub/` | the hub (`run_hub.py` and `tik_manager5_hub`), run by `python/` |
+| `bin/` | `tik` and `tik-hub` (`tik.cmd` and `tik-hub.cmd` on Windows) |
+| `wheels/` | the engine wheel, for installing into another Python 3.10+ with pip |
 
-On macOS the hub is `TikManager.app/Contents/MacOS` and the rest is in
-`TikManager.app/Contents/Resources/tik`.
+On macOS all of it is in `TikManager.app/Contents/Resources/tik`, and
+`TikManager.app/Contents/MacOS/TikManager` starts the hub with that Python. On Windows the
+Start menu entry runs `python\pythonw.exe hub\run_hub.py`, so no console window opens.
 
 Why python-build-standalone rather than python.org's Windows "embeddable" zip: its builds
 carry published SHA-256 checksums we pin (python.org's downloads page lists none in a form a
@@ -288,7 +289,8 @@ Building the packages: `.github/workflows/package.yml` runs `packaging/build.py`
 docstring) on GitHub's Windows, macOS and Linux runners, installs each package and runs
 `packaging/smoke.py` against the installed copy: `tik --version`, `tik init`,
 `tik create`, a first save and publish through the bridge, `tik verify`, the sidecar,
-`Tik.Hub --smoke` and `tik dcc list`. The installers and smoke transcripts are uploaded as
+the hub's `--smoke` (which opens the project and builds its window off screen) and
+`tik dcc list`. The installers and smoke transcripts are uploaded as
 workflow artifacts; a `v*` tag also attaches them to a draft release.
 
 Signing runs only when the repository has the secrets: `WINDOWS_CERT_PFX` and
@@ -296,7 +298,7 @@ Signing runs only when the repository has the secrets: `WINDOWS_CERT_PFX` and
 `MACOS_SIGN_IDENTITY` (Developer ID), and `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD`
 (notarization). Without them the builds are unsigned and the workflow summary says so.
 
-The version comes from one place, `__version__` in `src/tik_manager5/__init__.py`: the wheel, the
-hub (`hub/Directory.Build.props`), the installers' names and their version info all read it.
+The version comes from one place, `__version__` in `src/tik_manager5/__init__.py`: the wheel,
+the installers' names and their version info all read it.
 
 To work from a source checkout instead, see the README ("Develop").

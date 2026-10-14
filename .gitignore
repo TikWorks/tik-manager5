@@ -220,10 +220,5 @@ __marimo__/
 # Claude Code worktrees
 .claude/worktrees/
 
-# Hub (C#/Avalonia) build output
-hub/**/bin/
-hub/**/obj/
-hub/**/TestResults/
-*.user
-!hub/src/Tik.Hub/app.manifest
+# Hub tools' scratch output
 hub/tools/.thumbs/

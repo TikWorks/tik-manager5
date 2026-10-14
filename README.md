@@ -24,7 +24,7 @@ Download the installer for your computer from a release or from the latest run o
   **Install into DCCs.command**.
 - **Linux:** unpack the `.tar.gz` and run `install.sh`.
 
-Each package carries its own Python and .NET, makes no network calls and works offline. See
+Each package carries its own Python with PySide6, makes no network calls and works offline. See
 `docs/installing.md` (signing, silent installs, `tik dcc`, what goes where).
 
 Teams sharing a project through Dropbox or another sync folder can run a small relay so two
@@ -37,9 +37,9 @@ assigned to them, and their publishes wait in the studio's inbox until accepted
 
 | Path | What it is | License |
 |---|---|---|
-| `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.11+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
+| `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.10+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
-| `hub/` | The desktop hub (C#, Avalonia): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Talks to the engine through the sidecar. | Proprietary, see `hub/LICENSE` |
+| `hub/` | The desktop hub (PySide6, Python 3.11+): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Runs the engine in its own process, or drives a DCC through that DCC's sidecar. | Proprietary, see `hub/LICENSE` |
 | `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | Proprietary, see `relay/LICENSE` |
 | `gateway/` | The gateway: serves a project to external seats (freelancers), every request authorized and audited, their publishes into the studio's inbox (decision 0007). | Proprietary, see `gateway/LICENSE` |
 | `packaging/` | Builds the Windows installer, the macOS dmg and the Linux tarball (`.github/workflows/package.yml`), and smoke-tests an installed copy. | |
@@ -83,22 +83,23 @@ Subproject, New Task, Edit and Delete; tick Show deleted to restore.
 
 ## Run the hub
 
-Needs the .NET 10 SDK and a Python 3.11+ with the engine installed (`pip install -e .`).
+Needs Python 3.11+ with PySide6 (`pip install -e ".[dev]" PySide6 pytest-qt`).
 
 ```
-dotnet run --project hub/src/Tik.Hub -- [PROJECT_ROOT] [--python PATH]
-dotnet test hub/Tik.Hub.sln
+python hub/run_hub.py [PROJECT_ROOT] [--focus ID] [--runtime-dir DIR]
+pytest -q hub/pytests
 ```
 
-The hub starts the sidecar (`python -m tik_manager5.sidecar`, see `docs/sidecar-protocol.md`) or
-attaches to one that is already running. Python is taken from `--python`, then the hub
-settings, then `TIK_PYTHON`, then the Python an installer put beside the hub, then
-`python3` / `python`. `--smoke PROJECT_ROOT` opens the project through the sidecar without a
-window and exits 0 when that worked; `--version` prints the version. Settings (Python, DCC executables,
-recent projects) live in `hub.json`: `%APPDATA%\Tik` on Windows,
+Without a project the hub reopens the last one, or shows its project picker. On its own it
+runs the engine in its own process; started from a DCC, it attaches to that DCC's sidecar
+(`--runtime-dir`, see `docs/sidecar-protocol.md`) and shows the DCC's Save, Increment and
+Publish buttons. `--smoke PROJECT_ROOT` opens the project and builds the window off screen,
+then exits 0 when that worked; `--version` prints the version. Settings (DCC executables,
+recent projects, projects root, bookmarks) live in `hub.json`: `%APPDATA%\Tik` on Windows,
 `~/Library/Application Support/Tik` on macOS, `~/.config/tik` elsewhere. DCCs not set there
 are found through `TIK_MAYA_EXE` (and so on), the usual install folders, then `PATH`. A TM4
-project opens once it has been imported with `tik import-tm4`. Set `TIK_HUB_COMMAND` to the
-hub command so the DCC panel's "Open hub" starts it on the open work version.
+project opens once it has been imported with `tik import-tm4`. A DCC's "Open hub" runs the
+hub with `TIK_HUB_PYTHON`, else the Python an installer put beside it, else the DCC's own
+Python when it has 3.11+ and PySide6; `TIK_HUB_COMMAND` replaces the whole command.
 
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.

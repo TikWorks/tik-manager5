@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tik-engine"
-# The one version stamp: src/tik_manager5/__init__.py. The hub (hub/Directory.Build.props), the
-# bridge and the installers (packaging/build.py version) all read it from there.
+# The one version stamp: src/tik_manager5/__init__.py. The bridge and the installers
+# (packaging/build.py version) read it from there.
 dynamic = ["version"]
 description = "Tik Manager 5 engine: file-first pipeline store, versioning and publishing."
 readme = "README.md"

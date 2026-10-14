@@ -48,11 +48,16 @@ The hub is the package `hub/tik_manager5_hub`: PySide6, Python 3.11+, run with
 
 ## Consequences
 
-- The C# hub (`hub/src`, `hub/tests`) stays in the tree until the PySide6 hub covers every
-  screen it has: metadata, conflicts, inbox, publish workflows, trackers, New Project with
-  TM4 import and templates, and settings. Then it is deleted.
-- Packaging must put PySide6 into the bundled Python and ship `hub/run_hub.py` with
-  `hub/tik_manager5_hub` in place of the built `Tik.Hub`. Until then, the installers still
-  ship the C# hub, which `find_hub_command` falls back to.
+- 2026-10-14: the C# hub (`hub/src`, `hub/tests`, `hub/Tik.Hub.sln`) is deleted, and nothing in
+  CI or packaging uses .NET any more (Arda: "we no longer have (or should have) any
+  dependencies" on it). It is in git history for porting the screens the PySide6 hub does not
+  have yet: metadata, conflicts, inbox, publish workflows, trackers, New Project with TM4
+  import and templates, and settings.
+- The installers ship `hub/run_hub.py` and `hub/tik_manager5_hub` with PySide6-Essentials and
+  shiboken6 (pinned in `packaging/python-pins.json`) in the bundled Python. Windows starts the
+  hub with `pythonw.exe` (no console), macOS with a launcher script in
+  `TikManager.app/Contents/MacOS`, Linux with `bin/tik-hub`. The bridge no longer falls back to
+  a frozen `Tik.Hub`.
+- CI's Hub jobs run `hub/pytests` with PySide6 on Linux and Windows.
 - The hub keeps the C# hub's settings file and its schema, so a user's DCC paths, recent
   projects and theme carry over.

@@ -117,24 +117,15 @@ def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
 
     ``home`` is the folder holding ``bridge/`` (default: this bridge's). The hub is
     ``<home>/hub/run_hub.py`` (PySide6), run with the first Python found by
-    ``find_hub_python``. Without a Python for it, an installed frozen hub
-    (``<home>/hub/Tik.Hub``) is the fallback.
+    ``find_hub_python``.
     """
     if home is None:
         home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     script = os.path.join(home, "hub", "run_hub.py")
-    if os.path.isfile(script):
-        python = find_hub_python(home)
-        if python:
-            return [python, os.path.normpath(script)]
-    exe = "Tik.Hub.exe" if sys.platform.startswith("win") else "Tik.Hub"
-    for candidate in (
-        os.path.join(home, "hub", exe),
-        os.path.join(home, "..", "..", "MacOS", exe),
-    ):
-        if os.path.isfile(candidate):
-            return [os.path.normpath(candidate)]
-    return None
+    if not os.path.isfile(script):
+        return None
+    python = find_hub_python(home)
+    return [python, os.path.normpath(script)] if python else None
 
 
 #: The hub's own floor (PySide6 needs it; the engine alone runs on 3.10).

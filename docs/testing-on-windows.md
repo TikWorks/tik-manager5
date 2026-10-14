@@ -3,7 +3,7 @@
 There are two ways in:
 
 - **The installer (about 5 minutes).** Nothing to install first. Start here.
-- **From the source code (about 30 minutes).** Needs Python and .NET; for trying a change
+- **From the source code (about 30 minutes).** Needs Python; for trying a change
   that has no installer yet. It starts at Step 1 below.
 
 Everything you type goes into a **Command Prompt** window. To open one: press the Windows
@@ -66,7 +66,7 @@ also takes the Tik Manager menu out of the DCCs. More details: `docs/installing.
 
 The rest of this guide installs Tik Manager 5 from its source code. You will:
 
-1. install three free tools,
+1. install Python,
 2. download Tik Manager 5,
 3. make a small test project in the hub (the desktop app),
 4. look around it,
@@ -92,20 +92,10 @@ You should see `Python 3.13.x` (3.11 or newer is fine). If Windows opens the Mic
 instead, the PATH box was not ticked: run the installer again, choose **Modify**, and tick
 "Add Python to environment variables".
 
-## Step 2: Install the .NET 10 SDK
+## Step 2: (nothing to install)
 
-The hub is built with .NET.
-
-1. Go to https://dotnet.microsoft.com/download/dotnet/10.0
-2. In the **SDK** column, download the **Windows x64** installer and run it.
-
-Check it in a **new** Command Prompt:
-
-```
-dotnet --version
-```
-
-You should see a number starting with `10.`.
+The hub is a Python app (PySide6). Step 4 installs everything it needs into Tik Manager's
+own Python, so there is no second tool to install.
 
 ## Step 3: Download Tik Manager 5
 
@@ -124,7 +114,7 @@ In a Command Prompt:
 cd C:\tik-manager5
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[dev]"
+pip install -e ".[dev]" PySide6 pytest-qt
 ```
 
 The third line turns on a private Python for Tik Manager; your prompt now starts with
@@ -153,15 +143,21 @@ pytest -q
 
 ## Step 5: Make a test project in the hub
 
+> The hub was rewritten in PySide6 (decision 0010). Steps 5 to 13 were written for the
+> earlier hub: the main window, the tree, works and versions, and Maya's buttons are the
+> same, but these screens are not in the new hub yet: New Project and Import TM4 Project,
+> Project Metadata, the conflicts triangle, trackers (Kitsu), publish workflows and the
+> inbox. Until they are, do those steps with the `tik` commands they mention
+> (`tik init`, `tik import-tm4`, `tik metadata`...).
+
 Make a folder `C:\TikTest` in Explorer first, then start the hub (the desktop app) with no
 project:
 
 ```
-dotnet run --project hub\src\Tik.Hub -- --python C:\tik-manager5\.venv\Scripts\python.exe
+python hub\run_hub.py
 ```
 
-The first time, `dotnet run` downloads parts and builds the app, which can take a minute or
-two. If Windows Firewall asks about network access, you can click **Cancel**: the hub only
+If Windows Firewall asks about network access, you can click **Cancel**: the hub only
 talks to its helper on your own computer.
 
 The window opens on **Open a project**, with **New Project…** and **Import TM4 Project…**
@@ -193,7 +189,7 @@ does:
    A folder that has other files in it is refused the same way.
 
 The next time, open it from **Recent projects** on the start screen, or pass the folder:
-`dotnet run --project hub\src\Tik.Hub -- C:\TikTest\MyShow --python ...`. The command line
+`python hub\run_hub.py C:\TikTest\MyShow`. The command line
 still does the same (`tik init C:\TikTest\MyShow --name "My Show" --template empty`;
 `tik templates list` shows the templates). **Projects ▾ > Save as Template…** saves an open
 project's subprojects and settings as a template of your own, which New Project lists from
@@ -276,7 +272,7 @@ it is.
 Each of these is also on the keyboard: **F2** renames the selected work, and **Delete**
 asks to delete the selected work or version.
 
-To open the hub again later, run the same `dotnet run` line from Step 5.
+To open the hub again later, run the same `python hub\run_hub.py` line from Step 5.
 
 **Without Maya:** the hub's sample builder makes a whole demo project with works,
 versions, thumbnails and publishes, and can then act as an artist's Maya on one work. From
@@ -284,7 +280,7 @@ versions, thumbnails and publishes, and can then act as an artist's Maya on one 
 
 ```
 python hub\pytests\sample_project.py build C:\TikTest\Demo
-dotnet run --project hub\src\Tik.Hub -- C:\TikTest\Demo --python C:\tik-manager5\.venv\Scripts\python.exe
+python hub\run_hub.py C:\TikTest\Demo
 ```
 
 The first line prints ids; `anim_work_id` is the work `anim_Animation_main`. With the hub
@@ -412,7 +408,7 @@ The same from the command line:
 
    ```
    tik import-tm4 C:\TikTest\TM4copy
-   dotnet run --project hub\src\Tik.Hub -- C:\TikTest\TM4copy --python C:\tik-manager5\.venv\Scripts\python.exe
+   python hub\run_hub.py C:\TikTest\TM4copy
    ```
 
 If your TM4 project keeps its database in a separate folder, add
@@ -518,7 +514,7 @@ Command Prompt (after the two "every time" lines from Step 4):
 ```
 python hub\pytests\sample_project.py build C:\TikTest\Inbox
 python hub\pytests\sample_project.py inbox C:\TikTest\Inbox C:\TikTest\InboxGateway
-dotnet run --project hub\src\Tik.Hub -- C:\TikTest\Inbox --python C:\tik-manager5\.venv\Scripts\python.exe
+python hub\run_hub.py C:\TikTest\Inbox
 ```
 
 1. Click **Settings** (top right). Under **INBOX PLUGIN FOLDERS** type
@@ -547,7 +543,7 @@ In a third Command Prompt (the two "every time" lines first), open Jane's sandbo
 
 ```
 set TIK_SEATS_CONFIG=C:\TikTest\InboxGateway\seats.json
-dotnet run --project hub\src\Tik.Hub -- C:\TikTest\InboxGateway\jane-sandbox --python C:\tik-manager5\.venv\Scripts\python.exe
+python hub\run_hub.py C:\TikTest\InboxGateway\jane-sandbox
 ```
 
 7. A blue banner says "Working as Jane Doe for Demo Show — only your assigned tasks are

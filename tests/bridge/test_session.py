@@ -265,9 +265,9 @@ def test_open_hub(session, project):
     session.hub_command = None
     session._hub_finder = lambda: None
     assert not session.open_hub().ok
-    session._hub_finder = lambda: ["/opt/tik/hub/Tik.Hub"]
+    session._hub_finder = lambda: ["/opt/tik/python/bin/python3", "/opt/tik/hub/run_hub.py"]
     assert session.open_hub().ok
-    assert launched.pop()[0] == ["/opt/tik/hub/Tik.Hub"]
+    assert launched.pop()[0] == ["/opt/tik/python/bin/python3", "/opt/tik/hub/run_hub.py"]
     session.hub_command = "tik hub --dock"
     start(session, project)
     assert session.open_hub().ok
@@ -328,15 +328,6 @@ def test_maya_2024_runs_the_hub_on_the_bundled_python(tmp_path, monkeypatch):
     bundled.parent.mkdir()
     bundled.write_text("")
     assert session_mod.find_hub_command(str(tmp_path)) == [str(bundled), str(script)]
-
-
-def test_find_hub_command_falls_back_to_a_frozen_hub(tmp_path, monkeypatch):
-    monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
-    exe = "Tik.Hub.exe" if session_mod.sys.platform.startswith("win") else "Tik.Hub"
-    installed = tmp_path / "hub" / exe
-    installed.parent.mkdir()
-    installed.write_text("")
-    assert session_mod.find_hub_command(str(tmp_path)) == [str(installed)]
 
 
 def test_open_work_version(session, project, handler):

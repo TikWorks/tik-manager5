@@ -13,6 +13,6 @@ Remove everything again:
 
     ./install.sh --uninstall
 
-Inside: python/ (a private CPython 3.13), src/ (the engine), bridge/ (the DCC integration),
-hub/ (the desktop hub), bin/ (tik, tik-hub), wheels/ (the engine wheel, to pip install into
-another Python 3.11+), licenses/.
+Inside: python/ (a private CPython 3.13 with PySide6), src/ (the engine), bridge/ (the DCC
+integration), hub/ (the desktop hub), bin/ (tik, tik-hub), wheels/ (the engine wheel, to pip
+install into another Python 3.10+), licenses/.

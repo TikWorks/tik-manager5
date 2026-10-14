@@ -55,7 +55,7 @@ fi
 
 mkdir -p "$BIN_DIR"
 printf '#!/bin/sh\nexec "%s/bin/tik" "$@"\n' "$PREFIX" > "$BIN_DIR/tik"
-printf '#!/bin/sh\nexec "%s/hub/Tik.Hub" "$@"\n' "$PREFIX" > "$BIN_DIR/tik-hub"
+printf '#!/bin/sh\nexec "%s/bin/tik-hub" "$@"\n' "$PREFIX" > "$BIN_DIR/tik-hub"
 chmod 755 "$BIN_DIR/tik" "$BIN_DIR/tik-hub"
 
 mkdir -p "$APPS_DIR"
@@ -64,7 +64,7 @@ cat > "$DESKTOP" <<EOF
 Type=Application
 Name=Tik Manager Hub
 Comment=Tik Manager 5 project hub
-Exec="$PREFIX/hub/Tik.Hub"
+Exec="$PREFIX/bin/tik-hub"
 Terminal=false
 Categories=Graphics;
 EOF

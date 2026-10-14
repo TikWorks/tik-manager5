@@ -1,8 +1,9 @@
 # Sidecar protocol, version 2
 
-The sidecar is the TM5 engine running as a helper process beside the hub. The
-hub (C#/Avalonia) talks to it with JSON-RPC 2.0 over HTTP on `127.0.0.1`. This
-document is the whole contract: a client can be written from it alone.
+The sidecar is the TM5 engine running as a helper process, inside a DCC or beside it. The
+hub (PySide6) talks to it with JSON-RPC 2.0 over HTTP on `127.0.0.1`; on its own, the hub
+runs the same methods in its own process. This document is the whole contract: a client
+can be written from it alone.
 
 - Engine side: `src/tik_manager5/sidecar/` (`api.py` holds the methods, `server.py` the
   HTTP transport). The machine-readable form of the method list is the
@@ -81,8 +82,8 @@ A new sidecar overwrites the file.
 
 - `POST http://127.0.0.1:<port>/rpc`, HTTP/1.1, keep-alive supported.
 - Request headers:
-  - `Host: 127.0.0.1:<port>` (or `localhost:<port>`). .NET `HttpClient` sets this
-    from the URL; use the literal `127.0.0.1` URL.
+  - `Host: 127.0.0.1:<port>` (or `localhost:<port>`). HTTP clients set this from the
+    URL; use the literal `127.0.0.1` URL.
   - `Authorization: Bearer <token>`
   - `Content-Type: application/json` (a `; charset=utf-8` suffix is fine)
   - `Content-Length: <n>`. Chunked bodies are refused, so send a buffered
