@@ -107,12 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     window.own_by_dcc()
     root = project or (settings.recent_projects[0] if settings.recent_projects else None)
     if root:
-        opened = window.open_project(root, focus=focus)
-        if not opened and not project:
-            # The last project is gone; the picker says so.
-            settings.forget_project(root)
-            settings.save()
-            window.start_page.set_recent(settings.recent_projects)
+        # A failed open shows why on the start page and keeps the project in the recent
+        # list: a network drive that is not connected yet must not cost the project.
+        window.open_project(root, focus=focus)
     code = app.exec()
     window.background.shutdown()
     api.close_project()

@@ -226,3 +226,4 @@ hub/**/obj/
 hub/**/TestResults/
 *.user
 !hub/src/Tik.Hub/app.manifest
+hub/tools/.thumbs/

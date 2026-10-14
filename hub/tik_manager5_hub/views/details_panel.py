@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
-from tik_manager5_hub.views.display import human_size, initials, local_time, thumbnail, version_meta
+from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
+from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["DetailsPanel"]
 
@@ -66,11 +67,15 @@ class DetailsPanel(QFrame):
         self.body = QVBoxLayout(self.content)
         self.body.setContentsMargins(16, 16, 16, 16)
         self.body.setSpacing(6)
+        self._preview_label: QLabel | None = None
+        self._preview_path: str | None = None
+        thumbnails().loaded.connect(self._thumbnail_loaded)
         self.show_nothing()
 
     # -- building ------------------------------------------------------------------------
 
     def _clear(self) -> None:
+        self._preview_label, self._preview_path = None, None
         while self.body.count():
             item = self.body.takeAt(0)
             widget = item.widget()
@@ -85,14 +90,20 @@ class DetailsPanel(QFrame):
         preview.setFixedHeight(PREVIEW_H)
         preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         set_role(preview, "thumb")
-        pixmap = thumbnail(path, PREVIEW_W, PREVIEW_H)
-        if pixmap is not None:
-            preview.setPixmap(pixmap)
-            preview.setScaledContents(True)
-        else:
-            preview.setText(fallback)
+        preview.setText(fallback)
+        self._preview_label, self._preview_path = preview, path
+        self._set_preview(thumbnails().get(path, PREVIEW_W, PREVIEW_H))
         self.body.addWidget(preview)
         self.body.addSpacing(8)
+
+    def _set_preview(self, pixmap) -> None:
+        if pixmap is not None and self._preview_label is not None:
+            self._preview_label.setPixmap(pixmap)
+            self._preview_label.setScaledContents(True)
+
+    def _thumbnail_loaded(self, path: str) -> None:
+        if path and path == self._preview_path:
+            self._set_preview(thumbnails().get(path, PREVIEW_W, PREVIEW_H))
 
     def _section(self, title: str, button: QPushButton | None = None) -> None:
         row = QHBoxLayout()

@@ -42,6 +42,23 @@ class Background:
     def __init__(self, workers: int = 4):
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tik-hub")
         self._bridge = _Bridge()
+        self._pending = 0
+        self._lock = threading.Lock()
+
+    def busy(self) -> bool:
+        """True while a job runs or its result has not reached the UI thread yet."""
+        return self._pending > 0
+
+    def _finish(self, callback: Callable[[], None] | None) -> Callable[[], None]:
+        def finish():
+            try:
+                if callback is not None:
+                    callback()
+            finally:
+                with self._lock:
+                    self._pending -= 1
+
+        return finish
 
     def on_ui(self, callback: Callable[[], None]) -> None:
         """Call ``callback`` on the UI thread (from any thread)."""
@@ -57,12 +74,12 @@ class Background:
             try:
                 result = fn()
             except BaseException as exc:  # handed to the UI, never lost on a thread
-                if failed is not None:
-                    self.on_ui(lambda e=exc: failed(e))
+                self.on_ui(self._finish(None if failed is None else (lambda e=exc: failed(e))))
                 return
-            if done is not None:
-                self.on_ui(lambda r=result: done(r))
+            self.on_ui(self._finish(None if done is None else (lambda r=result: done(r))))
 
+        with self._lock:
+            self._pending += 1
         self._pool.submit(work)
 
     def shutdown(self) -> None:

@@ -47,13 +47,12 @@ class StartPage(QWidget):
         set_role(title, "hero")
         layout.addWidget(title)
         hint = QLabel(
-            "Pick the folder of a Tik Manager project (the one holding the .tik folder), "
-            "or one you opened before."
+            "Pick a project from your projects folder or your bookmarks, or one you opened before."
         )
         hint.setWordWrap(True)
         set_role(hint, "muted")
         layout.addWidget(hint)
-        self.open_button = QPushButton("Open project folder...")
+        self.open_button = QPushButton("Set Project...")
         set_role(self.open_button, "primary")
         self.open_button.clicked.connect(self.open_folder_requested.emit)
         layout.addWidget(self.open_button)

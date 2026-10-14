@@ -33,9 +33,9 @@ from tik_manager5_hub.views.display import (
     dcc_badge,
     open_by_text,
     resized,
-    thumbnail,
     version_meta,
 )
+from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["WorksPanel", "ITEM_ROLE"]
 
@@ -131,7 +131,7 @@ class _VersionDelegate(_RowDelegate):
         self._background(painter, option, index)
         rect = option.rect
         thumb_rect = QRect(rect.left() + 8, rect.top() + 6, THUMB_W, THUMB_H)
-        pixmap = thumbnail(version.get("thumbnail_path"), THUMB_W, THUMB_H)
+        pixmap = thumbnails().get(version.get("thumbnail_path"), THUMB_W, THUMB_H)
         if pixmap is not None:
             path = QPainterPath()
             path.addRoundedRect(thumb_rect, 6, 6)
@@ -260,7 +260,9 @@ class WorksPanel(QFrame):
         set_role(self.versions_title, "section")
         right.addWidget(self.versions_title)
         self.versions = _list(_VersionDelegate())
+        self.versions.setUniformItemSizes(True)
         right.addWidget(self.versions, 1)
+        thumbnails().loaded.connect(self._thumbnail_loaded)
         columns.addLayout(left, 2)
         columns.addLayout(right, 3)
         layout.addWidget(self.lists, 1)
@@ -355,6 +357,19 @@ class WorksPanel(QFrame):
             self.versions.scrollToItem(chosen)
         else:
             self.version_selected.emit(None)
+
+    def _thumbnail_loaded(self, _path: str) -> None:
+        self.versions.viewport().update()
+
+    def update_rows(self, view: QListWidget, change) -> None:
+        """Replace each row's item with ``change(item)`` in place: no selection change,
+        no signals, just a repaint."""
+        for i in range(view.count()):
+            item = view.item(i)
+            old = item.data(ITEM_ROLE)
+            new = change(old)
+            if new is not old and new != old:
+                item.setData(ITEM_ROLE, new)
 
     def selected_work(self) -> dict[str, Any] | None:
         item = self.works.currentItem()

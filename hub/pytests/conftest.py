@@ -11,11 +11,14 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# The hub keeps project caches in the machine's cache folder; tests keep theirs apart.
+os.environ["TIK_CACHE_DIR"] = tempfile.mkdtemp(prefix="tik-hub-test-cache-")
 if not all(importlib.util.find_spec(name) for name in ("PySide6", "pytestqt")):
     # A skip raised here would be a collection error; ignoring the files skips them cleanly.
     collect_ignore_glob = ["test_*.py"]

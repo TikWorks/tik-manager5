@@ -120,11 +120,14 @@ class DccHost:
         from datetime import datetime, timezone
 
         from tik_manager5 import __version__
+        from tik_manager5.cache.location import default_cache_dir
         from tik_manager5.sidecar.api import PROTOCOL_VERSION, Dispatcher, SidecarApi
         from tik_manager5.sidecar.discovery import write_discovery
         from tik_manager5.sidecar.server import SidecarServer
 
-        api = SidecarApi(self._principal)
+        # The hub's project index lives in a local cache: a project on a share opens
+        # without re-reading every record.
+        api = SidecarApi(self._principal, cache_dir=default_cache_dir())
         server = SidecarServer(Dispatcher(api, self.registry()))
         info = {
             "pid": os.getpid(),

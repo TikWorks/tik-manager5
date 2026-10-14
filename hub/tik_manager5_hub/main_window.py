@@ -11,10 +11,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -63,6 +62,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.nodes: list[dict[str, Any]] = []
         self.works: list[dict[str, Any]] = []
         self.presence: dict[str, list[dict[str, Any]]] = {}
+        self._versions_token = 0
+        self.last_problem = ""
+        self._presence_token = 0
         self._event_poller: Poller | None = None
         self._dcc_poller: Poller | None = None
         self._reload_timer = QTimer(self, singleShot=True, interval=300)
@@ -237,7 +239,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def _fill_projects_menu(self) -> None:
         menu = self.projects_menu
         menu.clear()
-        menu.addAction("Open project folder...", self.choose_project)
+        menu.addAction("Set Project...", self.choose_project)
         if self.settings.recent_projects:
             menu.addSeparator()
             for root in self.settings.recent_projects:
@@ -252,27 +254,41 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             menu.addAction("Close project", self.close_project)
 
     def choose_project(self) -> None:
-        start = self.api.project_root or (self.settings.recent_projects or [""])[0]
-        folder = QFileDialog.getExistingDirectory(self, "Open a Tik Manager project", start)
-        if folder:
-            self.open_project(folder)
+        """TM4's Set Project: the projects root as a list, with bookmarks and recents."""
+        from tik_manager5_hub.views.project_dialog import ProjectDialog
+
+        def opener(root: str) -> str | None:
+            return None if self.open_project(root) else self.last_problem
+
+        dialog = ProjectDialog(
+            self.settings, opener, self.background, self.api.project_root, parent=self
+        )
+        dialog.exec()
 
     def open_project(self, root: str, focus: str | None = None) -> bool:
+        """Open ``root`` and show it where it was left. False (and ``last_problem``) when
+        it cannot be opened; the project stays in the recent list either way, since a
+        share that is slow to connect after login is not a deleted project."""
+        self.remember_selection()
         if not os.path.isdir(os.path.join(root, ".tik")):
             problem = (
                 f"{root} is not a Tik Manager project: it has no .tik folder."
                 if os.path.isdir(root)
-                else f"{root} does not exist."
+                else f"Cannot reach {root}. If it is on a network drive, check that the "
+                "drive is connected, then pick it again."
             )
+            self.last_problem = problem
             self.start_page.set_problem(problem)
             self.set_status(problem, error=True)
             return False
         try:
             opened = self.api.open_project(root)
         except HubError as exc:
+            self.last_problem = exc.message
             self.start_page.set_problem(exc.message)
             self.fail(exc, "Could not open the project")
             return False
+        self.last_problem = ""
         self.start_page.set_problem("")
         self.settings.remember_project(root)
         self.settings.save()
@@ -286,11 +302,47 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.set_status(f"Opened {self._project_name}")
         if focus:
             self.focus_record(focus)
+        else:
+            self.restore_selection()
         self.start_live_updates()
         self.refresh_dcc_state()
         return True
 
+    def remember_selection(self) -> None:
+        """Note what the open project shows, so it opens there next time."""
+        if not self.api.is_open:
+            return
+        node = self.tree_panel.selected_node()
+        work = self.works_panel.selected_work()
+        version = self.works_panel.selected_version()
+        self.settings.remember_selection(
+            self.api.project_root,
+            {
+                "node_id": node["id"] if node else None,
+                "work_id": work["id"] if work else None,
+                "version_id": version["id"] if version else None,
+                "tab": self.works_panel.tab,
+            },
+        )
+        self.settings.save()
+
+    def restore_selection(self) -> None:
+        """Select what was selected when this project was last shown."""
+        saved = self.settings.selection_for(self.api.project_root)
+        node = next((n for n in self.nodes if n["id"] == saved.get("node_id")), None)
+        if node is None:
+            return
+        tab = WorksPanel.PUBLISH if saved.get("tab") == WorksPanel.PUBLISH else WorksPanel.WORKS
+        if node["kind"] == "category":
+            self.reveal(node["id"], saved.get("work_id"), saved.get("version_id"), tab)
+            return
+        if self.works_panel.tab != tab:
+            self.works_panel.set_tab(tab, emit=False)
+        self.tree_panel.select(node["id"], emit=False)
+        self.on_node_selected(node, select_work=saved.get("work_id"))
+
     def close_project(self) -> None:
+        self.remember_selection()
         self.stop_live_updates()
         self.api.close_project()
         self.nodes, self.works = [], []
@@ -379,17 +431,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         works.sort(
             key=lambda w: (str(w.get("category_label", "")), str(w.get("label", "")).lower())
         )
-        self.presence = {}
-        if works:
-            try:
-                self.presence = self.api.call(
-                    "presence.who_has_open", work_ids=[w["id"] for w in works]
-                )["works"]
-            except HubError:
-                self.presence = {}
         for work in works:
             work["open_by"] = self.presence.get(work["id"], [])
         self.works = works
+        self._load_presence([w["id"] for w in works])
         if not works:
             self.works_panel.set_message(
                 "Nothing published here yet."
@@ -402,28 +447,89 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.works_panel.set_works(works, select_work)
 
     def on_work_selected(self, work: dict[str, Any] | None, select_version: str | None = None):
+        """Show ``work``'s versions. They are read on a worker thread without touching
+        their files (a share answers each file call in milliseconds), so the window stays
+        responsive however many versions there are; a newer selection drops older answers."""
         self.update_dcc_buttons()
+        self._versions_token += 1
+        token = self._versions_token
         if work is None:
             self.works_panel.set_versions([])
             self.details.show_nothing()
             return
         include_deleted = self.tree_panel.show_deleted.isChecked()
-        try:
-            if self.works_panel.tab == WorksPanel.WORKS:
-                found = self.api.call(
-                    "work_versions.details", work_id=work["id"], include_deleted=include_deleted
+        works_tab = self.works_panel.tab == WorksPanel.WORKS
+        api = self.api
+
+        def fetch():
+            if works_tab:
+                return api.call(
+                    "work_versions.details",
+                    work_id=work["id"],
+                    include_deleted=include_deleted,
+                    check_files=False,
                 )["work_versions"]
+            return api.call(
+                "publish_versions.details",
+                work_id=work["id"],
+                include_deleted=include_deleted,
+                check_files=False,
+            )["publish_versions"]
+
+        def show(found):
+            if token != self._versions_token:
+                return
+            if works_tab:
                 versions = [self._decorate_work_version(work, v) for v in found]
             else:
-                found = self.api.call(
-                    "publish_versions.details", work_id=work["id"], include_deleted=include_deleted
-                )
-                versions = [self._decorate_publish_version(v) for v in found["publish_versions"]]
-        except HubError as exc:
-            self.fail(exc, "Could not read the versions")
+                versions = [self._decorate_publish_version(v) for v in found]
+            versions.sort(key=lambda v: v["number"], reverse=True)
+            self.works_panel.set_versions(versions, select_version)
+
+        def failed(exc):
+            if token == self._versions_token:
+                self.fail(exc, "Could not read the versions")
+
+        self.background.run(fetch, show, failed)
+
+    def _load_presence(self, work_ids: list[str]) -> None:
+        """Who has these works open, read on a worker thread, then drawn on the rows."""
+        self._presence_token += 1
+        token = self._presence_token
+        if not work_ids:
             return
-        versions.sort(key=lambda v: v["number"], reverse=True)
-        self.works_panel.set_versions(versions, select_version)
+        api = self.api
+
+        def fetch():
+            return api.call("presence.who_has_open", work_ids=work_ids)["works"]
+
+        def show(found):
+            if token != self._presence_token:
+                return
+            self.presence = found
+            self.works_panel.update_rows(
+                self.works_panel.works, lambda w: {**w, "open_by": found.get(w["id"], [])}
+            )
+            work = self.works_panel.selected_work()
+            if work is not None:
+                self.works_panel.update_rows(
+                    self.works_panel.versions,
+                    lambda v: (
+                        {**v, "open_by_names": self._open_by_names(work, v)}
+                        if v.get("kind") == "work_version"
+                        else v
+                    ),
+                )
+                self.on_version_selected(self.works_panel.selected_version())
+
+        self.background.run(fetch, show, lambda _exc: None)
+
+    def _open_by_names(self, work: dict[str, Any], version: dict[str, Any]) -> list[str]:
+        return [
+            p.get("name") or p.get("user") or ""
+            for p in self.presence.get(work["id"], [])
+            if p.get("work_version_id") == version["id"]
+        ]
 
     def _decorate_work_version(self, work, detail: dict[str, Any]) -> dict[str, Any]:
         record = detail["record"]
@@ -435,11 +541,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             badges.append(("deleted", "danger", "danger_soft"))
         if detail.get("conflicts"):
             badges.append(("conflict", "warning", "warning_soft"))
-        open_by = [
-            p.get("name") or p.get("user") or ""
-            for p in self.presence.get(work["id"], [])
-            if p.get("work_version_id") == record["id"]
-        ]
+        open_by = self._open_by_names(work, record)
         return {
             **detail,
             "id": record["id"],
@@ -475,6 +577,44 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "source_id": body.get("work_version_id"),
         }
 
+    def _check_files(self, version: dict[str, Any]) -> None:
+        """Look up the selected version's files (listed unchecked) on a worker thread,
+        then show it again with what exists."""
+        if version["kind"] == "work_version":
+            if version.get("scene_exists") is not None or not version.get("abs_path"):
+                return
+            paths = [version["abs_path"]]
+        else:
+            elements = version.get("elements") or []
+            if all(e.get("exists") is not None for e in elements):
+                return
+            paths = [e["abs_path"] for e in elements if e.get("abs_path")]
+            if not paths:
+                return
+        api, version_id = self.api, version["id"]
+
+        def fetch():
+            return api.call("files.exist", paths=paths)["exists"]
+
+        def show(exists):
+            def checked(v):
+                if v.get("id") != version_id:
+                    return v
+                if v["kind"] == "work_version":
+                    return {**v, "scene_exists": bool(exists.get(v.get("abs_path")))}
+                elements = [
+                    {**e, "exists": bool(exists.get(e.get("abs_path")))}
+                    for e in v.get("elements") or []
+                ]
+                return {**v, "elements": elements}
+
+            self.works_panel.update_rows(self.works_panel.versions, checked)
+            selected = self.works_panel.selected_version()
+            if selected is not None and selected.get("id") == version_id:
+                self.on_version_selected(selected)
+
+        self.background.run(fetch, show, lambda _exc: None)
+
     def on_version_selected(self, version: dict[str, Any] | None) -> None:
         self.update_dcc_buttons()
         work = self.works_panel.selected_work()
@@ -482,6 +622,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.details.show_nothing()
             return
         self.details.dcc = self.api.dcc
+        self._check_files(version)
         if version["kind"] == "work_version":
             people = [
                 p
@@ -498,6 +639,22 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 number = ((source or {}).get("body") or {}).get("number")
                 version["source_text"] = f"Work version v{number:03d}" if number else ""
             self.details.show_publish_version(work, version)
+
+    def settle(self, timeout: float = 15.0) -> bool:
+        """Process events until no background read is in flight (tests, benchmarks and
+        scripted use; the window itself never waits). False on timeout."""
+        import time
+
+        app = QApplication.instance()
+        deadline = time.monotonic() + timeout
+        idle = 0
+        while time.monotonic() < deadline:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            idle = idle + 1 if not self.background.busy() else 0
+            if idle >= 3:
+                return True
+            time.sleep(0.002)
+        return False
 
     def reveal(
         self,
@@ -638,6 +795,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self._event_poller = None
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self.remember_selection()
         self.stop_live_updates()
         self.stop_dcc()
         self.search_results.hide()

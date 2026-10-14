@@ -93,12 +93,14 @@ class HubApi:
         return hello
 
 
-def local_api(principal=None) -> HubApi:
-    """The engine in this process."""
+def local_api(principal=None, cache_dir=None) -> HubApi:
+    """The engine in this process, indexing each project in a local cache (``cache_dir``,
+    default the machine's cache folder) so opening a project on a share stays fast."""
+    from tik_manager5.cache.location import default_cache_dir
     from tik_manager5.sidecar.api import Dispatcher, SidecarApi
     from tik_manager5.sidecar.errors import error_for
 
-    dispatcher = Dispatcher(SidecarApi(principal))
+    dispatcher = Dispatcher(SidecarApi(principal, cache_dir=cache_dir or default_cache_dir()))
 
     def transport(method: str, params: dict[str, Any]) -> Any:
         try:

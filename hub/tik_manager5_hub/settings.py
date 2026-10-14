@@ -43,6 +43,12 @@ class HubSettings:
     recent_projects: list[str] = field(default_factory=list)
     plugin_dirs: list[str] = field(default_factory=list)
     theme: str = "system"
+    #: Set Project: the folder it lists projects from, and the user's bookmarked projects.
+    projects_root: str = ""
+    bookmarks: list[str] = field(default_factory=list)
+    #: Per project root: what was selected when the hub last showed it
+    #: (``{"node_id", "work_id", "version_id", "tab"}``), restored when it opens again.
+    last_selection: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: Keys this hub does not know (the earlier hub's python / engine_path): kept on save.
     extra: dict[str, Any] = field(default_factory=dict)
     path: Path | None = None
@@ -57,11 +63,21 @@ class HubSettings:
             data = {}
         if not isinstance(data, dict):
             data = {}
-        known = {"dcc_executables", "recent_projects", "plugin_dirs", "theme"}
+        known = {
+            "dcc_executables",
+            "recent_projects",
+            "plugin_dirs",
+            "theme",
+            "projects_root",
+            "bookmarks",
+            "last_selection",
+        }
         dccs = data.get("dcc_executables")
         recent = data.get("recent_projects")
         plugins = data.get("plugin_dirs")
         theme = data.get("theme")
+        bookmarks = data.get("bookmarks")
+        selection = data.get("last_selection")
         return cls(
             dcc_executables={
                 str(k).lower(): str(v) for k, v in (dccs or {}).items() if isinstance(v, str)
@@ -75,6 +91,13 @@ class HubSettings:
             if isinstance(plugins, list)
             else [],
             theme=theme if theme in THEMES else "system",
+            projects_root=str(data.get("projects_root") or ""),
+            bookmarks=[str(p) for p in bookmarks if isinstance(p, str)]
+            if isinstance(bookmarks, list)
+            else [],
+            last_selection={str(k): dict(v) for k, v in selection.items() if isinstance(v, dict)}
+            if isinstance(selection, dict)
+            else {},
             extra={k: v for k, v in data.items() if k not in known},
             path=target,
         )
@@ -88,6 +111,9 @@ class HubSettings:
             "recent_projects": self.recent_projects[:MAX_RECENT],
             "plugin_dirs": self.plugin_dirs,
             "theme": self.theme,
+            "projects_root": self.projects_root,
+            "bookmarks": self.bookmarks,
+            "last_selection": self.last_selection,
         }
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -108,3 +134,27 @@ class HubSettings:
         self.recent_projects = [
             p for p in self.recent_projects if os.path.normcase(os.path.normpath(p)) != norm
         ]
+
+    def add_bookmark(self, root: str) -> bool:
+        """Bookmark ``root`` (last in the list); False when it already is."""
+        norm = os.path.normcase(os.path.normpath(root))
+        if any(os.path.normcase(os.path.normpath(p)) == norm for p in self.bookmarks):
+            return False
+        self.bookmarks.append(os.path.normpath(root))
+        return True
+
+    def remove_bookmark(self, root: str) -> None:
+        norm = os.path.normcase(os.path.normpath(root))
+        self.bookmarks = [
+            p for p in self.bookmarks if os.path.normcase(os.path.normpath(p)) != norm
+        ]
+
+    def selection_for(self, root: str) -> dict[str, Any]:
+        return dict(self.last_selection.get(os.path.normcase(os.path.normpath(root))) or {})
+
+    def remember_selection(self, root: str, selection: dict[str, Any]) -> None:
+        key = os.path.normcase(os.path.normpath(root))
+        self.last_selection.pop(key, None)
+        self.last_selection[key] = dict(selection)
+        while len(self.last_selection) > 3 * MAX_RECENT:  # oldest first
+            self.last_selection.pop(next(iter(self.last_selection)))

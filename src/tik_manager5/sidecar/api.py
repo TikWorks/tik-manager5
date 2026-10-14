@@ -21,6 +21,7 @@ import os
 import platform
 import secrets
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -272,10 +273,14 @@ class SidecarApi:
         store_factory: StoreFactory = file_store_factory,
         host: str | None = None,
         on_shutdown: Callable[[], None] | None = None,
+        cache_dir: str | os.PathLike[str] | None = None,
     ):
         self.principal = principal or default_principal()
         self.store_factory = store_factory
         self.host = host or socket.gethostname()
+        #: Where opened projects keep a local SQLite index (``cache.location``); None
+        #: indexes in memory, which re-reads every record from the share on open.
+        self.cache_dir = None if cache_dir is None else Path(cache_dir)
         self.on_shutdown = on_shutdown
         self._projects: dict[str, OpenProject] = {}
         self._lock = threading.Lock()
@@ -297,8 +302,25 @@ class SidecarApi:
             engine_policy = GrantPolicy(store)
         else:
             engine_policy = AllowAllPolicy()
-        engine = Engine(store, root, principal, engine_policy)
+        engine = Engine(
+            store, root, principal, engine_policy, index=self._cache_for(root, actor, store)
+        )
         return self.attach(engine, actor=actor)
+
+    def _cache_for(self, root: Path, actor: str, store):
+        """A ``LocalCache`` for this project on local disk, or None to index in memory."""
+        if self.cache_dir is None:
+            return None
+        from tik_manager5.cache import LocalCache
+        from tik_manager5.cache.location import cache_file
+
+        path = cache_file(self.cache_dir, root, actor)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return LocalCache(path, store)
+        except (OSError, sqlite3.Error) as exc:
+            LOG.warning("no local cache for %s (%s); indexing in memory", root, exc)
+            return None
 
     def attach(self, engine: Engine, *, actor: str | None = None) -> OpenProject:
         """Register an existing engine and return its handle."""
@@ -1366,21 +1388,23 @@ def _type_of(record: Record, index=None) -> str:
     return ""
 
 
-def _project_file(engine: Engine, rel_path: Any) -> dict[str, Any] | None:
+def _project_file(engine: Engine, rel_path: Any, check: bool = True) -> dict[str, Any] | None:
     """``{abs_path, exists}`` for a project-relative POSIX path, or None when the path
-    is empty or would leave the project root."""
+    is empty or would leave the project root. Unchecked, ``exists`` is None: no file
+    system call, which matters for hundreds of versions on a share."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         return None
     root = Path(os.path.abspath(engine.project_root))
     target = Path(os.path.abspath(engine.ctx.abs_path(rel_path)))
     if target != root and root not in target.parents:
         return None
-    return {"abs_path": str(target), "exists": target.is_file()}
+    return {"abs_path": str(target), "exists": target.is_file() if check else None}
 
 
-def _existing(engine: Engine, rel_path: Any) -> str | None:
-    found = _project_file(engine, rel_path)
-    return found["abs_path"] if found and found["exists"] else None
+def _existing(engine: Engine, rel_path: Any, check: bool = True) -> str | None:
+    """The absolute path of ``rel_path`` when the file exists (or, unchecked, when set)."""
+    found = _project_file(engine, rel_path, check)
+    return found["abs_path"] if found and found["exists"] is not False else None
 
 
 def _readable(engine: Engine, record_id: str) -> bool:
@@ -1389,6 +1413,27 @@ def _readable(engine: Engine, record_id: str) -> bool:
     except PermissionDenied:
         return False
     return True
+
+
+@method(
+    "files.exist",
+    "Which of these absolute paths are existing files: for checking only what is on screen "
+    "(the selected version's scene, the thumbnails in view) after a details call with "
+    "check_files false. Paths outside the project are reported false without a look.",
+    (HANDLE, Param("paths", "array", description="absolute file paths")),
+    result="{exists: {[path: string]: boolean}}",
+)
+def _files_exist(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    _project, engine = _engine(api, p)
+    root = Path(os.path.abspath(engine.project_root))
+    out: dict[str, bool] = {}
+    for raw in p["paths"]:
+        if not isinstance(raw, str) or not raw:
+            continue
+        target = Path(os.path.abspath(raw))
+        inside = target == root or root in target.parents
+        out[raw] = bool(inside and target.is_file())
+    return {"exists": out}
 
 
 @method(
@@ -1484,11 +1529,21 @@ def _tracker_links(index, record: Record) -> list[dict[str, Any]]:
         HANDLE,
         Param("work_id", "id"),
         Param("include_deleted", "boolean", required=False, default=False),
+        Param(
+            "check_files",
+            "boolean",
+            required=False,
+            default=True,
+            description="false: no file system calls; scene_exists and element exists are "
+            "null and thumbnail_path is set whenever a thumbnail was recorded (files.exist "
+            "checks the ones on screen).",
+        ),
     ),
     result="{work_versions: WorkVersionDetail[]}",
 )
 def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
+    check = bool(p["check_files"])
     out = []
     with project.lock:
         _require_kind(engine, p["work_id"], "work")
@@ -1497,13 +1552,15 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
         for work_version in found:
-            scene = _project_file(engine, work_version.body.get("scene_path"))
+            scene = _project_file(engine, work_version.body.get("scene_path"), check)
             out.append(
                 {
                     "record": work_version.to_dict(),
                     "abs_path": scene["abs_path"] if scene else None,
-                    "scene_exists": bool(scene and scene["exists"]),
-                    "thumbnail_path": _existing(engine, work_version.body.get("thumbnail")),
+                    "scene_exists": (scene["exists"] if scene else False)
+                    if not check
+                    else bool(scene and scene["exists"]),
+                    "thumbnail_path": _existing(engine, work_version.body.get("thumbnail"), check),
                     "status": index.status(work_version.id),
                     "deleted": index.is_deleted(work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
@@ -1526,13 +1583,17 @@ def _input_dict(index, input_id: Any) -> dict[str, Any]:
     }
 
 
-def _element_dict(engine: Engine, element: Mapping[str, Any], entry: Any) -> dict[str, Any]:
-    found = _project_file(engine, element.get("path"))
+def _element_dict(
+    engine: Engine, element: Mapping[str, Any], entry: Any, check: bool = True
+) -> dict[str, Any]:
+    found = _project_file(engine, element.get("path"), check)
     return {
         "role": str(element.get("role", "")),
         "path": str(element.get("path", "")),
         "abs_path": found["abs_path"] if found else None,
-        "exists": bool(found and found["exists"]),
+        "exists": (found["exists"] if found else False)
+        if not check
+        else bool(found and found["exists"]),
         "size": element.get("size"),
         "sha256": element.get("sha256"),
         "entry": element.get("role") == entry,
@@ -1548,12 +1609,22 @@ def _element_dict(engine: Engine, element: Mapping[str, Any], entry: Any) -> dic
         HANDLE,
         Param("work_id", "id"),
         Param("include_deleted", "boolean", required=False, default=False),
+        Param(
+            "check_files",
+            "boolean",
+            required=False,
+            default=True,
+            description="false: no file system calls; scene_exists and element exists are "
+            "null and thumbnail_path is set whenever a thumbnail was recorded (files.exist "
+            "checks the ones on screen).",
+        ),
     ),
     result="{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null, "
     "publish_versions: PublishVersionDetail[]}",
 )
 def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
+    check = bool(p["check_files"])
     out = []
     with project.lock:
         _require_kind(engine, p["work_id"], "work")
@@ -1574,7 +1645,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         for pv in found:
             body = pv.body
             elements = [
-                _element_dict(engine, e, body.get("entry"))
+                _element_dict(engine, e, body.get("entry"), check)
                 for e in body.get("elements") or []
                 if isinstance(e, Mapping)
             ]
@@ -1586,7 +1657,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "deleted": index.is_deleted(pv.id),
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
-                    "thumbnail_path": _existing(engine, body.get("thumbnail")),
+                    "thumbnail_path": _existing(engine, body.get("thumbnail"), check),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),

@@ -35,3 +35,9 @@ def _private_templates(tmp_path_factory, monkeypatch):
     """Project templates: an empty user folder of our own and no studio folders."""
     monkeypatch.setenv("TIK_USER_TEMPLATES", str(tmp_path_factory.mktemp("user-templates")))
     monkeypatch.delenv("TIK_TEMPLATES_PATH", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _private_project_caches(tmp_path_factory, monkeypatch):
+    """Project index caches go to a temporary folder, not the user's cache."""
+    monkeypatch.setenv("TIK_CACHE_DIR", str(tmp_path_factory.mktemp("project-caches")))

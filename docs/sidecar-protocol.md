@@ -841,15 +841,22 @@ A publish's id is derived from its work's id, so it sorts within the
 millisecond its work was created, not after it.
 
 #### `work_versions.details`
-`{handle, work_id, include_deleted?: boolean = false}` → `{work_versions: WorkVersionDetail[]}`
-ordered by `body.number` (the claimed number, never a timestamp).
+`{handle, work_id, include_deleted?: boolean = false, check_files?: boolean = true}` →
+`{work_versions: WorkVersionDetail[]}` ordered by `body.number` (the claimed number,
+never a timestamp).
+
+With `check_files: false` the call makes no file system calls, so it stays fast for
+hundreds of versions on a network share: `scene_exists` is null and `thumbnail_path` is
+set whenever a thumbnail was recorded, whether or not the file is there. Ask
+`files.exist` for the few paths that matter (the selected version).
 
 ```ts
 WorkVersionDetail = {
   record: Record,                 // the work_version record
   abs_path: string | null,        // absolute scene path
-  scene_exists: boolean,
+  scene_exists: boolean | null,   // null with check_files: false
   thumbnail_path: string | null,  // absolute path, only when the image file exists
+                                  // (with check_files: false, whenever one was recorded)
   status: string | null, deleted: boolean,
   published: boolean,             // a publish version was made from it (it is frozen)
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
@@ -861,16 +868,17 @@ WorkVersionDetail = {
 Errors: `WrongKind` if `work_id` is not a work.
 
 #### `publish_versions.details`
-`{handle, work_id, include_deleted?: boolean = false}` →
+`{handle, work_id, include_deleted?: boolean = false, check_files?: boolean = true}` →
 `{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null,
 publish_versions: PublishVersionDetail[]}` ordered by number: the publish
 versions of the work's publish. Before the first publish every field is null
-and the list is empty. Errors: `WrongKind` if `work_id` is not a work.
+and the list is empty. `check_files: false` works as in `work_versions.details`:
+element `exists` is null. Errors: `WrongKind` if `work_id` is not a work.
 
 ```ts
 PublishVersionDetail = {
   record: Record, is_live: boolean, is_promoted: boolean, deleted: boolean,
-  elements: {role, path, abs_path: string | null, exists: boolean,
+  elements: {role, path, abs_path: string | null, exists: boolean | null,
              size: number | null, sha256: string | null, entry: boolean}[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
@@ -879,6 +887,11 @@ PublishVersionDetail = {
   conflicts: string[]                    // as in WorkVersionDetail
 }
 ```
+
+#### `files.exist`
+`{handle, paths: string[]}` → `{exists: {[path: string]: boolean}}`: whether each
+absolute path is a file or folder on disk now. A path outside the project root is
+false without a look. Pairs with `check_files: false` above.
 
 #### `presence.who_has_open`
 | param | type | |
