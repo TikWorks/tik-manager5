@@ -1,5 +1,9 @@
 """The hub's dark and light themes: one palette each and one style sheet for both.
 
+The colours are TikWorks': orange (``BRAND_ORANGE``) is the primary accent (primary buttons,
+the selected tab, selection, the logo), and cyan (``BRAND_CYAN``) is the contrast (focus
+rings, badges).
+
 Widgets opt into a look with a ``role`` property (``primary``, ``ghost``, ``danger``,
 ``panel``, ``section``, ``muted``, ``title``...); the style sheet does the rest, so no widget
 hard-codes a colour.
@@ -11,7 +15,21 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
-__all__ = ["DARK", "LIGHT", "Palette", "apply_theme", "current", "resolve_theme", "set_role"]
+__all__ = [
+    "BRAND_CYAN",
+    "BRAND_ORANGE",
+    "DARK",
+    "LIGHT",
+    "Palette",
+    "apply_theme",
+    "current",
+    "resolve_theme",
+    "set_role",
+]
+
+#: TikWorks' official colours.
+BRAND_ORANGE = "#FE7E00"
+BRAND_CYAN = "#07B2DA"
 
 
 class Palette(dict):
@@ -27,9 +45,11 @@ DARK = Palette(
     border="#2C313D",
     text="#E7E9EF",
     muted="#8A92A4",
-    accent="#6E9BFF",
-    accent_soft="#26335A",
-    on_accent="#0E1320",
+    accent=BRAND_ORANGE,
+    accent_soft="#3D2812",
+    on_accent="#1A1005",
+    contrast=BRAND_CYAN,
+    contrast_soft="#123A45",
     live="#3FB950",
     live_soft="#1C3324",
     assumed="#D9A441",
@@ -51,9 +71,12 @@ LIGHT = Palette(
     border="#E0E3EA",
     text="#1B2130",
     muted="#687084",
-    accent="#3867F0",
-    accent_soft="#E4EBFF",
-    on_accent="#FFFFFF",
+    accent=BRAND_ORANGE,
+    accent_soft="#FFE8D1",
+    on_accent="#1A1005",
+    # Cyan text on white is hard to read; this darker cyan keeps the hue.
+    contrast="#04809E",
+    contrast_soft="#DDF4FA",
     live="#1F9D3A",
     live_soft="#E3F5E7",
     assumed="#C08410",
@@ -124,7 +147,7 @@ QLabel[role="logo"] {{ background: {accent}; color: {on_accent}; border-radius: 
 QLabel[role="live"] {{ color: {live}; }}
 QLabel[role="danger"] {{ color: {danger}; }}
 QLabel[role="warning"] {{ color: {warning}; }}
-QLabel[role="badge"] {{ color: {accent}; background: {accent_soft}; border-radius: 4px;
+QLabel[role="badge"] {{ color: {contrast}; background: {contrast_soft}; border-radius: 4px;
                        padding: 1px 6px; font-size: 11px; font-weight: 600; }}
 QLabel[role="badge-live"] {{ color: {live}; background: {live_soft}; border-radius: 4px;
                             padding: 1px 6px; font-size: 11px; font-weight: 600; }}
@@ -161,7 +184,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {{ background: {surface_alt};
     border: 1px solid {border}; border-radius: 6px; padding: 5px 8px;
     selection-background-color: {accent}; selection-color: {on_accent}; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
-    border: 1px solid {accent}; }}
+    border: 1px solid {contrast}; }}
 QLineEdit[role="search"] {{ border-radius: 8px; padding: 6px 10px; }}
 QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border};
                               selection-background-color: {accent_soft};
