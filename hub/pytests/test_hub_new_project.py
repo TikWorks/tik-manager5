@@ -1,0 +1,149 @@
+"""New Project from TM4's structure templates, Save as Template, and Import TM4 Project with
+its preview and problems list."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QDialog
+
+from tik_manager5_hub.views.new_project import ImportTM4Dialog, NewProjectDialog
+
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "tm4"
+
+
+def _tops(dialog):
+    tree = dialog.preview
+    return [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+
+
+def _dialog(qtbot, window, folder):
+    dialog = NewProjectDialog(window.api, str(folder), parent=window)
+    qtbot.addWidget(dialog)
+    return dialog
+
+
+def test_new_project_checks_the_folder_and_previews_templates(qtbot, window, tmp_path):
+    dialog = _dialog(qtbot, window, tmp_path)
+    names = [t["name"] for t in dialog.templates]
+    assert names[:5] == [
+        "Empty Project",
+        "Simple Project",
+        "Asset Project",
+        "Asset-Shot Project",
+        "Asset-Sequence Project",
+    ]
+    assert not dialog.ok_button.isEnabled()
+    dialog.name.setText("Spring Short")
+    assert dialog.folder.text() == str(tmp_path / "Spring Short")
+    assert dialog.ok_button.isEnabled()
+
+    dialog.select_template("Asset-Shot Project")
+    tops = _tops(dialog)
+    assert tops == ["Assets", "Shots", "main"]
+    assets = dialog.preview.topLevelItem(0)
+    assert [assets.child(i).text(0) for i in range(assets.childCount())] == [
+        "Characters",
+        "Props",
+        "Environment",
+        "Vehicles",
+    ]
+
+    (tmp_path / "Spring Short").mkdir()
+    (tmp_path / "Spring Short" / "notes.txt").write_text("x")
+    dialog.recheck()
+    assert not dialog.ok_button.isEnabled() and dialog.problem.isVisibleTo(dialog)
+
+
+def test_create_from_a_template_opens_the_project(qtbot, window, tmp_path, monkeypatch):
+    def fill(dialog):
+        dialog.name.setText("Spring Short")
+        dialog.select_template("Asset-Shot Project")
+        dialog.settings["fps"].setText("24")
+        dialog.settings["end_frame"].setText("1240")
+        dialog.create()
+        return dialog.result()
+
+    monkeypatch.setattr(NewProjectDialog, "exec", fill)
+    window.settings.projects_root = str(tmp_path)
+    window.new_project()
+    window.settle()
+    assert window.api.project_root == str(tmp_path / "Spring Short")
+    labels = {n["label"] for n in window.nodes if n["kind"] == "subproject"}
+    assert {"Assets", "Characters", "Shots"} <= labels
+    root = window.tree_panel.root_node()
+    values = window.api.call("metadata.get", record_id=root["id"])["values"]
+    assert values["fps"] == 24 and values["end_frame"] == 1240
+
+
+def test_save_as_template_offers_it_in_new_project(qtbot, window, project, dialogs, tmp_path):
+    window.open_project(str(project[0]))
+    window.settle()
+    dialogs.answers = [{"name": "Studio Show", "description": "Our usual show"}]
+    window.save_as_template()
+    assert "Saved the template Studio Show" in window.status_text.text()
+    dialog = _dialog(qtbot, window, tmp_path)
+    dialog.select_template("Studio Show")
+    assert dialog.selected_template()["name"] == "Studio Show"
+    tops = _tops(dialog)
+    assert "Assets" in tops and "Sequences" in tops
+
+
+@pytest.fixture
+def messy(tmp_path):
+    target = tmp_path / "messy_show"
+    shutil.copytree(FIXTURES / "messy", target)
+    return target
+
+
+def test_import_previews_problems_then_imports(qtbot, window, messy, monkeypatch):
+    dialog = ImportTM4Dialog(window.api, str(messy), parent=window)
+    qtbot.addWidget(dialog)
+    assert dialog.run_preview()
+    assert dialog.summary.text().startswith("“messy_show” will be imported with")
+    assert dialog.tiles.count() >= 4
+    preview = dialog.preview_result
+    assert preview["errors"] and preview["warnings"]
+    assert "LEFT OUT" in dialog.problems_title.text()
+    assert dialog.ok_button.isEnabled()
+
+    def run(d):
+        d.run_preview()
+        d.start_import()
+        assert d.wait()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ImportTM4Dialog, "exec", run)
+    monkeypatch.setattr(ImportTM4Dialog, "__init__", _with_folder(messy))
+    window.import_tm4_project()
+    window.settle()
+    assert window.api.project_root == str(messy)
+    assert any(n["kind"] == "subproject" for n in window.nodes)
+
+
+def _with_folder(folder):
+    original = ImportTM4Dialog.__init__
+
+    def init(self, api, folder_=None, parent=None):
+        original(self, api, str(folder), parent)
+
+    return init
+
+
+def test_import_refuses_a_folder_that_is_not_tm4(qtbot, window, tmp_path):
+    dialog = ImportTM4Dialog(window.api, str(tmp_path), parent=window)
+    qtbot.addWidget(dialog)
+    assert not dialog.run_preview()
+    assert "not a Tik Manager 4 project" in dialog.problem.text()
+    assert not dialog.ok_button.isEnabled()
+
+
+def test_start_page_offers_new_and_import(window):
+    page = window.start_page
+    assert page.new_button.text() == "New Project..."
+    assert page.import_button.text() == "Import TM4 Project..."
+    window._fill_projects_menu()
+    texts = [a.text() for a in window.projects_menu.actions()]
+    assert "New Project..." in texts and "Import TM4 Project..." in texts

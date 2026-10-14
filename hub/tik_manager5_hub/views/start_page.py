@@ -1,4 +1,5 @@
-"""What the hub shows before a project is open: open a project folder, or a recent one."""
+"""What the hub shows before a project is open: open a project folder or a recent one,
+make a new project, or import a Tik Manager 4 project."""
 
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ class StartPage(QWidget):
     open_folder_requested = Signal()
     open_recent_requested = Signal(str)
     forget_recent_requested = Signal(str)
+    new_project_requested = Signal()
+    import_tm4_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,6 +60,14 @@ class StartPage(QWidget):
         set_role(self.open_button, "primary")
         self.open_button.clicked.connect(self.open_folder_requested.emit)
         layout.addWidget(self.open_button)
+        more = QHBoxLayout()
+        self.new_button = QPushButton("New Project...")
+        self.new_button.clicked.connect(self.new_project_requested.emit)
+        self.import_button = QPushButton("Import TM4 Project...")
+        self.import_button.clicked.connect(self.import_tm4_requested.emit)
+        more.addWidget(self.new_button, 1)
+        more.addWidget(self.import_button, 1)
+        layout.addLayout(more)
 
         self.recent_title = QLabel("RECENT PROJECTS")
         set_role(self.recent_title, "section")
@@ -108,4 +119,6 @@ class StartPage(QWidget):
         self.opening.setVisible(bool(text))
         self.progress.setVisible(bool(text))
         self.open_button.setEnabled(not text)
+        self.new_button.setEnabled(not text)
+        self.import_button.setEnabled(not text)
         self.recent.setEnabled(not text)

@@ -14,6 +14,7 @@ from typing import Any
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -108,6 +109,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
 
         self.start_page.open_folder_requested.connect(self.choose_project)
         self.start_page.open_recent_requested.connect(self.open_project)
+        self.start_page.new_project_requested.connect(self.new_project)
+        self.start_page.import_tm4_requested.connect(self.import_tm4_project)
         self.start_page.set_recent(settings.recent_projects)
         self._update_project_ui()
 
@@ -262,6 +265,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         menu = self.projects_menu
         menu.clear()
         menu.addAction("Set Project...", self.choose_project)
+        menu.addAction("New Project...", self.new_project)
+        menu.addAction("Import TM4 Project...", self.import_tm4_project)
         if self.settings.recent_projects:
             menu.addSeparator()
             for root in self.settings.recent_projects:
@@ -274,7 +279,34 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if self.api.is_open:
             menu.addSeparator()
             menu.addAction("Project Metadata...", self.edit_metadata)
+            menu.addAction("Save as Template...", self.save_as_template)
             menu.addAction("Close project", self.close_project)
+
+    def new_project(self) -> None:
+        """TM4's New Project: make the folder from a structure template, then open it."""
+        from tik_manager5_hub.views.new_project import NewProjectDialog
+
+        dialog = NewProjectDialog(self.api, self.settings.projects_root, parent=self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.created:
+            root = dialog.created["project_root"]
+            self.open_project(root)
+            self.set_status(f"Created {os.path.basename(os.path.normpath(root))}")
+
+    def import_tm4_project(self) -> None:
+        """Preview a Tik Manager 4 project, import it, then open it."""
+        from tik_manager5_hub.views.new_project import ImportTM4Dialog
+
+        dialog = ImportTM4Dialog(self.api, parent=self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.imported:
+            self.open_project(dialog.project_root)
+            self.set_status(dialog.summary_text())
+
+    def save_as_template(self) -> None:
+        from tik_manager5_hub.views.new_project import save_as_template
+
+        status = save_as_template(self)
+        if status:
+            self.set_status(status)
 
     def choose_project(self) -> None:
         """TM4's Set Project: the projects root as a list, with bookmarks and recents."""
