@@ -137,3 +137,61 @@ def test_a_check_that_crashes_reads_as_failed(session, project):
     result = session.validate("boom")
     assert result.checks[0]["state"] == "failed"
     assert "division by zero" in result.checks[0]["message"]
+
+
+OPTIONAL_EXTRACT = """
+from pathlib import Path
+from tik_manager5.plugins import Extractor, Setting
+
+class Notes(Extractor):
+    name = "notes"
+    label = "Notes File"
+    dcc = "maya"
+    optional = True
+    extensions = (".txt",)
+    settings = {"suffix": Setting("", type="str", label="Suffix")}
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / (context.name + context.settings["suffix"] + ".txt")
+        path.write_text("notes")
+        return [self.element(path)]
+"""
+
+
+def test_the_publish_plan_lists_checks_and_extracts(session, project, handler):
+    _write(project["root"] / ".tik" / "plugins" / "maya" / "notes.py", OPTIONAL_EXTRACT)
+    session._runner_checked = False
+    plan = session.publish_plan()
+    assert plan["ok"] and plan["expected_number"] == 1
+    assert plan["work_name"] == "anim_Animation_main" and plan["category"] == "Animation"
+    assert {c["plugin"]: c["state"] for c in plan["validations"]} == {
+        "frozen": "idle",
+        "no_todo": "idle",
+    }
+    (notes,) = plan["extracts"]
+    assert notes["optional"] and notes["outputs"] == ["anim_Animation_main.txt"]
+    assert notes["values"] == {"suffix": ""} and notes["settings"]["suffix"]["label"] == "Suffix"
+    assert not project["engine"].index.records("publish")
+
+
+def test_publish_with_choices_and_progress(session, project, handler):
+    _write(project["root"] / ".tik" / "plugins" / "maya" / "notes.py", OPTIONAL_EXTRACT)
+    session._runner_checked = False
+    session.fix("frozen")
+    result = session.publish("with a suffix", settings={"notes": {"suffix": "_v"}})
+    assert result.ok, (result.message, result.details)
+    paths = [e["path"] for e in result.publish_version.body["elements"]]
+    assert paths[0].endswith("anim_Animation_main_v.txt")
+    states = [(e["plugin"], e["state"]) for e in session.progress]
+    assert ("notes", "running") in states and ("notes", "ok") in states
+    assert states.index(("no_todo", "ok")) < states.index(("notes", "running"))
+
+    # Switching the only extract off publishes nothing, and says why.
+    assert session.publish_plan()["expected_number"] == 2
+    skipped = session.publish("no notes", skip=["notes"])
+    assert not skipped.ok
+    assert skipped.message == "Every extract is switched off; switch one on to publish."
+
+
+def test_validate_says_which_scene_it_checked(session):
+    assert session.validate().scene_hash.startswith("sha256:")

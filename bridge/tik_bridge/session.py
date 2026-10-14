@@ -367,6 +367,9 @@ class ActionResult:
     error: Optional[BaseException] = None
     #: For ``validate``, ``fix`` and ``select``: one entry per validator (``check_entry``).
     checks: List[dict] = dataclasses.field(default_factory=list)
+    #: For ``validate``: the saved scene's hash the checks ran on (a later change makes
+    #: them stale in the publish window).
+    scene_hash: Optional[str] = None
 
     @property
     def fell_back(self) -> bool:
@@ -414,6 +417,9 @@ class Session:
         self.presence_work: Optional[str] = None
         #: The last result of each validator ``validate`` ran: ``fix`` and ``select`` use it.
         self._checked: dict = {}
+        #: The running (or last) publish's step events, for the publish window.
+        self.progress: List[dict] = []
+        self._publish_options: dict = {"skip": [], "settings": {}}
 
     # -- context ------------------------------------------------------------------------
 
@@ -757,14 +763,22 @@ class Session:
         return None
 
     def publish(
-        self, notes: str = "", ignore: Union[Mapping[str, str], Sequence[str]] = ()
+        self,
+        notes: str = "",
+        ignore: Union[Mapping[str, str], Sequence[str]] = (),
+        skip: Sequence[str] = (),
+        settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
         publish. Unsaved changes are saved first (maybe as Increment Version).
 
         ``ignore`` is ``{validator: reason}``: the failed validators the artist chose to
         ignore, and why. The engine refuses an ignore without a reason, and records every
-        validator's result on the publish version (decision 0012)."""
+        validator's result on the publish version (decision 0012). ``skip`` names optional
+        extracts the artist switched off, ``settings`` the artist's values per extract for
+        this publish. Each step's progress goes to ``self.progress`` as it runs."""
+        self.progress = []
+        self._publish_options = {"skip": list(skip or ()), "settings": dict(settings or {})}
         ctx = self.context()
         if ctx is None:
             return ActionResult(
@@ -899,7 +913,9 @@ class Session:
             message = "%d of %d checks failed: %s." % (len(failed), len(checks), ", ".join(failed))
         else:
             message = "All %d checks passed." % len(checks)
-        result = ActionResult("validate", not failed, message, checks=checks)
+        result = ActionResult(
+            "validate", not failed, message, checks=checks, scene_hash=self._scene_hash(ctx)
+        )
         result.details = list(self.plugin_errors)
         return result
 
@@ -1021,23 +1037,13 @@ class Session:
         default). The publish version number is claimed only when the first step that
         writes files runs, so a failed scene check burns no number. A failed run keeps
         its run directory, so the next publish of this work version resumes."""
-        from tik_manager5.workflows import RunDir, category_workflow, library_for
+        from tik_manager5.workflows import RunDir
 
         context = runner.context(
             category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
         )
-        library = library_for(self.engine)
-        selection = library.select(context.metadata, ctx.category)
-        workflow = None if selection.builtin else library.load(selection.name)
-        if workflow is None:
-            # The category's definition says which validations and extracts run.
-            definition = self.engine.category_definition(ctx.work_version_id)
-            workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
-            for name in definition.get("extracts") or ():
-                try:
-                    runner.registry.get("extractor", name, runner.dcc)
-                except KeyError:
-                    out.append("%s is not available in %s." % (name, runner.dcc))
+        workflow = self._workflow_for(runner, ctx, context, out)
+        workflow = _tailored(workflow, runner, self._publish_options, out)
         tickets = []
 
         def prepare():
@@ -1054,6 +1060,7 @@ class Session:
                 ignore=list(reasons),
                 run_dir=run_dir,
                 scene_hash=self._scene_hash(ctx),
+                progress=self.progress.append,
             )
         except BaseException as exc:
             for ticket in tickets:
@@ -1104,6 +1111,120 @@ class Session:
             "Published %s v%03d from work version v%03d."
             % (ctx.work_name, record.body["number"], ctx.number),
             publish_version=record,
+        )
+
+    def _workflow_for(self, runner, ctx, context, out):
+        """The workflow a publish of ``ctx`` runs: one ``publish_workflow`` metadata names,
+        else the category's validations and extracts, else every plugin loaded here."""
+        from tik_manager5.workflows import category_workflow, library_for
+
+        library = library_for(self.engine)
+        selection = library.select(context.metadata, ctx.category)
+        if not selection.builtin:
+            return library.load(selection.name)
+        definition = self.engine.category_definition(ctx.work_version_id)
+        workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
+        for name in definition.get("extracts") or ():
+            try:
+                runner.registry.get("extractor", name, runner.dcc)
+            except KeyError:
+                out.append("%s is not available in %s." % (name, runner.dcc))
+        return workflow or runner.default_workflow()
+
+    def publish_plan(self) -> dict:
+        """What a publish of the open work version will do, for the publish window: the
+        work and about which publish version it becomes, every check (idle, not run yet)
+        and every extract with its settings, the files it writes and whether the artist may
+        switch it off. Nothing runs and nothing is written."""
+        ctx = self.context()
+        if ctx is None:
+            return {"ok": False, "message": "Save this scene as a Tik Manager work version first."}
+        runner = _as_workflow_runner(self._plugin_runner())
+        out: List[str] = []
+        header = {
+            "work_name": ctx.work_name,
+            "category": ctx.category,
+            "label": ctx.long_label,
+            "work_version": ctx.number,
+            "expected_number": self.engine.expected_publish_number(ctx.work_version_id),
+            "modified": bool(self.handler.is_modified()),
+            "scene_hash": self._scene_hash(ctx),
+        }
+        if runner is None:
+            return dict(
+                header,
+                ok=True,
+                message="",
+                validations=[],
+                extracts=[
+                    {
+                        "plugin": "scene",
+                        "label": "Scene file",
+                        "optional": False,
+                        "outputs": [os.path.basename(ctx.scene_path)],
+                        "settings": {},
+                        "values": {},
+                    }
+                ],
+                details=list(self.plugin_errors),
+            )
+        context = runner.context(
+            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+        )
+        workflow = self._workflow_for(runner, ctx, context, out)
+        registry = runner.registry
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        validations = []
+        for name in self.validator_names(ctx):
+            try:
+                info = registry.get("validator", name, runner.dcc)
+            except KeyError:
+                validations.append(
+                    check_entry(name, name, "unavailable", "Not available in %s." % runner.dcc)
+                )
+                continue
+            plugin = info.plugin()
+            entry = check_entry(
+                name,
+                info.label,
+                "idle",
+                ignorable=bool(plugin.ignorable),
+                fixable=plugin.fixable,
+                selectable=plugin.selectable,
+                version=info.version,
+            )
+            entry["description"] = _first_paragraph(info.plugin)
+            validations.append(entry)
+        extracts = []
+        for step in workflow.steps:
+            if step.kind != "extractor":
+                continue
+            info = registry.get("extractor", step.plugin, runner.dcc)
+            plugin = info.plugin()
+            values = runner._merged(plugin, _StepView(step), None)
+            if overrides.get(step.plugin):
+                values = dict(values, **overrides[step.plugin])
+            extracts.append(
+                {
+                    "plugin": step.plugin,
+                    "label": info.label,
+                    "optional": bool(getattr(plugin, "optional", False)),
+                    "description": _first_paragraph(info.plugin),
+                    "outputs": [
+                        "%s%s" % (ctx.work_name, ext)
+                        for ext in (getattr(plugin, "extensions", ()) or ())[:1]
+                    ],
+                    "settings": _schema(plugin.settings_schema()),
+                    "values": _jsonable(values),
+                }
+            )
+        return dict(
+            header,
+            ok=True,
+            message="",
+            validations=validations,
+            extracts=extracts,
+            details=list(self.plugin_errors) + out,
         )
 
     def _scene_hash(self, ctx) -> Optional[str]:
@@ -1262,6 +1383,74 @@ def check_entry(
         "fixable": bool(fixable),
         "selectable": bool(selectable),
     }
+
+
+class _StepView:
+    """A ``Step`` as ``WorkflowRunner._merged`` reads it (``step.step.settings``)."""
+
+    def __init__(self, step):
+        self.step = step
+        self.id = step.id
+
+
+def _tailored(workflow, runner, options, out):
+    """``workflow`` without the optional extracts the artist switched off and with the
+    artist's settings for this publish on its steps. Only a built-in (straight line)
+    workflow is changed; a studio's workflow file runs as written."""
+    skip = set(options.get("skip") or ())
+    chosen = options.get("settings") or {}
+    if workflow is None or not getattr(workflow, "builtin", False) or not (skip or chosen):
+        return workflow
+    steps = []
+    for step in workflow.steps:
+        if step.kind == "extractor" and step.plugin in skip:
+            try:
+                optional = getattr(
+                    runner.registry.get("extractor", step.plugin, runner.dcc).plugin,
+                    "optional",
+                    False,
+                )
+            except KeyError:
+                optional = True
+            if optional:
+                out.append("%s: skipped (switched off for this publish)." % step.plugin)
+                continue
+            out.append("%s cannot be switched off; it ran." % step.plugin)
+        if chosen.get(step.plugin):
+            merged = dict(step.settings or {})
+            merged.update(chosen[step.plugin])
+            step = dataclasses.replace(step, settings=merged)
+        steps.append(step)
+    if any(s.kind == "extractor" for s in workflow.steps) and not any(
+        s.kind == "extractor" for s in steps
+    ):
+        raise ValueError("Every extract is switched off; switch one on to publish.")
+    return dataclasses.replace(workflow, steps=tuple(steps))
+
+
+def _first_paragraph(cls) -> str:
+    doc = cls.__dict__.get("__doc__") or getattr(sys.modules.get(cls.__module__), "__doc__", "")
+    text = " ".join((doc or "").strip().split("\n\n", 1)[0].split())
+    return text
+
+
+def _schema(schema) -> dict:
+    """A settings schema as JSON (``tik_manager5.sidecar.plugins.schema_dict``)."""
+    try:
+        from tik_manager5.sidecar.plugins import schema_dict
+    except ImportError:
+        return {}
+    return schema_dict(schema)
+
+
+def _jsonable(value):
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
 
 
 def _entry_role(roles) -> str:

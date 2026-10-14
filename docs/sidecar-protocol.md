@@ -1417,15 +1417,41 @@ Work: the open scene becomes v001 of a new work.
 version.
 
 #### `dcc.publish`
-`{handle, notes?, ignore?: {[validator: string]: string} | null}` → `DccResult`. Validates,
+`{handle, notes?, ignore?: {[validator: string]: string} | null, skip?: string[] | null,
+settings?: {[plugin: string]: object} | null}` → `DccResult`. `skip` names optional
+extracts the artist switched off (a required one runs anyway, and says so); `settings` are
+the artist's values per extract for this publish, on top of the category's. Validates,
 extracts and publishes the open work version. `ignore` names the failed checks the
 artist chose to ignore, each with the reason; an ignore without a reason refuses the
 publish. Every check's result, ignored ones with their reason, is recorded on the
 publish version (`validations`, decision 0012); the engine refuses the commit when a
 check failed and was not ignored, or a validator the category lists did not run.
 
+#### `dcc.publish_plan`
+`{handle}` → `PublishPlan`. What the publish window shows before anything runs:
+
+```ts
+PublishPlan = {
+  ok: boolean, message: string,          // ok false: the scene is not a work version
+  work_name, category, label, work_version: integer,
+  expected_number: integer,              // about which publish version (never reserved)
+  modified: boolean, scene_hash: string | null,
+  validations: Check[],                  // state "idle" (or "unavailable")
+  extracts: {plugin, label, optional, description, outputs: string[],
+             settings: CatalogPlugin["settings"], values: object}[],
+  details: string[]                      // plugins that did not load, extracts not here
+}
+```
+
+#### `dcc.publish_progress`
+`{handle, since?: integer = 0}` → `{events, count}`. The running (or last) publish's
+step events after the first `since`: `{step, plugin, kind, state: "running"}` before a
+step and its result (`state`, `message`, `detail`, `items`, `elements`) after it. It is
+answered while the publish holds the DCC's main thread, so a window can poll it.
+
 #### `dcc.validate`
-`{handle, plugin?: string | null}` → `DccResult` with `checks`. Runs the scene
+`{handle, plugin?: string | null}` → `DccResult` with `checks` and `scene_hash` (results
+are stale once the saved scene's hash changes). Runs the scene
 validators a publish would (the category's `validations` when it lists them, else
 every validator enabled by default here), or just `plugin`, without publishing.
 `ok` is false when a check failed. A validator the category lists that is not

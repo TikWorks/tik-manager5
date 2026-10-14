@@ -596,6 +596,11 @@ class Engine:
         found = self.settings().section("categories").get(category)
         return dict(found) if isinstance(found, Mapping) else {}
 
+    def expected_publish_number(self, work_version_id: str) -> int:
+        """About which publish version number the next publish of this work version gets
+        (never reserved; the number is claimed when the publish writes files)."""
+        return self.publishing.expected_number(work_version_id)
+
     def _required(self, validations, work_version_id: str) -> list[str]:
         # A publish that ran no validation (a file published from the hub, the CLI, an
         # ingest) is not held to the category's validators; one that did must show them.

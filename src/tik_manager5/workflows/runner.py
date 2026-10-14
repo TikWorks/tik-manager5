@@ -33,6 +33,7 @@ Python 3.9 syntax: the DCC bridge imports this package.
 from __future__ import annotations
 
 import json
+import logging
 import platform
 import shutil
 import sys
@@ -63,6 +64,8 @@ from tik_manager5.plugins.settings import SettingsWarning, merge_settings
 from tik_manager5.workflows.bind import BoundStep, BoundWorkflow, bind_workflow, default_workflow
 from tik_manager5.workflows.model import Condition, Workflow, WorkflowError
 from tik_manager5.workflows.runs import RunDir, hash_path
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "STEP_STATES",
@@ -423,8 +426,13 @@ class WorkflowRunner(PublishRunner):
         stop_on_failed: bool = False,
         run_dir: RunDir | Path | str | None = None,
         scene_hash: str | None = None,
+        progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> WorkflowRunResult:
         """Run ``workflow`` (the default when None) and return every step's result.
+
+        ``progress`` hears ``{step, plugin, kind, state: "running"}`` before each step and
+        the step's result (``StepResult.to_dict()`` plus ``detail``) after it, for a
+        publish window's live rows; an exception it raises is logged and ignored.
 
         ``ignore`` holds plugin names or step ids whose ignorable failures the artist
         chose to ignore. ``run_dir`` turns on resuming; ``scene_hash`` (the saved
@@ -453,8 +461,25 @@ class WorkflowRunner(PublishRunner):
         hashes: dict[str, str] = {}
         by_id: dict[str, StepResult] = {}
         stopped: set[str] = set()
+
+        def tell(event: dict[str, Any]) -> None:
+            if progress is None:
+                return
+            try:
+                progress(event)
+            except Exception:  # noqa: BLE001 - a window's trouble never stops a publish
+                _log.warning("publish progress listener failed", exc_info=True)
+
         try:
             for index, step in enumerate(bound.steps):
+                tell(
+                    {
+                        "step": step.id,
+                        "plugin": step.info.name,
+                        "kind": step.kind,
+                        "state": "running",
+                    }
+                )
                 outcome = self._step(
                     bound,
                     step,
@@ -479,6 +504,7 @@ class WorkflowRunner(PublishRunner):
                     )
                 by_id[step.id] = outcome
                 result.steps.append(outcome)
+                tell(dict(outcome.to_dict(), detail=outcome.detail))
                 if outcome.kind == "extractor" and outcome.state == "ok":
                     produced[step.id] = list(outcome.elements)
                 if stop_on_failed and outcome.kind == "validator" and outcome.state == "failed":

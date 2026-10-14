@@ -35,6 +35,8 @@ DCC_METHODS = (
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
+    "dcc.publish_plan",
+    "dcc.publish_progress",
     "dcc.validate",
     "dcc.fix",
     "dcc.select",
@@ -69,6 +71,7 @@ def result_dict(result: ActionResult) -> Dict[str, Any]:
         "work_id": getattr(work_version, "parent_id", None),
         "publish_version_id": getattr(publish_version, "id", None),
         "checks": [dict(c) for c in getattr(result, "checks", None) or []],
+        "scene_hash": getattr(result, "scene_hash", None),
     }
 
 
@@ -252,6 +255,18 @@ class DccHost:
             self.notify()
         return result_dict(result)
 
+    def plan(self, handle: str) -> Dict[str, Any]:
+        """``Session.publish_plan`` on the main thread, under the project lock."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return self._call_in_main(session.publish_plan)
+
+    def progress(self, handle: str, since: int = 0) -> Dict[str, Any]:
+        """The publish's step events so far. Never waits for the main thread: the publish
+        holds it."""
+        events = list(self.session(handle).progress)
+        return {"events": events[max(0, int(since)) :], "count": len(events)}
+
     def ingest(self, handle: str, path: str, mode: str, publish_version_id=None) -> Dict[str, Any]:
         """Import or reference a file (an element of a publish version, usually)."""
         handler = self.handler
@@ -351,9 +366,37 @@ class DccHost:
             "`ignore` is {validator: reason} for failed checks the artist chose to ignore; "
             "every check's result is recorded on the publish version.",
             lambda api, p: host.run(
-                p["handle"], lambda s: s.publish(p["notes"], ignore=p["ignore"] or {})
+                p["handle"],
+                lambda s: s.publish(
+                    p["notes"],
+                    ignore=p["ignore"] or {},
+                    skip=p["skip"] or (),
+                    settings=p["settings"] or {},
+                ),
             ),
-            (handle, notes, Param("ignore", "object", required=False, nullable=True)),
+            (
+                handle,
+                notes,
+                Param("ignore", "object", required=False, nullable=True),
+                Param("skip", "array", required=False, nullable=True),
+                Param("settings", "object", required=False, nullable=True),
+            ),
+        )
+        add(
+            "dcc.publish_plan",
+            "What a publish of the open work version will do: the work, about which publish "
+            "version it becomes, its checks and its extracts with their settings and files.",
+            lambda api, p: host.plan(p["handle"]),
+            (handle,),
+            "PublishPlan",
+        )
+        add(
+            "dcc.publish_progress",
+            "The running (or last) publish's step events, from `since` on: answered while "
+            "the publish runs on the DCC's main thread.",
+            lambda api, p: host.progress(p["handle"], p["since"]),
+            (handle, Param("since", "integer", required=False, default=0)),
+            "{events, count}",
         )
         plugin = Param("plugin", "string")
         add(

@@ -171,6 +171,13 @@ class Publishing:
         return publish
 
     # Publish -------------------------------------------------------------
+    def expected_number(self, work_version_id: str) -> int:
+        """The publish version number a publish of this work version would get now. Only a
+        guide: nothing is reserved, and the number is claimed when files are written."""
+        work_version = self.ctx.get(work_version_id, "work_version")
+        stream = publish_id_for(work_version.parent_id or "")
+        return self.ctx.store.highest_claimed(stream) + 1
+
     def prepare_publish(self, work_version_id: str, principal: Principal) -> PublishTicket:
         """Claim the next publish version number and create its package directory."""
         self.ctx.authorize(principal, "publish", work_version_id)
