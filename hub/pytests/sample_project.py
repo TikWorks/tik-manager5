@@ -721,6 +721,15 @@ def maya(runtime_dir: Path) -> None:
                 handle.write(f"reference {abs_path}\n")
             return "ref"
 
+    # The Animation category's publish (TM4's: forbidden_nodes and turtle, then source,
+    # alembic and preview) as stand-in plugins, loaded the way TIK_PLUGIN_PATH loads them.
+    plugins = runtime_dir / "plugins" / "maya"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "standin_publish.py").write_text(
+        MAYA_PUBLISH_PLUGINS.replace("@RUNTIME@", str(runtime_dir).replace("\\", "/")),
+        encoding="utf-8",
+    )
+    os.environ["TIK_PLUGIN_PATH"] = str(runtime_dir / "plugins")
     host = DccHost(FakeMaya(), runtime_dir=str(runtime_dir), principal=ARDA).start()
     print(json.dumps({"discovery": host.discovery, "runtime_dir": str(runtime_dir)}), flush=True)
     try:
@@ -728,6 +737,97 @@ def maya(runtime_dir: Path) -> None:
             pass
     finally:
         host.stop()
+
+
+MAYA_PUBLISH_PLUGINS = '''
+from pathlib import Path
+
+from tik_manager5.plugins import Extractor, Setting, ValidationResult, Validator
+
+RUNTIME = Path("@RUNTIME@")
+
+
+class ForbiddenNodes(Validator):
+    """Forbidden Nodes: node types a publish must not carry."""
+
+    name = "forbidden_nodes"
+    label = "Forbidden Nodes"
+    dcc = "maya"
+
+    def check(self, context):
+        if (RUNTIME / "cleaned").exists():
+            return ValidationResult.ok("No forbidden nodes.")
+        return ValidationResult.failed(
+            "2 forbidden nodes (unknown).", items=["|mystery1", "|mystery2"]
+        )
+
+    def fix(self, context, result):
+        (RUNTIME / "cleaned").write_text("yes")
+        return self.check(context)
+
+    def select(self, context, result):
+        (RUNTIME / "selected").write_text(" ".join(result.items))
+
+
+class Turtle(Validator):
+    """Turtle Nodes: no Turtle render nodes."""
+
+    name = "turtle"
+    label = "Turtle Nodes"
+    dcc = "maya"
+
+    def check(self, context):
+        found = ["|TurtleRenderOptions"]
+        return ValidationResult.failed("1 Turtle node in the scene.", items=found)
+
+    def select(self, context, result):
+        (RUNTIME / "selected").write_text(" ".join(result.items))
+
+
+class Source(Extractor):
+    """Source Scene: the scene file itself."""
+
+    name = "source"
+    label = "Source Scene"
+    dcc = "maya"
+    extensions = (".ma",)
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / (context.name + ".ma")
+        path.write_text(Path(context.dcc.get_scene_file()).read_text())
+        return [self.element(path)]
+
+
+class Alembic(Extractor):
+    """Alembic: the scene's geometry as an Alembic cache."""
+
+    name = "alembic"
+    label = "Alembic"
+    dcc = "maya"
+    extensions = (".abc",)
+    settings = {"Animation": {"sub_steps": Setting(1, type="int", label="Sub Steps")}}
+
+    def extract(self, output_dir, context):
+        steps = context.settings.get("Animation", {}).get("sub_steps", 1)
+        path = Path(output_dir) / (context.name + ".abc")
+        path.write_text("alembic, %s sub steps" % steps)
+        return [self.element(path)]
+
+
+class Preview(Extractor):
+    """Multi Preview: a playblast of every camera."""
+
+    name = "preview"
+    label = "Multi Preview"
+    dcc = "maya"
+    optional = True
+    extensions = (".jpg",)
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / (context.name + ".jpg")
+        path.write_bytes(b"jpg")
+        return [self.element(path)]
+'''
 
 
 def main(argv: list[str]) -> int:

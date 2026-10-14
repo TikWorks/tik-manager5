@@ -4,6 +4,7 @@ shows the DCC bar and runs the scene actions in that Maya."""
 from __future__ import annotations
 
 import pytest
+from PySide6.QtWidgets import QLabel
 
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
 
@@ -40,7 +41,7 @@ def test_attached_hub_shows_the_dcc_bar(maya_window):
     assert window.save_new_work_button.isVisibleTo(window)
 
 
-def test_save_new_work_then_increment_then_publish(maya_window, dialogs):
+def test_save_new_work_then_increment_then_publish(maya_window, dialogs, qtbot, monkeypatch):
     window, info, runtime = maya_window
     window.reveal(info["anim_category_id"])
     window.settle()
@@ -61,12 +62,49 @@ def test_save_new_work_then_increment_then_publish(maya_window, dialogs):
     assert window.works_panel.selected_version()["number"] == 2
     assert window.works_panel.selected_version()["notes"] == "Second pass"
 
-    dialogs.answers = [{"notes": "For lighting"}]
+    seen = []
+
+    def drive(publish_window):
+        """The artist's run through the publish window."""
+        from PySide6.QtWidgets import QDialog
+
+        seen.append(publish_window)
+        qtbot.waitUntil(lambda: bool(publish_window.plan), timeout=10000)
+        plan = publish_window.plan
+        assert "about publish version v001" in publish_window.header.text()
+        assert [c["plugin"] for c in plan["validations"]] == ["forbidden_nodes", "turtle"]
+        assert [e["plugin"] for e in plan["extracts"]] == ["source", "alembic", "preview"]
+        publish_window.validate()
+        qtbot.waitUntil(lambda: not publish_window._busy, timeout=10000)
+        assert publish_window.blocking() == ["Forbidden Nodes", "Turtle Nodes"]
+        publish_window.fix_all()
+        qtbot.waitUntil(
+            lambda: publish_window.checks["forbidden_nodes"]["state"] == "ok", timeout=10000
+        )
+        qtbot.waitUntil(lambda: not publish_window._busy, timeout=10000)
+        publish_window.ask_reason = lambda label: "Turtle is stripped on the farm"
+        publish_window.set_ignored("turtle", True)
+        assert publish_window.blocking() == []
+        publish_window.notes.setPlainText("For lighting")
+        publish_window.publish()
+        qtbot.waitUntil(lambda: publish_window.result is not None, timeout=20000)
+        assert publish_window.result["ok"], publish_window.result
+        return QDialog.DialogCode.Accepted
+
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    monkeypatch.setattr(PublishWindow, "exec", drive)
     window.publish_scene()
     window.settle()
+    publish_window = seen[0]
+    states = [(e["plugin"], e["state"]) for e in publish_window.events]
+    assert ("turtle", "failed") in states and ("alembic", "ok") in states
     assert window.works_panel.tab == WorksPanel.PUBLISH
     published = window.works_panel.selected_version()
     assert published["kind"] == "publish_version" and published["number"] == 1
+    shown = [label.text() for label in window.details.findChildren(QLabel)]
+    assert "Forbidden Nodes: passed" in shown
+    assert any(t.startswith("Turtle Nodes: failed, ignored: Turtle is stripped") for t in shown)
 
 
 def test_ingest_version_into_the_selected_work(maya_window, dialogs):

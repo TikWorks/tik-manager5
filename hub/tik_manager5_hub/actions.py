@@ -39,6 +39,7 @@ from tik_manager5_hub.owner import set_owner
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
+from tik_manager5_hub.views.publish_window import PublishWindow
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Poller
 
@@ -867,13 +868,12 @@ class DccActions:
         ctx = (self.dcc_state or {}).get("context")
         if not ctx:
             return
-        dialog = self._scene_dialog(
-            "Publish Scene", str(ctx.get("label", "")), "Publish", with_format=False
-        )
-        dialog.busy_text = "Publishing..."
-        dialog.apply = lambda d: _ok(self.api.call("dcc.publish", notes=d.value("notes").strip()))
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._after_scene_action(dialog.result_value or {}, "Published")
+        window = PublishWindow(self.api, self.background, parent=self)
+        window.load()
+        if window.exec() == QDialog.DialogCode.Accepted and window.result:
+            self._after_scene_action(window.result, "Published")
+        else:
+            self.refresh_dcc_state()
 
     def show_scene_work(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")

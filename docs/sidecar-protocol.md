@@ -1443,8 +1443,15 @@ PublishPlan = {
 }
 ```
 
+#### `dcc.publish_start`
+`{handle, notes?, ignore?, skip?, settings?}` → `{started: boolean, job: integer}`. The
+same publish as `dcc.publish`, started on its own thread so the request answers at once (a
+publish can run for minutes); `started` is false when one is already running. Read its
+steps and its `DccResult` with `dcc.publish_progress`.
+
 #### `dcc.publish_progress`
-`{handle, since?: integer = 0}` → `{events, count}`. The running (or last) publish's
+`{handle, since?: integer = 0}` → `{events, count, running, job, result: DccResult |
+null}`. The running (or last) publish's
 step events after the first `since`: `{step, plugin, kind, state: "running"}` before a
 step and its result (`state`, `message`, `detail`, `items`, `elements`) after it. It is
 answered while the publish holds the DCC's main thread, so a window can poll it.

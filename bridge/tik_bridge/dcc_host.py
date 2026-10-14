@@ -35,6 +35,7 @@ DCC_METHODS = (
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
+    "dcc.publish_start",
     "dcc.publish_plan",
     "dcc.publish_progress",
     "dcc.validate",
@@ -101,6 +102,9 @@ class DccHost:
         #: hub stays in front of the DCC.
         self.window_handle = window_handle
         self._sessions: Dict[str, Session] = {}
+        #: The publish job per project handle (``dcc.publish_start``).
+        self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._job_seq = 0
         self._changed = threading.Condition()
         self._seq = 0
         self._raise_seq = 0
@@ -261,11 +265,43 @@ class DccHost:
         with self.api.project(handle).lock:
             return self._call_in_main(session.publish_plan)
 
+    def start_publish(
+        self, handle: str, action: Callable[[Session], ActionResult]
+    ) -> Dict[str, Any]:
+        """Run a publish on its own thread (which waits for the main thread), so the hub's
+        request answers at once. One publish at a time per project."""
+        session = self.session(handle)
+        job = self._jobs.get(handle)
+        if job is not None and job.get("running"):
+            return {"started": False, "job": job["id"]}
+        self._job_seq += 1
+        job = {"id": self._job_seq, "running": True, "result": None}
+        self._jobs[handle] = job
+        session.progress = []
+
+        def work():
+            try:
+                job["result"] = self.run(handle, action)
+            except Exception as exc:  # the hub reads the failure from the job
+                job["result"] = result_dict(ActionResult("publish", False, str(exc), error=exc))
+            finally:
+                job["running"] = False
+
+        threading.Thread(target=work, name="tik-publish", daemon=True).start()
+        return {"started": True, "job": job["id"]}
+
     def progress(self, handle: str, since: int = 0) -> Dict[str, Any]:
-        """The publish's step events so far. Never waits for the main thread: the publish
-        holds it."""
+        """The publish's step events so far, and its result once done. Never waits for
+        the main thread: the publish holds it."""
         events = list(self.session(handle).progress)
-        return {"events": events[max(0, int(since)) :], "count": len(events)}
+        job = self._jobs.get(handle) or {}
+        return {
+            "events": events[max(0, int(since)) :],
+            "count": len(events),
+            "running": bool(job.get("running")),
+            "job": job.get("id"),
+            "result": None if job.get("running") else job.get("result"),
+        }
 
     def ingest(self, handle: str, path: str, mode: str, publish_version_id=None) -> Dict[str, Any]:
         """Import or reference a file (an element of a publish version, usually)."""
@@ -383,6 +419,29 @@ class DccHost:
             ),
         )
         add(
+            "dcc.publish_start",
+            "dcc.publish without holding the request: starts the publish on the DCC's main "
+            "thread and answers at once; dcc.publish_progress reports its steps and, when "
+            "done, its DccResult. A publish may run for minutes (caches, playblasts).",
+            lambda api, p: host.start_publish(
+                p["handle"],
+                lambda s: s.publish(
+                    p["notes"],
+                    ignore=p["ignore"] or {},
+                    skip=p["skip"] or (),
+                    settings=p["settings"] or {},
+                ),
+            ),
+            (
+                handle,
+                notes,
+                Param("ignore", "object", required=False, nullable=True),
+                Param("skip", "array", required=False, nullable=True),
+                Param("settings", "object", required=False, nullable=True),
+            ),
+            "{started, job}",
+        )
+        add(
             "dcc.publish_plan",
             "What a publish of the open work version will do: the work, about which publish "
             "version it becomes, its checks and its extracts with their settings and files.",
@@ -392,11 +451,11 @@ class DccHost:
         )
         add(
             "dcc.publish_progress",
-            "The running (or last) publish's step events, from `since` on: answered while "
-            "the publish runs on the DCC's main thread.",
+            "The running (or last) publish's step events, from `since` on, and its DccResult "
+            "once done: answered while the publish runs on the DCC's main thread.",
             lambda api, p: host.progress(p["handle"], p["since"]),
             (handle, Param("since", "integer", required=False, default=0)),
-            "{events, count}",
+            "{events, count, running, result}",
         )
         plugin = Param("plugin", "string")
         add(

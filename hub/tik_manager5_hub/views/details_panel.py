@@ -264,6 +264,12 @@ class DetailsPanel(QFrame):
         if source:
             self._section("Published from")
             self.body.addWidget(_label(source))
+        self._section("Validations")
+        checks = (record.get("body") or {}).get("validations") or []
+        for check in checks:
+            self.body.addWidget(_validation_row(check))
+        if not checks:
+            self.body.addWidget(_label("No validators ran.", "muted"))
         inputs = version.get("inputs") or []
         self._section("Inputs")
         if inputs:
@@ -274,6 +280,32 @@ class DetailsPanel(QFrame):
         else:
             self.body.addWidget(_label("Nothing recorded.", "muted"))
         self.body.addStretch(1)
+
+
+#: How a recorded validator result reads, and its theme role.
+VALIDATION_TEXT = {
+    "ok": ("passed", "live"),
+    "warning": ("warning", "warning"),
+    "failed": ("failed", "danger"),
+    "skipped": ("did not apply", "muted"),
+    "unavailable": ("not available", "muted"),
+    "not_run": ("did not run", "muted"),
+}
+
+
+def _validation_row(check: dict[str, Any]) -> QLabel:
+    """One recorded check: its label, how it ended, and who ignored it and why."""
+    state, role = VALIDATION_TEXT.get(str(check.get("state")), (str(check.get("state")), ""))
+    if check.get("ignored"):
+        state, role = f"{state}, ignored: {check.get('reason') or 'no reason'}", "warning"
+    elif check.get("fixed"):
+        state += " after Fix"
+    text = f"{check.get('label') or check.get('plugin')}: {state}"
+    message = str(check.get("message") or "").strip()
+    label = _label(text, role)
+    if message:
+        label.setToolTip(message)
+    return label
 
 
 def _badge_role(fg: str) -> str:

@@ -147,3 +147,25 @@ def test_checks_and_ignore_reasons_over_rpc(host, project, handler):
     published = client.call("dcc.publish", handle=handle, ignore={})
     assert published["ok"], published["message"]
     assert published["checks"] == []
+
+
+def test_a_publish_job_reports_its_steps_and_result(host, project):
+    import time
+
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )["ok"]
+    plan = client.call("dcc.publish_plan", handle=handle)
+    assert plan["ok"] and plan["expected_number"] == 1
+    started = client.call("dcc.publish_start", handle=handle, notes="job")
+    assert started["started"]
+    for _ in range(200):
+        state = client.call("dcc.publish_progress", handle=handle)
+        if not state["running"]:
+            break
+        time.sleep(0.05)
+    assert state["result"]["ok"], state["result"]["message"]
+    assert state["result"]["publish_version_id"]
+    assert state["job"] == started["job"]
