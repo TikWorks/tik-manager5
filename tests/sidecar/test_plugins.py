@@ -40,3 +40,22 @@ def test_plugins_list_without_and_with_a_project(rpc, tmp_path, monkeypatch):
     assert error["source"].endswith("broken.py")
     assert "ZeroDivisionError" in error["message"] and "Traceback" in error["traceback"]
     assert rpc.call("plugins.list", {"dcc": "houdini", "entry_points": False})["plugins"] == []
+
+
+def test_the_catalog_names_every_plugin_and_its_dccs(rpc, tmp_path, monkeypatch):
+    monkeypatch.setenv("TIK_STUDIO", str(tmp_path / "commons"))
+    _write(tmp_path / "commons" / "plugins" / "maya" / "naming.py", CHECK)
+    got = rpc.call("plugins.catalog", {"dccs": ["maya", "houdini"], "entry_points": False})
+    assert got["dccs"] == ["maya", "houdini"]
+    plugins = {(p["kind"], p["name"]): p for p in got["plugins"]}
+    naming = plugins[("validator", "naming")]
+    assert (naming["scope"], naming["dccs"]) == ("studio", ["maya"])
+    # Tik Manager's own Maya plugins are listed outside Maya, with their settings.
+    ngons = plugins[("validator", "ngons")]
+    assert (ngons["scope"], ngons["dccs"], ngons["label"]) == ("builtin", ["maya"], "N-gons")
+    assert ngons["description"].startswith("N-gons: faces with more than four sides.")
+    forbidden = plugins[("validator", "forbidden_nodes")]["settings"]["node_types"]
+    assert forbidden["type"] == "list" and "unknown" in forbidden["default"]
+    alembic = plugins[("extractor", "alembic")]
+    assert alembic["extensions"] == [".abc"] and alembic["settings"]
+    assert not any(p["kind"] == "ingestor" for p in got["plugins"])

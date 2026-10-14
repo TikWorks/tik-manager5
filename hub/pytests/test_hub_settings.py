@@ -4,6 +4,7 @@ what applying changes does (decision 0011)."""
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox
 
 from tik_manager5.engine.settings import UserSettings
@@ -227,3 +228,66 @@ def test_settings_button_opens_the_window(qtbot, window, monkeypatch):
     monkeypatch.setattr(SettingsDialog, "exec", lambda self: seen.append(self) or 0)
     window.settings_button.click()
     assert seen and seen[0].current_page() == "user/general"
+
+
+def test_a_categorys_publish_is_edited_here(qtbot, opened):
+    from tik_manager5_hub.views.category_publish import preview_lines
+
+    dialog = _dialog(qtbot, opened, "project/categories")
+    page = dialog.pages["project/categories"]
+    row = page._row_of("Rig")
+    assert page.table.cellWidget(row, 3).text() == "2 validations · 1 extract"
+    editor = page.edit_publish("Rig", exec_dialog=False)
+    qtbot.addWidget(editor)
+    assert editor.validations.names() == ["forbidden_nodes", "turtle"]
+    # Every Maya validator is offered, with the DCCs that have it.
+    offered = [
+        editor.validations.choice.itemData(i) for i in range(editor.validations.choice.count())
+    ]
+    assert "ngons" in offered and "turtle" not in offered
+    assert "Maya" in editor.validations.list.item(0).text()
+
+    editor.validations.list.setCurrentRow(1)
+    editor.validations.remove_current()
+    editor.validations.add_choice("ngons")
+    editor.validations.add_choice("unique_names")
+    editor.validations.list.setCurrentRow(2)
+    editor.validations.move(-1)
+    editor.extracts.add_choice("alembic")
+    editor.label.setText("Rigging")
+    assert "Rig in Maya runs 3 validators and produces source (.mb, .ma), alembic (.abc)" in (
+        editor.preview.text()
+    )
+    value = editor.value()
+    assert value["validations"] == ["forbidden_nodes", "unique_names", "ngons"]
+    assert value["extracts"] == ["source", "alembic"]
+    assert value["label"] == "Rigging" and value["type"] == "asset"
+
+    page.publish_edited("Rig", value)
+    assert dialog.apply()
+    rig = _item(opened, "categories", "Rig")
+    assert rig["source"] == "project"
+    assert rig["value"]["validations"] == ["forbidden_nodes", "unique_names", "ngons"]
+
+    lines = preview_lines("Rig", rig["value"], dialog.catalog())
+    houdini = next(line for line in lines if "Houdini" in line)
+    assert "not in Houdini: forbidden_nodes, unique_names, ngons, source, alembic" in houdini
+
+
+def test_category_settings_for_one_plugin(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/categories")
+    page = dialog.pages["project/categories"]
+    editor = page.edit_publish("Animation", exec_dialog=False)
+    qtbot.addWidget(editor)
+    alembic = next(
+        i
+        for i in range(editor.extracts.list.count())
+        if editor.extracts.list.item(i).data(Qt.ItemDataRole.UserRole) == "alembic"
+    )
+    editor.extracts.list.setCurrentRow(alembic)
+    fields = {path: widget for path, (widget, _spec) in editor.form.editors.items()}
+    assert ("Animation", "sub_steps") in fields
+    fields[("Animation", "sub_steps")].setText("4")
+    fields[("Animation", "start_frame")].setText("1001")
+    value = editor.value()
+    assert value["settings"] == {"alembic": {"Animation": {"sub_steps": 4, "start_frame": 1001.0}}}

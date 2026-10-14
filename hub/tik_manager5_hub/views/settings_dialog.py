@@ -57,6 +57,7 @@ from tik_manager5_hub.dccs import (
 )
 from tik_manager5_hub.settings import THEMES, HubSettings
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.category_publish import CategoryPublishDialog, summary
 
 __all__ = ["SettingsDialog"]
 
@@ -311,7 +312,7 @@ class _DefinitionsPage(_Page):
         self.items = {k: v for (s, k), v in items.items() if s == self.section}
         self.categories = self.section == "categories"
         columns = (
-            ["Name", "Type", "Archived", "From", ""]
+            ["Name", "Type", "Archived", "Publish", "From", ""]
             if self.categories
             else ["Key", "Type", "Default", "Choices", "From", ""]
         )
@@ -389,6 +390,11 @@ class _DefinitionsPage(_Page):
             archived.toggled.connect(lambda _on, k=key: self._edited(k))
             self.table.setCellWidget(row, 1, kind)
             self.table.setCellWidget(row, 2, _centered(archived))
+            publish = QPushButton(summary(value))
+            set_role(publish, "small")
+            publish.setToolTip("The validations and extracts a publish of this category runs.")
+            publish.clicked.connect(lambda _=False, k=key: self.edit_publish(k))
+            self.table.setCellWidget(row, 3, publish)
             widgets: list[QWidget] = [kind, archived]
         else:
             kind = QComboBox()
@@ -418,6 +424,24 @@ class _DefinitionsPage(_Page):
         # The table shows the widgets it holds, so the button sits in a holder it can hide in.
         self.table.setCellWidget(row, self.table.columnCount() - 1, _centered(reset))
         reset.setVisible(here)
+
+    def edit_publish(self, key: str, exec_dialog: bool = True) -> CategoryPublishDialog | None:
+        """Open the category's publish editor; OK stages the new definition."""
+        row = self._row_of(key)
+        catalog = self.dialog.catalog()
+        if row < 0 or catalog is None:
+            return None
+        current = self._value_of(key) or {}
+        dialog = CategoryPublishDialog(key, current, catalog, parent=self)
+        if exec_dialog and dialog.exec() == QDialog.DialogCode.Accepted:
+            self.publish_edited(key, dialog.value())
+        return dialog
+
+    def publish_edited(self, key: str, value: dict[str, Any]) -> None:
+        row = self._row_of(key)
+        self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
+        self.table.cellWidget(row, 3).setText(summary(value))
+        self._edited(key)
 
     def _row_of(self, key: str) -> int:
         for row in range(self.table.rowCount()):
@@ -708,6 +732,7 @@ class SettingsDialog(QDialog):
         self._hub_dirty = False
         self.resolved: dict[str, Any] = {}
         self.pages: dict[str, QWidget] = {}
+        self._catalog: dict[str, Any] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 12)
@@ -769,6 +794,16 @@ class SettingsDialog(QDialog):
         for (scope, section, key), value in list(self.pending.items()):
             self.stage(scope, section, key, value)  # drops what is stored already
         self._build(page or self.current_page())
+
+    def catalog(self) -> dict[str, Any] | None:
+        """``plugins.catalog``: what a category's publish can list, read once."""
+        if self._catalog is None:
+            try:
+                self._catalog = self.api.raw("plugins.catalog", handle=self.api.handle)
+            except HubError as exc:
+                self.show_problem(f"Could not list the publish plugins: {exc.message}")
+                return None
+        return self._catalog
 
     def pending_value(self, scope: str, section: str, key: str) -> Any:
         return self.pending.get((scope, section, key), _NOTHING)

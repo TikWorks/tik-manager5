@@ -174,7 +174,8 @@ def category_workflow(
 ) -> Workflow | None:
     """The publish a category's definition describes (TM4's category definitions): its
     ``validations`` in order, then its ``extracts`` in order, then every package
-    validator enabled by default. None when the definition lists neither.
+    validator enabled by default, each with the category's ``settings`` for it on top of
+    the project's. None when the definition lists neither.
 
     Plugins this DCC does not have are left out (the publish records a missing validator
     as unavailable). When none of the listed extracts runs here, the scene itself is
@@ -187,6 +188,8 @@ def category_workflow(
         return None
     steps: list[Step] = []
     taken: list[str] = []
+    #: The category's own settings per plugin (an Fx alembic's frame range, say).
+    overrides = definition.get("settings") or {}
 
     def add(kind: str, name: str, target: str = "scene") -> bool:
         try:
@@ -197,7 +200,9 @@ def category_workflow(
             return False
         step_id = step_id_for(info.name, taken)
         taken.append(step_id)
-        steps.append(Step(id=step_id, plugin=info.name, kind=kind))
+        steps.append(
+            Step(id=step_id, plugin=info.name, kind=kind, settings=dict(overrides.get(name) or {}))
+        )
         return True
 
     for name in validations or ():

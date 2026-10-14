@@ -1007,6 +1007,22 @@ errors: {origin, source, message, traceback}[]}`. Loads the plugins as a publish
 would, in the sidecar's Python: a plugin that imports the DCC's own module is listed under
 `errors` here.
 
+#### `plugins.catalog`
+`{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, plugins: CatalogPlugin[],
+errors}`. What a category's `validations` and `extracts` can name, for the category
+editor: Tik Manager's own plugins (`tik_bridge/plugins`, scope `builtin`) and the studio,
+project and user folders', loaded for each DCC (default maya, 3dsmax, houdini, blender,
+nuke).
+
+```ts
+CatalogPlugin = {
+  kind: "validator" | "extractor", name: string, label: string, description: string,
+  scope: string, ignorable: boolean, optional: boolean, extensions: string[],
+  dccs: string[],                                  // the DCCs that have it
+  settings: {[key: string]: {default, type, label, choices: any[], help} | {group: {...}}}
+}
+```
+
 ### relay
 
 A project may claim its version numbers through a relay (`docs/decisions/0004-relay.md`):

@@ -81,6 +81,8 @@ CATEGORY_TYPES = ("", "asset", "shot")
 #: the validators a publish of the category must run and the extracts it writes, in order,
 #: by plugin name. A category without them runs every loaded plugin.
 CATEGORY_PLUGIN_LISTS = ("validations", "extracts")
+#: A category's display name (the key stays stable for existing tasks) and description.
+CATEGORY_TEXT = ("label", "description")
 
 _SECTION_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
@@ -380,7 +382,8 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
         raise InvalidSetting(str(exc)) from None
     if not isinstance(value, Mapping):
         raise InvalidSetting(f"category {name}: give {{type, archived}}")
-    unknown = sorted(set(value) - {"type", "archived", *CATEGORY_PLUGIN_LISTS})
+    known = {"type", "archived", "settings", *CATEGORY_PLUGIN_LISTS, *CATEGORY_TEXT}
+    unknown = sorted(set(value) - known)
     if unknown:
         raise InvalidSetting(f"category {name}: unknown fields {', '.join(unknown)}")
     kind = value.get("type", "")
@@ -397,6 +400,23 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
         if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
             raise InvalidSetting(f"category {name}: {field_name} must be a list of plugin names")
         out[field_name] = list(dict.fromkeys(names))
+    for field_name in CATEGORY_TEXT:
+        if field_name in value:
+            if not isinstance(value[field_name], str):
+                raise InvalidSetting(f"category {name}: {field_name} must be text")
+            if value[field_name].strip():
+                out[field_name] = value[field_name].strip()
+    if "settings" in value:
+        settings = value["settings"]
+        if not isinstance(settings, Mapping) or not all(
+            isinstance(k, str) and k and isinstance(v, Mapping) for k, v in settings.items()
+        ):
+            raise InvalidSetting(
+                f"category {name}: settings must be an object of plugin name: {{setting: value}}"
+            )
+        cleaned = {k: dict(v) for k, v in settings.items() if v}
+        if cleaned:
+            out["settings"] = cleaned
     return out
 
 

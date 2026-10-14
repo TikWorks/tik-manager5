@@ -888,7 +888,10 @@ class Session:
             context = runner.context(
                 category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
             )
-        checks = [self._check(runner, context, name) for name in names]
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        checks = [
+            self._check(runner, context, name, settings=overrides.get(name)) for name in names
+        ]
         failed = [c["label"] for c in checks if c["state"] == "failed"]
         if not checks:
             message = "No validators run here."
@@ -942,7 +945,7 @@ class Session:
         )
         return ActionResult(action, ok, message, checks=[checked])
 
-    def _check(self, runner, context, name: str, result=None) -> dict:
+    def _check(self, runner, context, name: str, result=None, settings=None) -> dict:
         """Run validator ``name`` (or take ``result``) and remember it for fix and select."""
         info = None
         registry = getattr(runner, "registry", None)
@@ -964,7 +967,10 @@ class Session:
             try:
                 plugin = info.plugin()
                 configure = getattr(runner, "_configure", None)
-                result = plugin.run(configure(plugin, context, None) if configure else context)
+                configured = configure(plugin, context, None) if configure else context
+                if settings:  # the category's own settings for this validator
+                    configured = configured.with_settings(dict(configured.settings, **settings))
+                result = plugin.run(configured)
             except Exception as exc:  # a crashing check reads as failed, never as passed
                 self._checked.pop(name, None)
                 return check_entry(name, info.label, "failed", "%s: %s" % (type(exc).__name__, exc))
