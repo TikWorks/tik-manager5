@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -107,7 +107,7 @@ def run(args: argparse.Namespace) -> int:
     if args.out == "-":
         sys.stdout.write(text)
         return 0
-    out = Path(args.out or f"tik-snapshot-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.json")
+    out = Path(args.out or f"tik-snapshot-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     counts = doc["counts"]

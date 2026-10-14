@@ -278,6 +278,7 @@ def test_open_hub(session, project):
 
 
 def test_find_hub_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_mod, "_can_run_hub", lambda: True)
     monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
     monkeypatch.setattr(session_mod.sys, "executable", str(tmp_path / "maya" / "maya.exe"))
     monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
@@ -306,6 +307,26 @@ def test_find_hub_command(tmp_path, monkeypatch):
     chosen.write_text("")
     monkeypatch.setenv("TIK_HUB_PYTHON", str(chosen))
     assert session_mod.find_hub_command(str(tmp_path))[0] == str(chosen)
+
+
+def test_maya_2024_runs_the_hub_on_the_bundled_python(tmp_path, monkeypatch):
+    """mayapy 2024 is Python 3.10 with PySide2: it cannot run the hub, so it is skipped."""
+    monkeypatch.setattr(session_mod, "_python", lambda: (3, 10))
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(session_mod.sys, "executable", str(tmp_path / "maya" / "maya.exe"))
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
+    script = tmp_path / "hub" / "run_hub.py"
+    script.parent.mkdir()
+    script.write_text("")
+    mayapy = tmp_path / "maya" / "mayapy.exe"
+    mayapy.parent.mkdir()
+    mayapy.write_text("")
+    (tmp_path / "maya" / "mayapy").write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) is None
+    bundled = tmp_path / "python" / "python.exe"
+    bundled.parent.mkdir()
+    bundled.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) == [str(bundled), str(script)]
 
 
 def test_find_hub_command_falls_back_to_a_frozen_hub(tmp_path, monkeypatch):
@@ -352,7 +373,7 @@ def test_find_project_root(tmp_path):
 
 
 def test_remote_engine_explains(monkeypatch):
-    with pytest.raises(EngineUnavailable, match="Python 3.11"):
+    with pytest.raises(EngineUnavailable, match="Python 3.10"):
         RemoteEngine()
     monkeypatch.setattr(session_mod, "_python", lambda: (3, 9))
     with pytest.raises(EngineUnavailable, match="runs Python 3.9"):

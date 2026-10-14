@@ -12,7 +12,7 @@ readme = "README.md"
 license = "LGPL-3.0-or-later"
 license-files = ["COPYING", "COPYING.LESSER"]
 authors = [{ name = "Arda Kutlu", email = "ardakutlu@gmail.com" }]
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 # The engine has zero runtime dependencies so it imports into any Python.
 dependencies = []
 
@@ -39,7 +39,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py310"
 src = ["src", "bridge", "relay", "gateway", "hub", "tests"]
 # Verbatim copies of TM4 plugins, kept byte-identical to the originals on purpose.
 extend-exclude = ["tests/fixtures/tm4_plugins"]

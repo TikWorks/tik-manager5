@@ -37,7 +37,11 @@ The hub is the package `hub/tik_manager5_hub`: PySide6, Python 3.11+, run with
 - The bridge (`find_hub_command`) starts the hub with the first Python found in this order:
   `TIK_HUB_PYTHON`, then Tik Manager's bundled Python, then the DCC's own (`mayapy` beside
   `maya.exe`), then this process's Python, then `python3` on PATH. `TIK_HUB_COMMAND` still
-  overrides it all.
+  overrides it all. The DCC's own Python is skipped when it cannot run the hub (below 3.11 or
+  without PySide6), as in Maya 2024 (Python 3.10, PySide2): there the bundled Python runs it.
+- The engine and the bridge need Python 3.10+ (lowered from 3.11 on 2026-10-14 so Maya 2024
+  runs the engine in process; Arda chose this over moving the engine out of the DCCs). The hub
+  itself stays 3.11+.
 - Tests run with Qt's offscreen platform under pytest and pytest-qt (`hub/pytests`). A
   stand-in Maya (`sample_project.py maya`) serves the DCC methods, so the DCC bar is tested
   without Maya.

@@ -30,7 +30,7 @@ Metadata (TM4's ``fps``, ``start_frame``, ``end_frame``, ``resolution``, resolve
 what differs in ``details`` (TM4's metadata pre-checks, which warn); ``publish`` hands it
 to the plugins as ``context.metadata``.
 
-The engine needs Python 3.11. DCCs that ship 3.9 or 3.10 will talk to the
+The engine needs Python 3.10. DCCs that ship 3.9 or older will talk to the
 engine through the sidecar (``RemoteEngine``); that transport is not built yet,
 so ``open_engine`` raises ``EngineUnavailable`` there with a clear message.
 
@@ -77,7 +77,7 @@ __all__ = [
 
 LOG = logging.getLogger(__name__)
 
-ENGINE_MIN_PYTHON = (3, 11)
+ENGINE_MIN_PYTHON = (3, 10)
 METADATA_DIR = ".tik"
 HUB_ENV = "TIK_HUB_COMMAND"
 
@@ -93,7 +93,7 @@ class EngineUnavailable(RuntimeError):
 class RemoteEngine:
     """The engine, reached through the sidecar (JSON-RPC over localhost HTTP).
 
-    DCCs on Python 3.9/3.10 cannot import the engine in process. They will
+    DCCs on Python 3.9 or older cannot import the engine in process. They will
     start or find the sidecar, read its port and bearer token from the
     per-user launch file (decision 0001, section 3), and call the same methods
     ``Session`` calls on ``Engine``: ``get``, ``children``, ``label``,
@@ -137,11 +137,28 @@ def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
     return None
 
 
+#: The hub's own floor (PySide6 needs it; the engine alone runs on 3.10).
+HUB_MIN_PYTHON = (3, 11)
+
+
+def _can_run_hub() -> bool:
+    """True when this process's Python could run the hub: 3.11+ with PySide6."""
+    if _python() < HUB_MIN_PYTHON:
+        return False
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("PySide6") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def find_hub_python(home: str) -> Optional[str]:
     """A Python to run the hub with: ``TIK_HUB_PYTHON``, then Tik Manager's bundled Python
     (``<home>/python``), then the DCC's own (``mayapy`` beside ``maya.exe``), then this
-    process's Python, then ``python3`` on PATH. The hub needs Python 3.11+ with PySide6;
-    a Python that lacks them reports so when the hub starts."""
+    process's Python, then ``python3`` on PATH. The hub needs Python 3.11+ with PySide6,
+    so the DCC's own Python is skipped when it lacks them (Maya 2024: 3.10 and PySide2);
+    a Python on PATH that lacks them reports so when the hub starts."""
     windows = sys.platform.startswith("win")
     candidates = [os.environ.get("TIK_HUB_PYTHON", "")]
     bundled = os.path.join(home, "python")
@@ -149,13 +166,16 @@ def find_hub_python(home: str) -> Optional[str]:
         os.path.join(bundled, "python.exe"),
         os.path.join(bundled, "bin", "python3"),
     ]
-    here = os.path.dirname(sys.executable or "")
-    candidates += [
-        os.path.join(here, "mayapy.exe" if windows else "mayapy"),
-    ]
-    name = os.path.basename(sys.executable or "").lower()
-    if name.startswith("python") or name.startswith("mayapy"):
-        candidates.append(sys.executable)
+    # The DCC's own Python only when it can run the hub: Maya 2024's mayapy is Python
+    # 3.10 with PySide2, so there the bundled Python (or one on PATH) runs it.
+    if _can_run_hub():
+        here = os.path.dirname(sys.executable or "")
+        candidates += [
+            os.path.join(here, "mayapy.exe" if windows else "mayapy"),
+        ]
+        name = os.path.basename(sys.executable or "").lower()
+        if name.startswith("python") or name.startswith("mayapy"):
+            candidates.append(sys.executable)
     for candidate in candidates:
         if candidate and os.path.isfile(candidate):
             return os.path.normpath(candidate)
@@ -230,7 +250,7 @@ def open_engine(
     """An in-process ``Engine`` on the project's ``FileStore``.
 
     ``user`` defaults to ``TIK_USER`` or the login name; the store actor is
-    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.11.
+    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.10.
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason

@@ -27,7 +27,7 @@ import threading
 import time
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -175,7 +175,7 @@ class FileStore:
     # Records ---------------------------------------------------------------
     def record_path(self, record_id: str) -> Path:
         """Where a record lives. Derived from the id alone."""
-        stamp = datetime.fromtimestamp(id_timestamp_ms(record_id) / 1000, UTC)
+        stamp = datetime.fromtimestamp(id_timestamp_ms(record_id) / 1000, timezone.utc)
         return self._root / "records" / f"{stamp:%Y-%m}" / record_id[-2:] / f"{record_id}.json"
 
     def put_record(self, record: Record) -> Receipt:
@@ -370,12 +370,13 @@ class FileStore:
 
     def _is_abandoned(self, claimed_at: str) -> bool:
         try:
-            when = datetime.fromisoformat(claimed_at)
+            # Before 3.11 fromisoformat does not read a trailing "Z".
+            when = datetime.fromisoformat(claimed_at.replace("Z", "+00:00"))
         except ValueError:
             return False
         if when.tzinfo is None:
-            when = when.replace(tzinfo=UTC)
-        return datetime.now(UTC) - when > self._abandon_after
+            when = when.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - when > self._abandon_after
 
     # Pointers --------------------------------------------------------------
     def pointer_path(self, name: str) -> Path:

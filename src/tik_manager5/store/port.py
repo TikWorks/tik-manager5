@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
 from tik_manager5.core.records import Record
@@ -29,7 +29,17 @@ __all__ = [
 ]
 
 
-class Visibility(StrEnum):
+class _StrEnum(str, Enum):  # noqa: UP042 - enum.StrEnum is 3.11+, the engine supports 3.10
+    """``enum.StrEnum``: members are their values, also in ``str()`` and f-strings."""
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self.value), spec)
+
+
+class Visibility(_StrEnum):
     """How far a write is known to have travelled."""
 
     LOCAL = "local"  # on this machine only (sync folder not yet synced, relay offline)
@@ -52,7 +62,7 @@ class Receipt:
     revision: str | None = None
 
 
-class ClaimState(StrEnum):
+class ClaimState(_StrEnum):
     CLAIMING = "claiming"  # number reserved, DCC is saving
     RECORDED = "recorded"  # its record (work or publish version) written; claim promoted
     #: Written by the owner (``abandon_claim``) when its save or extraction failed, or
