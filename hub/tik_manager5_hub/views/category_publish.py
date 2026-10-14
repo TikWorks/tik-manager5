@@ -69,23 +69,17 @@ def preview_lines(category: str, definition: dict[str, Any], catalog: dict[str, 
                 else:
                     missing.append(name)
         produced = have["extractor"]
-        fallback = ""
-        if not produced:
-            source = plugins.get(("extractor", "source"))
-            if source is not None and dcc in source["dccs"]:
-                fallback = " (none listed runs here: the scene is published)"
-        if not have["validator"] and not produced and not fallback:
-            line = f"{category} in {display_name(dcc)} has nothing to run"
+        count = len(have["validator"])
+        line = f"{category} in {display_name(dcc)} runs {count} validator{'s' * (count != 1)}"
+        if produced:
+            outputs = ", ".join(
+                p["name"] + (f" ({', '.join(p['extensions'])})" if p["extensions"] else "")
+                for p in produced
+            )
+            line += f" and produces {outputs}"
         else:
-            count = len(have["validator"])
-            line = f"{category} in {display_name(dcc)} runs {count} validator{'s' * (count != 1)}"
-            if produced:
-                outputs = ", ".join(
-                    p["name"] + (f" ({', '.join(p['extensions'])})" if p["extensions"] else "")
-                    for p in produced
-                )
-                line += f" and produces {outputs}"
-            line += fallback
+            # The bridge publishes the scene file when no listed extract runs there.
+            line += " and publishes the scene file as it is"
         if missing:
             line += f"; not in {display_name(dcc)}: {', '.join(missing)}"
         lines.append(line + ".")
