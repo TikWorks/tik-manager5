@@ -1,6 +1,6 @@
 # Working in tik-manager5
 
-- The roadmap: docs/decisions/0001-stage-0-defaults.md and the product documents it cites.
+- The roadmap: docs/decisions/0001-stage-0-defaults.md and the product documents it cites, reordered by docs/decisions/0012-publish-first.md (the publish and ingest come first).
 - `src/tik_manager5` is the engine. Python 3.10+ (Maya 2024 runs 3.10), standard library only, never imports Qt or any DCC module.
 - `bridge/tik_bridge` runs inside DCCs. It must stay Python 3.9 syntax (no `match`, no `X | Y` types
   at runtime, no `dict[str, int]` in runtime annotations without `from __future__ import annotations`).
