@@ -119,7 +119,10 @@ class Thumbnails(QObject):
             with self._cond:
                 if generation != self._generation:
                     continue
-            self._landed.emit(key, image)
+            try:
+                self._landed.emit(key, image)
+            except RuntimeError:  # the hub is closing and this cache is gone
+                return
 
     @Slot(object, object)
     def _on_landed(self, key, image) -> None:
