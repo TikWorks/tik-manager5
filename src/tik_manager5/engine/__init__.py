@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
@@ -31,6 +32,7 @@ from tik_manager5.engine.auth import (
 from tik_manager5.engine.cache_index import CacheIndex, as_index
 from tik_manager5.engine.conflicts import Conflicts, ConflictValue, FieldConflict, NotConflicted
 from tik_manager5.engine.context import EngineContext
+from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.index import IndexPort, ProjectIndex
 from tik_manager5.engine.metadata import Metadata, MetadataItem, ResolvedMetadata
 from tik_manager5.engine.numbering import RELAY_FIELD, Numbering, RelayStatus
@@ -41,6 +43,7 @@ from tik_manager5.engine.presence import (
 )
 from tik_manager5.engine.project import Projects
 from tik_manager5.engine.publishing import OutOfDate, Publishing, PublishTicket
+from tik_manager5.engine.settings import ResolvedSettings, Studio, UserSettings
 from tik_manager5.engine.work_versions import OpenContext, SceneHandler, WorkVersions
 from tik_manager5.engine.works import Works
 from tik_manager5.store.port import Claim, Presence, StorePort
@@ -106,10 +109,11 @@ class Engine:
         *,
         index: IndexPort | LocalCache | None = None,
         host: str | None = None,
-        thumbnail_size: tuple[int, int] = (220, 124),
+        thumbnail_size: tuple[int, int] | None = None,
         heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
         presence_tracker: PresenceTracker | None = None,
         numbering: Numbering | None = None,
+        studio: Studio | None | str = "auto",
     ):
         """``index`` is any ``IndexPort``, or a ``LocalCache`` (wrapped in ``CacheIndex``).
         By default the policy's index is reused when it reads this store, else a
@@ -127,6 +131,11 @@ class Engine:
         ``numbering`` claims version numbers: through the project's relay when it names
         one (``set_relay``), with this machine's secret from ``tik_manager5.relay.local``. The
         default reads this user's relay settings file.
+
+        ``thumbnail_size`` fixes the thumbnail size; by default the project's preview
+        settings give it. ``studio`` is the studio whose settings the project inherits
+        (``tik_manager5.engine.settings``): ``"auto"`` finds it from the user's settings or
+        ``TIK_STUDIO`` when first needed, None means none.
         """
         if index is None:
             index = getattr(policy, "index", None)
@@ -147,6 +156,10 @@ class Engine:
             host=host,
             numbering=numbering if numbering is not None else Numbering(),
         )
+        self._studio_auto = studio == "auto"
+        self._studio: Studio | None = None if self._studio_auto else studio  # type: ignore[assignment]
+        self._studio_lock = threading.Lock()
+        self.ctx.studio = self.studio
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
@@ -175,6 +188,7 @@ class Engine:
         host: str | None = None,
         cache_path: str | os.PathLike[str] | None = None,
         numbering: Numbering | None = None,
+        studio: Studio | None | str = "auto",
         **store_options: Any,
     ) -> Engine:
         """An engine on a project folder: ``FileStore(<root>/.tik, actor_for(principal, host))``.
@@ -188,7 +202,16 @@ class Engine:
         host = host or socket.gethostname()
         store = FileStore(meta, actor_for(principal, host), **store_options)
         index = LocalCache(cache_path, store) if cache_path is not None else None
-        return cls(store, root, principal, policy, index=index, host=host, numbering=numbering)
+        return cls(
+            store,
+            root,
+            principal,
+            policy,
+            index=index,
+            host=host,
+            numbering=numbering,
+            studio=studio,
+        )
 
     @property
     def store(self) -> StorePort:
@@ -204,6 +227,39 @@ class Engine:
 
     def authorize(self, action: str, target_id: str | None) -> None:
         self.ctx.authorize(self.principal, action, target_id)
+
+    # Settings (decision 0011) ------------------------------------------------------
+    def studio(self) -> Studio | None:
+        """The studio this project inherits settings from, or None. With ``studio="auto"``
+        it follows the user's studio folder (``TIK_STUDIO`` when none), read on each call
+        from a small local file, so changing it in the hub applies at once."""
+        with self._studio_lock:
+            if self._studio_auto:
+                from tik_manager5.engine.settings import studio_folder
+
+                folder = studio_folder()
+                current = self._studio
+                if folder is None:
+                    self._studio = None
+                elif current is None or current.folder != folder:
+                    self._studio = Studio(folder, self.principal, host=self.ctx.host)
+            return self._studio
+
+    def settings(self, user: UserSettings | None = None) -> ResolvedSettings:
+        """Every setting as this person sees it in this project: user, project, studio,
+        default (``tik_manager5.engine.settings.resolve``)."""
+        from tik_manager5.engine.settings import resolve
+
+        return resolve(user=user, project=self, studio=self.studio())
+
+    def set_setting(self, section: str, key: str, value: Any) -> Record:
+        """Set (or, with None, unset) a project setting: one annotation on the project."""
+        from tik_manager5.core import settings as st
+
+        project_id = self.ctx.project_id()
+        if project_id is None:
+            raise WrongKind("this store has no project record to hold settings")
+        return self.annotate(project_id, st.field_for(section, key), value)
 
     def refresh(self) -> None:
         self.index.refresh()

@@ -165,7 +165,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         for name in ("system", "dark", "light"):
             theme_menu.addAction(name.title(), lambda n=name: self.set_theme(n))
         theme_button.setMenu(theme_menu)
-        for button in (self.refresh_button, projects, theme_button):
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setToolTip("Your settings, the project's and the studio's")
+        self.settings_button.clicked.connect(lambda: self.open_settings())
+        for button in (self.refresh_button, projects, theme_button, self.settings_button):
             set_role(button, "ghost")
             row.addWidget(button)
         return bar
@@ -212,6 +215,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.edit_notes_requested.connect(self.edit_notes)
         self.details.import_requested.connect(self.import_publish)
         self.details.set_live_requested.connect(self.set_live)
+        self.details.view_requested.connect(self.view_file)
         self.connect_structure_signals()
         return body
 
@@ -232,6 +236,21 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if app is not None:
             theme.apply_theme(app, name)
         self.reload_views_only()
+
+    def open_settings(self, page: str = "") -> None:
+        """TM4's Settings: user, project and studio pages (decision 0011)."""
+        from tik_manager5_hub.views.settings_dialog import SettingsDialog
+
+        def hub_applied():
+            app = QApplication.instance()
+            if app is not None:
+                theme.apply_theme(app, self.settings.theme)
+            self.reload_views_only()
+
+        dialog = SettingsDialog(
+            self.api, self.settings, on_hub_applied=hub_applied, parent=self, page=page
+        )
+        dialog.exec()
 
     # -- projects ------------------------------------------------------------------------
 
@@ -254,6 +273,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 )
         if self.api.is_open:
             menu.addSeparator()
+            menu.addAction("Project Metadata...", self.edit_metadata)
             menu.addAction("Close project", self.close_project)
 
     def choose_project(self) -> None:

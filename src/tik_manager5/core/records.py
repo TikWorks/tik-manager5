@@ -40,6 +40,7 @@ KINDS = frozenset(
         "grant",  # principal + subtree + capabilities
         "assignment",  # a principal assigned to a task; derives its grant (external seats)
         "submission",  # an external seat's publish, held in the studio's inbox until accepted
+        "studio",  # root of a studio folder's store: studio settings are annotations on it
     }
 )
 

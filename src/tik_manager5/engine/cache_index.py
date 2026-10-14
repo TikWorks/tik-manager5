@@ -139,6 +139,9 @@ class CacheIndex:
     def metadata_keys(self, target_id: str) -> list[str]:
         return self.cache.metadata_keys(target_id)
 
+    def annotated_fields(self, target_id: str, prefix: str) -> list[str]:
+        return self.cache.annotated_fields(target_id, prefix)
+
     # Work versions and publish versions --------------------------------
     def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
         return self.cache.work_versions(work_id, include_deleted=include_deleted)

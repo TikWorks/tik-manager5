@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from tik_manager5.core import errors as core
+from tik_manager5.core.settings import InvalidSetting
 from tik_manager5.engine import errors as engine_errors
 from tik_manager5.inbox.submissions import SubmissionError
 from tik_manager5.seats import errors as seats
@@ -132,6 +133,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     engine_errors.InvalidMetadata: INVALID_VALUE,
     engine_errors.NotConflicted: INVALID_VALUE,
     engine_errors.InvalidTemplate: INVALID_VALUE,
+    InvalidSetting: INVALID_VALUE,
     core.ClaimCollision: CLAIM_COLLISION,
     core.ClaimNotOwned: CLAIM_NOT_OWNED,
     core.PointerConflict: POINTER_CONFLICT,

@@ -668,6 +668,14 @@ class LocalCache:
         )
         return sorted(k for (f,) in rows if (k := key_of(f)) is not None)
 
+    def annotated_fields(self, target_id: str, prefix: str) -> list[str]:
+        """Fields starting with ``prefix`` with an annotation on the target, sorted."""
+        rows = self._conn().execute(
+            "SELECT DISTINCT field FROM annotations WHERE target_id=? AND substr(field, 1, ?) = ?",
+            (target_id, len(prefix), prefix),
+        )
+        return sorted(f for (f,) in rows)
+
     def resolve(self, target_id: str, field: str, default: Any = None) -> Any:
         """The one value of ``field`` (latest change wins), or ``default``."""
         winner = self._resolution(self._conn(), target_id, field).winner

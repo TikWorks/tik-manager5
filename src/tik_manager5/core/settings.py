@@ -1,0 +1,447 @@
+"""What Tik Manager 4's Settings dialog holds, the scopes each setting is set at, and its checks.
+
+TM4 keeps settings in three places: the user's own files (common folder, viewers), the
+project (preview settings, category and metadata definitions) and the commons folder
+shared by every project (the same definitions, users, tracker platforms). TM5 keeps the
+same three scopes, nearest first (decision 0011):
+
+1. **user**: this person on this machine, a JSON file (``tik_manager5.engine.settings``);
+2. **project**: ``setting.<section>.<key>`` annotations on the project record;
+3. **studio**: the same annotations on the studio record, in the studio folder's own store
+   (TM4's commons folder);
+
+then the built-in default. Project and studio settings are records, so they are never
+edited in place: a change is a newer annotation and the latest change wins
+(docs/schema.md, Annotations); a null value unsets the key there and it inherits again.
+
+A *section* holds either fixed keys, each declared here with its type and default
+(``preview``), or *definitions*: keys the studio names, each with an object value
+(``categories``: ``{"Groom": {"type": "asset", "archived": false}}``). Definitions merge
+key by key across the scopes, so a project can add one category to the studio's list.
+
+This module needs no index: names, declarations and value checks only.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from tik_manager5.core import metadata as md
+from tik_manager5.core.errors import TikError
+
+__all__ = [
+    "FIELD_PREFIX",
+    "SCOPES",
+    "SECTIONS",
+    "CATEGORY_TYPES",
+    "TM4_CATEGORIES",
+    "InvalidSetting",
+    "Section",
+    "SettingDef",
+    "check_value",
+    "field_for",
+    "is_setting_field",
+    "section",
+    "split_field",
+    "default_categories",
+    "default_metadata_definitions",
+    "category_names",
+]
+
+#: An annotation field ``setting.<section>.<key>`` holds one project or studio setting.
+FIELD_PREFIX = "setting."
+
+#: Nearest first. ``default`` (built in) is the last source but not a scope one sets.
+SCOPES = ("user", "project", "studio")
+
+#: TM4's ``defaults/category_definitions.json``, in its order: name -> type ("" for any).
+#: ``Garbage`` ships archived (hidden from TM4's New Task), but TM4's ``main`` task still
+#: gets it, since TM4 lists every definition key; TM5 does the same.
+TM4_CATEGORIES: dict[str, str] = {
+    "Model": "asset",
+    "Assembly": "asset",
+    "LookDev": "asset",
+    "Rig": "asset",
+    "Animation": "shot",
+    "Layout": "shot",
+    "Lighting": "shot",
+    "Fx": "shot",
+    "Comp": "shot",
+    "Temp": "",
+    "Garbage": "",
+}
+
+#: A category's type: what TM4's New Task offers it for. "" offers it everywhere.
+CATEGORY_TYPES = ("", "asset", "shot")
+
+_SECTION_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+class InvalidSetting(TikError, ValueError):
+    """A setting name, scope or value the rules refuse."""
+
+
+@dataclass(frozen=True)
+class SettingDef:
+    """One fixed key. ``type`` is one of TM4's metadata types, or ``path`` (a folder) or
+    ``file`` (an executable): both text, shown with a browse button."""
+
+    section: str
+    key: str
+    type: str
+    default: Any
+    label: str
+    help: str = ""
+    choices: tuple[str, ...] = ()
+
+    @property
+    def value_type(self) -> str:
+        return "string" if self.type in ("path", "file") else self.type
+
+    def check(self, value: Any) -> Any:
+        definition = md.MetadataDefinition(self.key, self.value_type, self.default, self.choices)
+        try:
+            return md.check_value(self.key, value, {self.key: definition})
+        except md.InvalidMetadata as exc:
+            raise InvalidSetting(f"{self.section}.{exc}") from None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "key": self.key,
+            "type": self.type,
+            "default": self.default,
+            "label": self.label,
+            "help": self.help,
+        }
+        if self.choices:
+            out["choices"] = list(self.choices)
+        return out
+
+
+@dataclass(frozen=True)
+class Section:
+    """A group of settings: fixed ``keys``, or definitions (``definitions=True``)."""
+
+    name: str
+    label: str
+    scopes: tuple[str, ...]
+    help: str = ""
+    keys: tuple[SettingDef, ...] = field(default=())
+    definitions: bool = False
+
+    def key(self, key: str) -> SettingDef | None:
+        return next((k for k in self.keys if k.key == key), None)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "label": self.label,
+            "help": self.help,
+            "scopes": list(self.scopes),
+            "definitions": self.definitions,
+            "keys": [k.to_dict() for k in self.keys],
+        }
+
+
+def _keys(section: str, rows: list[tuple]) -> tuple[SettingDef, ...]:
+    return tuple(SettingDef(section, *row) for row in rows)
+
+
+_GENERAL = _keys(
+    "general",
+    [
+        (
+            "studio_folder",
+            "path",
+            "",
+            "Studio folder",
+            "The folder every project of the studio shares (TM4's Common Folder): studio "
+            "settings and templates live there. TIK_STUDIO names one when this is empty.",
+        ),
+        (
+            "user_templates",
+            "path",
+            "",
+            "User templates folder",
+            "Where Save as Template writes your project templates. Empty uses the default "
+            "folder next to your settings.",
+        ),
+    ],
+)
+
+_VIEWER_HELP = "Opens these files from the hub. Empty uses the program your system opens them with."
+_VIEWERS = _keys(
+    "viewers",
+    [
+        ("alembic_viewer", "file", "", "Alembic viewer", _VIEWER_HELP),
+        ("usd_viewer", "file", "", "USD viewer", _VIEWER_HELP),
+        ("fbx_viewer", "file", "", "FBX viewer", _VIEWER_HELP),
+        ("image_viewer", "file", "", "Image viewer", _VIEWER_HELP),
+        ("sequence_viewer", "file", "", "Image sequence viewer", _VIEWER_HELP),
+        ("video_player", "file", "", "Video player", _VIEWER_HELP),
+    ],
+)
+
+# TM4's ``defaults/preview_settings.json``, its keys in snake case, in its dialog's order.
+_PREVIEW = _keys(
+    "preview",
+    [
+        (
+            "thumbnail_resolution",
+            "vector2Int",
+            [220, 124],
+            "Thumbnail resolution",
+            "The size of the thumbnail saved with every work version.",
+        ),
+        (
+            "thumbnail_display_ratio",
+            "combo",
+            "16:9",
+            "Thumbnail display ratio",
+            "How the hub frames thumbnails.",
+            ("1:1", "16:9"),
+        ),
+        ("resolution", "vector2Int", [1920, 1080], "Resolution", "The playblast's size."),
+        ("resolution_percentage", "integer", 100, "Resolution percentage"),
+        ("format", "combo", "video", "Format", "", ("video", "image")),
+        ("codec", "string", "png", "Codec", "The DCC's codec name for the playblast."),
+        ("quality", "integer", 100, "Quality"),
+        (
+            "crf_value",
+            "integer",
+            23,
+            "CRF value",
+            "Compression of the converted video: lower is better and bigger (0-51).",
+        ),
+        ("post_conversion", "boolean", True, "Convert after playblast"),
+        ("percent", "integer", 100, "Viewport percent"),
+        (
+            "display_appearance",
+            "combo",
+            "smoothShaded",
+            "Display appearance",
+            "",
+            ("smoothShaded", "wireframe", "flatShaded", "boundingBox", "points"),
+        ),
+        ("display_textures", "boolean", True, "Display textures"),
+        ("polygon_only", "boolean", True, "Polygons only"),
+        ("wire_on_shaded", "boolean", False, "Wireframe on shaded"),
+        ("use_default_material", "boolean", False, "Use default material"),
+        ("show_grid", "boolean", False, "Show grid"),
+        ("clear_selection", "boolean", True, "Clear selection"),
+        ("show_frame_number", "boolean", True, "Show frame number"),
+        ("show_frame_range", "boolean", True, "Show frame range"),
+        ("show_fps", "boolean", True, "Show FPS"),
+        ("show_scene_name", "boolean", False, "Show scene name"),
+        ("show_category", "boolean", False, "Show category"),
+        ("display_field_chart", "boolean", False, "Field chart"),
+        ("display_gate_mask", "boolean", False, "Gate mask"),
+        ("display_film_gate", "boolean", False, "Film gate"),
+        ("display_film_origin", "boolean", False, "Film origin"),
+        ("display_film_pivot", "boolean", False, "Film pivot"),
+        ("display_resolution", "boolean", False, "Resolution gate"),
+        ("display_safe_action", "boolean", False, "Safe action"),
+        ("display_safe_title", "boolean", False, "Safe title"),
+        (
+            "viewport_as_it_is",
+            "boolean",
+            False,
+            "Viewport as it is",
+            "Keep the artist's viewport instead of the options above.",
+        ),
+        (
+            "huds_as_it_is",
+            "boolean",
+            False,
+            "HUDs as they are",
+            "Keep the artist's HUDs instead of the options above.",
+        ),
+    ],
+)
+
+#: Every section, in the order the hub's Settings window lists them.
+SECTIONS: dict[str, Section] = {
+    s.name: s
+    for s in (
+        Section(
+            "general",
+            "General",
+            ("user",),
+            "Where your studio's shared settings and your templates are.",
+            _GENERAL,
+        ),
+        Section(
+            "viewers",
+            "Viewers",
+            ("user",),
+            "Programs that open published files from the hub, by file type.",
+            _VIEWERS,
+        ),
+        Section(
+            "preview",
+            "Preview",
+            ("project", "studio"),
+            "Thumbnails and playblasts (TM4's preview settings). DCCs read them when they "
+            "save a thumbnail or make a playblast.",
+            _PREVIEW,
+        ),
+        Section(
+            "categories",
+            "Categories",
+            ("project", "studio"),
+            "The categories New Task offers. A category's type says which tasks get it "
+            "ticked: asset tasks, shot tasks, or any. Archived ones are not offered.",
+            definitions=True,
+        ),
+        Section(
+            "metadata",
+            "Metadata",
+            ("project", "studio"),
+            "The metadata keys the project knows: each key's type, the value it starts "
+            "with, and its choices.",
+            definitions=True,
+        ),
+    )
+}
+
+
+def section(name: str) -> Section:
+    found = SECTIONS.get(name)
+    if found is None:
+        raise InvalidSetting(f"unknown settings section {name!r}")
+    return found
+
+
+# Fields ------------------------------------------------------------------------------------
+def field_for(section_name: str, key: str) -> str:
+    """The annotation field of a setting: ``setting.<section>.<key>``."""
+    section(section_name)
+    md.check_key(key)
+    return f"{FIELD_PREFIX}{section_name}.{key}"
+
+
+def split_field(field_name: Any) -> tuple[str, str] | None:
+    """(section, key) of a ``setting.<section>.<key>`` field, else None. The section is a
+    plain name; the key is everything after it (a category may hold a dot)."""
+    if not isinstance(field_name, str) or not field_name.startswith(FIELD_PREFIX):
+        return None
+    rest = field_name[len(FIELD_PREFIX) :]
+    name, sep, key = rest.partition(".")
+    if not sep or not key or not _SECTION_NAME.match(name):
+        return None
+    return name, key
+
+
+def is_setting_field(field_name: Any) -> bool:
+    return split_field(field_name) is not None
+
+
+# Values ------------------------------------------------------------------------------------
+def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
+    """The value to store for a setting at ``scope``; null is never passed here (it unsets).
+
+    Raises ``InvalidSetting`` for an unknown section or key, a scope the section is not
+    set at, or a value of the wrong type.
+    """
+    if scope not in SCOPES:
+        raise InvalidSetting(f"scope must be one of {', '.join(SCOPES)}")
+    sec = section(section_name)
+    if scope not in sec.scopes:
+        where = " or ".join(sec.scopes)
+        raise InvalidSetting(f"{sec.label} settings are set for the {where}, not the {scope}")
+    if value is None:
+        raise InvalidSetting("a setting's value cannot be null (unset it instead)")
+    if sec.definitions:
+        key = md.check_key(key)
+        if section_name == "categories":
+            return _check_category(key, value)
+        return _check_metadata_definition(key, value)
+    definition = sec.key(key)
+    if definition is None:
+        raise InvalidSetting(f"{sec.label} has no setting {key!r}")
+    return definition.check(value)
+
+
+def _check_category(name: str, value: Any) -> dict[str, Any]:
+    from tik_manager5.engine import naming
+    from tik_manager5.engine.errors import InvalidName
+
+    try:
+        naming.check_name(name, "category name")
+    except InvalidName as exc:
+        raise InvalidSetting(str(exc)) from None
+    if not isinstance(value, Mapping):
+        raise InvalidSetting(f"category {name}: give {{type, archived}}")
+    unknown = sorted(set(value) - {"type", "archived"})
+    if unknown:
+        raise InvalidSetting(f"category {name}: unknown fields {', '.join(unknown)}")
+    kind = value.get("type", "")
+    if kind not in CATEGORY_TYPES:
+        raise InvalidSetting(f"category {name}: type must be asset, shot or empty (any)")
+    archived = value.get("archived", False)
+    if not isinstance(archived, bool):
+        raise InvalidSetting(f"category {name}: archived must be true or false")
+    return {"type": kind, "archived": archived}
+
+
+def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise InvalidSetting(f"metadata {key}: give {{type, default, enum}}")
+    unknown = sorted(set(value) - {"type", "default", "enum"})
+    if unknown:
+        raise InvalidSetting(f"metadata {key}: unknown fields {', '.join(unknown)}")
+    kind = value.get("type")
+    if kind not in md.TYPES:
+        raise InvalidSetting(f"metadata {key}: type must be one of {', '.join(md.TYPES)}")
+    raw_enum = value.get("enum") or []
+    if not isinstance(raw_enum, list) or not all(isinstance(e, str) and e for e in raw_enum):
+        raise InvalidSetting(f"metadata {key}: choices must be a list of names")
+    enum = list(dict.fromkeys(raw_enum))
+    if kind == "combo" and not enum:
+        raise InvalidSetting(f"metadata {key}: a combo needs its choices")
+    out: dict[str, Any] = {"type": kind, "default": None}
+    if enum:
+        out["enum"] = enum
+    default = value.get("default")
+    if default is not None:
+        definition = md.MetadataDefinition(key, kind, None, tuple(enum))
+        try:
+            out["default"] = md.check_value(key, default, {key: definition})
+        except md.InvalidMetadata as exc:
+            raise InvalidSetting(f"metadata default: {exc}") from None
+    return out
+
+
+# Built-in definitions ----------------------------------------------------------------------
+def default_categories() -> dict[str, dict[str, Any]]:
+    """TM4's ``defaults/category_definitions.json``: its order, types, and ``Garbage``
+    archived."""
+    return {
+        name: {"type": kind, "archived": name == "Garbage"} for name, kind in TM4_CATEGORIES.items()
+    }
+
+
+def default_metadata_definitions() -> dict[str, dict[str, Any]]:
+    """TM4's ``defaults/metadata.json`` as definition values."""
+    out = {}
+    for key, d in md.DEFAULT_DEFINITIONS.items():
+        value: dict[str, Any] = {"type": d.type, "default": d.default}
+        if d.enum:
+            value["enum"] = list(d.enum)
+        out[key] = value
+    return out
+
+
+def category_names(categories: Mapping[str, Any], *, kind: str | None = None) -> list[str]:
+    """The live (not archived) category names, in order; with ``kind``, those of that type
+    or of any type."""
+    return [
+        name
+        for name, value in categories.items()
+        if isinstance(value, Mapping)
+        and not value.get("archived")
+        and (kind is None or value.get("type", "") in ("", kind))
+    ]

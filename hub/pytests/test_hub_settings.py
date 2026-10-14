@@ -1,0 +1,204 @@
+"""The Settings window: user, project and studio pages, where each value comes from, and
+what applying changes does (decision 0011)."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtWidgets import QCheckBox, QComboBox
+
+from tik_manager5.engine.settings import UserSettings
+from tik_manager5_hub.views.settings_dialog import SettingsDialog
+
+
+@pytest.fixture
+def opened(window, project):
+    window.open_project(str(project[0]))
+    window.settle()
+    return window
+
+
+def _dialog(qtbot, window, page=""):
+    dialog = SettingsDialog(window.api, window.settings, parent=window, page=page)
+    qtbot.addWidget(dialog)
+    return dialog
+
+
+def _nav(dialog):
+    out = {}
+    for i in range(dialog.nav.topLevelItemCount()):
+        group = dialog.nav.topLevelItem(i)
+        out[group.text(0)] = [group.child(j).text(0) for j in range(group.childCount())]
+    return out
+
+
+def _item(window, section, key):
+    resolved = window.api.raw("settings.get", handle=window.api.handle)
+    return next(i for i in resolved["items"] if i["section"] == section and i["key"] == key)
+
+
+def test_without_a_project_only_user_pages_open(qtbot, window):
+    dialog = _dialog(qtbot, window)
+    nav = _nav(dialog)
+    assert nav["User"] == ["General", "DCC Applications", "Viewers"]
+    assert nav["Project"] == ["Open a project to change its settings."]
+    assert nav["Studio"][0].startswith("Pick a studio folder")
+    assert dialog.current_page() == "user/general"
+    assert not dialog.apply_button.isEnabled()
+
+
+def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/preview")
+    assert "Project  ·  Demo Show" in _nav(dialog)
+    page = dialog.pages["project/preview"]
+    editor, badge, reset, _item_ = page.rows["codec"]
+    assert badge.text() == "Default" and not reset.isVisible()
+
+    editor.widgets[0].setText("h264")
+    editor.widgets[0].textEdited.emit("h264")
+    assert badge.text() == "Changed"
+    assert dialog.apply_button.isEnabled()
+    assert dialog.summary.text() == "1 unsaved change"
+    assert dialog.apply()
+    assert _item(opened, "preview", "codec")["source"] == "project"
+    editor, badge, reset, _item_ = dialog.pages["project/preview"].rows["codec"]
+    assert badge.text() == "Set here" and not reset.isHidden()
+
+    reset.click()
+    assert dialog.apply()
+    assert _item(opened, "preview", "codec")["source"] == "default"
+
+
+def test_cancel_writes_nothing(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/preview")
+    box = dialog.pages["project/preview"].rows["show_grid"][0].widgets[0]
+    box.setChecked(True)
+    assert dialog.pending
+    dialog.reject()
+    assert _item(opened, "preview", "show_grid")["source"] == "default"
+
+
+def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_path, dialogs):
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    dialog = _dialog(qtbot, opened)
+    general = dialog.pages["user/general"]
+    editor = general.rows["studio_folder"][0]
+    editor.widgets[0].setText(str(studio))
+    editor.changed.emit()
+    assert dialog.apply()
+    assert UserSettings.load().get("general", "studio_folder") == str(studio)
+    assert _nav(dialog)["Studio  ·  studio"] == ["Preview", "Categories", "Metadata"]
+
+    # A studio category for asset tasks, and the project archives Temp.
+    categories = dialog.pages["studio/categories"]
+    categories.new_name.setText("Groom")
+    categories._add()
+    row = categories._row_of("Groom")
+    kind = categories.table.cellWidget(row, 1)
+    kind.setCurrentIndex(kind.findData("asset"))
+    project_categories = dialog.pages["project/categories"]
+    row = project_categories._row_of("Temp")
+    project_categories.table.cellWidget(row, 2).findChild(QCheckBox).setChecked(True)
+    assert len(dialog.pending) == 2
+    assert dialog.apply()
+    groom = _item(opened, "categories", "Groom")
+    assert groom["value"] == {"type": "asset", "archived": False}
+    assert groom["source"] == "studio"
+    assert _item(opened, "categories", "Temp")["source"] == "project"
+    assert (studio / ".tik-studio").is_dir()
+
+    # New Task offers them: Groom ticked for an asset subproject, Temp gone.
+    assets = next(n for n in opened.nodes if n["kind"] == "subproject" and n["label"] == "Assets")
+    dialogs.answers = [{"name": "fur"}]
+    opened.new_task(assets)
+    opened.settle()
+    task = next(n for n in opened.nodes if n["kind"] == "task" and n["label"] == "fur")
+    made = {n["label"] for n in opened.nodes if n["parent_id"] == task["id"]}
+    assert made == {"Model", "Assembly", "LookDev", "Rig", "Groom"}
+
+
+def test_metadata_definitions_type_values(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/metadata")
+    page = dialog.pages["project/metadata"]
+    page.new_name.setText("look")
+    page._add()
+    row = page._row_of("look")
+    kind, default, choices = (page.table.cellWidget(row, c) for c in (1, 2, 3))
+    choices.setText("day, night")
+    kind.setCurrentIndex(kind.findData("combo"))
+    default.setText("dusk")
+    default.editingFinished.emit()
+    assert "day, night" in page.problem.text()
+    default.setText("night")
+    default.editingFinished.emit()
+    assert dialog.apply()
+    look = _item(opened, "metadata", "look")
+    assert look["value"] == {"type": "combo", "default": "night", "enum": ["day", "night"]}
+    project_id = opened.api.call("project.tree")["nodes"][0]["id"]
+    with pytest.raises(Exception, match="day, night"):
+        opened.api.call("metadata.set", record_id=project_id, key="look", value="dusk")
+
+
+def test_dcc_applications_detect_and_save_per_version(qtbot, window, settings):
+    from tik_manager5_hub.dccs import DccResolver
+
+    found = {
+        "maya": ["C:/Program Files/Autodesk/Maya2026/bin/maya.exe"],
+        "blender": ["C:/Program Files/Blender Foundation/Blender 4.2/blender.exe"],
+    }
+
+    class Fake(DccResolver):
+        def installed(self, dcc):
+            return found.get(dcc, [])
+
+    settings.dcc_executables = {"maya@2027": "D:/Program Files/Maya2027/bin/maya.exe"}
+    dialog = _dialog(qtbot, window, "user/dccs")
+    page = dialog.dcc_page
+    assert page.table.rowCount() == 1
+    assert page.detect(Fake()) == 2
+    assert page.detect(Fake()) == 0  # already listed
+    assert dialog.apply()
+    assert settings.dcc_executables == {
+        "maya@2027": "D:/Program Files/Maya2027/bin/maya.exe",
+        "maya@2026": "C:/Program Files/Autodesk/Maya2026/bin/maya.exe",
+        "blender@4.2": "C:/Program Files/Blender Foundation/Blender 4.2/blender.exe",
+    }
+
+
+def test_theme_and_projects_root_go_to_hub_json(qtbot, window, settings, tmp_path):
+    applied = []
+    dialog = SettingsDialog(
+        window.api, settings, parent=window, on_hub_applied=lambda: applied.append(True)
+    )
+    qtbot.addWidget(dialog)
+    general = dialog.pages["user/general"]
+    general.theme.setCurrentIndex(general.theme.findData("light"))
+    general.projects_root.widgets[0].setText(str(tmp_path))
+    general.projects_root.changed.emit()
+    assert dialog.apply()
+    assert (settings.theme, settings.projects_root) == ("light", str(tmp_path))
+    assert applied == [True]
+    assert isinstance(general.theme, QComboBox)
+
+
+def test_viewers_open_published_files(qtbot, window, monkeypatch, tmp_path):
+    from tik_manager5_hub import actions
+
+    opened = []
+    monkeypatch.setattr(
+        actions, "open_with_viewer", lambda path, viewers: opened.append((path, dict(viewers)))
+    )
+    UserSettings.load().set("viewers", "usd_viewer", "/opt/usd/usdview")
+    published = tmp_path / "asset.usd"
+    published.write_text("#usda 1.0")
+    window.view_file(str(published))
+    assert opened == [(str(published), {"usd_viewer": "/opt/usd/usdview"})]
+    window.view_file(str(tmp_path / "gone.usd"))
+    assert "missing" in window.status_text.text()
+
+
+def test_settings_button_opens_the_window(qtbot, window, monkeypatch):
+    seen = []
+    monkeypatch.setattr(SettingsDialog, "exec", lambda self: seen.append(self) or 0)
+    window.settings_button.click()
+    assert seen and seen[0].current_page() == "user/general"

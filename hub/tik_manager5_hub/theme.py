@@ -171,6 +171,9 @@ QPushButton[role="primary"]:hover {{ background: {accent}; }}
 QPushButton[role="primary"]:disabled {{ background: {accent_soft}; color: {muted}; }}
 QPushButton[role="danger"] {{ background: {danger}; color: white; border: none;
                              font-weight: 600; }}
+QPushButton[role="conflicts"] {{ background: transparent; border: none; color: {warning};
+                                 text-align: left; padding: 2px 0; }}
+QPushButton[role="conflicts"]:hover {{ text-decoration: underline; }}
 QPushButton[role="ghost"] {{ background: transparent; border: none; color: {muted};
                             padding: 5px 10px; }}
 QPushButton[role="ghost"]:hover {{ color: {text}; background: {hover}; }}
@@ -180,11 +183,13 @@ QPushButton[role="tab"] {{ background: transparent; border: none; border-radius:
                           font-size: 14px; border-bottom: 2px solid transparent; }}
 QPushButton[role="tab"]:checked {{ color: {text}; border-bottom: 2px solid {accent}; }}
 
-QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {{ background: {surface_alt};
-    border: 1px solid {border}; border-radius: 6px; padding: 5px 8px;
-    selection-background-color: {accent}; selection-color: {on_accent}; }}
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
-    border: 1px solid {contrast}; }}
+QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+    background: {surface_alt}; border: 1px solid {border}; border-radius: 6px;
+    padding: 5px 8px; selection-background-color: {accent}; selection-color: {on_accent}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus,
+QDoubleSpinBox:focus {{ border: 1px solid {contrast}; }}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
+    color: {muted}; background: {surface}; font-style: italic; }}
 QLineEdit[role="search"] {{ border-radius: 8px; padding: 6px 10px; }}
 QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border};
                               selection-background-color: {accent_soft};
@@ -197,6 +202,13 @@ QTreeView::item:hover, QListView::item:hover {{ background: {hover}; }}
 QTreeView::item:selected, QListView::item:selected {{ background: {accent_soft};
                                                      color: {text}; }}
 
+QTableView {{ background: transparent; border: 1px solid {border}; border-radius: 8px;
+             gridline-color: {border}; }}
+QHeaderView::section {{ background: {surface_alt}; color: {muted}; border: none;
+                       border-bottom: 1px solid {border}; padding: 5px 8px;
+                       font-size: 11px; font-weight: 600; }}
+QTableCornerButton::section {{ background: {surface_alt}; border: none; }}
+
 QMenu {{ background: {surface}; border: 1px solid {border}; padding: 4px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {accent_soft}; }}
@@ -206,6 +218,11 @@ QMenu::separator {{ height: 1px; background: {border}; margin: 4px 6px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {border};
                        border-radius: 4px; background: {surface_alt}; }}
 QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QRadioButton {{ spacing: 8px; }}
+QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {muted};
+                          border-radius: 8px; background: {surface_alt}; }}
+QRadioButton::indicator:checked {{ border: 4px solid {accent}; width: 8px; height: 8px;
+                                  background: {on_accent}; }}
 
 QScrollBar:vertical {{ width: 10px; background: transparent; margin: 2px; }}
 QScrollBar:horizontal {{ height: 10px; background: transparent; margin: 2px; }}

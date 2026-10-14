@@ -1,0 +1,935 @@
+"""Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
+
+The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
+Categories, Metadata) for the open project, and Studio (the same three) for the studio
+folder. Each value shows where it comes from: set on this page, inherited from the studio,
+or the built-in default. Editing a value sets it on this page; Reset drops this page's
+value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
+throws the changes away, as in TM4 (decision 0011).
+
+User settings that are the hub's own (theme, projects root, DCC executables) go to
+``hub.json``; everything else goes through the engine (``settings.apply``): the user's
+settings file, or one annotation per change on the project or studio record.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.dccs import (
+    KNOWN_DCCS,
+    DccResolver,
+    display_name,
+    executable_key,
+    split_executable_key,
+    version_in_path,
+)
+from tik_manager5_hub.settings import THEMES, HubSettings
+from tik_manager5_hub.theme import set_role
+
+__all__ = ["SettingsDialog"]
+
+#: Scopes after each one, nearest first (what a page inherits from).
+_ORDER = ("user", "project", "studio")
+_SOURCE_TEXT = {"user": "You", "project": "Project", "studio": "Studio", "default": "Default"}
+_METADATA_TYPES = (
+    "string",
+    "combo",
+    "boolean",
+    "integer",
+    "float",
+    "vector2Int",
+    "vector2Float",
+    "vector3Int",
+    "vector3Float",
+    "list",
+    "dict",
+)
+PAGE_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+def inherited(item: dict[str, Any], scope: str) -> tuple[Any, str]:
+    """What ``scope`` sees from the scopes past it, and where from."""
+    scopes = item.get("scopes") or {}
+    for later in _ORDER[_ORDER.index(scope) + 1 :]:
+        if later in scopes:
+            return scopes[later], later
+    return item.get("default"), "default"
+
+
+# Editors -----------------------------------------------------------------------------------
+class _Editor(QWidget):
+    """One value, edited with the widget its type calls for."""
+
+    changed = Signal()
+
+    def __init__(self, definition: dict[str, Any], parent=None):
+        super().__init__(parent)
+        self.type = definition.get("type", "string")
+        self.choices = list(definition.get("choices") or [])
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.widgets: list[QWidget] = []
+        kind = self.type
+        if kind == "boolean":
+            box = QCheckBox()
+            box.toggled.connect(self.changed)
+            self.widgets = [box]
+        elif kind == "combo":
+            combo = QComboBox()
+            for choice in self.choices:
+                combo.addItem(str(choice), choice)
+            combo.currentIndexChanged.connect(self.changed)
+            self.widgets = [combo]
+        elif kind in ("integer", "float"):
+            self.widgets = [self._number(kind == "integer")]
+        elif kind.startswith("vector"):
+            size, whole = int(kind[6]), kind.endswith("Int")
+            self.widgets = [self._number(whole) for _ in range(size)]
+        else:
+            edit = QLineEdit()
+            edit.textEdited.connect(self.changed)
+            self.widgets = [edit]
+        for i, widget in enumerate(self.widgets):
+            if i and kind.startswith("vector"):
+                cross = QLabel("x")
+                set_role(cross, "muted")
+                row.addWidget(cross)
+            row.addWidget(widget, 1)
+        if kind in ("path", "file"):
+            browse = QPushButton("Browse...")
+            browse.clicked.connect(self._browse)
+            row.addWidget(browse)
+
+    def _number(self, whole: bool) -> QWidget:
+        box: QSpinBox | QDoubleSpinBox
+        if whole:
+            box = QSpinBox()
+            box.setRange(-10_000_000, 10_000_000)
+        else:
+            box = QDoubleSpinBox()
+            box.setDecimals(3)
+            box.setRange(-10_000_000.0, 10_000_000.0)
+        box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        box.setMinimumWidth(90)
+        box.valueChanged.connect(self.changed)
+        return box
+
+    def _browse(self) -> None:
+        edit = self.widgets[0]
+        if self.type == "path":
+            found = QFileDialog.getExistingDirectory(self, "Choose a folder", edit.text())
+        else:
+            found, _ = QFileDialog.getOpenFileName(self, "Choose the program", edit.text())
+        if found:
+            edit.setText(os.path.normpath(found))
+            self.changed.emit()
+
+    def set_value(self, value: Any) -> None:
+        for widget in self.widgets:
+            widget.blockSignals(True)
+        try:
+            kind = self.type
+            if kind == "boolean":
+                self.widgets[0].setChecked(bool(value))
+            elif kind == "combo":
+                index = self.widgets[0].findData(value)
+                self.widgets[0].setCurrentIndex(max(index, 0))
+            elif kind in ("integer", "float"):
+                self.widgets[0].setValue(value if isinstance(value, (int, float)) else 0)
+            elif kind.startswith("vector"):
+                values = list(value) if isinstance(value, (list, tuple)) else []
+                for i, widget in enumerate(self.widgets):
+                    widget.setValue(values[i] if i < len(values) else 0)
+            else:
+                self.widgets[0].setText("" if value is None else str(value))
+        finally:
+            for widget in self.widgets:
+                widget.blockSignals(False)
+
+    def value(self) -> Any:
+        kind = self.type
+        if kind == "boolean":
+            return self.widgets[0].isChecked()
+        if kind == "combo":
+            return self.widgets[0].currentData()
+        if kind in ("integer", "float"):
+            return self.widgets[0].value()
+        if kind.startswith("vector"):
+            return [w.value() for w in self.widgets]
+        return self.widgets[0].text().strip()
+
+
+class _Badge(QLabel):
+    """Where a value comes from: Set here, Studio, Default... and unsaved changes."""
+
+    def show_source(self, source: str, *, here: bool, pending: bool = False) -> None:
+        if pending:
+            self.setText("Changed")
+            set_role(self, "badge-promoted")
+        elif here:
+            self.setText("Set here")
+            set_role(self, "badge-live")
+        elif source == "default":
+            self.setText("Default")
+            set_role(self, "muted")
+        else:
+            self.setText(f"From {_SOURCE_TEXT.get(source, source)}")
+            set_role(self, "badge")
+
+
+# Pages -------------------------------------------------------------------------------------
+class _Page(QScrollArea):
+    def __init__(self, title: str, help_text: str = "", where: str = ""):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget()
+        self.setWidget(body)
+        self.layout_ = QVBoxLayout(body)
+        self.layout_.setContentsMargins(22, 18, 22, 18)
+        self.layout_.setSpacing(10)
+        heading = QLabel(title)
+        set_role(heading, "title")
+        self.layout_.addWidget(heading)
+        for text, role in ((where, "mono"), (help_text, "muted")):
+            if text:
+                label = QLabel(text)
+                label.setWordWrap(True)
+                set_role(label, role)
+                self.layout_.addWidget(label)
+        self.layout_.addSpacing(4)
+
+    def add(self, widget: QWidget, stretch: int = 0) -> None:
+        self.layout_.addWidget(widget, stretch)
+
+    def finish(self) -> None:
+        self.layout_.addStretch(1)
+
+
+class _KeysPage(_Page):
+    """A section's fixed keys at one scope (Preview, General, Viewers)."""
+
+    def __init__(self, dialog: SettingsDialog, scope: str, section: dict, items: dict, where=""):
+        super().__init__(section["label"], section.get("help", ""), where)
+        self.dialog, self.scope, self.section = dialog, scope, section["name"]
+        self.rows: dict[str, tuple[_Editor, _Badge, QPushButton, dict]] = {}
+        grid_holder = QWidget()
+        grid = QGridLayout(grid_holder)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        for row, definition in enumerate(section["keys"]):
+            item = items.get((self.section, definition["key"]))
+            if item is None:
+                continue
+            label = QLabel(definition["label"])
+            if definition.get("help"):
+                label.setToolTip(definition["help"])
+            editor = _Editor(definition)
+            editor.setToolTip(definition.get("help", ""))
+            badge = _Badge()
+            reset = QPushButton("Reset")
+            set_role(reset, "small")
+            reset.setToolTip("Drop the value set here; the inherited one applies again.")
+            grid.addWidget(label, row, 0)
+            grid.addWidget(editor, row, 1)
+            grid.addWidget(badge, row, 2)
+            grid.addWidget(reset, row, 3)
+            key = definition["key"]
+            editor.changed.connect(lambda k=key: self._edited(k))
+            reset.clicked.connect(lambda _=False, k=key: self._reset(k))
+            self.rows[key] = (editor, badge, reset, item)
+            self.show_key(key)
+        self.add(grid_holder)
+        self.finish()
+
+    def show_key(self, key: str) -> None:
+        editor, badge, reset, item = self.rows[key]
+        pending = self.dialog.pending_value(self.scope, self.section, key)
+        scopes = item.get("scopes") or {}
+        if pending is not _NOTHING:
+            here = pending is not None
+            value = pending if here else inherited(item, self.scope)[0]
+            badge.show_source("", here=here, pending=True)
+        else:
+            here = self.scope in scopes
+            value = scopes[self.scope] if here else inherited(item, self.scope)[0]
+            badge.show_source(inherited(item, self.scope)[1], here=here)
+        editor.set_value(value)
+        reset.setVisible(here)
+
+    def _edited(self, key: str) -> None:
+        editor = self.rows[key][0]
+        self.dialog.stage(self.scope, self.section, key, editor.value())
+        self.show_key(key)
+
+    def _reset(self, key: str) -> None:
+        self.dialog.stage(self.scope, self.section, key, None)
+        self.show_key(key)
+
+
+class _DefinitionsPage(_Page):
+    """A definitions section at one scope: categories or metadata keys, one row each."""
+
+    def __init__(self, dialog: SettingsDialog, scope: str, section: dict, items: dict, where=""):
+        super().__init__(section["label"], section.get("help", ""), where)
+        self.dialog, self.scope, self.section = dialog, scope, section["name"]
+        self.items = {k: v for (s, k), v in items.items() if s == self.section}
+        self.categories = self.section == "categories"
+        columns = (
+            ["Name", "Type", "Archived", "From", ""]
+            if self.categories
+            else ["Key", "Type", "Default", "Choices", "From", ""]
+        )
+        self.table = QTableWidget(0, len(columns))
+        self.table.setHorizontalHeaderLabels(columns)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        if not self.categories:
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(360)
+        self.add(self.table, 1)
+        add_row = QHBoxLayout()
+        self.new_name = QLineEdit()
+        self.new_name.setPlaceholderText(
+            "New category, e.g. Groom" if self.categories else "New key, e.g. shot_code"
+        )
+        self.new_name.returnPressed.connect(self._add)
+        add = QPushButton("Add")
+        add.clicked.connect(self._add)
+        add_row.addWidget(self.new_name, 1)
+        add_row.addWidget(add)
+        holder = QWidget()
+        holder.setLayout(add_row)
+        self.add(holder)
+        self.problem = QLabel("")
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        self.add(self.problem)
+        self.refresh_rows()
+
+    def _shown(self, key: str) -> tuple[Any, bool, str, bool]:
+        """(value, set here, inherited source, pending) for one row."""
+        item = self.items.get(key, {"scopes": {}, "default": None})
+        pending = self.dialog.pending_value(self.scope, self.section, key)
+        source = inherited(item, self.scope)[1]
+        if pending is not _NOTHING:
+            here = pending is not None
+            return (pending if here else inherited(item, self.scope)[0]), here, source, True
+        scopes = item.get("scopes") or {}
+        here = self.scope in scopes
+        return (scopes[self.scope] if here else inherited(item, self.scope)[0]), here, source, False
+
+    def refresh_rows(self) -> None:
+        keys = list(self.items)
+        keys += [
+            k
+            for (scope, section, k) in self.dialog.pending
+            if scope == self.scope and section == self.section and k not in keys
+        ]
+        self.table.setRowCount(0)
+        for key in keys:
+            value, here, source, pending = self._shown(key)
+            if value is None:
+                continue
+            self._add_row(key, value, here, source, pending)
+
+    def _add_row(self, key: str, value: dict, here: bool, source: str, pending: bool) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        name = QTableWidgetItem(key)
+        name.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        self.table.setItem(row, 0, name)
+        if self.categories:
+            kind = QComboBox()
+            for text, data in (("Any task", ""), ("Asset tasks", "asset"), ("Shot tasks", "shot")):
+                kind.addItem(text, data)
+            kind.setCurrentIndex(max(kind.findData(value.get("type", "")), 0))
+            archived = QCheckBox()
+            archived.setChecked(bool(value.get("archived")))
+            kind.currentIndexChanged.connect(lambda _i, k=key: self._edited(k))
+            archived.toggled.connect(lambda _on, k=key: self._edited(k))
+            self.table.setCellWidget(row, 1, kind)
+            self.table.setCellWidget(row, 2, _centered(archived))
+            widgets: list[QWidget] = [kind, archived]
+        else:
+            kind = QComboBox()
+            for t in _METADATA_TYPES:
+                kind.addItem(t, t)
+            kind.setCurrentIndex(max(kind.findData(value.get("type", "string")), 0))
+            default = QLineEdit(_text(value.get("default"), value.get("type", "")))
+            choices = QLineEdit(", ".join(value.get("enum") or []))
+            choices.setPlaceholderText("combo choices")
+            kind.currentIndexChanged.connect(lambda _i, k=key: self._edited(k))
+            default.editingFinished.connect(lambda k=key: self._edited(k))
+            choices.editingFinished.connect(lambda k=key: self._edited(k))
+            self.table.setCellWidget(row, 1, kind)
+            self.table.setCellWidget(row, 2, default)
+            self.table.setCellWidget(row, 3, choices)
+            widgets = [kind, default, choices]
+        name.setData(Qt.ItemDataRole.UserRole, widgets)
+        badge = _Badge()
+        badge.show_source(source, here=here, pending=pending)
+        self.table.setCellWidget(row, self.table.columnCount() - 2, _centered(badge))
+        reset = QPushButton("Reset")
+        set_role(reset, "small")
+        reset.setToolTip("Drop this page's definition; the inherited one (if any) applies.")
+        reset.clicked.connect(lambda _=False, k=key: self._reset(k))
+        # The table shows the widgets it holds, so the button sits in a holder it can hide in.
+        self.table.setCellWidget(row, self.table.columnCount() - 1, _centered(reset))
+        reset.setVisible(here)
+
+    def _row_of(self, key: str) -> int:
+        for row in range(self.table.rowCount()):
+            if self.table.item(row, 0).text() == key:
+                return row
+        return -1
+
+    def _value_of(self, key: str) -> dict[str, Any] | None:
+        row = self._row_of(key)
+        widgets = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if self.categories:
+            kind, archived = widgets
+            return {"type": kind.currentData(), "archived": archived.isChecked()}
+        kind, default, choices = widgets
+        enum = [c.strip() for c in choices.text().split(",") if c.strip()]
+        value: dict[str, Any] = {"type": kind.currentData(), "default": None}
+        if enum:
+            value["enum"] = enum
+        text = default.text().strip()
+        from tik_manager5.core import metadata as md
+        from tik_manager5.core import settings as st
+
+        try:
+            if text:
+                definitions = {key: md.MetadataDefinition(key, value["type"], None, tuple(enum))}
+                value["default"] = md.parse_text(key, text, definitions)
+            return st.check_value("metadata", key, value, self.scope)
+        except (md.InvalidMetadata, st.InvalidSetting) as exc:
+            self._show_problem(str(exc))
+            return None
+
+    def _edited(self, key: str) -> None:
+        value = self._value_of(key)
+        if value is None:
+            return
+        self._show_problem("")
+        shown, here, _source, _pending = self._shown(key)
+        if value == shown and not here:
+            return  # left a field without changing it: nothing to set here
+        self.dialog.stage(self.scope, self.section, key, value)
+        self._update_row(key)
+
+    def _update_row(self, key: str) -> None:
+        """Show a row's source again after an edit, keeping its editors (and focus)."""
+        row = self._row_of(key)
+        if row < 0:
+            return
+        _value, here, source, pending = self._shown(key)
+        badge = self.table.cellWidget(row, self.table.columnCount() - 2).findChild(_Badge)
+        badge.show_source(source, here=here, pending=pending)
+        self.table.cellWidget(row, self.table.columnCount() - 1).findChild(QPushButton).setVisible(
+            here
+        )
+
+    def _reset(self, key: str) -> None:
+        self.dialog.stage(self.scope, self.section, key, None)
+        self.refresh_rows()
+
+    def _add(self) -> None:
+        key = self.new_name.text().strip()
+        if not key:
+            return
+        if self._row_of(key) >= 0:
+            self._show_problem(f"{key} is already in the list.")
+            return
+        value = (
+            {"type": "", "archived": False}
+            if self.categories
+            else {"type": "string", "default": None}
+        )
+        self._show_problem("")
+        self.dialog.stage(self.scope, self.section, key, value)
+        self.new_name.clear()
+        self.refresh_rows()
+
+    def _show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+
+class _DccPage(_Page):
+    """DCC Applications: the executable the hub starts per DCC and version."""
+
+    def __init__(self, dialog: SettingsDialog):
+        super().__init__(
+            "DCC Applications",
+            "The program the hub starts to open a work version. A version-specific path is "
+            "used for scenes saved by that version; a path with no version is used for any. "
+            "Detect fills in what is installed on this machine.",
+        )
+        self.dialog = dialog
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["DCC", "Version", "Executable", ""])
+        self.table.verticalHeader().hide()
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(300)
+        self.add(self.table, 1)
+        buttons = QHBoxLayout()
+        detect = QPushButton("Detect installed")
+        detect.clicked.connect(self.detect)
+        add = QPushButton("Add")
+        add.clicked.connect(lambda: self._add_row("maya", "", ""))
+        remove = QPushButton("Remove")
+        remove.clicked.connect(self._remove)
+        for button in (detect, add, remove):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        holder = QWidget()
+        holder.setLayout(buttons)
+        self.add(holder)
+        self.note = QLabel("")
+        set_role(self.note, "muted")
+        self.add(self.note)
+        for key, path in sorted(dialog.hub.dcc_executables.items()):
+            name, version = split_executable_key(key)
+            self._add_row(name, version, path)
+
+    def _add_row(self, dcc: str, version: str, path: str) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        combo = QComboBox()
+        combo.setEditable(True)
+        for name in KNOWN_DCCS:
+            combo.addItem(display_name(name), name)
+        index = combo.findData(dcc)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+        else:
+            combo.setEditText(dcc)
+        version_edit = QLineEdit(version)
+        version_edit.setPlaceholderText("any")
+        path_edit = QLineEdit(path)
+        browse = QPushButton("Browse...")
+        set_role(browse, "small")
+
+        def pick():
+            found, _ = QFileDialog.getOpenFileName(self, "Choose the program", path_edit.text())
+            if found:
+                path_edit.setText(os.path.normpath(found))
+                self.dialog.dccs_changed()
+
+        browse.clicked.connect(pick)
+        combo.currentIndexChanged.connect(lambda _i: self.dialog.dccs_changed())
+        version_edit.textEdited.connect(lambda _t: self.dialog.dccs_changed())
+        path_edit.textEdited.connect(lambda _t: self.dialog.dccs_changed())
+        self.table.setCellWidget(row, 0, combo)
+        self.table.setCellWidget(row, 1, version_edit)
+        self.table.setCellWidget(row, 2, path_edit)
+        self.table.setCellWidget(row, 3, browse)
+
+    def _remove(self) -> None:
+        row = self.table.currentRow()
+        if row >= 0:
+            self.table.removeRow(row)
+            self.dialog.dccs_changed()
+
+    def executables(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for row in range(self.table.rowCount()):
+            combo = self.table.cellWidget(row, 0)
+            index = combo.findText(combo.currentText())
+            dcc = combo.itemData(index) if index >= 0 else combo.currentText().strip().lower()
+            version = self.table.cellWidget(row, 1).text().strip()
+            path = self.table.cellWidget(row, 2).text().strip()
+            if dcc and path:
+                out[executable_key(dcc, version)] = path
+        return out
+
+    def detect(self, resolver: DccResolver | None = None) -> int:
+        """Add a row for every installed version not listed yet; returns how many."""
+        resolver = resolver or DccResolver()
+        have = {os.path.normcase(p) for p in self.executables().values()}
+        added = 0
+        for dcc in KNOWN_DCCS:
+            for path in resolver.installed(dcc):
+                if os.path.normcase(path) in have:
+                    continue
+                self._add_row(dcc, version_in_path(path), path)
+                added += 1
+        self.note.setText(
+            f"Found {added} new install{'s' if added != 1 else ''}."
+            if added
+            else "Nothing new found in the usual install folders."
+        )
+        if added:
+            self.dialog.dccs_changed()
+        return added
+
+
+class _GeneralPage(_KeysPage):
+    """User > General: the hub's theme and projects root, then the engine's general keys."""
+
+    def __init__(self, dialog: SettingsDialog, section: dict, items: dict, where: str):
+        super().__init__(dialog, "user", section, items, where)
+        grid_holder = QWidget()
+        grid = QGridLayout(grid_holder)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setColumnStretch(1, 1)
+        self.theme = QComboBox()
+        for name in THEMES:
+            self.theme.addItem(name.title(), name)
+        self.theme.setCurrentIndex(max(self.theme.findData(dialog.hub.theme), 0))
+        self.theme.currentIndexChanged.connect(lambda _i: dialog.hub_changed())
+        self.projects_root = _Editor({"type": "path"})
+        self.projects_root.set_value(dialog.hub.projects_root)
+        self.projects_root.changed.connect(dialog.hub_changed)
+        grid.addWidget(QLabel("Theme"), 0, 0)
+        grid.addWidget(self.theme, 0, 1)
+        grid.addWidget(QLabel("Projects root"), 1, 0)
+        grid.addWidget(self.projects_root, 1, 1)
+        hint = QLabel("Set Project lists the projects in this folder.")
+        set_role(hint, "muted")
+        grid.addWidget(hint, 2, 1)
+        self.layout_.insertWidget(self.layout_.count() - 2, grid_holder)
+
+
+def _centered(widget: QWidget) -> QWidget:
+    holder = QWidget()
+    row = QHBoxLayout(holder)
+    row.setContentsMargins(4, 0, 4, 0)
+    row.addWidget(widget, 0, Qt.AlignmentFlag.AlignCenter)
+    return holder
+
+
+def _text(value: Any, kind: str) -> str:
+    if value is None:
+        return ""
+    from tik_manager5.core import metadata as md
+
+    return md.format_value(value, kind or None)
+
+
+class _Nothing:
+    def __repr__(self) -> str:
+        return "<nothing>"
+
+
+_NOTHING: Any = _Nothing()
+
+
+# The window --------------------------------------------------------------------------------
+class SettingsDialog(QDialog):
+    """``api`` answers ``settings.*`` (the hub's own engine, or the DCC's); ``hub`` is the
+    hub's own settings file. ``applied`` fires after every successful Apply."""
+
+    applied = Signal()
+
+    def __init__(
+        self,
+        api: HubApi,
+        hub: HubSettings,
+        *,
+        on_hub_applied: Callable[[], None] | None = None,
+        parent: QWidget | None = None,
+        page: str = "",
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.setModal(True)
+        self.resize(1120, 720)
+        self.api = api
+        self.hub = hub
+        self.on_hub_applied = on_hub_applied
+        #: (scope, section, key) -> value (None unsets) waiting for Apply.
+        self.pending: dict[tuple[str, str, str], Any] = {}
+        self._hub_dirty = False
+        self.resolved: dict[str, Any] = {}
+        self.pages: dict[str, QWidget] = {}
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 12)
+        outer.setSpacing(10)
+        split = QSplitter()
+        self.nav = QTreeWidget()
+        self.nav.setHeaderHidden(True)
+        self.nav.setMinimumWidth(230)
+        self.nav.currentItemChanged.connect(self._page_picked)
+        nav_frame = QFrame()
+        set_role(nav_frame, "panel")
+        nav_layout = QVBoxLayout(nav_frame)
+        nav_layout.setContentsMargins(8, 8, 8, 8)
+        nav_layout.addWidget(self.nav)
+        self.stack = QStackedWidget()
+        body = QFrame()
+        set_role(body, "panel")
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.addWidget(self.stack)
+        split.addWidget(nav_frame)
+        split.addWidget(body)
+        split.setStretchFactor(1, 1)
+        split.setSizes([260, 860])
+        outer.addWidget(split, 1)
+
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        outer.addWidget(self.problem)
+        footer = QHBoxLayout()
+        self.summary = QLabel("")
+        set_role(self.summary, "muted")
+        footer.addWidget(self.summary, 1)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self.reject)
+        self.apply_button = QPushButton("Apply")
+        self.apply_button.clicked.connect(self.apply)
+        self.ok_button = QPushButton("OK")
+        set_role(self.ok_button, "primary")
+        self.ok_button.setDefault(True)
+        self.ok_button.clicked.connect(self._ok)
+        for button in (self.cancel_button, self.apply_button, self.ok_button):
+            footer.addWidget(button)
+        outer.addLayout(footer)
+
+        self.reload(page)
+
+    # -- data ----------------------------------------------------------------------------
+
+    def reload(self, page: str = "") -> None:
+        """Read every setting again and rebuild the pages (pending changes are kept)."""
+        try:
+            self.resolved = self.api.raw("settings.get", handle=self.api.handle)
+        except HubError as exc:
+            self.show_problem(f"Could not read the settings: {exc.message}")
+            self.resolved = {"sections": [], "items": [], "where": {}}
+        for (scope, section, key), value in list(self.pending.items()):
+            self.stage(scope, section, key, value)  # drops what is stored already
+        self._build(page or self.current_page())
+
+    def pending_value(self, scope: str, section: str, key: str) -> Any:
+        return self.pending.get((scope, section, key), _NOTHING)
+
+    def stage(self, scope: str, section: str, key: str, value: Any) -> None:
+        """Note a change for Apply; a change back to what is stored drops it."""
+        item = self._item(section, key)
+        stored = (item or {}).get("scopes", {}).get(scope)
+        if (value is None and scope not in (item or {}).get("scopes", {})) or (
+            value is not None and value == stored
+        ):
+            self.pending.pop((scope, section, key), None)
+        else:
+            self.pending[(scope, section, key)] = value
+        self._update_buttons()
+
+    def hub_changed(self) -> None:
+        self._hub_dirty = True
+        self._update_buttons()
+
+    def dccs_changed(self) -> None:
+        self.hub_changed()
+
+    def _item(self, section: str, key: str) -> dict[str, Any] | None:
+        for item in self.resolved.get("items", []):
+            if item["section"] == section and item["key"] == key:
+                return item
+        return None
+
+    def _update_buttons(self) -> None:
+        count = len(self.pending) + (1 if self._hub_dirty else 0)
+        self.apply_button.setEnabled(count > 0)
+        self.summary.setText(
+            f"{len(self.pending) or ''} unsaved change{'s' if len(self.pending) != 1 else ''}"
+            if self.pending
+            else ("Unsaved changes" if self._hub_dirty else "")
+        )
+
+    # -- pages ---------------------------------------------------------------------------
+
+    def current_page(self) -> str:
+        item = self.nav.currentItem()
+        return item.data(0, PAGE_ROLE) if item is not None else ""
+
+    def _build(self, page: str) -> None:
+        self.nav.blockSignals(True)
+        self.nav.clear()
+        while self.stack.count():
+            widget = self.stack.widget(0)
+            self.stack.removeWidget(widget)
+            widget.deleteLater()
+        self.pages = {}
+        where = self.resolved.get("where") or {}
+        sections = {s["name"]: s for s in self.resolved.get("sections", [])}
+        items = {(i["section"], i["key"]): i for i in self.resolved.get("items", [])}
+        project = where.get("project")
+        studio = where.get("studio")
+
+        user = self._group("User", "")
+        if "general" in sections:
+            self._add_page(
+                user,
+                "user/general",
+                "General",
+                _GeneralPage(self, sections["general"], items, where.get("user", "")),
+            )
+        self.dcc_page = _DccPage(self)
+        self._add_page(user, "user/dccs", "DCC Applications", self.dcc_page)
+        if "viewers" in sections:
+            self._add_page(
+                user, "user/viewers", "Viewers", _KeysPage(self, "user", sections["viewers"], items)
+            )
+
+        groups = (
+            ("project", "Project", project["name"] if project else "", project is not None),
+            ("studio", "Studio", studio["folder"] if studio else "", studio is not None),
+        )
+        for scope, label, detail, available in groups:
+            short = os.path.basename(os.path.normpath(detail)) if scope == "studio" else detail
+            group = self._group(label, short if available else "")
+            if scope == "studio" and available:
+                group.setToolTip(0, detail)
+            if not available:
+                hint = (
+                    "Open a project to change its settings."
+                    if scope == "project"
+                    else "Pick a studio folder under User > General to share settings "
+                    "between projects."
+                )
+                child = QTreeWidgetItem([hint])
+                child.setFlags(Qt.ItemFlag.NoItemFlags)
+                group.addChild(child)
+                continue
+            where_text = (
+                f"Saved in {detail} for everyone in this project."
+                if scope == "project"
+                else f"Saved in {detail} for every project of the studio."
+            )
+            for name in ("preview", "categories", "metadata"):
+                section = sections.get(name)
+                if section is None or scope not in section["scopes"]:
+                    continue
+                cls = _DefinitionsPage if section["definitions"] else _KeysPage
+                self._add_page(
+                    group,
+                    f"{scope}/{name}",
+                    section["label"],
+                    cls(self, scope, section, items, where_text),
+                )
+        self.nav.expandAll()
+        self.nav.blockSignals(False)
+        self.select_page(page if page in self.pages else "user/general")
+        self._update_buttons()
+
+    def _group(self, label: str, detail: str) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([f"{label}  ·  {detail}" if detail else label])
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        font = item.font(0)
+        font.setBold(True)
+        item.setFont(0, font)
+        self.nav.addTopLevelItem(item)
+        return item
+
+    def _add_page(self, group: QTreeWidgetItem, name: str, label: str, page: QWidget) -> None:
+        child = QTreeWidgetItem([label])
+        child.setData(0, PAGE_ROLE, name)
+        group.addChild(child)
+        self.stack.addWidget(page)
+        self.pages[name] = page
+
+    def select_page(self, name: str) -> None:
+        for i in range(self.nav.topLevelItemCount()):
+            group = self.nav.topLevelItem(i)
+            for j in range(group.childCount()):
+                child = group.child(j)
+                if child.data(0, PAGE_ROLE) == name:
+                    self.nav.setCurrentItem(child)
+                    return
+
+    def _page_picked(self, item: QTreeWidgetItem | None, _previous=None) -> None:
+        name = item.data(0, PAGE_ROLE) if item is not None else None
+        if name in self.pages:
+            self.stack.setCurrentWidget(self.pages[name])
+
+    # -- applying ------------------------------------------------------------------------
+
+    def show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+    def apply(self) -> bool:
+        """Write every pending change; True when all of them were written."""
+        self.show_problem("")
+        if self._hub_dirty:
+            general = self.pages.get("user/general")
+            if isinstance(general, _GeneralPage):
+                self.hub.theme = general.theme.currentData()
+                self.hub.projects_root = general.projects_root.value()
+            self.hub.dcc_executables = self.dcc_page.executables()
+            self.hub.save()
+            self._hub_dirty = False
+            if self.on_hub_applied is not None:
+                self.on_hub_applied()
+        if self.pending:
+            changes = [
+                {"scope": scope, "section": section, "key": key, "value": value}
+                for (scope, section, key), value in self.pending.items()
+            ]
+            try:
+                self.resolved = self.api.raw(
+                    "settings.apply", handle=self.api.handle, changes=changes
+                )
+            except HubError as exc:
+                self.show_problem(exc.message)
+                self.reload()  # what did get written shows as stored; the rest stays pending
+                self._update_buttons()
+                return False
+            self.pending.clear()
+            self._build(self.current_page())
+        self._update_buttons()
+        self.applied.emit()
+        return True
+
+    def _ok(self) -> None:
+        if self.apply():
+            self.accept()

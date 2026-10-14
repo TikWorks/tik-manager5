@@ -130,7 +130,8 @@ def test_create_subproject_task_and_category(window, project, dialogs):
     categories = {
         n["label"] for n in window.nodes if n["kind"] == "category" and n["parent_id"] == task["id"]
     }
-    assert categories == {"Model", "Rig", "LookDev"}
+    # TM4's New Task: the asset categories and those for any task (Settings > Categories).
+    assert categories == {"Model", "Assembly", "LookDev", "Rig", "Temp"}
 
     dialogs.answers = [{"name": "Groom"}]
     window.new_category(task)

@@ -18,11 +18,11 @@ Where templates come from, later ones replacing earlier ones with the same id:
 
 1. built in: TM4's five, with TM4's names and contents (``BUILTIN_TEMPLATES``);
 2. the studio: every ``*.json`` in each folder of ``TIK_TEMPLATES_PATH`` (``os.pathsep``
-   separated), the counterpart of TM4's commons folder;
+   separated), then in ``templates`` of the studio folder (TM4's commons folder);
 3. the user: ``*.json`` in the user's templates folder (``user_templates_dir``):
    ``%APPDATA%\\Tik\\templates`` on Windows, else ``$XDG_CONFIG_HOME/tik/templates`` or
-   ``~/.config/tik/templates``; ``TIK_USER_TEMPLATES`` names another folder. "Save as
-   template" writes here.
+   ``~/.config/tik/templates``; the user's ``general.user_templates`` setting or
+   ``TIK_USER_TEMPLATES`` names another folder. "Save as template" writes here.
 
 A template file is one template, in TM5's shape (``subprojects``, ``tasks``, ``metadata``) or
 in TM4's (``subs``, metadata keys on each node), or a whole TM4 ``structures.json`` (several
@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core import metadata as md
+from tik_manager5.core.settings import TM4_CATEGORIES
 from tik_manager5.engine import naming
 from tik_manager5.engine.errors import InvalidMetadata, InvalidName, InvalidTemplate
 
@@ -84,23 +85,6 @@ DEFAULT_TEMPLATE = "empty"
 
 #: The task TM4 adds under the root of every new project.
 MAIN_TASK = "main"
-
-#: TM4's ``defaults/category_definitions.json``, in its order: name -> type ("" for any).
-#: ``Garbage`` ships archived (hidden from TM4's New Task), but TM4's ``main`` task still
-#: gets it, since TM4 lists every definition key; TM5 does the same.
-TM4_CATEGORIES: dict[str, str] = {
-    "Model": "asset",
-    "Assembly": "asset",
-    "LookDev": "asset",
-    "Rig": "asset",
-    "Animation": "shot",
-    "Layout": "shot",
-    "Lighting": "shot",
-    "Fx": "shot",
-    "Comp": "shot",
-    "Temp": "",
-    "Garbage": "",
-}
 
 _ASSET_GROUPS = ["Characters", "Props", "Environment", "Vehicles"]
 
@@ -640,10 +624,16 @@ BUILTIN_TEMPLATES: tuple[ProjectTemplate, ...] = tuple(builtin_templates())
 
 
 def user_templates_dir() -> Path:
-    """The user's template folder (``TIK_USER_TEMPLATES`` names another)."""
+    """The user's template folder: ``TIK_USER_TEMPLATES``, else the user's
+    ``general.user_templates`` setting, else the default folder."""
     override = os.environ.get(USER_DIR_ENV)
     if override:
         return Path(override)
+    from tik_manager5.engine.settings import UserSettings
+
+    chosen = str(UserSettings.load().get("general", "user_templates", "") or "").strip()
+    if chosen:
+        return Path(chosen)
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return Path(base) / "Tik" / "templates"
@@ -653,8 +643,16 @@ def user_templates_dir() -> Path:
 
 
 def studio_templates_dirs() -> list[Path]:
+    """``TIK_TEMPLATES_PATH``'s folders, then ``templates`` in the studio folder (TM4 kept
+    its structure templates in the commons folder)."""
+    from tik_manager5.engine.settings import studio_folder
+
     raw = os.environ.get(STUDIO_PATH_ENV, "")
-    return [Path(p) for p in raw.split(os.pathsep) if p.strip()]
+    found = [Path(p) for p in raw.split(os.pathsep) if p.strip()]
+    studio = studio_folder()
+    if studio is not None:
+        found.append(studio / "templates")
+    return found
 
 
 def find_templates(

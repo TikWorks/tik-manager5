@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from tik_manager5.core import metadata as md
+from tik_manager5.core import settings as st
 from tik_manager5.core.annotations import INGEST_STATES, RESERVED_ANNOTATION_FIELDS, tracker_of
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
@@ -279,15 +280,18 @@ class Projects:
             raise ValueError(f"{field} is written by its own commands, not as an annotation")
         if not is_annotation_field(field):
             raise ValueError(
-                f"field must be one of {sorted(ANNOTATION_FIELDS)}, metadata.<key> or "
-                "tracker.<name>"
+                f"field must be one of {sorted(ANNOTATION_FIELDS)}, metadata.<key>, "
+                "tracker.<name> or setting.<section>.<key>"
             )
         metadata_key = md.key_of(field)
         tracker = tracker_of(field)
+        setting = st.split_field(field)
         self.ctx.index.refresh()
         target = self.ctx.index.find(target_id) if tracker is not None else None
         if metadata_key is not None:
             action = "annotate.metadata"
+        elif setting is not None:
+            action = "annotate.setting"
         elif tracker is not None:
             # Linking structure configures the project; recording what a publish posted to
             # the tracker is part of publishing.
@@ -302,6 +306,15 @@ class Projects:
             raise WrongKind("annotations cannot be annotated")
         if tracker is not None:
             value = _check_tracker_value(field, value)
+        elif setting is not None:
+            if target.kind not in ("project", "studio"):
+                raise WrongKind(
+                    f"settings are set on the project or the studio; {target_id} is a {target.kind}"
+                )
+            # null unsets it there (it inherits again); a value is checked against its
+            # declaration, for the scope the target is.
+            if value is not None:
+                value = st.check_value(*setting, value, target.kind)
         elif metadata_key is not None:
             if target.kind not in md.METADATA_KINDS:
                 raise WrongKind(
@@ -339,12 +352,29 @@ class Projects:
         return self.ctx.write(Record.new("annotation", target_id, principal.id, body))
 
     def definitions(self, record_id: str) -> dict[str, md.MetadataDefinition]:
-        """The metadata definitions of the project ``record_id`` is in: TM4's defaults and
-        any imported from TM4 (``project_metadata.json``, commons ``metadata.json``)."""
+        """The metadata definitions of the project ``record_id`` is in: TM4's defaults, any
+        imported from TM4 (``project_metadata.json``, commons ``metadata.json``), then the
+        studio's and the project's ``metadata`` settings (decision 0011)."""
+        from tik_manager5.engine.settings import metadata_definitions
+
         lineage = self.ctx.index.lineage(record_id)
         root = self.ctx.index.find(lineage[-1]) if lineage else None
-        settings = root.body.get("settings") if root is not None and root.kind == "project" else {}
-        return md.definitions_from_tm4(settings)
+        is_project = root is not None and root.kind == "project"
+        settings = root.body.get("settings") if is_project else {}
+        base = md.definitions_from_tm4(settings)
+        project_values: dict[str, Any] = {}
+        if is_project:
+            prefix = f"{st.FIELD_PREFIX}metadata."
+            for field_name in self.ctx.index.annotated_fields(root.id, prefix):
+                value = self.ctx.index.value(root.id, field_name)
+                if value is not None:
+                    project_values[field_name[len(prefix) :]] = value
+        try:
+            studio = self.ctx.studio()
+            studio_values = studio.values("metadata") if studio is not None else {}
+        except OSError:
+            studio_values = {}
+        return metadata_definitions(project_values, studio_values, base)
 
     def _check_sibling_label(self, target: Record, label: str) -> None:
         if target.kind != "work":

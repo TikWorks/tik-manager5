@@ -60,11 +60,22 @@ class OpenContext:
 
 
 class WorkVersions:
-    def __init__(
-        self, ctx: EngineContext, thumbnail_size: tuple[int, int] = DEFAULT_THUMBNAIL_SIZE
-    ):
+    def __init__(self, ctx: EngineContext, thumbnail_size: tuple[int, int] | None = None):
         self.ctx = ctx
+        #: Fixed by the caller, else the project's (or studio's) preview settings decide.
         self.thumbnail_size = thumbnail_size
+
+    def thumbnail_resolution(self) -> tuple[int, int]:
+        """The size thumbnails are saved at: ``preview.thumbnail_resolution`` (TM4's
+        ``ThumbnailResolution``) unless the engine was given one."""
+        if self.thumbnail_size is not None:
+            return tuple(self.thumbnail_size)  # type: ignore[return-value]
+        value = self.ctx.shared_setting("preview", "thumbnail_resolution")
+        try:
+            width, height = (int(v) for v in value)
+        except (TypeError, ValueError):
+            return DEFAULT_THUMBNAIL_SIZE
+        return (width, height) if width > 0 and height > 0 else DEFAULT_THUMBNAIL_SIZE
 
     def _number_of(self, record_id: str) -> int | None:
         record = self.ctx.index.find(record_id)
@@ -151,7 +162,7 @@ class WorkVersions:
         path = self.ctx.abs_path(rel)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            ok = handler.thumbnail(str(path), *self.thumbnail_size)
+            ok = handler.thumbnail(str(path), *self.thumbnail_resolution())
         except Exception as exc:  # a thumbnail never fails a save
             LOG.warning("thumbnail capture failed: %s", exc)
             return None

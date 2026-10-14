@@ -49,10 +49,11 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `metadata.<key>`, or `tracker.<name>`), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
+| `studio` | none | `name`. The one record of a studio folder's store (`<studio folder>/.tik-studio`), id `01900000-0000-7000-8000-000000000001`; studio settings are annotations on it (see Settings) |
 | `submission` | work version | `principal_id`, `work_version_id`, `work_id`, `entry`, `elements` (list of `{role, name, path, sha256, size}`, `path` relative to `<metadata root>/inbox/<submission id>/`), `inputs`, `notes`, `dcc`, `dcc_version`. An external seat's publish, held in the inbox |
 
 A deleted publish (a `deleted` annotation on it) refuses new publish versions:
@@ -219,6 +220,24 @@ The value is a JSON object, or null to unlink:
   and the link's status to the tracker task linked to the publish version's category, as
   TM4 does. A tracker failure never fails the publish: the publish version is marked
   `pending` and `tik tracker push` (or the hub's Sync) posts it later.
+
+### Settings
+
+What Tik Manager 4's Settings dialog holds (decision 0011, `tik_manager5.core.settings`). A
+setting is resolved nearest first: the user's file, then the project, then the studio, then
+the built-in default.
+
+- On the project record and on the studio record, a setting is one annotation with `field`
+  `setting.<section>.<key>` and the value; null unsets it there. The latest change wins as
+  for every annotation above, and writing one needs `configure`.
+- `preview` holds fixed keys (TM4's preview settings: `thumbnail_resolution`, `format`,
+  `codec`, `crf_value`, the HUD and display options...), each checked against its declared
+  type. `categories` and `metadata` hold definitions, merged name by name across the scopes:
+  a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
+  enum}` (TM4's types). The user's own file holds `general` (`studio_folder`,
+  `user_templates`) and `viewers`.
+- The studio record lives in the studio folder's own store, `<studio folder>/.tik-studio`, and
+  has a fixed id so concurrent first writers create one record.
 
 ## Project templates
 

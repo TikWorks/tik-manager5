@@ -1,0 +1,124 @@
+"""settings.get / settings.set / settings.apply over the dispatcher."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.settings import InvalidSetting
+from tik_manager5.engine.settings import UserSettings
+from tik_manager5.sidecar import errors as codes
+from tik_manager5.sidecar.errors import InvalidParams, error_for
+
+
+def _items(resolved):
+    return {(i["section"], i["key"]): i for i in resolved["items"]}
+
+
+def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    got = rpc.call("settings.get", {})
+    assert got["where"]["project"] is None and got["where"]["studio"] is None
+    assert [s["name"] for s in got["sections"]] == [
+        "general",
+        "viewers",
+        "preview",
+        "categories",
+        "metadata",
+    ]
+
+    with pytest.raises(InvalidParams, match="no studio folder"):
+        rpc.call(
+            "settings.set", {"scope": "studio", "section": "preview", "key": "codec", "value": "x"}
+        )
+    got = rpc.call(
+        "settings.set",
+        {"scope": "user", "section": "general", "key": "studio_folder", "value": str(studio)},
+    )
+    assert got["where"]["studio"] == {"folder": str(studio), "exists": False}
+    got = rpc.call(
+        "settings.set",
+        {"scope": "studio", "section": "preview", "key": "codec", "value": "h264"},
+    )
+    codec = _items(got)[("preview", "codec")]
+    assert (codec["value"], codec["source"], codec["text"]) == ("h264", "studio", "h264")
+    assert UserSettings.load().get("general", "studio_folder") == str(studio)
+    json.dumps(got)
+
+
+def test_project_settings_need_a_project_and_inherit(rpc, opened, tmp_path):
+    with pytest.raises(InvalidParams, match="open project"):
+        rpc.call(
+            "settings.set",
+            {"scope": "project", "section": "preview", "key": "codec", "value": "h264"},
+        )
+    c = opened["call"]
+    got = c(
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "preview", "key": "codec", "value": "h264"},
+            {
+                "scope": "project",
+                "section": "categories",
+                "key": "Groom",
+                "value": {"type": "asset"},
+            },
+            {"scope": "user", "section": "viewers", "key": "usd_viewer", "value": "usdview"},
+        ],
+    )
+    items = _items(got)
+    assert items[("preview", "codec")]["source"] == "project"
+    assert items[("categories", "Groom")]["value"] == {"type": "asset", "archived": False}
+    assert items[("viewers", "usd_viewer")]["value"] == "usdview"
+    assert got["where"]["project"]["name"] == "Demo"
+
+    got = c("settings.set", scope="project", section="preview", key="codec", value=None)
+    assert _items(got)[("preview", "codec")]["source"] == "default"
+
+
+def test_refused_values_and_scopes(opened):
+    c = opened["call"]
+    with pytest.raises(InvalidSetting) as info:
+        c("settings.set", scope="project", section="preview", key="format", value="gif")
+    assert error_for(info.value)["code"] == codes.INVALID_VALUE
+    with pytest.raises(InvalidSetting, match="not the project"):
+        c("settings.set", scope="project", section="viewers", key="usd_viewer", value="x")
+    with pytest.raises(InvalidParams):
+        c("settings.apply", changes=[{"scope": "project", "section": "preview"}])
+    with pytest.raises(InvalidParams):
+        c("settings.set", scope="everyone", section="preview", key="codec", value="x")
+
+
+def test_project_settings_need_configure(api, backend, tmp_path, opened):
+    from tik_manager5.engine import Principal
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+    from tik_manager5.store.memory import MemoryStore
+
+    engine = api.project(opened["handle"]).engine
+    project = opened["project"]["id"]
+    engine.create_principal(project, "Anil")
+    engine.create_grant(project, "anil", project, ["read_meta"])
+    anil_api = SidecarApi(
+        Principal("anil", "Anil"),
+        store_factory=lambda root, actor: MemoryStore(actor, backend),
+        host="ws2",
+    )
+    anil = Dispatcher(anil_api)
+    handle = anil.call("project.open", {"project_root": str(tmp_path), "policy": "grants"})[
+        "handle"
+    ]
+    assert _items(anil.call("settings.get", {"handle": handle}))
+    with pytest.raises(PermissionDenied):
+        anil.call(
+            "settings.set",
+            {
+                "handle": handle,
+                "scope": "project",
+                "section": "preview",
+                "key": "codec",
+                "value": "h264",
+            },
+        )

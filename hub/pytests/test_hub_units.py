@@ -117,3 +117,50 @@ def test_subproject_icons_follow_tm4(qtbot):
     # The cut-outs are transparent: the reel's top hole shows the panel behind it.
     image = live.toImage()
     assert image.pixelColor(15, 5).alpha() == 0 and image.pixelColor(15, 12).alpha() == 255
+
+
+def test_dcc_paths_per_version_win_for_their_version():
+    from tik_manager5_hub.dccs import DccResolver, executable_key, split_executable_key
+
+    def resolver(configured):
+        return DccResolver(
+            configured, exists=lambda p: True, env=lambda k: None, drives=[], globber=lambda p: []
+        )
+
+    both = resolver({"maya": "/any", "maya@2025": "/m25", "maya@2027": "/m27"})
+    assert both.resolve("maya", "2027").path == "/m27"
+    assert both.resolve("maya", "2025.3").path == "/m25"
+    assert both.resolve("maya", "2026").path == "/any"
+    assert both.resolve("maya").path == "/any"
+    versions_only = resolver({"maya@2025": "/m25", "maya@2027": "/m27"})
+    assert versions_only.resolve("maya").path == "/m27"  # the newest
+    assert executable_key("Maya", "2027") == "maya@2027" and executable_key("nuke") == "nuke"
+    assert split_executable_key("houdini@20.5") == ("houdini", "20.5")
+
+
+def test_versions_in_install_paths():
+    from tik_manager5_hub.dccs import version_in_path
+
+    assert version_in_path(r"C:\Program Files\Autodesk\Maya2027\bin\maya.exe") == "2027"
+    assert version_in_path(r"C:\Program Files\Nuke15.1v3\Nuke15.1.exe") == "15.1v3"
+    assert version_in_path("/opt/hfs20.0.506/bin/houdinifx") == "20.0.506"
+    assert version_in_path(r"D:\Blender Foundation\Blender 4.2\blender.exe") == "4.2"
+    assert version_in_path("/usr/bin/blender") == ""
+
+
+def test_viewer_for_file_types(tmp_path):
+    from tik_manager5_hub.dccs import viewer_for
+
+    assert viewer_for("a/b/char.abc") == "alembic_viewer"
+    assert viewer_for("a/b/char.usdc") == "usd_viewer"
+    assert viewer_for("a/b/char.FBX") == "fbx_viewer"
+    assert viewer_for("a/b/plate.1001.exr") == "sequence_viewer"
+    assert viewer_for("a/b/plate.####.exr") == "sequence_viewer"
+    assert viewer_for("a/b/still.png") == "image_viewer"
+    assert viewer_for("a/b/review.mov") == "video_player"
+    assert viewer_for("a/b/scene.ma") is None
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for n in (1, 2):
+        (frames / f"f.{n:04d}.exr").write_text("")
+    assert viewer_for(str(frames)) == "sequence_viewer"

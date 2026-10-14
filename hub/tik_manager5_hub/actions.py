@@ -1,10 +1,10 @@
 """What the hub's buttons and menus do, as mixins of the main window.
 
 ``StructureActions``: create, rename, retype, delete and restore subprojects, tasks and
-categories. ``VersionActions``: open, reveal, notes, live publish, works from files, delete
-and restore. ``DccActions``: the DCC bar and every action that runs inside the DCC that
-opened the hub (Save New Work, Increment Version, Ingest Version, Publish Scene, Load,
-Import, Reference).
+categories, and edit their metadata. ``VersionActions``: open, reveal, notes, live publish,
+works from files, delete and restore. ``DccActions``: the DCC bar and every action that
+runs inside the DCC that opened the hub (Save New Work, Increment Version, Ingest Version,
+Publish Scene, Load, Import, Reference).
 """
 
 from __future__ import annotations
@@ -32,10 +32,13 @@ from tik_manager5_hub.dccs import (
     display_name,
     normalise_dcc,
     open_in_dcc,
+    open_with_viewer,
     reveal,
 )
 from tik_manager5_hub.owner import set_owner
+from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
+from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Poller
 
@@ -124,20 +127,58 @@ class CategoryPicker(QWidget):
         return out
 
 
-def _presets(subproject_type: str | None) -> tuple[list[str], list[str]]:
-    """Category presets and the ones ticked by default, for a subproject's type."""
-    if (subproject_type or "") in SHOT_TYPES:
-        return [*SHOT_CATEGORIES, *ASSET_CATEGORIES], ["Layout", "Animation", "Lighting", "Comp"]
-    return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
+def _presets(
+    subproject_type: str | None, categories: dict[str, Any] | None = None
+) -> tuple[list[str], list[str]]:
+    """Category presets and the ones ticked by default, for a subproject's type.
+
+    ``categories`` are the project's category definitions (Settings > Categories:
+    ``{name: {type, archived}}``). As in TM4's New Task, the live ones of the subproject's
+    kind (asset or shot) and those for any task come ticked; the other kind's are offered
+    unticked. Without definitions, TM4's defaults.
+    """
+    kind = "shot" if (subproject_type or "") in SHOT_TYPES else "asset"
+    if categories is None:
+        if kind == "shot":
+            return [*SHOT_CATEGORIES, *ASSET_CATEGORIES], [
+                "Layout",
+                "Animation",
+                "Lighting",
+                "Comp",
+            ]
+        return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
+    live = [
+        (name, (value or {}).get("type", ""))
+        for name, value in categories.items()
+        if isinstance(value, dict) and not value.get("archived")
+    ]
+    ticked = [name for name, t in live if t in (kind, "")]
+    rest = [name for name, t in live if t not in (kind, "")]
+    return [*ticked, *rest], ticked
 
 
 class StructureActions:
+    def category_definitions(self: MainWindow) -> dict[str, Any] | None:
+        """The open project's categories (Settings > Categories), or None when they cannot
+        be read (an older DCC sidecar): New Task then offers TM4's."""
+        try:
+            resolved = self.api.raw("settings.get", handle=self.api.handle)
+        except HubError:
+            return None
+        return {
+            i["key"]: i["value"] for i in resolved.get("items", []) if i["section"] == "categories"
+        }
+
     def connect_structure_signals(self: MainWindow) -> None:
         tree = self.tree_panel
         tree.new_subproject.connect(self.new_subproject)
         tree.new_task.connect(self.new_task)
         tree.new_category.connect(self.new_category)
         tree.edit_node.connect(self.edit_node)
+        tree.edit_metadata.connect(self.edit_metadata)
+        tree.resolve_conflict.connect(self.resolve_conflict)
+        tree.next_conflict.connect(self.show_next_conflict)
+        tree.nodes_changed.connect(self.load_conflicts)
         tree.delete_node.connect(self.delete_node)
         tree.restore_node.connect(self.restore_node)
 
@@ -174,7 +215,7 @@ class StructureActions:
             return
         dialog = FormDialog(self, "New Task", self._where(parent), action="Create")
         dialog.add_text("name", "Name", placeholder="model, anim, light...")
-        presets, ticked = _presets(parent.get("type"))
+        presets, ticked = _presets(parent.get("type"), self.category_definitions())
         dialog._label("Categories")
         picker = CategoryPicker(presets, ticked)
         dialog.add_widget(picker)
@@ -230,7 +271,7 @@ class StructureActions:
                 if n["kind"] == "category" and n["parent_id"] == node["id"]
             ]
             parent = next((n for n in self.nodes if n["id"] == node.get("parent_id")), None)
-            presets, _ticked = _presets((parent or {}).get("type"))
+            presets, _ticked = _presets((parent or {}).get("type"), self.category_definitions())
             dialog._label("Categories")
             picker = CategoryPicker(presets, (), existing)
             dialog.add_widget(picker)
@@ -260,6 +301,72 @@ class StructureActions:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.reload_and_select(node["id"])
             self.set_status(f"Saved {dialog.result_value}")
+
+    def edit_metadata(self: MainWindow, node: dict[str, Any] | None = None) -> None:
+        """Edit Metadata on a project, subproject or task (the project when ``node`` is
+        None)."""
+        node = node or self.tree_panel.root_node()
+        if node is None:
+            return
+        status = edit_metadata(self, node, self._where(node))
+        if status:
+            self.set_status(status)
+
+    # Conflicts (docs/decisions/0003) ---------------------------------------------------
+
+    def load_conflicts(self: MainWindow) -> None:
+        """Read the project's conflicts off the UI thread: the line under the tree and the
+        conflicted nodes' tooltips."""
+        if not self.api.is_open:
+            self.project_conflicts = []
+            self.tree_panel.set_conflicts("", {})
+            return
+        root = self.api.project_root
+
+        def done(result):
+            if self.api.project_root != root:
+                return
+            self.project_conflicts = result["conflicts"]
+            texts: dict[str, list[str]] = {}
+            for conflict in self.project_conflicts:
+                texts.setdefault(conflict["target_id"], []).append(conflict["text"])
+            self.tree_panel.set_conflicts(summary_text(len(self.project_conflicts)), texts)
+
+        # Without the list the badges still show, from the nodes' own conflict fields.
+        self.background.run(lambda: self.api.call("conflicts.list"), done, lambda _exc: None)
+
+    def resolve_conflict(self: MainWindow, target: dict[str, Any], what: str = "") -> None:
+        """Resolve Conflict on a tree node, work, work version, publish version or an entry
+        of ``conflicts.list``."""
+        record_id = target.get("target_id") or target["id"]
+        if not what:
+            kind = str(target.get("kind", "")).replace("_", " ")
+            label = target.get("number_text") or target.get("label", "")
+            what = f"the {kind} \u201c{label}\u201d"
+        status = resolve_conflicts(self, record_id, what)
+        if status is None:
+            return
+        self.reload()
+        if target.get("kind") in ("work_version", "publish_version"):
+            self.refresh_versions(record_id)
+        self.set_status(status)
+
+    def show_next_conflict(self: MainWindow) -> None:
+        """The line under the tree: show the next conflicted record and offer to resolve it."""
+        conflicts = getattr(self, "project_conflicts", [])
+        if not conflicts:
+            return
+        self._next_conflict = getattr(self, "_next_conflict", 0)
+        conflict = conflicts[self._next_conflict % len(conflicts)]
+        self._next_conflict += 1
+        kind, record_id = conflict["kind"], conflict["target_id"]
+        if kind == "publish_version":
+            publish = next((n for n in self.nodes if n["id"] == conflict.get("parent_id")), None)
+            if publish is not None:
+                self.reveal_work(publish["parent_id"], record_id, tab=1)
+        elif kind != "project":
+            self.focus_record(record_id)
+        self.resolve_conflict(conflict)
 
     def delete_node(self: MainWindow, node: dict[str, Any]) -> None:
         label = node.get("label", "")
@@ -292,6 +399,21 @@ class StructureActions:
 
 
 class VersionActions:
+    def view_file(self: MainWindow, path: str) -> None:
+        """Open a published file in the viewer the user set for its type (Settings >
+        Viewers), else in the program the system opens it with."""
+        from tik_manager5.engine.settings import UserSettings
+
+        if not path or not os.path.exists(path):
+            self.set_status("The file is missing on disk.", error=True)
+            return
+        try:
+            used = open_with_viewer(path, UserSettings.load().values.get("viewers", {}))
+        except OSError as exc:
+            self.fail(exc, "Could not open the viewer")
+            return
+        self.set_status(f"Opened {os.path.basename(path)} with {used}")
+
     def reveal_path(self: MainWindow, path: str) -> None:
         if not path:
             return
@@ -328,8 +450,8 @@ class VersionActions:
         if exe is None:
             wanted = f"{display_name(dcc)} {body.get('dcc_version') or ''}".strip()
             self.set_status(
-                f"{wanted} is not installed here. Set its path under dcc_executables in the "
-                "hub settings, or TIK_" + dcc.upper() + "_EXE.",
+                f"{wanted} is not installed here. Set its path in Settings > DCC "
+                "Applications, or TIK_" + dcc.upper() + "_EXE.",
                 error=True,
             )
             return
@@ -407,6 +529,9 @@ class VersionActions:
 
     def work_context_menu(self: MainWindow, work: dict[str, Any], pos) -> None:
         menu = QMenu(self)
+        if work.get("conflicts"):
+            menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict(work))
+            menu.addSeparator()
         if self.api.dcc and not work.get("deleted"):
             menu.addAction(
                 f"Ingest Version (the open {display_name(self.api.dcc.get('name'))} scene)",
@@ -454,6 +579,9 @@ class VersionActions:
     def version_context_menu(self: MainWindow, version: dict[str, Any], pos) -> None:
         menu = QMenu(self)
         deleted = bool(version.get("deleted"))
+        if version.get("conflicts"):
+            menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict(version))
+            menu.addSeparator()
         if version["kind"] == "work_version":
             work = self.works_panel.selected_work() or {}
             open_text = (
