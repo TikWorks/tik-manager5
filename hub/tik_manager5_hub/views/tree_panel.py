@@ -27,6 +27,7 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
 from tik_manager5_hub.views.display import resized
 from tik_manager5_hub.views.icons import subproject_pixmap
+from tik_manager5_hub.views.trackers import tracker_tooltip
 
 __all__ = ["TreePanel", "NODE_ROLE"]
 
@@ -214,6 +215,7 @@ class TreePanel(QFrame):
             for node in sorted(children.get(parent_id, []), key=order):
                 item = QTreeWidgetItem([str(node.get("label", ""))])
                 item.setData(0, NODE_ROLE, node)
+                item.setToolTip(0, tracker_tooltip(node))
                 if parent_item is None:
                     self.tree.addTopLevelItem(item)
                 else:
@@ -240,14 +242,16 @@ class TreePanel(QFrame):
         self.conflict_button.setToolTip("Click to go to the next one." if summary else "")
         for node_id, item in self._items.items():
             node = self.nodes[node_id]
+            linked = tracker_tooltip(node)
             if not node.get("conflicts"):
-                item.setToolTip(0, "")
+                item.setToolTip(0, linked)
                 continue
             lines = texts.get(node_id) or [
                 f"Two people changed its {field_name(f)} at the same time."
                 for f in sorted(set(node["conflicts"]))
             ]
-            item.setToolTip(0, "\n".join([*lines, "", CONFLICT_HINT]))
+            extra = ["", linked] if linked else []
+            item.setToolTip(0, "\n".join([*lines, "", CONFLICT_HINT, *extra]))
 
     def select(self, node_id: str, emit: bool = True) -> None:
         item = self._items.get(node_id)

@@ -179,6 +179,7 @@ class StructureActions:
         tree.resolve_conflict.connect(self.resolve_conflict)
         tree.next_conflict.connect(self.show_next_conflict)
         tree.nodes_changed.connect(self.load_conflicts)
+        tree.nodes_changed.connect(self.update_tracker_ui)
         tree.delete_node.connect(self.delete_node)
         tree.restore_node.connect(self.restore_node)
 
@@ -311,6 +312,35 @@ class StructureActions:
         status = edit_metadata(self, node, self._where(node))
         if status:
             self.set_status(status)
+
+    # Production trackers (docs/decisions/0005, 0008) ----------------------------------
+
+    def tracker_links(self: MainWindow) -> list[dict[str, Any]]:
+        """The trackers the open project is linked to (from its tree node, no network)."""
+        root = self.tree_panel.root_node() if self.api.is_open else None
+        return list((root or {}).get("trackers") or [])
+
+    def update_tracker_ui(self: MainWindow) -> None:
+        links = self.tracker_links()
+        if links:
+            self.sync_button.setText(f"Sync with {links[0]['label']}")
+        self.sync_button.setVisible(bool(links))
+
+    def sync_tracker(self: MainWindow, tracker: str = "") -> None:
+        """Sync with the linked tracker: a dry run to look at, then Apply."""
+        from tik_manager5_hub.views.trackers import SyncDialog
+
+        links = self.tracker_links()
+        link = next((x for x in links if x["tracker"] == tracker), links[0] if links else None)
+        if link is None:
+            self.open_settings("project/tracker")
+            return
+        dialog = SyncDialog(self.api, link["tracker"], link["label"], self.background, parent=self)
+        dialog.start()
+        dialog.exec()
+        if dialog.synced:
+            self.reload()
+            self.set_status(dialog.status_text())
 
     # Conflicts (docs/decisions/0003) ---------------------------------------------------
 

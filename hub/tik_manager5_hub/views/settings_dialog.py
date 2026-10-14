@@ -1,11 +1,11 @@
 """Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
 
 The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
-Categories, Metadata) for the open project, and Studio (the same three) for the studio
-folder. Each value shows where it comes from: set on this page, inherited from the studio,
-or the built-in default. Editing a value sets it on this page; Reset drops this page's
-value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
-throws the changes away, as in TM4 (decision 0011).
+Categories, Metadata, Production Tracker) for the open project, and Studio (Preview,
+Categories, Metadata) for the studio folder. Each value shows where it comes from: set on
+this page, inherited from the studio, or the built-in default. Editing a value sets it on
+this page; Reset drops this page's value so the inherited one applies again. Nothing is
+written until Apply or OK, and Cancel throws the changes away, as in TM4 (decision 0011).
 
 User settings that are the hub's own (theme, projects root, DCC executables) go to
 ``hub.json``; everything else goes through the engine (``settings.apply``): the user's
@@ -673,6 +673,7 @@ class SettingsDialog(QDialog):
         on_hub_applied: Callable[[], None] | None = None,
         parent: QWidget | None = None,
         page: str = "",
+        background=None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Settings")
@@ -681,6 +682,11 @@ class SettingsDialog(QDialog):
         self.api = api
         self.hub = hub
         self.on_hub_applied = on_hub_applied
+        #: Runs tracker calls off the UI thread (``workers.Background``); None runs inline.
+        self.background = background
+        self.tracker_page = None
+        #: True once the project was linked, unlinked or synced with a tracker here.
+        self.synced = False
         #: (scope, section, key) -> value (None unsets) waiting for Apply.
         self.pending: dict[tuple[str, str, str], Any] = {}
         self._hub_dirty = False
@@ -776,13 +782,19 @@ class SettingsDialog(QDialog):
                 return item
         return None
 
+    def _tracker_dirty(self) -> bool:
+        return self.tracker_page is not None and self.tracker_page.has_changes
+
     def _update_buttons(self) -> None:
-        count = len(self.pending) + (1 if self._hub_dirty else 0)
+        if not hasattr(self, "apply_button"):
+            return  # still building
+        dirty = self._hub_dirty or self._tracker_dirty()
+        count = len(self.pending) + (1 if dirty else 0)
         self.apply_button.setEnabled(count > 0)
         self.summary.setText(
             f"{len(self.pending) or ''} unsaved change{'s' if len(self.pending) != 1 else ''}"
             if self.pending
-            else ("Unsaved changes" if self._hub_dirty else "")
+            else ("Unsaved changes" if dirty else "")
         )
 
     # -- pages ---------------------------------------------------------------------------
@@ -799,6 +811,8 @@ class SettingsDialog(QDialog):
             self.stack.removeWidget(widget)
             widget.deleteLater()
         self.pages = {}
+        if not (self.resolved.get("where") or {}).get("project"):
+            self.tracker_page = None
         where = self.resolved.get("where") or {}
         sections = {s["name"]: s for s in self.resolved.get("sections", [])}
         items = {(i["section"], i["key"]): i for i in self.resolved.get("items", [])}
@@ -856,10 +870,23 @@ class SettingsDialog(QDialog):
                     section["label"],
                     cls(self, scope, section, items, where_text),
                 )
+            if scope == "project":
+                self._add_tracker_page(group, where_text)
         self.nav.expandAll()
         self.nav.blockSignals(False)
         self.select_page(page if page in self.pages else "user/general")
         self._update_buttons()
+
+    def _add_tracker_page(self, group: QTreeWidgetItem, where: str) -> None:
+        from tik_manager5_hub.views.trackers import TrackerPage
+
+        previous = self.tracker_page
+        self.tracker_page = TrackerPage(self, where)
+        if previous is not None:  # a rebuild keeps what was picked and found
+            self.tracker_page.found = previous.found
+            self.tracker_page.connected = previous.connected
+            self.tracker_page.load(previous.tracker)
+        self._add_page(group, "project/tracker", "Production Tracker", self.tracker_page)
 
     def _group(self, label: str, detail: str) -> QTreeWidgetItem:
         item = QTreeWidgetItem([f"{label}  ·  {detail}" if detail else label])
@@ -910,6 +937,14 @@ class SettingsDialog(QDialog):
             self._hub_dirty = False
             if self.on_hub_applied is not None:
                 self.on_hub_applied()
+        # Before the settings: writing those rebuilds the pages.
+        if self._tracker_dirty():
+            problem = self.tracker_page.apply()
+            self.synced = True
+            if problem:
+                self.show_problem(problem)
+                self._update_buttons()
+                return False
         if self.pending:
             changes = [
                 {"scope": scope, "section": section, "key": key, "value": value}

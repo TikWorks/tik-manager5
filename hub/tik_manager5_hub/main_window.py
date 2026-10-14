@@ -157,6 +157,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.search_results.itemClicked.connect(self._search_pick)
         self.search_results.hide()
 
+        self.sync_button = QPushButton("Sync")
+        self.sync_button.setToolTip("Bring the linked tracker's changes into this project")
+        self.sync_button.clicked.connect(lambda: self.sync_tracker())
+        self.sync_button.hide()
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         projects = QPushButton("Projects")
@@ -171,7 +175,13 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.settings_button = QPushButton("Settings")
         self.settings_button.setToolTip("Your settings, the project's and the studio's")
         self.settings_button.clicked.connect(lambda: self.open_settings())
-        for button in (self.refresh_button, projects, theme_button, self.settings_button):
+        for button in (
+            self.sync_button,
+            self.refresh_button,
+            projects,
+            theme_button,
+            self.settings_button,
+        ):
             set_role(button, "ghost")
             row.addWidget(button)
         return bar
@@ -251,9 +261,16 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.reload_views_only()
 
         dialog = SettingsDialog(
-            self.api, self.settings, on_hub_applied=hub_applied, parent=self, page=page
+            self.api,
+            self.settings,
+            on_hub_applied=hub_applied,
+            parent=self,
+            page=page,
+            background=self.background,
         )
         dialog.exec()
+        if dialog.synced and self.api.is_open:
+            self.reload()
 
     # -- projects ------------------------------------------------------------------------
 
@@ -279,6 +296,11 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if self.api.is_open:
             menu.addSeparator()
             menu.addAction("Project Metadata...", self.edit_metadata)
+            menu.addAction("Production Tracker...", lambda: self.open_settings("project/tracker"))
+            for link in self.tracker_links():
+                menu.addAction(
+                    f"Sync with {link['label']}...", lambda n=link["tracker"]: self.sync_tracker(n)
+                )
             menu.addAction("Save as Template...", self.save_as_template)
             menu.addAction("Close project", self.close_project)
 
@@ -442,6 +464,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.project_label.setText(self._project_name if is_open else "")
         self.refresh_button.setEnabled(is_open)
         self.search.setEnabled(is_open)
+        self.sync_button.setVisible(is_open and bool(self.tracker_links()))
         title = "Tik Manager 5"
         if self.api.dcc:
             title += f" - {display_name(self.api.dcc.get('name'))}"
