@@ -56,6 +56,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 __all__ = [
@@ -989,8 +990,36 @@ def _clock(when) -> str:
         return ""
 
 
+#: Windows: start the hub without a console window (``CREATE_NO_WINDOW``).
+_NO_WINDOW = 0x08000000
+
+
+def hub_log_path() -> str:
+    """Where a hub started from a DCC writes its output (it has no console)."""
+    return os.path.join(tempfile.gettempdir(), "tik_manager5_hub.log")
+
+
+def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
+    """Start the hub detached from the DCC: no console window on Windows (``mayapy`` and
+    ``python`` are console programs), and its output goes to ``hub_log_path()`` so a
+    hub that fails to start still says why."""
+    kwargs = {}
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = _NO_WINDOW
+    with open(hub_log_path(), "ab") as log:
+        return subprocess.Popen(
+            args,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            close_fds=True,
+            **kwargs,
+        )
+
+
 def _spawn(args: List[str], env: dict) -> None:
-    subprocess.Popen(args, env=env)
+    spawn_hub(args, env)
 
 
 def _failed(action: str, exc: BaseException) -> ActionResult:

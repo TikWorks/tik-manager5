@@ -714,3 +714,22 @@ def test_failed_extraction_resumes_on_the_next_publish(wf_session, project):
     states = {s["id"]: s.get("cached", False) for s in body["workflow"]["steps"]}
     assert states == {"ngons_wf": True, "scene_wf": True, "cache_wf": False}
     assert project["engine"].verify_publish_version(result.publish_version.id) == []
+
+
+def test_the_hub_starts_without_a_console_window(monkeypatch, tmp_path):
+    from tik_bridge import session
+
+    started = []
+    monkeypatch.setattr(session.subprocess, "Popen", lambda args, **kw: started.append((args, kw)))
+    monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(session.sys, "platform", "win32")
+    session._spawn(["python.exe", "run_hub.py"], {})
+    args, kw = started[0]
+    assert kw["creationflags"] == session._NO_WINDOW
+    assert kw["stdin"] is session.subprocess.DEVNULL
+    assert kw["stderr"] is session.subprocess.STDOUT
+    assert session.hub_log_path() == str(tmp_path / "tik_manager5_hub.log")
+
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    session._spawn(["python3", "run_hub.py"], {})
+    assert "creationflags" not in started[1][1]

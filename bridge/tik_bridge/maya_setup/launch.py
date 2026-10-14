@@ -15,7 +15,6 @@ Python 3.9 syntax.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 
 from tik_bridge.handlers.maya import MayaHandler
@@ -101,7 +100,9 @@ def _hub_running() -> bool:
 
 
 def _launch(args, env) -> None:
-    _STATE["hub"] = subprocess.Popen(args, env=env)
+    from tik_bridge.session import spawn_hub
+
+    _STATE["hub"] = spawn_hub(args, env)
 
 
 def show_hub():
