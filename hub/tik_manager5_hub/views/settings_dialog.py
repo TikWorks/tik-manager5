@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -631,7 +632,25 @@ class _GeneralPage(_KeysPage):
         hint = QLabel("Set Project lists the projects in this folder.")
         set_role(hint, "muted")
         grid.addWidget(hint, 2, 1)
+        self.plugin_dirs = QPlainTextEdit("\n".join(dialog.hub.plugin_dirs))
+        self.plugin_dirs.setPlaceholderText("One folder per line")
+        self.plugin_dirs.setFixedHeight(76)
+        self.plugin_dirs.textChanged.connect(dialog.hub_changed)
+        grid.addWidget(QLabel("Plugin folders"), 3, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(self.plugin_dirs, 3, 1)
+        plugins_hint = QLabel(
+            "Validators, extracts and ingests a DCC started from the hub loads, after the "
+            "studio's (<studio folder>/plugins), the project's (.tik/plugins) and your own. "
+            "TM4 plugin folders work unchanged."
+        )
+        plugins_hint.setWordWrap(True)
+        set_role(plugins_hint, "muted")
+        grid.addWidget(plugins_hint, 4, 1)
         self.layout_.insertWidget(self.layout_.count() - 2, grid_holder)
+
+    def plugin_dirs_value(self) -> list[str]:
+        lines = (line.strip() for line in self.plugin_dirs.toPlainText().splitlines())
+        return [line for line in lines if line]
 
 
 def _centered(widget: QWidget) -> QWidget:
@@ -905,6 +924,7 @@ class SettingsDialog(QDialog):
             if isinstance(general, _GeneralPage):
                 self.hub.theme = general.theme.currentData()
                 self.hub.projects_root = general.projects_root.value()
+                self.hub.plugin_dirs = general.plugin_dirs_value()
             self.hub.dcc_executables = self.dcc_page.executables()
             self.hub.save()
             self._hub_dirty = False

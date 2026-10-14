@@ -1,0 +1,109 @@
+"""A publish runs the studio's TM4 commons validators and the project's TM5 validators
+(TM5-101), and says which plugins did not load."""
+
+from __future__ import annotations
+
+import textwrap
+
+import pytest
+
+from tik_bridge.session import Session
+
+PROJECT_CHECK = """
+from tik_manager5.plugins import Validator, ValidationResult
+
+class NoTodo(Validator):
+    name = "no_todo"
+    label = "No TODO left"
+    dcc = "maya"
+    ignorable = False
+
+    def check(self, context):
+        with open(context.dcc.get_scene_file()) as handle:
+            text = handle.read()
+        if "TODO" in text:
+            return ValidationResult.failed("The scene still says TODO.")
+        return ValidationResult.ok("No TODO in the scene.")
+"""
+
+COMMONS_CHECK = """
+from tik_manager4.dcc.validate_core import ValidateCore
+
+class SceneSaved(ValidateCore):
+    nice_name = "Scene Saved"
+
+    def __init__(self):
+        super().__init__()
+        self.ignorable = False
+
+    def validate(self):
+        self.passed()
+"""
+
+
+def _write(path, source):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(source), encoding="utf-8")
+
+
+@pytest.fixture
+def plugins(project, tmp_path, monkeypatch):
+    commons = tmp_path / "commons"
+    monkeypatch.setenv("TIK_STUDIO", str(commons))
+    _write(commons / "plugins" / "maya" / "validation" / "scene_saved.py", COMMONS_CHECK)
+    _write(project["root"] / ".tik" / "plugins" / "maya" / "no_todo.py", PROJECT_CHECK)
+    return commons
+
+
+def _session(project, handler):
+    return Session(
+        project["engine"], handler, launcher=lambda args, env: None, hub_finder=lambda: None
+    )
+
+
+def _start(session, project):
+    result = session.new_work(project["category"].id, "main", "first")
+    assert result.ok, result.message
+
+
+def test_publish_runs_commons_and_project_validators(plugins, project, handler):
+    session = _session(project, handler)
+    _start(session, project)
+    result = session.publish("checked")
+    assert result.ok, (result.message, result.details)
+    assert "scene_saved: " in "\n".join(result.details)
+    assert "no_todo: No TODO in the scene." in result.details
+    body = result.publish_version.body
+    assert body["entry"] == "scene"
+    assert body["elements"][0]["path"].endswith(".ma")
+    steps = {s["plugin"]: s for s in body["workflow"]["steps"]}
+    assert {"scene_saved", "no_todo", "scene"} <= set(steps)
+
+
+def test_a_failed_project_validator_stops_the_publish(plugins, project, handler):
+    handler.content = "TODO: fix the rig"
+    session = _session(project, handler)
+    _start(session, project)
+    result = session.publish()
+    assert not result.ok
+    assert "Validation failed" in result.message
+    assert "no_todo: The scene still says TODO." in result.details
+    assert not project["engine"].index.records("publish")
+
+
+def test_a_plugin_that_does_not_load_is_said(plugins, project, handler):
+    _write(project["root"] / ".tik" / "plugins" / "broken.py", "import does_not_exist\n")
+    session = _session(project, handler)
+    _start(session, project)
+    result = session.publish()
+    assert result.ok, result.message
+    (line,) = [d for d in result.details if "did not load" in d]
+    assert "broken.py" in line and "does_not_exist" in line
+
+
+def test_no_plugins_keeps_the_scene_copy(project, handler):
+    session = _session(project, handler)
+    _start(session, project)
+    result = session.publish()
+    assert result.ok
+    assert "workflow" not in result.publish_version.body

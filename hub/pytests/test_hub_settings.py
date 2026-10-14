@@ -181,6 +181,29 @@ def test_theme_and_projects_root_go_to_hub_json(qtbot, window, settings, tmp_pat
     assert isinstance(general.theme, QComboBox)
 
 
+def test_plugin_folders_reach_the_dccs_the_hub_starts(qtbot, window, settings, tmp_path):
+    import os
+
+    from tik_manager5_hub.dccs import launch_env
+
+    dialog = SettingsDialog(window.api, settings, parent=window)
+    qtbot.addWidget(dialog)
+    general = dialog.pages["user/general"]
+    general.plugin_dirs.setPlainText(f"{tmp_path / 'a'}\n\n  {tmp_path / 'b'}  \n")
+    assert dialog.apply_button.isEnabled()
+    assert dialog.apply()
+    assert settings.plugin_dirs == [str(tmp_path / "a"), str(tmp_path / "b")]
+
+    env = launch_env("/show", settings.plugin_dirs, base={"TIK_PLUGIN_PATH": "/farm"})
+    assert env["TIK_PROJECT_ROOT"] == "/show"
+    assert env["TIK_PLUGIN_PATH"].split(os.pathsep) == [
+        str(tmp_path / "a"),
+        str(tmp_path / "b"),
+        "/farm",
+    ]
+    assert "TIK_PLUGIN_PATH" not in launch_env("/show", [], base={})
+
+
 def test_viewers_open_published_files(qtbot, window, monkeypatch, tmp_path):
     from tik_manager5_hub import actions
 

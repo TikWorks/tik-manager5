@@ -198,5 +198,6 @@ def test_manifest_is_json_ready(tmp_path, write_plugin):
         "origin",
         "source",
         "sha256",
+        "scope",
     }
     assert entry["api_version"] == 1

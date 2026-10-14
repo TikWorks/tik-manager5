@@ -400,6 +400,10 @@ class Session:
         self.handler = handler
         self._runner = runner
         self._runner_checked = runner is not None
+        #: The project the plugins were loaded for (None: a runner handed in).
+        self._runner_root = None
+        #: Plugins that did not load, said on every publish (never skipped silently).
+        self.plugin_errors = []
         self.hub_command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
         self._launcher = launcher or _spawn
         self._hub_finder = hub_finder or find_hub_command
@@ -778,7 +782,7 @@ class Session:
                 result = self._publish_scene_copy(ctx, notes)
         except Exception as exc:
             result = _failed("publish", exc)
-        result.details = details + result.details
+        result.details = details + list(self.plugin_errors) + result.details
         if result.ok:
             # What the engine's publish hooks said (a production tracker comment, say).
             for line in getattr(self.engine, "publish_messages", None) or []:
@@ -786,22 +790,38 @@ class Session:
         return result
 
     def _plugin_runner(self):
-        if self._runner_checked:
+        """The publish runner for this DCC: entry-point plugins, then the studio, project
+        and user plugin folders (``tik_manager5.plugins.folders``). Loaded once per project;
+        None when no plugin runs here (the publish copies the scene file)."""
+        root = str(self.engine.project_root)
+        if self._runner_checked and self._runner_root in (None, root):
             return self._runner
         self._runner_checked = True
+        self._runner_root = root
+        self._runner = None
+        self.plugin_errors = []
         try:
-            from tik_manager5.plugins import PluginRegistry
+            from tik_manager5.plugins import PluginRegistry, SceneCopy, load_plugins
             from tik_manager5.workflows import WorkflowRunner
         except ImportError:
             return None
+        dcc = self.handler.name
         registry = PluginRegistry()
         try:
-            registry.load_entry_points()
-        except Exception as exc:  # a broken plugin never blocks the scene-copy publish
+            load_plugins(registry, dcc, root)
+        except Exception as exc:  # a broken setup never blocks the scene-copy publish
             LOG.warning("could not load publish plugins: %s", exc)
-        if not registry.plugins("extractor", self.handler.name):
+            self.plugin_errors.append("Publish plugins: %s" % exc)
+        for error in registry.errors:
+            LOG.warning(
+                "plugin %s did not load: %s\n%s", error.source, error.message, error.traceback
+            )
+            self.plugin_errors.append("Plugin %s did not load: %s" % (error.source, error.message))
+        if not registry.plugins(None, dcc):
             return None
-        self._runner = WorkflowRunner(registry, self.handler.name, dcc_handler=self.handler)
+        if not registry.plugins("extractor", dcc):
+            registry.register(SceneCopy, origin="builtin")
+        self._runner = WorkflowRunner(registry, dcc, dcc_handler=self.handler)
         return self._runner
 
     def _publish_scene_copy(self, ctx, notes):

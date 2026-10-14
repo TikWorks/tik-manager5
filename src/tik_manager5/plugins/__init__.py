@@ -21,6 +21,7 @@ from tik_manager5.plugins.api import (
     ValidationState,
     Validator,
 )
+from tik_manager5.plugins.builtin import SceneCopy
 from tik_manager5.plugins.dcc import (
     BaseDccHandler,
     DccHandler,
@@ -28,6 +29,14 @@ from tik_manager5.plugins.dcc import (
     FrameRanges,
     SceneHandler,
     Transport,
+)
+from tik_manager5.plugins.folders import (
+    PLUGIN_PATH_ENV,
+    PluginFolder,
+    default_plugin_folders,
+    load_plugin_folders,
+    load_plugins,
+    plugin_folders,
 )
 from tik_manager5.plugins.registry import (
     ENTRY_POINT_GROUP,
@@ -78,4 +87,11 @@ __all__ = [
     "ValidationReport",
     "ExtractionOutcome",
     "run_ingest",
+    "PLUGIN_PATH_ENV",
+    "PluginFolder",
+    "plugin_folders",
+    "default_plugin_folders",
+    "load_plugin_folders",
+    "load_plugins",
+    "SceneCopy",
 ]

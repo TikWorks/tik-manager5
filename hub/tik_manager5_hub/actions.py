@@ -456,7 +456,7 @@ class VersionActions:
             )
             return
         try:
-            open_in_dcc(exe, scene, self.api.project_root)
+            open_in_dcc(exe, scene, self.api.project_root, self.settings.plugin_dirs)
         except OSError as exc:
             self.fail(exc, f"Could not start {display_name(dcc)}")
             return

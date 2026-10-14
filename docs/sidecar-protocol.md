@@ -993,6 +993,20 @@ project scope with no `handle`, or the studio scope with no studio folder.
 as the Settings window's Apply sends them. A failing change stops the rest; the earlier ones
 stay.
 
+### plugins (publish plugins)
+
+A publish loads its validators, extractors and ingestors from installed packages' entry
+points, then from the plugin folders in this order: studio (`<studio folder>/plugins`, TM4's
+commons layout `<dcc>/validation|extract|ingest` included), project (`.tik/plugins`), user
+(`plugins` next to the user's settings file), then `TIK_PLUGIN_PATH`. A later folder replaces
+an earlier one's plugin of the same kind, DCC and name (`tik_manager5.plugins.folders`).
+
+#### `plugins.list`
+`{handle?, dcc, entry_points?}` → `{folders: {scope, path, exists}[], plugins: PluginInfo[],
+errors: {origin, source, message, traceback}[]}`. Loads the plugins as a publish in `dcc`
+would, in the sidecar's Python: a plugin that imports the DCC's own module is listed under
+`errors` here.
+
 ### relay
 
 A project may claim its version numbers through a relay (`docs/decisions/0004-relay.md`):

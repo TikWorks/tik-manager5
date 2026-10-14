@@ -16,8 +16,10 @@ import re
 import string
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+
+from tik_manager5.plugins.folders import PLUGIN_PATH_ENV
 
 __all__ = [
     "DISPLAY_NAMES",
@@ -28,6 +30,7 @@ __all__ = [
     "display_name",
     "executable_key",
     "normalise_dcc",
+    "launch_env",
     "open_in_dcc",
     "open_with_viewer",
     "reveal",
@@ -268,9 +271,25 @@ def open_arguments(dcc: str, scene: str) -> list[str]:
     return ["-file", scene] if dcc == "maya" else [scene]
 
 
-def open_in_dcc(exe: DccExecutable, scene: str, project_root: str) -> subprocess.Popen:
-    """Start ``exe`` on ``scene`` with ``TIK_PROJECT_ROOT`` set."""
-    env = dict(os.environ, TIK_PROJECT_ROOT=project_root)
+def launch_env(
+    project_root: str, plugin_dirs: Sequence[str] = (), base: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The environment a DCC starts with: ``TIK_PROJECT_ROOT``, and the hub's plugin folders
+    ahead of any ``TIK_PLUGIN_PATH`` already set (the bridge loads them after the user's
+    own plugin folder)."""
+    env = dict(os.environ if base is None else base, TIK_PROJECT_ROOT=project_root)
+    folders = [d for d in plugin_dirs if d and d.strip()]
+    if folders:
+        current = env.get(PLUGIN_PATH_ENV, "")
+        env[PLUGIN_PATH_ENV] = os.pathsep.join(folders + ([current] if current else []))
+    return env
+
+
+def open_in_dcc(
+    exe: DccExecutable, scene: str, project_root: str, plugin_dirs: Sequence[str] = ()
+) -> subprocess.Popen:
+    """Start ``exe`` on ``scene`` with ``TIK_PROJECT_ROOT`` (and the plugin folders) set."""
+    env = launch_env(project_root, plugin_dirs)
     folder = os.path.dirname(scene)
     return subprocess.Popen(
         [exe.path, *open_arguments(exe.dcc, scene)],

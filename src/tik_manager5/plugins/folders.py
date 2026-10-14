@@ -1,0 +1,157 @@
+"""Plugin folders: the studio's, the project's and the user's, loaded in that order.
+
+A publish runs the validators, extractors and ingestors found in (decision 0012):
+
+1. **studio**: ``<studio folder>/plugins``. The studio folder is TM4's commons folder, so
+   TM4's studio plugins load from there unchanged.
+2. **project**: ``<project>/.tik/plugins``, for one show's own checks.
+3. **user**: ``plugins`` next to the user's settings file, then every folder in
+   ``TIK_PLUGIN_PATH`` (the hub sets it from its plugin folders when it starts a DCC;
+   launchers and farms set it too).
+
+A later scope overrides an earlier one plugin by plugin (same kind, DCC and name), so a
+project can replace one studio validator without copying the rest.
+
+Inside a folder::
+
+    plugins/
+        naming.py                  TM5 plugins for any DCC (each declares its ``dcc``)
+        maya/
+            frame_range.py         TM5 plugins for Maya
+            validation/fps.py      TM4 plugins, as TM4's commons folder lays them out:
+            extract/alembic.py       <dcc>/validation, <dcc>/extract, <dcc>/ingest
+            ingest/alembic.py
+
+Files whose name starts with ``_`` are skipped. A missing folder is not an error; a plugin
+that fails to import is kept in ``PluginRegistry.errors`` with its traceback.
+
+Python 3.9 syntax: the bridge imports this inside DCCs.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Union
+
+from tik_manager5.plugins.registry import PluginInfo, PluginRegistry
+
+__all__ = [
+    "PLUGIN_PATH_ENV",
+    "SCOPES",
+    "TM4_FOLDERS",
+    "PluginFolder",
+    "default_plugin_folders",
+    "load_plugin_folders",
+    "load_plugins",
+    "plugin_folders",
+]
+
+#: Extra plugin folders (``os.pathsep`` separated), loaded after the user's own folder.
+PLUGIN_PATH_ENV = "TIK_PLUGIN_PATH"
+#: Plugin folder scopes, in load order: a later one overrides an earlier one.
+SCOPES = ("studio", "project", "user")
+#: TM4's plugin folders inside ``<dcc>/`` (TM4's own DCC folders say ``validate``).
+TM4_FOLDERS = ("validation", "validate", "extract", "ingest")
+
+_PathLike = Union[str, "os.PathLike[str]"]
+
+
+@dataclass(frozen=True)
+class PluginFolder:
+    scope: str
+    path: Path
+
+    def to_dict(self) -> dict:
+        return {"scope": self.scope, "path": str(self.path), "exists": self.path.is_dir()}
+
+
+def plugin_folders(
+    project_root: _PathLike | None = None,
+    studio: _PathLike | None = None,
+    user: _PathLike | None = None,
+    extra: Iterable[_PathLike] | None = None,
+) -> list[PluginFolder]:
+    """The plugin folders in load order. ``studio`` is the studio folder, ``user`` the
+    folder of the user's settings; ``extra`` defaults to ``TIK_PLUGIN_PATH``."""
+    folders = []
+    if studio:
+        folders.append(PluginFolder("studio", Path(studio) / "plugins"))
+    if project_root:
+        folders.append(PluginFolder("project", Path(project_root) / ".tik" / "plugins"))
+    if user:
+        folders.append(PluginFolder("user", Path(user) / "plugins"))
+    if extra is None:
+        extra = [p for p in os.environ.get(PLUGIN_PATH_ENV, "").split(os.pathsep) if p.strip()]
+    seen = {os.path.normcase(os.path.abspath(str(f.path))) for f in folders}
+    for path in extra:
+        key = os.path.normcase(os.path.abspath(str(path)))
+        if key not in seen:
+            seen.add(key)
+            folders.append(PluginFolder("user", Path(path)))
+    return folders
+
+
+def default_plugin_folders(project_root: _PathLike | None = None) -> list[PluginFolder]:
+    """:func:`plugin_folders` for this machine: the user's studio folder (else
+    ``TIK_STUDIO``), the folder of the user's settings and ``TIK_PLUGIN_PATH``."""
+    from tik_manager5.engine.settings import UserSettings, studio_folder, user_settings_path
+
+    user_file = user_settings_path()
+    studio = studio_folder(UserSettings.load(user_file))
+    return plugin_folders(project_root, studio=studio, user=user_file.parent)
+
+
+def _child(folder: Path, name: str) -> Path | None:
+    """``folder/name``, matching the name's case loosely (``Maya`` or ``maya``)."""
+    exact = folder / name
+    if exact.is_dir():
+        return exact
+    try:
+        for entry in folder.iterdir():
+            if entry.is_dir() and entry.name.lower() == name.lower():
+                return entry
+    except OSError:
+        pass
+    return None
+
+
+def load_plugin_folders(
+    registry: PluginRegistry, folders: Iterable[PluginFolder], dcc: str | None
+) -> list[PluginInfo]:
+    """Load ``folders`` in order into ``registry``: each folder's own files, then its
+    ``<dcc>`` folder's, then TM4's ``<dcc>/validation|extract|ingest`` (adapted)."""
+    loaded: list[PluginInfo] = []
+    for folder in folders:
+        if not folder.path.is_dir():
+            continue
+        loaded.extend(registry.load_directory(folder.path, scope=folder.scope))
+        sub = _child(folder.path, dcc) if dcc else None
+        if sub is None:
+            continue
+        loaded.extend(registry.load_directory(sub, scope=folder.scope))
+        for name in TM4_FOLDERS:
+            tm4 = _child(sub, name)
+            if tm4 is not None:
+                loaded.extend(registry.load_directory(tm4, tm4_dcc=dcc, scope=folder.scope))
+    return loaded
+
+
+def load_plugins(
+    registry: PluginRegistry,
+    dcc: str | None,
+    project_root: _PathLike | None = None,
+    folders: Iterable[PluginFolder] | None = None,
+    entry_points: bool = True,
+) -> list[PluginInfo]:
+    """Everything a publish in ``dcc`` runs: installed packages' entry points, then the
+    plugin folders (:func:`default_plugin_folders` when ``folders`` is None)."""
+    loaded: list[PluginInfo] = []
+    if entry_points:
+        loaded.extend(registry.load_entry_points())
+    if folders is None:
+        folders = default_plugin_folders(project_root)
+    loaded.extend(load_plugin_folders(registry, folders, dcc))
+    return loaded
