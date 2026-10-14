@@ -1,0 +1,51 @@
+"""The validators, extractors and ingestors Tik Manager ships for each DCC.
+
+Laid out like any plugin folder (``tik_manager5.plugins.folders``)::
+
+    plugins/
+        maya/
+            _maya.py          helpers the Maya plugins share (skipped by the loader)
+            validation/       TM5 validators (plugin API v1, not TM4 classes)
+            extract/
+            ingest/
+
+They load first (scope ``builtin``), so the studio, project and user folders override
+any of them by name. A DCC's folder loads only inside that DCC: its plugins import the
+DCC's Python module when they run.
+
+Python 3.9 syntax: this runs inside DCCs.
+"""
+
+from __future__ import annotations
+
+import importlib
+from pathlib import Path
+from typing import List
+
+__all__ = ["BUILTIN_FOLDER", "DCC_MODULES", "builtin_folders"]
+
+#: This folder.
+BUILTIN_FOLDER = Path(__file__).resolve().parent
+
+#: The module a DCC's built-in plugins need: they load only when it imports.
+DCC_MODULES = {
+    "maya": "maya.cmds",
+    "houdini": "hou",
+    "nuke": "nuke",
+    "blender": "bpy",
+    "3dsmax": "pymxs",
+}
+
+
+def builtin_folders(dcc: str) -> List:
+    """``[PluginFolder("builtin", ...)]`` when ``dcc`` ships plugins and runs here, else []."""
+    from tik_manager5.plugins.folders import PluginFolder
+
+    module = DCC_MODULES.get(str(dcc or "").lower())
+    if module is None or not (BUILTIN_FOLDER / dcc.lower()).is_dir():
+        return []
+    try:
+        importlib.import_module(module)
+    except ImportError:
+        return []
+    return [PluginFolder("builtin", BUILTIN_FOLDER)]

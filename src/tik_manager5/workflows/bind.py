@@ -31,6 +31,8 @@ __all__ = [
     "BoundStep",
     "BoundWorkflow",
     "default_workflow",
+    "category_workflow",
+    "CATEGORY_WORKFLOW",
     "check_workflow",
     "bind_workflow",
     "plugin_produces",
@@ -155,6 +157,65 @@ def default_workflow(registry: PluginRegistry, dcc: str | None) -> Workflow:
         label="Default",
         description="Every scene validator, then every extractor, then every package "
         "validator (the publish before workflows existed).",
+        dcc=dcc or "*",
+        builtin=True,
+    )
+
+
+#: The name of a workflow built from a category's definition.
+CATEGORY_WORKFLOW = "category"
+
+#: Extractors a category's publish falls back to when none it lists runs in this DCC.
+SCENE_EXTRACTORS = ("source", "scene")
+
+
+def category_workflow(
+    registry: PluginRegistry, dcc: str | None, category: str, definition: Mapping[str, Any]
+) -> Workflow | None:
+    """The publish a category's definition describes (TM4's category definitions): its
+    ``validations`` in order, then its ``extracts`` in order, then every package
+    validator enabled by default. None when the definition lists neither.
+
+    Plugins this DCC does not have are left out (the publish records a missing validator
+    as unavailable). When none of the listed extracts runs here, the scene itself is
+    published (``source``, else ``scene``), as TM4 always published the scene; with
+    neither, every extractor loaded here runs.
+    """
+    validations = definition.get("validations")
+    extracts = definition.get("extracts")
+    if validations is None and extracts is None:
+        return None
+    steps: list[Step] = []
+    taken: list[str] = []
+
+    def add(kind: str, name: str, target: str = "scene") -> bool:
+        try:
+            info = registry.get(kind, name, dcc)
+        except KeyError:
+            return False
+        if kind == "validator" and getattr(info.plugin, "target", "scene") != target:
+            return False
+        step_id = step_id_for(info.name, taken)
+        taken.append(step_id)
+        steps.append(Step(id=step_id, plugin=info.name, kind=kind))
+        return True
+
+    for name in validations or ():
+        add("validator", str(name))
+    added = [add("extractor", str(name)) for name in extracts or ()]
+    if not any(added) and not any(add("extractor", name) for name in SCENE_EXTRACTORS):
+        for info in registry.plugins("extractor", dcc):
+            add("extractor", info.name)
+    for info in registry.plugins("validator", dcc):
+        if getattr(info.plugin, "target", "scene") == "package" and getattr(
+            info.plugin, "enabled_by_default", True
+        ):
+            add("validator", info.name, "package")
+    return Workflow(
+        name=CATEGORY_WORKFLOW,
+        steps=tuple(steps),
+        label=f"{category} category",
+        description=f"The validations and extracts the {category} category lists.",
         dcc=dcc or "*",
         builtin=True,
     )

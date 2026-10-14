@@ -406,6 +406,8 @@ class _DefinitionsPage(_Page):
             self.table.setCellWidget(row, 3, choices)
             widgets = [kind, default, choices]
         name.setData(Qt.ItemDataRole.UserRole, widgets)
+        # What the row does not edit (a category's validations and extracts) is kept.
+        name.setData(Qt.ItemDataRole.UserRole + 1, dict(value))
         badge = _Badge()
         badge.show_source(source, here=here, pending=pending)
         self.table.setCellWidget(row, self.table.columnCount() - 2, _centered(badge))
@@ -428,7 +430,8 @@ class _DefinitionsPage(_Page):
         widgets = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         if self.categories:
             kind, archived = widgets
-            return {"type": kind.currentData(), "archived": archived.isChecked()}
+            kept = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {}
+            return dict(kept, type=kind.currentData(), archived=archived.isChecked())
         kind, default, choices = widgets
         enum = [c.strip() for c in choices.text().split(",") if c.strip()]
         value: dict[str, Any] = {"type": kind.currentData(), "default": None}

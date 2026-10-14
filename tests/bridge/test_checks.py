@@ -67,6 +67,7 @@ def session(project, handler, tmp_path, monkeypatch):
     monkeypatch.setenv("TIK_STUDIO", str(commons))
     _write(commons / "plugins" / "maya" / "validation" / "frozen.py", COMMONS_CHECK)
     _write(project["root"] / ".tik" / "plugins" / "maya" / "no_todo.py", NO_TODO)
+    project["engine"].set_setting("categories", "Animation", {"type": "shot"})
     made = Session(
         project["engine"], handler, launcher=lambda args, env: None, hub_finder=lambda: None
     )

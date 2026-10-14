@@ -38,6 +38,7 @@ __all__ = [
     "SECTIONS",
     "CATEGORY_TYPES",
     "TM4_CATEGORIES",
+    "TM4_CATEGORY_PLUGINS",
     "InvalidSetting",
     "Section",
     "SettingDef",
@@ -428,12 +429,50 @@ def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
 
 
 # Built-in definitions ----------------------------------------------------------------------
+#: TM4's ``validations`` and ``extracts`` per category (``category_definitions.json``):
+#: what a publish under the category runs, the same list in every DCC.
+TM4_CATEGORY_PLUGINS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "Model": (
+        (
+            "forbidden_nodes",
+            "locked_normals",
+            "ngons",
+            "overlapping_uvs",
+            "shape_names",
+            "turtle",
+            "unique_names",
+        ),
+        ("source", "alembic"),
+    ),
+    "Assembly": (
+        ("forbidden_nodes", "locked_normals", "ngons", "overlapping_uvs", "shape_names", "turtle"),
+        ("source",),
+    ),
+    "LookDev": (("forbidden_nodes", "turtle"), ("archive", "texture_bundle")),
+    "Rig": (("forbidden_nodes", "turtle"), ("source",)),
+    "Animation": (("forbidden_nodes", "turtle"), ("source", "alembic", "preview")),
+    "Layout": (("forbidden_nodes", "turtle"), ("source",)),
+    "Lighting": (("forbidden_nodes", "turtle"), ("source",)),
+    "Fx": (("forbidden_nodes", "turtle"), ("source", "alembic")),
+    "Comp": ((), ("source", "render")),
+    "Temp": ((), ("source",)),
+    "Garbage": ((), ("source",)),
+}
+
+
 def default_categories() -> dict[str, dict[str, Any]]:
-    """TM4's ``defaults/category_definitions.json``: its order, types, and ``Garbage``
-    archived."""
-    return {
-        name: {"type": kind, "archived": name == "Garbage"} for name, kind in TM4_CATEGORIES.items()
-    }
+    """TM4's ``defaults/category_definitions.json``: its order, types, validations and
+    extracts, and ``Garbage`` archived."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, kind in TM4_CATEGORIES.items():
+        validations, extracts = TM4_CATEGORY_PLUGINS.get(name, ((), ()))
+        out[name] = {
+            "type": kind,
+            "archived": name == "Garbage",
+            "validations": list(validations),
+            "extracts": list(extracts),
+        }
+    return out
 
 
 def default_metadata_definitions() -> dict[str, dict[str, Any]]:

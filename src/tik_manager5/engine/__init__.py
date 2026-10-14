@@ -553,7 +553,7 @@ class Engine:
             workflow=workflow,
             submission=submission,
             validations=validations,
-            required=self.required_validations(ticket.work_version_id),
+            required=self._required(validations, ticket.work_version_id),
         )
         self._after_publish(record)
         return record
@@ -581,7 +581,7 @@ class Engine:
             workflow=workflow,
             submission=submission,
             validations=validations,
-            required=self.required_validations(work_version_id),
+            required=self._required(validations, work_version_id),
         )
         self._after_publish(record)
         return record
@@ -595,6 +595,11 @@ class Engine:
         category = self.ctx.work_path_names(work)[2]
         found = self.settings().section("categories").get(category)
         return dict(found) if isinstance(found, Mapping) else {}
+
+    def _required(self, validations, work_version_id: str) -> list[str]:
+        # A publish that ran no validation (a file published from the hub, the CLI, an
+        # ingest) is not held to the category's validators; one that did must show them.
+        return [] if validations is None else self.required_validations(work_version_id)
 
     def required_validations(self, work_version_id: str) -> list[str]:
         """The validators a publish of this work version must show results for."""

@@ -104,7 +104,9 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     groom = _item(opened, "categories", "Groom")
     assert groom["value"] == {"type": "asset", "archived": False}
     assert groom["source"] == "studio"
-    assert _item(opened, "categories", "Temp")["source"] == "project"
+    temp = _item(opened, "categories", "Temp")
+    assert temp["source"] == "project"
+    assert temp["value"]["archived"] and temp["value"]["extracts"] == ["source"]  # kept
     assert (studio / ".tik-studio").is_dir()
 
     # New Task offers them: Groom ticked for an asset subproject, Temp gone.

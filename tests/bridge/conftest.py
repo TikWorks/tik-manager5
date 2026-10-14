@@ -69,6 +69,9 @@ def project(tmp_path):
     shot = engine.create_subproject(seq.id, "SH010", "shot")
     task = engine.create_task(shot.id, "anim", ["Animation"])
     (category,) = engine.children(task.id, "category")
+    # Lists no validations or extracts: a publish runs every plugin loaded (tests that
+    # need TM4's category contract set it).
+    engine.set_setting("categories", "Animation", {"type": "shot"})
     return {
         "root": tmp_path,
         "engine": engine,

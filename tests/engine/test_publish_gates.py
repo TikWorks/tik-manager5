@@ -21,13 +21,23 @@ def _result(plugin, state="ok", **extra):
     return {"plugin": plugin, "state": state, "message": f"{plugin} says {state}", **extra}
 
 
+def _require(engine, *names):
+    engine.set_setting("categories", "Animation", {"type": "shot", "validations": list(names)})
+
+
 @pytest.fixture
 def work_version(engine, shot):
+    _require(engine)  # TM4's Animation requires forbidden_nodes and turtle
     return engine.new_work_version(shot["work"].id, FakeSceneHandler())
 
 
-def _require(engine, *names):
-    engine.set_setting("categories", "Animation", {"type": "shot", "validations": list(names)})
+def test_tm4s_categories_require_their_validations_of_validated_publishes(engine, shot):
+    work_version = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+    assert engine.required_validations(work_version.id) == ["forbidden_nodes", "turtle"]
+    with pytest.raises(PublishGateError, match="forbidden_nodes is required"):
+        engine.publish(work_version.id, _extract, "scene", validations=[])
+    # A publish that ran no validation at all (the CLI, a file from the hub) is not held.
+    assert "validations" not in engine.publish(work_version.id, _extract, "scene").body
 
 
 def test_results_are_recorded(engine, work_version):
@@ -70,7 +80,7 @@ def test_the_category_requires_its_validators(engine, work_version):
     _require(engine, "fps", "turtle")
     assert engine.required_validations(work_version.id) == ["fps", "turtle"]
     with pytest.raises(PublishGateError) as caught:
-        engine.publish(work_version.id, _extract, "scene")
+        engine.publish(work_version.id, _extract, "scene", validations=[])
     assert caught.value.problems == [
         "fps is required by the category and did not run",
         "turtle is required by the category and did not run",

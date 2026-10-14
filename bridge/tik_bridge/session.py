@@ -810,8 +810,9 @@ class Session:
         return result
 
     def _plugin_runner(self):
-        """The publish runner for this DCC: entry-point plugins, then the studio, project
-        and user plugin folders (``tik_manager5.plugins.folders``). Loaded once per project;
+        """The publish runner for this DCC: entry-point plugins, then Tik Manager's own
+        plugins for this DCC (``tik_bridge.plugins``), then the studio, project and user
+        plugin folders (``tik_manager5.plugins.folders``). Loaded once per project;
         None when no plugin runs here (the publish copies the scene file)."""
         root = str(self.engine.project_root)
         if self._runner_checked and self._runner_root in (None, root):
@@ -821,14 +822,21 @@ class Session:
         self._runner = None
         self.plugin_errors = []
         try:
-            from tik_manager5.plugins import PluginRegistry, SceneCopy, load_plugins
+            from tik_bridge.plugins import builtin_folders
+            from tik_manager5.plugins import (
+                PluginRegistry,
+                SceneCopy,
+                default_plugin_folders,
+                load_plugins,
+            )
             from tik_manager5.workflows import WorkflowRunner
         except ImportError:
             return None
         dcc = self.handler.name
         registry = PluginRegistry()
         try:
-            load_plugins(registry, dcc, root)
+            folders = builtin_folders(dcc) + default_plugin_folders(root)
+            load_plugins(registry, dcc, root, folders=folders)
         except Exception as exc:  # a broken setup never blocks the scene-copy publish
             LOG.warning("could not load publish plugins: %s", exc)
             self.plugin_errors.append("Publish plugins: %s" % exc)
@@ -1007,7 +1015,7 @@ class Session:
         default). The publish version number is claimed only when the first step that
         writes files runs, so a failed scene check burns no number. A failed run keeps
         its run directory, so the next publish of this work version resumes."""
-        from tik_manager5.workflows import RunDir, library_for
+        from tik_manager5.workflows import RunDir, category_workflow, library_for
 
         context = runner.context(
             category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
@@ -1015,6 +1023,15 @@ class Session:
         library = library_for(self.engine)
         selection = library.select(context.metadata, ctx.category)
         workflow = None if selection.builtin else library.load(selection.name)
+        if workflow is None:
+            # The category's definition says which validations and extracts run.
+            definition = self.engine.category_definition(ctx.work_version_id)
+            workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
+            for name in definition.get("extracts") or ():
+                try:
+                    runner.registry.get("extractor", name, runner.dcc)
+                except KeyError:
+                    out.append("%s is not available in %s." % (name, runner.dcc))
         tickets = []
 
         def prepare():
@@ -1065,7 +1082,7 @@ class Session:
             )
         elements = [(role, path) for role, path in result.elements]
         roles = [role for role, _path in elements]
-        entry = "scene" if "scene" in roles else roles[0]
+        entry = _entry_role(roles)
         validations = _workflow_validations(
             runner, result, reasons, self.engine.required_validations(ctx.work_version_id)
         )
@@ -1120,10 +1137,17 @@ class Session:
                 % (failure, ticket.number, ctx.work_name),
             )
         roles = [role for role, _path in elements]
-        entry = "scene" if "scene" in roles else roles[0]
-        record = self._commit(
-            ticket, elements, entry, notes, validations=_report_validations(report, reasons)
-        )
+        entry = _entry_role(roles)
+        validations = _report_validations(report, reasons)
+        ran = {v["plugin"] for v in validations}
+        for name in self.engine.required_validations(ctx.work_version_id):
+            if name not in ran:
+                ran.add(name)
+                message = "Not available in %s." % self.handler.name
+                validations.append(
+                    _validation_entry(name, name, "", "", "unavailable", message, True, False, {})
+                )
+        record = self._commit(ticket, elements, entry, notes, validations=validations)
         if isinstance(record, ActionResult):
             return record
         return ActionResult(
@@ -1232,6 +1256,15 @@ def check_entry(
         "fixable": bool(fixable),
         "selectable": bool(selectable),
     }
+
+
+def _entry_role(roles) -> str:
+    """The element a publish version opens with: the scene file (``scene``, or TM4's
+    ``source``), else the first one written."""
+    for role in ("scene", "source"):
+        if role in roles:
+            return role
+    return roles[0]
 
 
 def _ignore_reasons(ignore) -> dict:

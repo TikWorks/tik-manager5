@@ -2,6 +2,8 @@
 
 A publish runs the validators, extractors and ingestors found in (decision 0012):
 
+0. **builtin**: the plugins Tik Manager ships for each DCC (``tik_bridge/plugins``; the
+   bridge adds them inside the DCC), so a studio can override any of them by name.
 1. **studio**: ``<studio folder>/plugins``. The studio folder is TM4's commons folder, so
    TM4's studio plugins load from there unchanged.
 2. **project**: ``<project>/.tik/plugins``, for one show's own checks.
@@ -52,7 +54,7 @@ __all__ = [
 #: Extra plugin folders (``os.pathsep`` separated), loaded after the user's own folder.
 PLUGIN_PATH_ENV = "TIK_PLUGIN_PATH"
 #: Plugin folder scopes, in load order: a later one overrides an earlier one.
-SCOPES = ("studio", "project", "user")
+SCOPES = ("builtin", "studio", "project", "user")
 #: TM4's plugin folders inside ``<dcc>/`` (TM4's own DCC folders say ``validate``).
 TM4_FOLDERS = ("validation", "validate", "extract", "ingest")
 

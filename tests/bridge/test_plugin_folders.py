@@ -52,6 +52,8 @@ def plugins(project, tmp_path, monkeypatch):
     monkeypatch.setenv("TIK_STUDIO", str(commons))
     _write(commons / "plugins" / "maya" / "validation" / "scene_saved.py", COMMONS_CHECK)
     _write(project["root"] / ".tik" / "plugins" / "maya" / "no_todo.py", PROJECT_CHECK)
+    # A category that lists no validations or extracts runs every plugin loaded here.
+    project["engine"].set_setting("categories", "Animation", {"type": "shot"})
     return commons
 
 
@@ -167,17 +169,24 @@ class Turtle(Validator):
 """
 
 
-def test_a_required_validator_that_did_not_run_refuses(plugins, project, handler):
+def test_the_category_runs_what_it_lists(plugins, project, handler):
+    """A category's validations run even when off by default, in its order, and only
+    the extracts it lists run (TM4's category definitions)."""
     _write(project["root"] / ".tik" / "plugins" / "maya" / "turtle.py", OFF_BY_DEFAULT)
     engine = project["engine"]
-    engine.set_setting("categories", "Animation", {"type": "shot", "validations": ["turtle"]})
+    engine.set_setting(
+        "categories",
+        "Animation",
+        {"type": "shot", "validations": ["turtle", "no_todo"], "extracts": ["alembic"]},
+    )
     session = _session(project, handler)
     _start(session, project)
     result = session.publish()
-    assert not result.ok
-    assert "Turtle is required by the category and did not run" in result.message
-    assert "released unpublished" in result.message
-    assert not engine.index.records("publish_version")
+    assert result.ok, (result.message, result.details)
+    assert "alembic is not available in maya." in result.details
+    body = result.publish_version.body
+    assert [s["plugin"] for s in body["workflow"]["steps"]] == ["turtle", "no_todo", "scene"]
+    assert [v["plugin"] for v in body["validations"]] == ["turtle", "no_todo"]
 
 
 def test_no_plugins_keeps_the_scene_copy(project, handler):
