@@ -185,6 +185,8 @@ QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     padding: 5px 8px; selection-background-color: {accent}; selection-color: {on_accent}; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus,
 QDoubleSpinBox:focus {{ border: 1px solid {contrast}; }}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
+    color: {muted}; background: {surface}; font-style: italic; }}
 QLineEdit[role="search"] {{ border-radius: 8px; padding: 6px 10px; }}
 QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border};
                               selection-background-color: {accent_soft};

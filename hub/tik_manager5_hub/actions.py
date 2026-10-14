@@ -1,10 +1,10 @@
 """What the hub's buttons and menus do, as mixins of the main window.
 
 ``StructureActions``: create, rename, retype, delete and restore subprojects, tasks and
-categories. ``VersionActions``: open, reveal, notes, live publish, works from files, delete
-and restore. ``DccActions``: the DCC bar and every action that runs inside the DCC that
-opened the hub (Save New Work, Increment Version, Ingest Version, Publish Scene, Load,
-Import, Reference).
+categories, and edit their metadata. ``VersionActions``: open, reveal, notes, live publish,
+works from files, delete and restore. ``DccActions``: the DCC bar and every action that
+runs inside the DCC that opened the hub (Save New Work, Increment Version, Ingest Version,
+Publish Scene, Load, Import, Reference).
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from tik_manager5_hub.dccs import (
 )
 from tik_manager5_hub.owner import set_owner
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
+from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Poller
 
@@ -173,6 +174,7 @@ class StructureActions:
         tree.new_task.connect(self.new_task)
         tree.new_category.connect(self.new_category)
         tree.edit_node.connect(self.edit_node)
+        tree.edit_metadata.connect(self.edit_metadata)
         tree.delete_node.connect(self.delete_node)
         tree.restore_node.connect(self.restore_node)
 
@@ -295,6 +297,16 @@ class StructureActions:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.reload_and_select(node["id"])
             self.set_status(f"Saved {dialog.result_value}")
+
+    def edit_metadata(self: MainWindow, node: dict[str, Any] | None = None) -> None:
+        """Edit Metadata on a project, subproject or task (the project when ``node`` is
+        None)."""
+        node = node or self.tree_panel.root_node()
+        if node is None:
+            return
+        status = edit_metadata(self, node, self._where(node))
+        if status:
+            self.set_status(status)
 
     def delete_node(self: MainWindow, node: dict[str, Any]) -> None:
         label = node.get("label", "")

@@ -113,6 +113,8 @@ class TreePanel(QFrame):
     new_task = Signal(object)
     new_category = Signal(object)
     edit_node = Signal(object)
+    #: Edit Metadata on a project, subproject or task.
+    edit_metadata = Signal(object)
     delete_node = Signal(object)
     restore_node = Signal(object)
     show_deleted_changed = Signal(bool)
@@ -280,6 +282,12 @@ class TreePanel(QFrame):
         node = item.data(0, NODE_ROLE) if item else None
         if item is not None:
             self.tree.setCurrentItem(item)
+        menu = self.build_menu(node)
+        if not menu.isEmpty():
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def build_menu(self, node: dict[str, Any] | None) -> QMenu:
+        """The right-click menu for ``node``, or for the empty space under the tree."""
         menu = QMenu(self)
         kind = node["kind"] if node else None
         if node is None or kind == "subproject":
@@ -289,12 +297,16 @@ class TreePanel(QFrame):
             menu.addAction("New task...", lambda: self.new_task.emit(node))
         if kind == "task":
             menu.addAction("New category...", lambda: self.new_category.emit(node))
+        if node is None and self.root_node() is not None:
+            root = self.root_node()
+            menu.addAction("Project Metadata...", lambda: self.edit_metadata.emit(root))
         if node is not None:
             menu.addSeparator()
             menu.addAction("Edit...", lambda: self.edit_node.emit(node))
+            if kind in ("project", "subproject", "task") and not node.get("deleted"):
+                menu.addAction("Edit Metadata...", lambda: self.edit_metadata.emit(node))
             if node.get("deleted"):
                 menu.addAction("Restore", lambda: self.restore_node.emit(node))
             else:
                 menu.addAction("Delete...", lambda: self.delete_node.emit(node))
-        if not menu.isEmpty():
-            menu.exec(self.tree.viewport().mapToGlobal(pos))
+        return menu

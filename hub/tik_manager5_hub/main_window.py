@@ -273,6 +273,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 )
         if self.api.is_open:
             menu.addSeparator()
+            menu.addAction("Project Metadata...", self.edit_metadata)
             menu.addAction("Close project", self.close_project)
 
     def choose_project(self) -> None:
