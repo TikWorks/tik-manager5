@@ -12,7 +12,7 @@ import os
 import socket
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from tik_manager5.core.errors import ClaimCollision, PointerConflict, StoreBusy, TikError
 from tik_manager5.store.port import Claim, ClaimState, StorePort
@@ -108,7 +108,7 @@ def abandoned_claims(
     ``stale_after``. The age test reads another machine's clock, so it is only a
     hint for the hub, never used for ordering.
     """
-    now = now or datetime.now(UTC)
+    now = now or datetime.now(timezone.utc)
     highest_recorded = max(recorded_numbers, default=0)
     out = []
     for claim in store.list_claims(stream_id):

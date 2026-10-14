@@ -1,0 +1,167 @@
+"""Fixtures for the PySide6 hub's tests: the sample project, a stand-in Maya, the window.
+
+The tests run with Qt's offscreen platform, so they need no display. Without PySide6 (the
+engine's own CI jobs) every hub test is skipped.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# The hub keeps project caches in the machine's cache folder; tests keep theirs apart.
+os.environ["TIK_CACHE_DIR"] = tempfile.mkdtemp(prefix="tik-hub-test-cache-")
+if not all(importlib.util.find_spec(name) for name in ("PySide6", "pytestqt")):
+    # A skip raised here would be a collection error; ignoring the files skips them cleanly.
+    collect_ignore_glob = ["test_*.py"]
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+SAMPLE = HERE / "sample_project.py"
+
+
+def _env() -> dict[str, str]:
+    paths = [str(REPO / "src"), str(REPO / "bridge")]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(paths + [os.environ.get("PYTHONPATH", "")])}
+
+
+def sample(*args: str) -> dict:
+    """Run ``sample_project.py`` with ``args`` and return what it printed (JSON)."""
+    out = subprocess.run(
+        [sys.executable, str(SAMPLE), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_env(),
+    ).stdout
+    return json.loads(out) if out.strip() else {}
+
+
+@pytest.fixture(scope="session")
+def sample_template(tmp_path_factory) -> tuple[Path, dict]:
+    """The sample project, built once; tests copy it."""
+    root = tmp_path_factory.mktemp("sample") / "demo"
+    info = sample("build", str(root))
+    return root, info
+
+
+@pytest.fixture
+def project(sample_template, tmp_path) -> tuple[Path, dict]:
+    """A fresh copy of the sample project, with everyone's presence beating."""
+    import shutil
+
+    source, info = sample_template
+    root = tmp_path / "demo"
+    shutil.copytree(source, root)
+    sample("heartbeat", str(root))
+    # Absolute paths in the build's answer point at the template; re-root them.
+    fixed = {
+        k: (v.replace(str(source), str(root)) if isinstance(v, str) else v) for k, v in info.items()
+    }
+    return root, fixed
+
+
+@pytest.fixture
+def settings(tmp_path):
+    from tik_manager5_hub.settings import HubSettings
+
+    return HubSettings.load(tmp_path / "hub.json")
+
+
+@pytest.fixture
+def window(qtbot, settings):
+    """The hub on the engine in this process, no project open."""
+    from tik_manager5_hub.api import local_api
+    from tik_manager5_hub.main_window import MainWindow
+
+    api = local_api()
+    api.hello()
+    win = MainWindow(api, settings, live_updates=False)
+    qtbot.addWidget(win)
+    win.resize(1440, 880)
+    win.show()
+    yield win
+    win.background.shutdown()
+    api.close_project()
+
+
+@pytest.fixture
+def fake_maya(tmp_path):
+    """A stand-in Maya serving the hub from inside (``sample_project.py maya``)."""
+    runtime = tmp_path / "maya-runtime"
+    runtime.mkdir()
+    process = subprocess.Popen(
+        [sys.executable, str(SAMPLE), "maya", str(runtime)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=_env(),
+    )
+    line = process.stdout.readline()
+    assert line, "the stand-in Maya did not start"
+    yield runtime
+    process.stdin.close()
+    process.wait(timeout=20)
+
+
+class DialogDriver:
+    """Answers the next dialogs the hub opens: fills fields, then presses the main button.
+
+    ``answers`` is a list of ``{field: value}`` (or None to cancel), one per dialog.
+    """
+
+    def __init__(self, monkeypatch):
+        from PySide6.QtCore import QEventLoop, QTimer
+        from PySide6.QtWidgets import QDialog
+
+        from tik_manager5_hub.views import dialogs
+
+        self.answers: list[dict | None] = []
+        self.seen: list = []
+        driver = self
+
+        def fake_exec(dialog):
+            driver.seen.append(dialog)
+            answer = driver.answers.pop(0) if driver.answers else {}
+            if answer is None:
+                return QDialog.DialogCode.Rejected
+            for key, value in answer.items():
+                if key.startswith("_"):
+                    continue
+                widget = dialog.fields[key]
+                if hasattr(widget, "setPlainText"):
+                    widget.setPlainText(value)
+                elif hasattr(widget, "setChecked") and isinstance(value, bool):
+                    widget.setChecked(value)
+                elif hasattr(widget, "setEditText") and widget.isEditable():
+                    widget.setEditText(value)
+                elif hasattr(widget, "findData"):
+                    widget.setCurrentIndex(widget.findData(value))
+                else:
+                    widget.setText(value)
+            if callable(answer.get("_before")):
+                answer["_before"](dialog)
+            dialog.recheck()
+            loop = QEventLoop()
+            dialog.finished.connect(loop.quit)
+            dialog.problem_shown.connect(lambda _text: loop.quit())
+            dialog._on_ok()
+            if dialog.result() == 0 and dialog.background is not None:
+                QTimer.singleShot(30000, loop.quit)
+                loop.exec()
+            return dialog.result()
+
+        monkeypatch.setattr(dialogs.FormDialog, "exec", fake_exec)
+
+
+@pytest.fixture
+def dialogs(monkeypatch) -> DialogDriver:
+    return DialogDriver(monkeypatch)

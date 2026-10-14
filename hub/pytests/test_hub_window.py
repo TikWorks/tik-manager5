@@ -1,0 +1,276 @@
+"""The hub on its own: opening projects, browsing, and managing structure and versions."""
+
+from __future__ import annotations
+
+from tik_manager5_hub.views.works_panel import WorksPanel
+
+
+def _node(window, kind, label):
+    return next(n for n in window.nodes if n["kind"] == kind and n["label"] == label)
+
+
+def _items(view):
+    from tik_manager5_hub.views.works_panel import ITEM_ROLE
+
+    return [view.item(i).data(ITEM_ROLE) for i in range(view.count())]
+
+
+def test_starts_on_the_project_picker(window):
+    assert window.stack.currentIndex() == 0
+    assert not window.search.isEnabled()
+
+
+def test_a_folder_without_tik_is_refused(window, tmp_path):
+    assert not window.open_project(str(tmp_path))
+    window.settle()
+    assert "no .tik folder" in window.start_page.problem.text()
+    assert window.stack.currentIndex() == 0
+
+
+def test_opens_a_project_and_remembers_it(window, project, settings):
+    root, _info = project
+    assert window.open_project(str(root))
+    window.settle()
+    assert window.stack.currentIndex() == 1
+    assert window.project_label.text() == "Demo Show"
+    assert settings.recent_projects[0] == str(root)
+    top = [
+        window.tree_panel.tree.topLevelItem(i).text(0)
+        for i in range(window.tree_panel.tree.topLevelItemCount())
+    ]
+    assert top == ["Assets", "Sequences"]
+
+
+def test_category_lists_works_and_versions_newest_first(window, project):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    works = _items(window.works_panel.works)
+    assert [w["label"] for w in works] == ["anim_Animation_blocking", "anim_Animation_main"]
+    main = works[1]
+    assert main["open_by"], "Anil's and Mia's Mayas have the work open"
+    versions = _items(window.works_panel.versions)
+    assert [v["number"] for v in versions] == [6, 5, 4, 3, 2, 1]
+    assert window.works_panel.selected_version()["number"] == 6
+    assert versions[0]["open_by_names"] == ["Anil Demir"]
+    assert ("published", "accent", "accent_soft") in versions[0]["badges"]
+
+
+def test_task_lists_works_of_all_its_categories(window, project):
+    window.open_project(str(project[0]))
+    window.settle()
+    task = next(
+        n
+        for n in window.nodes
+        if n["kind"] == "task"
+        and n["label"] == "model"
+        and window.breadcrumb(n["id"]).startswith("Assets / Hero")
+    )
+    window.tree_panel.select(task["id"])
+    window.settle()
+    works = _items(window.works_panel.works)
+    assert {w["category_label"] for w in works} == {"Model"}
+    assert {w["label"] for w in works} == {"model_Model_main", "model_Model_sculpt"}
+
+
+def test_publish_tab_shows_live_and_promoted(window, project):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    assert window.works_panel.versions_title.text() == "PUBLISH VERSIONS"
+    versions = _items(window.works_panel.versions)
+    assert [v["number"] for v in versions] == [2, 1]
+    assert versions[0]["is_live"] and versions[1]["is_promoted"]
+    assert versions[0]["folder"].endswith("hero.abc")
+
+
+def test_search_reveals_a_work(window, project):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.search.setText("blocking")
+    window._run_search()
+    assert window.search_results.count() >= 1
+    window._search_pick(window.search_results.item(0))
+    window.settle()
+    assert window.works_panel.selected_work()["label"] == "anim_Animation_blocking"
+
+
+def test_pasting_a_scene_path_finds_its_version(window, project):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.search.setText(info["anim_scene"])
+    window._search_enter()
+    window.settle()
+    assert window.works_panel.selected_work()["id"] == info["anim_work_id"]
+
+
+def test_create_subproject_task_and_category(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    assets = _node(window, "subproject", "Assets")
+    dialogs.answers = [{"name": "Vehicles", "type": "prop"}]
+    window.new_subproject(assets)
+    window.settle()
+    vehicles = _node(window, "subproject", "Vehicles")
+    assert vehicles["type"] == "prop" and vehicles["parent_id"] == assets["id"]
+    assert window.tree_panel.selected_node()["id"] == vehicles["id"]
+
+    dialogs.answers = [{"name": "model"}]
+    window.new_task(vehicles)
+    window.settle()
+    task = next(n for n in window.nodes if n["kind"] == "task" and n["parent_id"] == vehicles["id"])
+    categories = {
+        n["label"] for n in window.nodes if n["kind"] == "category" and n["parent_id"] == task["id"]
+    }
+    assert categories == {"Model", "Rig", "LookDev"}
+
+    dialogs.answers = [{"name": "Groom"}]
+    window.new_category(task)
+    window.settle()
+    assert any(n["label"] == "Groom" for n in window.nodes if n["parent_id"] == task["id"])
+
+
+def test_a_taken_name_keeps_the_dialog_open(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    assets = _node(window, "subproject", "Assets")
+    dialogs.answers = [{"name": "Hero", "type": "character"}]
+    window.new_subproject(assets)
+    window.settle()
+    dialog = dialogs.seen[-1]
+    assert dialog.problem.isVisibleTo(dialog)
+    assert dialog.problem.text()
+
+
+def test_edit_task_renames_and_changes_categories(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    task = next(n for n in window.nodes if n["kind"] == "task" and n["label"] == "rig")
+
+    def untick_rig_add_groom(dialog):
+        from tik_manager5_hub.actions import CategoryPicker
+
+        picker = next(w for w in dialog.findChildren(CategoryPicker))
+        for box, _id, _deleted in picker.boxes:
+            if box.text() == "Rig":
+                box.setChecked(False)
+        picker.new_name.setText("Groom")
+        picker._add_typed()
+
+    dialogs.answers = [{"name": "rigging", "_before": untick_rig_add_groom}]
+    window.edit_node(task)
+    window.settle()
+    renamed = next(n for n in window.nodes if n["id"] == task["id"])
+    assert renamed["label"] == "rigging"
+    live = {n["label"] for n in window.nodes if n["parent_id"] == task["id"]}
+    assert "Groom" in live and "Rig" not in live
+
+
+def test_delete_and_restore_a_subproject(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    lantern = _node(window, "subproject", "Lantern")
+    dialogs.answers = [{}]
+    window.delete_node(lantern)
+    window.settle()
+    assert all(n["id"] != lantern["id"] for n in window.nodes)
+    window.tree_panel.show_deleted.setChecked(True)
+    window.settle()
+    deleted = next(n for n in window.nodes if n["id"] == lantern["id"])
+    assert deleted["deleted"]
+    window.restore_node(deleted)
+    window.settle()
+    assert not next(n for n in window.nodes if n["id"] == lantern["id"])["deleted"]
+
+
+def test_edit_notes_keeps_the_version_selected(window, project, dialogs):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    version = _items(window.works_panel.versions)[2]
+    dialogs.answers = [{"notes": "Retimed the jump"}]
+    window.edit_notes(version)
+    window.settle()
+    selected = window.works_panel.selected_version()
+    assert selected["id"] == version["id"]
+    assert selected["notes"] == "Retimed the jump"
+
+
+def test_set_live(window, project):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    first = _items(window.works_panel.versions)[1]
+    window.set_live(first)
+    window.settle()
+    assert window.works_panel.selected_version()["is_live"]
+
+
+def test_work_from_file(window, project, dialogs, tmp_path):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    scene = tmp_path / "client_layout.ma"
+    scene.write_text("maya scene from the client\n")
+    dialogs.answers = [{"file": str(scene), "name": "client", "notes": "From the client"}]
+    window.work_from_file()
+    window.settle()
+    work = window.works_panel.selected_work()
+    assert work["label"].endswith("client")
+    assert window.works_panel.selected_version()["notes"] == "From the client"
+
+
+def test_delete_and_restore_a_work_version(window, project, dialogs):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    version = window.works_panel.selected_version()
+    dialogs.answers = [{}]
+    window._delete_or_restore_version(version)
+    window.settle()
+    assert [v["number"] for v in _items(window.works_panel.versions)][0] == 5
+    window.tree_panel.show_deleted.setChecked(True)
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"], version["id"])
+    window.settle()
+    deleted = window.works_panel.selected_version()
+    assert deleted["deleted"]
+    window._delete_or_restore_version(deleted)
+    window.settle()
+    assert not window.works_panel.selected_version()["deleted"]
+
+
+def test_focus_shows_a_work_version(window, project):
+    root, info = project
+    window.open_project(str(root), focus=info["hero_model_latest"])
+    window.settle()
+    assert window.works_panel.selected_version()["id"] == info["hero_model_latest"]
+
+
+def test_theme_switch_is_saved(window, settings, qapp):
+    window.set_theme("light")
+    window.settle()
+    from tik_manager5_hub import theme
+
+    assert theme.current() is theme.LIGHT
+    assert settings.theme == "light"
+    window.set_theme("dark")
+    window.settle()

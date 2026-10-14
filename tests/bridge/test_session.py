@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
 from pathlib import Path
 
@@ -266,9 +265,9 @@ def test_open_hub(session, project):
     session.hub_command = None
     session._hub_finder = lambda: None
     assert not session.open_hub().ok
-    session._hub_finder = lambda: ["/opt/tik/hub/Tik.Hub"]
+    session._hub_finder = lambda: ["/opt/tik/python/bin/python3", "/opt/tik/hub/run_hub.py"]
     assert session.open_hub().ok
-    assert launched.pop()[0] == ["/opt/tik/hub/Tik.Hub"]
+    assert launched.pop()[0] == ["/opt/tik/python/bin/python3", "/opt/tik/hub/run_hub.py"]
     session.hub_command = "tik hub --dock"
     start(session, project)
     assert session.open_hub().ok
@@ -279,37 +278,56 @@ def test_open_hub(session, project):
 
 
 def test_find_hub_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_mod, "_can_run_hub", lambda: True)
+    monkeypatch.setattr(session_mod, "_python_runs_hub", lambda python: True)
     monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(session_mod.sys, "executable", str(tmp_path / "maya" / "maya.exe"))
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
     assert session_mod.find_hub_command(str(tmp_path)) is None
-    exe = "Tik.Hub.exe" if session_mod.sys.platform.startswith("win") else "Tik.Hub"
-    project = tmp_path / "hub" / "src" / "Tik.Hub"
-    project.mkdir(parents=True)
-    assert session_mod.find_hub_command(str(tmp_path)) is None
-    monkeypatch.setattr(session_mod.shutil, "which", lambda name: "/usr/bin/dotnet")
-    assert session_mod.find_hub_command(str(tmp_path)) == [
-        "/usr/bin/dotnet",
-        "run",
-        "--project",
-        str(project),
-        "--",
-        "--engine-path",
-        str(tmp_path / "src"),
-    ]
-    built = project / "bin" / "Debug" / "net10.0" / exe
-    built.parent.mkdir(parents=True)
-    built.write_text("")
-    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)
-    # Hub sources newer than the build: dotnet run rebuilds it rather than start a stale hub.
-    source = project / "ViewModels" / "Dcc.cs"
-    source.parent.mkdir()
-    source.write_text("")
-    os.utime(built, (1_000_000, 1_000_000))
-    assert session_mod.find_hub_command(str(tmp_path))[:2] == ["/usr/bin/dotnet", "run"]
+    script = tmp_path / "hub" / "run_hub.py"
+    script.parent.mkdir()
+    script.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) is None  # no Python for it
+    monkeypatch.setattr(session_mod.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert session_mod.find_hub_command(str(tmp_path)) == ["/usr/bin/python3", str(script)]
+    # Inside Maya: mayapy beside maya.exe (it ships PySide6).
+    mayapy = (
+        tmp_path
+        / "maya"
+        / ("mayapy.exe" if session_mod.sys.platform.startswith("win") else "mayapy")
+    )
+    mayapy.parent.mkdir()
+    mayapy.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) == [str(mayapy), str(script)]
+    # Tik Manager's bundled Python wins over the DCC's.
+    bundled = tmp_path / "python" / "python.exe"
+    bundled.parent.mkdir()
+    bundled.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(bundled)
+    chosen = tmp_path / "venv-python"
+    chosen.write_text("")
+    monkeypatch.setenv("TIK_HUB_PYTHON", str(chosen))
+    assert session_mod.find_hub_command(str(tmp_path))[0] == str(chosen)
+
+
+def test_maya_2024_runs_the_hub_on_the_bundled_python(tmp_path, monkeypatch):
+    """mayapy 2024 is Python 3.10 with PySide2: it cannot run the hub, so it is skipped."""
+    monkeypatch.setattr(session_mod, "_python", lambda: (3, 10))
     monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
-    assert session_mod.find_hub_command(str(tmp_path))[0] == str(built)  # nothing better
-    installed = tmp_path / "hub" / exe
-    installed.write_text("")
-    assert session_mod.find_hub_command(str(tmp_path)) == [str(installed)]
+    monkeypatch.setattr(session_mod.sys, "executable", str(tmp_path / "maya" / "maya.exe"))
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
+    script = tmp_path / "hub" / "run_hub.py"
+    script.parent.mkdir()
+    script.write_text("")
+    mayapy = tmp_path / "maya" / "mayapy.exe"
+    mayapy.parent.mkdir()
+    mayapy.write_text("")
+    (tmp_path / "maya" / "mayapy").write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) is None
+    bundled = tmp_path / "python" / "python.exe"
+    bundled.parent.mkdir()
+    bundled.write_text("")
+    assert session_mod.find_hub_command(str(tmp_path)) == [str(bundled), str(script)]
 
 
 def test_open_work_version(session, project, handler):
@@ -347,7 +365,7 @@ def test_find_project_root(tmp_path):
 
 
 def test_remote_engine_explains(monkeypatch):
-    with pytest.raises(EngineUnavailable, match="Python 3.11"):
+    with pytest.raises(EngineUnavailable, match="Python 3.10"):
         RemoteEngine()
     monkeypatch.setattr(session_mod, "_python", lambda: (3, 9))
     with pytest.raises(EngineUnavailable, match="runs Python 3.9"):
@@ -709,3 +727,64 @@ def test_failed_extraction_resumes_on_the_next_publish(wf_session, project):
     states = {s["id"]: s.get("cached", False) for s in body["workflow"]["steps"]}
     assert states == {"ngons_wf": True, "scene_wf": True, "cache_wf": False}
     assert project["engine"].verify_publish_version(result.publish_version.id) == []
+
+
+def test_the_hub_starts_without_a_console_window(monkeypatch, tmp_path):
+    from tik_bridge import session
+
+    started = []
+
+    class Running:
+        def wait(self, timeout):
+            raise session.subprocess.TimeoutExpired("hub", timeout)
+
+    def popen(args, **kw):
+        started.append((args, kw))
+        return Running()
+
+    monkeypatch.setattr(session.subprocess, "Popen", popen)
+    monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(session.sys, "platform", "win32")
+    session._spawn(["python.exe", "run_hub.py"], {})
+    args, kw = started[0]
+    assert kw["creationflags"] == session._NO_WINDOW
+    assert kw["stdin"] is session.subprocess.DEVNULL
+    assert kw["stderr"] is session.subprocess.STDOUT
+    assert session.hub_log_path() == str(tmp_path / "tik_manager5_hub.log")
+
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    session._spawn(["python3", "run_hub.py"], {})
+    assert "creationflags" not in started[1][1]
+
+
+def test_a_path_python_must_be_able_to_run_the_hub(tmp_path, monkeypatch):
+    """The Store alias and a Python without PySide6 start nothing, so they are not picked."""
+    from tik_bridge import session
+
+    monkeypatch.setattr(session, "_can_run_hub", lambda: False)
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
+    alias = r"C:\Users\a\AppData\Local\Microsoft\WindowsApps\python3.exe"
+    paths = {"python3": alias, "python": "/opt/py311/python"}
+    monkeypatch.setattr(session.shutil, "which", lambda name: paths.get(name))
+    asked = []
+    monkeypatch.setattr(session, "_python_runs_hub", lambda python: asked.append(python) or False)
+    assert session.find_hub_python(str(tmp_path)) is None
+    assert asked == ["/opt/py311/python"]  # the alias is never even run
+    monkeypatch.setattr(session, "_python_runs_hub", lambda python: True)
+    assert session.find_hub_python(str(tmp_path)) == "/opt/py311/python"
+
+
+def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    from tik_bridge import session
+
+    monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+    (tmp_path / "tik_manager5_hub.log").write_text("an older run\n")
+    script = "import sys; print('ModuleNotFoundError: No module named PySide6'); sys.exit(1)"
+    with pytest.raises(RuntimeError, match="No module named PySide6") as raised:
+        session.spawn_hub([sys.executable, "-c", script], dict(os.environ))
+    assert "older run" not in str(raised.value)
+    result = session.launch_hub(hub_command="", hub_finder=lambda: [sys.executable, "-c", script])
+    assert not result.ok and "did not start" in result.message

@@ -41,8 +41,6 @@ def test_one_version_stamp():
         'dynamic = ["version"]' in pyproject
         and 'path = "src/tik_manager5/__init__.py"' in pyproject
     )
-    props = (REPO / "hub" / "Directory.Build.props").read_text()
-    assert "src/tik_manager5/__init__.py" in props
 
 
 @pytest.mark.parametrize(
@@ -66,6 +64,47 @@ def test_python_pins_are_complete():
         assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]), target
         assert pin["url"].startswith("https://github.com/astral-sh/python-build-standalone/")
         assert pins["python"] in pin["url"] and pins["release"] in pin["url"]
+
+
+def test_pyside6_pins_are_complete():
+    qt = json.loads((PACKAGING / "python-pins.json").read_text())["pyside6"]
+    assert set(qt["targets"]) == set(build.TARGETS)
+    for target, wheels in qt["targets"].items():
+        names = sorted(build._wheel_name(pin["url"]).split("-")[0] for pin in wheels)
+        assert names == ["PySide6_Essentials", "shiboken6"], target
+        for pin in wheels:
+            assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]), target
+            assert pin["url"].startswith("https://files.pythonhosted.org/packages/")
+            assert f"-{qt['version']}-" in pin["url"]
+
+
+def test_verify_qt_refuses_a_missing_or_wrong_wheel(tmp_path):
+    with pytest.raises(SystemExit, match="run fetch-qt"):
+        build.verify_qt("linux-x64", tmp_path)
+    for pin in build.pins()["pyside6"]["targets"]["linux-x64"]:
+        (tmp_path / build._wheel_name(pin["url"])).write_bytes(b"not a wheel")
+    with pytest.raises(SystemExit, match="does not match the pin"):
+        build.verify_qt("linux-x64", tmp_path)
+
+
+def test_install_wheel_unpacks_into_site_packages(tmp_path):
+    wheel = tmp_path / "demo-1.0-cp39-abi3-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        tool = zipfile.ZipInfo("demo/tool")
+        tool.external_attr = 0o755 << 16
+        archive.writestr(tool, "#!/bin/sh\n")
+        archive.writestr("demo/__init__.py", "")
+        archive.writestr("demo-1.0.dist-info/METADATA", "Name: demo\n")
+    site = tmp_path / "site"
+    build._install_wheel(wheel, site)
+    assert (site / "demo" / "__init__.py").is_file()
+    assert (site / "demo-1.0.dist-info" / "METADATA").is_file()
+    if sys.platform != "win32":
+        assert (site / "demo" / "tool").stat().st_mode & 0o111
+    with zipfile.ZipFile(wheel, "a") as archive:
+        archive.writestr("demo-1.0.data/scripts/demo", "")
+    with pytest.raises(SystemExit, match=".data folder"):
+        build._install_wheel(wheel, tmp_path / "other")
 
 
 def test_verify_python_refuses_a_wrong_archive(tmp_path):
@@ -96,10 +135,8 @@ def wheel(tmp_path_factory):
 def staged(tmp_path_factory, wheel):
     if sys.platform == "win32":
         pytest.skip("the local stand-in Python is a POSIX venv")
-    hub = tmp_path_factory.mktemp("hub")
-    (hub / "Tik.Hub").write_text("#!/bin/sh\necho hub\n")
     out = tmp_path_factory.mktemp("stage") / "home"
-    return build.stage("linux-x64", out, wheel, hub, python_venv=True)
+    return build.stage("linux-x64", out, wheel, python_venv=True)
 
 
 def test_stage_layout(staged):
@@ -108,7 +145,8 @@ def test_stage_layout(staged):
         "src/tik_manager5/__init__.py",
         "bridge/tik_bridge/maya_setup/__init__.py",
         "bridge/tik_bridge/maya_setup/module/scripts/userSetup.py",
-        "hub/Tik.Hub",
+        "hub/run_hub.py",
+        "hub/tik_manager5_hub/app.py",
         "bin/tik",
         "bin/tik-hub",
         "install.sh",
@@ -127,6 +165,8 @@ def test_stage_layout(staged):
     pth = next(staged.glob("python/lib/python3.*/site-packages/tik_manager5.pth"))
     assert (pth.parent / pth.read_text().strip()).resolve() == (staged / "src").resolve()
     assert next(staged.glob("wheels/tik_engine-*.whl"))
+    assert not list((staged / "hub").rglob("__pycache__/*.cpython-*-pytest-*.pyc"))
+    assert "run_hub.py" in (staged / "bin" / "tik-hub").read_text()
 
 
 def test_staged_tik_runs_from_its_own_python(staged, tmp_path):
@@ -180,11 +220,13 @@ def test_linux_tarball(staged, tmp_path):
 def test_macos_app(staged, tmp_path):
     app = build.macos_app(staged, tmp_path)
     contents = app / "Contents"
-    assert (contents / "MacOS" / "Tik.Hub").is_file()
+    launcher = contents / "MacOS" / build.APP_EXECUTABLE
+    assert launcher.is_file() and launcher.stat().st_mode & 0o111
+    assert "Resources/tik" in launcher.read_text() and "run_hub.py" in launcher.read_text()
     assert (contents / "Resources/tik/src/tik_manager5/__init__.py").is_file()
-    assert not (contents / "Resources/tik/hub").exists()
+    assert (contents / "Resources/tik/hub/run_hub.py").is_file()
     plist = (contents / "Info.plist").read_text()
-    assert "<string>Tik.Hub</string>" in plist
+    assert f"<string>{build.APP_EXECUTABLE}</string>" in plist
     assert f"<string>{build.version_as('semver')}</string>" in plist
 
 
@@ -276,13 +318,15 @@ def test_inno_script_structure():
 
 def test_inno_script_runs_what_the_package_has(staged):
     text = ISS.read_text()
-    assert r"{app}\hub\Tik.Hub.exe" in text and r"{app}\python\python.exe" in text
+    assert r"{app}\python\pythonw.exe" in text and r"{app}\python\python.exe" in text
+    assert r'""{app}\hub\run_hub.py""' in text
     assert '-m tik_manager5.cli dcc install --all"' in text
     assert "-m tik_manager5.cli dcc install --all --uninstall" in text
     assert "Install Tik Manager into detected DCCs" in text
     assert 'Name: "{autoprograms}\\Tik Manager Hub"' in text
     # The staged layout (here the Linux one) has what the installer refers to.
     assert (staged / "src" / "tik_manager5" / "cli.py").is_file() and (staged / "bin").is_dir()
+    assert (staged / "hub" / "run_hub.py").is_file()
 
 
 def test_inno_code_blocks_balance():

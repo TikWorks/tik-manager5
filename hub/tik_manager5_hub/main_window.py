@@ -1,0 +1,880 @@
+"""The hub's one window: projects, the structure tree, works and versions, details.
+
+Opened from a DCC's shelf it is also that DCC's Tik Manager window: the DCC bar shows the
+open scene, and Save New Work, Increment Version, Ingest Version, Publish Scene, Load,
+Import and Reference run inside the DCC. Opened on its own none of that shows, and Open
+starts the right DCC on the scene instead.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub import theme
+from tik_manager5_hub.actions import DccActions, StructureActions, VersionActions
+from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.dcc_bar import DccBar
+from tik_manager5_hub.views.details_panel import DetailsPanel
+from tik_manager5_hub.views.start_page import StartPage
+from tik_manager5_hub.views.tree_panel import TreePanel
+from tik_manager5_hub.views.works_panel import WorksPanel
+from tik_manager5_hub.workers import POLL_MS, Background, Poller
+
+__all__ = ["MainWindow"]
+
+
+class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
+    def __init__(
+        self,
+        api: HubApi,
+        settings: HubSettings,
+        background: Background | None = None,
+        *,
+        live_updates: bool = True,
+    ):
+        super().__init__()
+        self.api = api
+        self.settings = settings
+        self.background = background or Background()
+        self.live_updates = live_updates
+        self._project_name = ""
+        self.nodes: list[dict[str, Any]] = []
+        self.works: list[dict[str, Any]] = []
+        self.presence: dict[str, list[dict[str, Any]]] = {}
+        self._versions_token = 0
+        self._open_token = 0
+        self._tree_token = 0
+        self.last_problem = ""
+        self._presence_token = 0
+        self._event_poller: Poller | None = None
+        self._dcc_poller: Poller | None = None
+        self._reload_timer = QTimer(self, singleShot=True, interval=300)
+        self._reload_timer.timeout.connect(self.reload)
+        self.setWindowTitle("Tik Manager 5")
+        self.resize(1440, 880)
+
+        root = QWidget()
+        root.setObjectName("HubRoot")
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_header())
+
+        self.dcc_bar = DccBar()
+        self.dcc_bar.hide()
+        bar_holder = QWidget()
+        bar_layout = QVBoxLayout(bar_holder)
+        bar_layout.setContentsMargins(14, 10, 14, 0)
+        bar_layout.addWidget(self.dcc_bar)
+        self.dcc_bar_holder = bar_holder
+        bar_holder.hide()
+        layout.addWidget(bar_holder)
+
+        self.stack = QStackedWidget()
+        layout.addWidget(self.stack, 1)
+        self.start_page = StartPage()
+        self.stack.addWidget(self.start_page)
+        self.stack.addWidget(self._build_body())
+
+        self.status_dot = QLabel("●")
+        set_role(self.status_dot, "live")
+        self.status_text = QLabel("")
+        self.statusBar().addWidget(self.status_dot)
+        self.statusBar().addWidget(self.status_text, 1)
+        self.statusBar().setSizeGripEnabled(False)
+
+        self.start_page.open_folder_requested.connect(self.choose_project)
+        self.start_page.open_recent_requested.connect(self.open_project)
+        self.start_page.set_recent(settings.recent_projects)
+        self._update_project_ui()
+
+    # -- layout --------------------------------------------------------------------------
+
+    def _build_header(self) -> QWidget:
+        bar = QFrame()
+        set_role(bar, "bar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(10)
+        logo = QLabel("T5")
+        logo.setFixedSize(30, 30)
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        set_role(logo, "logo")
+        row.addWidget(logo)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        app_name = QLabel("Tik Manager")
+        set_role(app_name, "appname")
+        self.project_label = QLabel("")
+        set_role(self.project_label, "muted")
+        names.addWidget(app_name)
+        names.addWidget(self.project_label)
+        row.addLayout(names)
+        row.addStretch(1)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(
+            "Find a work by work, category, task or sub-project name, or paste a scene path"
+        )
+        self.search.setMinimumWidth(520)
+        self.search.setClearButtonEnabled(True)
+        set_role(self.search, "search")
+        row.addWidget(self.search, 3)
+        row.addStretch(1)
+        self._search_timer = QTimer(self, singleShot=True, interval=200)
+        self._search_timer.timeout.connect(self._run_search)
+        self.search.textEdited.connect(lambda _t: self._search_timer.start())
+        self.search.returnPressed.connect(self._search_enter)
+        self.search_results = QListWidget(self)
+        self.search_results.setWindowFlags(Qt.WindowType.ToolTip)
+        self.search_results.setMinimumWidth(520)
+        self.search_results.itemClicked.connect(self._search_pick)
+        self.search_results.hide()
+
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self.refresh)
+        projects = QPushButton("Projects")
+        self.projects_menu = QMenu(projects)
+        self.projects_menu.aboutToShow.connect(self._fill_projects_menu)
+        projects.setMenu(self.projects_menu)
+        theme_button = QPushButton("Theme")
+        theme_menu = QMenu(theme_button)
+        for name in ("system", "dark", "light"):
+            theme_menu.addAction(name.title(), lambda n=name: self.set_theme(n))
+        theme_button.setMenu(theme_menu)
+        for button in (self.refresh_button, projects, theme_button):
+            set_role(button, "ghost")
+            row.addWidget(button)
+        return bar
+
+    def _build_body(self) -> QWidget:
+        body = QWidget()
+        layout = QHBoxLayout(body)
+        layout.setContentsMargins(12, 12, 12, 12)
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setHandleWidth(10)
+        split.setChildrenCollapsible(False)
+        layout.addWidget(split)
+
+        self.tree_panel = TreePanel()
+        self.works_panel = WorksPanel()
+        self.details = DetailsPanel()
+        self.tree_panel.setMinimumWidth(240)
+        self.works_panel.setMinimumWidth(420)
+        self.details.setMinimumWidth(280)
+        split.addWidget(self.tree_panel)
+        split.addWidget(self.works_panel)
+        split.addWidget(self.details)
+        split.setSizes([300, 700, 400])
+        split.setStretchFactor(1, 1)
+
+        self.save_new_work_button = self.works_panel.add_action(QPushButton("Save New Work"))
+        set_role(self.save_new_work_button, "primary")
+        self.ingest_button = self.works_panel.add_action(QPushButton("Ingest Version"))
+        self.work_from_file_button = self.works_panel.add_action(QPushButton("+ Work from File"))
+        self.save_new_work_button.clicked.connect(self.save_new_work)
+        self.ingest_button.clicked.connect(self.ingest_version)
+        self.work_from_file_button.clicked.connect(self.work_from_file)
+
+        self.tree_panel.node_selected.connect(self.on_node_selected)
+        self.tree_panel.show_deleted_changed.connect(lambda _on: self.reload())
+        self.works_panel.tab_changed.connect(lambda _t: self.on_node_selected(self.current_node))
+        self.works_panel.work_selected.connect(self.on_work_selected)
+        self.works_panel.version_selected.connect(self.on_version_selected)
+        self.works_panel.version_activated.connect(self.open_version)
+        self.works_panel.work_menu.connect(self.work_context_menu)
+        self.works_panel.version_menu.connect(self.version_context_menu)
+        self.details.open_requested.connect(self.open_version)
+        self.details.reveal_requested.connect(self.reveal_path)
+        self.details.edit_notes_requested.connect(self.edit_notes)
+        self.details.import_requested.connect(self.import_publish)
+        self.details.set_live_requested.connect(self.set_live)
+        self.connect_structure_signals()
+        return body
+
+    # -- status --------------------------------------------------------------------------
+
+    def set_status(self, text: str, *, error: bool = False) -> None:
+        set_role(self.status_dot, "danger" if error else "live")
+        self.status_text.setText(text)
+
+    def fail(self, exc: BaseException, doing: str = "") -> None:
+        message = exc.message if isinstance(exc, HubError) else str(exc)
+        self.set_status(f"{doing}: {message}" if doing else message, error=True)
+
+    def set_theme(self, name: str) -> None:
+        self.settings.theme = name
+        self.settings.save()
+        app = QApplication.instance()
+        if app is not None:
+            theme.apply_theme(app, name)
+        self.reload_views_only()
+
+    # -- projects ------------------------------------------------------------------------
+
+    @property
+    def current_node(self) -> dict[str, Any] | None:
+        return self.tree_panel.selected_node()
+
+    def _fill_projects_menu(self) -> None:
+        menu = self.projects_menu
+        menu.clear()
+        menu.addAction("Set Project...", self.choose_project)
+        if self.settings.recent_projects:
+            menu.addSeparator()
+            for root in self.settings.recent_projects:
+                action = menu.addAction(root, lambda r=root: self.open_project(r))
+                action.setCheckable(True)
+                action.setChecked(
+                    os.path.normcase(os.path.normpath(root))
+                    == os.path.normcase(os.path.normpath(self.api.project_root or "~"))
+                )
+        if self.api.is_open:
+            menu.addSeparator()
+            menu.addAction("Close project", self.close_project)
+
+    def choose_project(self) -> None:
+        """TM4's Set Project: the projects root as a list, with bookmarks and recents."""
+        from tik_manager5_hub.views.project_dialog import ProjectDialog
+
+        def opener(root: str) -> str | None:
+            return None if self.open_project(root) else self.last_problem
+
+        dialog = ProjectDialog(
+            self.settings, opener, self.background, self.api.project_root, parent=self
+        )
+        dialog.exec()
+
+    def open_project(self, root: str, focus: str | None = None) -> bool:
+        """Start opening ``root``; it shows where it was left once read. False (and
+        ``last_problem``) when it is plainly not a reachable project; a failure while
+        reading shows on the start page. The project stays in the recent list either way,
+        since a share that is slow to connect after login is not a deleted project."""
+        self.remember_selection()
+        if not os.path.isdir(os.path.join(root, ".tik")):
+            problem = (
+                f"{root} is not a Tik Manager project: it has no .tik folder."
+                if os.path.isdir(root)
+                else f"Cannot reach {root}. If it is on a network drive, check that the "
+                "drive is connected, then pick it again."
+            )
+            self.last_problem = problem
+            self.start_page.set_problem(problem)
+            self.set_status(problem, error=True)
+            return False
+        # Opening reads the project's new events (all of them the first time on this
+        # machine), so it runs off the UI thread; the start page says what is happening.
+        self.stop_live_updates()
+        if self.api.is_open:
+            self.close_project()
+        self._open_token += 1
+        token = self._open_token
+        name = os.path.basename(os.path.normpath(root)) or root
+        self.last_problem = ""
+        self.start_page.set_problem("")
+        self.start_page.set_opening(f"Opening {name}...")
+        self.set_status(f"Opening {name}...")
+        include_deleted = self.tree_panel.show_deleted.isChecked()
+
+        def work():
+            opened = self.api.open_project(root)
+            tree = self.api.call("project.tree", include_deleted=include_deleted)
+            return opened, tree["nodes"]
+
+        def done(result):
+            if token != self._open_token:
+                return
+            self.start_page.set_opening("")
+            self._show_opened(root, focus, *result)
+
+        def failed(exc):
+            if token != self._open_token:
+                return
+            self.start_page.set_opening("")
+            message = exc.message if isinstance(exc, HubError) else str(exc)
+            self.last_problem = message
+            self.start_page.set_problem(message)
+            self.fail(exc, "Could not open the project")
+
+        self.background.run(work, done, failed)
+        return True
+
+    def _show_opened(
+        self, root: str, focus: str | None, opened: dict[str, Any], nodes: list[dict]
+    ) -> None:
+        self.settings.remember_project(root)
+        self.settings.save()
+        self.start_page.set_recent(self.settings.recent_projects)
+        projects = opened.get("projects") or []
+        name = (projects[0].get("body") or {}).get("name") if projects else None
+        self._project_name = name or os.path.basename(os.path.normpath(root))
+        self.tree_panel.nodes = {}
+        self._update_project_ui()
+        self.nodes = nodes
+        self.tree_panel.set_nodes(self.nodes)
+        self.set_status(f"Opened {self._project_name}")
+        if focus:
+            self.focus_record(focus)
+        else:
+            self.restore_selection()
+        self.start_live_updates()
+        self.refresh_dcc_state()
+
+    def remember_selection(self) -> None:
+        """Note what the open project shows, so it opens there next time."""
+        if not self.api.is_open:
+            return
+        node = self.tree_panel.selected_node()
+        work = self.works_panel.selected_work()
+        version = self.works_panel.selected_version()
+        self.settings.remember_selection(
+            self.api.project_root,
+            {
+                "node_id": node["id"] if node else None,
+                "work_id": work["id"] if work else None,
+                "version_id": version["id"] if version else None,
+                "tab": self.works_panel.tab,
+            },
+        )
+        self.settings.save()
+
+    def restore_selection(self) -> None:
+        """Select what was selected when this project was last shown."""
+        saved = self.settings.selection_for(self.api.project_root)
+        node = next((n for n in self.nodes if n["id"] == saved.get("node_id")), None)
+        if node is None:
+            return
+        tab = WorksPanel.PUBLISH if saved.get("tab") == WorksPanel.PUBLISH else WorksPanel.WORKS
+        if node["kind"] == "category":
+            self.reveal(node["id"], saved.get("work_id"), saved.get("version_id"), tab)
+            return
+        if self.works_panel.tab != tab:
+            self.works_panel.set_tab(tab, emit=False)
+        self.tree_panel.select(node["id"], emit=False)
+        self.on_node_selected(node, select_work=saved.get("work_id"))
+
+    def close_project(self) -> None:
+        self.remember_selection()
+        self.stop_live_updates()
+        self.api.close_project()
+        self.nodes, self.works = [], []
+        self._update_project_ui()
+        self.set_status("Closed the project")
+
+    def _update_project_ui(self) -> None:
+        is_open = self.api.is_open
+        self.stack.setCurrentIndex(1 if is_open else 0)
+        self.project_label.setText(self._project_name if is_open else "")
+        self.refresh_button.setEnabled(is_open)
+        self.search.setEnabled(is_open)
+        title = "Tik Manager 5"
+        if self.api.dcc:
+            title += f" - {display_name(self.api.dcc.get('name'))}"
+        if is_open:
+            title += f" - {self._project_name}"
+        self.setWindowTitle(title)
+        self.update_dcc_buttons()
+
+    # -- loading -------------------------------------------------------------------------
+
+    def reload(self) -> None:
+        """Read the tree again and refresh what is shown, keeping every selection."""
+        if not self.api.is_open:
+            return
+        try:
+            self.nodes = self.api.call(
+                "project.tree", include_deleted=self.tree_panel.show_deleted.isChecked()
+            )["nodes"]
+        except HubError as exc:
+            self.fail(exc, "Could not read the project")
+            return
+        self.tree_panel.set_nodes(self.nodes)
+
+    def refresh(self) -> None:
+        """Refresh: read the tree again off the UI thread, keeping every selection."""
+        if not self.api.is_open:
+            return
+        self._tree_token += 1
+        token, root = self._tree_token, self.api.project_root
+        include_deleted = self.tree_panel.show_deleted.isChecked()
+        self.refresh_button.setEnabled(False)
+        self.set_status("Refreshing...")
+
+        def done(result):
+            self.refresh_button.setEnabled(self.api.is_open)
+            if token != self._tree_token or self.api.project_root != root:
+                return
+            self.nodes = result["nodes"]
+            self.tree_panel.set_nodes(self.nodes)
+            self.set_status("")
+
+        def failed(exc):
+            self.refresh_button.setEnabled(self.api.is_open)
+            if token == self._tree_token:
+                self.fail(exc, "Could not read the project")
+
+        self.background.run(
+            lambda: self.api.call("project.tree", include_deleted=include_deleted), done, failed
+        )
+
+    def reload_views_only(self) -> None:
+        for view in (self.tree_panel.tree, self.works_panel.works, self.works_panel.versions):
+            view.viewport().update()
+        self.on_version_selected(self.works_panel.selected_version())
+
+    def _categories_in(self, node: dict[str, Any] | None) -> list[dict[str, Any]]:
+        if node is None:
+            return []
+        if node["kind"] == "category":
+            return [node]
+        if node["kind"] == "task":
+            return [
+                n for n in self.nodes if n["kind"] == "category" and n["parent_id"] == node["id"]
+            ]
+        return []
+
+    def on_node_selected(self, node: dict[str, Any] | None, select_work: str | None = None) -> None:
+        path = self.tree_panel.path_of(node["id"]) if node else []
+        crumbs = [str(n.get("label", "")) for n in path[:-1]]
+        self.works_panel.set_header(" › ".join(crumbs), str(node.get("label", "")) if node else "")
+        self.update_dcc_buttons()
+        categories = self._categories_in(node)
+        if node is None or not categories and node["kind"] != "category":
+            hint = (
+                "Pick a task or a category to see its works."
+                if node is None or node["kind"] == "subproject"
+                else "This task has no categories yet. Edit it to add some."
+            )
+            self.works = []
+            self.works_panel.set_message(hint)
+            self.details.show_nothing("")
+            return
+        by_category = {c["id"]: c for c in categories}
+        publish_tab = self.works_panel.tab == WorksPanel.PUBLISH
+        has_publish = {n["parent_id"] for n in self.nodes if n["kind"] == "publish"}
+        works = []
+        for n in self.nodes:
+            if n["kind"] != "work" or n["parent_id"] not in by_category:
+                continue
+            if publish_tab and n["id"] not in has_publish:
+                continue
+            works.append(
+                {
+                    **n,
+                    "dcc": normalise_dcc(n.get("type")) or n.get("type"),
+                    "category_label": by_category[n["parent_id"]]["label"]
+                    if node["kind"] == "task"
+                    else "",
+                }
+            )
+        works.sort(
+            key=lambda w: (str(w.get("category_label", "")), str(w.get("label", "")).lower())
+        )
+        for work in works:
+            work["open_by"] = self.presence.get(work["id"], [])
+        self.works = works
+        self._load_presence([w["id"] for w in works])
+        if not works:
+            self.works_panel.set_message(
+                "Nothing published here yet."
+                if publish_tab
+                else "No works here yet. Save New Work from a DCC, or add a Work from File."
+            )
+            self.details.show_nothing("")
+            return
+        self.works_panel.set_message("")
+        self.works_panel.set_works(works, select_work)
+
+    def on_work_selected(self, work: dict[str, Any] | None, select_version: str | None = None):
+        """Show ``work``'s versions. They are read on a worker thread without touching
+        their files (a share answers each file call in milliseconds), so the window stays
+        responsive however many versions there are; a newer selection drops older answers."""
+        self.update_dcc_buttons()
+        self._versions_token += 1
+        token = self._versions_token
+        if work is None:
+            self.works_panel.set_versions([])
+            self.details.show_nothing()
+            return
+        include_deleted = self.tree_panel.show_deleted.isChecked()
+        works_tab = self.works_panel.tab == WorksPanel.WORKS
+        api = self.api
+
+        def fetch():
+            if works_tab:
+                return api.call(
+                    "work_versions.details",
+                    work_id=work["id"],
+                    include_deleted=include_deleted,
+                    check_files=False,
+                )["work_versions"]
+            return api.call(
+                "publish_versions.details",
+                work_id=work["id"],
+                include_deleted=include_deleted,
+                check_files=False,
+            )["publish_versions"]
+
+        def show(found):
+            if token != self._versions_token:
+                return
+            if works_tab:
+                versions = [self._decorate_work_version(work, v) for v in found]
+            else:
+                versions = [self._decorate_publish_version(v) for v in found]
+            versions.sort(key=lambda v: v["number"], reverse=True)
+            self.works_panel.set_versions(versions, select_version)
+
+        def failed(exc):
+            if token == self._versions_token:
+                self.fail(exc, "Could not read the versions")
+
+        self.background.run(fetch, show, failed)
+
+    def _load_presence(self, work_ids: list[str]) -> None:
+        """Who has these works open, read on a worker thread, then drawn on the rows."""
+        self._presence_token += 1
+        token = self._presence_token
+        if not work_ids:
+            return
+        api = self.api
+
+        def fetch():
+            return api.call("presence.who_has_open", work_ids=work_ids)["works"]
+
+        def show(found):
+            if token != self._presence_token:
+                return
+            self.presence = found
+            self.works_panel.update_rows(
+                self.works_panel.works, lambda w: {**w, "open_by": found.get(w["id"], [])}
+            )
+            work = self.works_panel.selected_work()
+            if work is not None:
+                self.works_panel.update_rows(
+                    self.works_panel.versions,
+                    lambda v: (
+                        {**v, "open_by_names": self._open_by_names(work, v)}
+                        if v.get("kind") == "work_version"
+                        else v
+                    ),
+                )
+                self.on_version_selected(self.works_panel.selected_version())
+
+        self.background.run(fetch, show, lambda _exc: None)
+
+    def _open_by_names(self, work: dict[str, Any], version: dict[str, Any]) -> list[str]:
+        return [
+            p.get("name") or p.get("user") or ""
+            for p in self.presence.get(work["id"], [])
+            if p.get("work_version_id") == version["id"]
+        ]
+
+    def _decorate_work_version(self, work, detail: dict[str, Any]) -> dict[str, Any]:
+        record = detail["record"]
+        number = int((record.get("body") or {}).get("number") or 0)
+        badges = []
+        if detail.get("published"):
+            badges.append(("published", "accent", "accent_soft"))
+        if detail.get("deleted"):
+            badges.append(("deleted", "danger", "danger_soft"))
+        if detail.get("conflicts"):
+            badges.append(("conflict", "warning", "warning_soft"))
+        open_by = self._open_by_names(work, record)
+        return {
+            **detail,
+            "id": record["id"],
+            "kind": "work_version",
+            "number": number,
+            "number_text": f"v{number:03d}",
+            "badges": badges,
+            "open_by_names": open_by,
+        }
+
+    def _decorate_publish_version(self, detail: dict[str, Any]) -> dict[str, Any]:
+        record = detail["record"]
+        body = record.get("body") or {}
+        number = int(body.get("number") or 0)
+        badges = []
+        if detail.get("is_live"):
+            badges.append(("live", "live", "live_soft"))
+        if detail.get("is_promoted"):
+            badges.append(("promoted", "promoted", "promoted_soft"))
+        if detail.get("deleted"):
+            badges.append(("deleted", "danger", "danger_soft"))
+        elements = detail.get("elements") or []
+        entry = next((e for e in elements if e.get("entry")), elements[0] if elements else None)
+        return {
+            **detail,
+            "id": record["id"],
+            "kind": "publish_version",
+            "number": number,
+            "number_text": f"v{number:03d}",
+            "badges": badges,
+            "open_by_names": [],
+            "folder": (entry or {}).get("abs_path"),
+            "source_id": body.get("work_version_id"),
+        }
+
+    def _check_files(self, version: dict[str, Any]) -> None:
+        """Look up the selected version's files (listed unchecked) on a worker thread,
+        then show it again with what exists."""
+        if version["kind"] == "work_version":
+            if version.get("scene_exists") is not None or not version.get("abs_path"):
+                return
+            paths = [version["abs_path"]]
+        else:
+            elements = version.get("elements") or []
+            if all(e.get("exists") is not None for e in elements):
+                return
+            paths = [e["abs_path"] for e in elements if e.get("abs_path")]
+            if not paths:
+                return
+        api, version_id = self.api, version["id"]
+
+        def fetch():
+            return api.call("files.exist", paths=paths)["exists"]
+
+        def show(exists):
+            def checked(v):
+                if v.get("id") != version_id:
+                    return v
+                if v["kind"] == "work_version":
+                    return {**v, "scene_exists": bool(exists.get(v.get("abs_path")))}
+                elements = [
+                    {**e, "exists": bool(exists.get(e.get("abs_path")))}
+                    for e in v.get("elements") or []
+                ]
+                return {**v, "elements": elements}
+
+            self.works_panel.update_rows(self.works_panel.versions, checked)
+            selected = self.works_panel.selected_version()
+            if selected is not None and selected.get("id") == version_id:
+                self.on_version_selected(selected)
+
+        self.background.run(fetch, show, lambda _exc: None)
+
+    def on_version_selected(self, version: dict[str, Any] | None) -> None:
+        self.update_dcc_buttons()
+        work = self.works_panel.selected_work()
+        if version is None or work is None:
+            self.details.show_nothing()
+            return
+        self.details.dcc = self.api.dcc
+        self._check_files(version)
+        if version["kind"] == "work_version":
+            people = [
+                p
+                for p in self.presence.get(work["id"], [])
+                if p.get("work_version_id") in (None, version["id"])
+            ]
+            self.details.show_work_version(work, version, people)
+        else:
+            if "source_text" not in version and version.get("source_id"):
+                try:
+                    source = self.api.call("records.get", record_id=version["source_id"])
+                except HubError:
+                    source = None
+                number = ((source or {}).get("body") or {}).get("number")
+                version["source_text"] = f"Work version v{number:03d}" if number else ""
+            self.details.show_publish_version(work, version)
+
+    def settle(self, timeout: float = 15.0) -> bool:
+        """Process events until no background read is in flight (tests, benchmarks and
+        scripted use; the window itself never waits). False on timeout."""
+        import time
+
+        app = QApplication.instance()
+        deadline = time.monotonic() + timeout
+        idle = 0
+        while time.monotonic() < deadline:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            idle = idle + 1 if not self.background.busy() else 0
+            if idle >= 3:
+                return True
+            time.sleep(0.002)
+        return False
+
+    def reveal(
+        self,
+        category_id: str,
+        work_id: str | None = None,
+        version_id: str | None = None,
+        tab: int = WorksPanel.WORKS,
+    ) -> None:
+        """Select a category, then a work in it, then a version of that work."""
+        if self.works_panel.tab != tab:
+            self.works_panel.set_tab(tab, emit=False)
+        self.tree_panel.select(category_id, emit=False)
+        self.on_node_selected(self.tree_panel.selected_node(), select_work=work_id)
+        if work_id and version_id:
+            work = self.works_panel.selected_work()
+            if work and work["id"] == work_id:
+                self.on_work_selected(work, select_version=version_id)
+
+    def reveal_work(self, work_id: str, version_id: str | None = None, tab: int = 0) -> None:
+        """Reload, then show ``work_id`` (and ``version_id``) wherever it is."""
+        self.reload()
+        work = next((n for n in self.nodes if n["id"] == work_id), None)
+        if work is not None:
+            self.reveal(work["parent_id"], work_id, version_id, tab)
+
+    def focus_record(self, record_id: str) -> None:
+        """Show a work version, publish version, work or tree node by id."""
+        try:
+            record = self.api.call("records.get", record_id=record_id)
+        except HubError:
+            return
+        if not record:
+            return
+        kind = record.get("kind")
+        if kind == "work_version":
+            self.reveal_work(record["parent_id"], record["id"])
+        elif kind == "work":
+            self.reveal_work(record["id"])
+        elif kind in ("subproject", "task", "category"):
+            self.tree_panel.select(record["id"])
+
+    # -- search --------------------------------------------------------------------------
+
+    def _run_search(self) -> None:
+        text = self.search.text().strip()
+        self.search_results.clear()
+        if len(text) < 2 or not self.api.is_open:
+            self.search_results.hide()
+            return
+        try:
+            if os.path.isabs(text):
+                found = self.api.call("work_versions.context_for_path", path=text)
+                work = next(
+                    (n for n in self.nodes if n["id"] == (found or {}).get("work_id")), None
+                )
+                hits = []
+                if found and work:
+                    hits = [
+                        {
+                            "label": f"{work.get('label', '')} v{found.get('number', 0):03d}",
+                            "detail": self.breadcrumb(work["parent_id"]),
+                            "category_id": work["parent_id"],
+                            "work_id": work["id"],
+                            "version_id": found.get("work_version_id"),
+                        }
+                    ]
+            else:
+                result = self.api.call("search.works", query=text, limit=20)
+                hits = [
+                    {
+                        "label": h.get("label", ""),
+                        "detail": " / ".join(
+                            str(p.get("label", "")) for p in h.get("path", [])[1:]
+                        ),
+                        "category_id": h.get("category_id"),
+                        "work_id": (h.get("work") or {}).get("id"),
+                        "version_id": None,
+                    }
+                    for h in result.get("hits", [])
+                ]
+        except HubError as exc:
+            self.fail(exc, "Search failed")
+            return
+        if not hits:
+            item = QListWidgetItem("No work matches.")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.search_results.addItem(item)
+        for hit in hits:
+            item = QListWidgetItem(f"{hit['label']}\n{hit['detail']}")
+            item.setData(Qt.ItemDataRole.UserRole, hit)
+            self.search_results.addItem(item)
+        width = max(self.search.width(), 520)
+        self.search_results.setFixedWidth(width)
+        rows = min(8, self.search_results.count())
+        self.search_results.setFixedHeight(rows * 44 + 8)
+        self.search_results.move(self.search.mapToGlobal(QPoint(0, self.search.height() + 4)))
+        self.search_results.show()
+
+    def _search_enter(self) -> None:
+        self._run_search()
+        if self.search_results.count():
+            self._search_pick(self.search_results.item(0))
+
+    def _search_pick(self, item: QListWidgetItem) -> None:
+        hit = item.data(Qt.ItemDataRole.UserRole)
+        self.search_results.hide()
+        if not hit:
+            return
+        self.reveal(hit["category_id"], hit["work_id"], hit.get("version_id"))
+        self.search.clear()
+
+    # -- live updates --------------------------------------------------------------------
+
+    def start_live_updates(self) -> None:
+        self.stop_live_updates()
+        if not self.live_updates or not self.api.is_open:
+            return
+        api = self.api
+        handle = api.handle
+        try:
+            cursor = {"value": api.call("events.cursor")["cursor"]}
+        except HubError:
+            return
+
+        def step():
+            if api.handle != handle:
+                raise HubError("project changed")
+            result = api.call("events.poll", after=cursor["value"], wait_ms=POLL_MS)
+            cursor["value"] = result["cursor"]
+            return result if result.get("events") else None
+
+        self._event_poller = Poller(self.background, step, lambda _r: self._reload_timer.start())
+        self._event_poller.start()
+
+    def stop_live_updates(self) -> None:
+        if self._event_poller is not None:
+            self._event_poller.stop()
+            self._event_poller = None
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self.remember_selection()
+        self.stop_live_updates()
+        self.stop_dcc()
+        self.search_results.hide()
+        super().closeEvent(event)
+
+    # -- shared helpers for the actions --------------------------------------------------
+
+    def selected_category(self) -> dict[str, Any] | None:
+        node = self.current_node
+        if node is None:
+            return None
+        if node["kind"] == "category":
+            return node
+        work = self.works_panel.selected_work()
+        if node["kind"] == "task" and work is not None:
+            return next((n for n in self.nodes if n["id"] == work["parent_id"]), None)
+        return None
+
+    def breadcrumb(self, node_id: str | None) -> str:
+        return " / ".join(str(n.get("label", "")) for n in self.tree_panel.path_of(node_id))

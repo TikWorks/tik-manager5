@@ -1,0 +1,312 @@
+"""The right pane: the selected work version or publish version in full.
+
+A work version shows its thumbnail, notes, who has it open and its scene file, with Open in
+<DCC> and Open folder. A publish version shows its elements, where it came from, what it
+consumed, and Import / Reference into the attached DCC.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub.dccs import display_name
+from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
+from tik_manager5_hub.views.thumbs import thumbnails
+
+__all__ = ["DetailsPanel"]
+
+PREVIEW_W, PREVIEW_H = 366, 206
+
+
+def _breakable_path(path: str) -> str:
+    """``path`` with a zero-width space after each separator, so it wraps at folders."""
+    return path.replace("\\", "\\\u200b").replace("/", "/\u200b")
+
+
+def _label(text: str, role: str = "", wrap: bool = True) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(wrap)
+    if wrap:
+        # A wrapped label is as narrow as the panel lets it be; one long word (a path,
+        # a link in the notes) must never push the panel wider than the window.
+        label.setMinimumWidth(1)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    if role:
+        set_role(label, role)
+    return label
+
+
+class DetailsPanel(QFrame):
+    """Buttons emit what to do; the main window does it."""
+
+    open_requested = Signal(object)
+    reveal_requested = Signal(str)
+    edit_notes_requested = Signal(object)
+    import_requested = Signal(object, bool)
+    set_live_requested = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        set_role(self, "panel")
+        self.dcc: dict[str, Any] | None = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(scroll)
+        self.content = QWidget()
+        scroll.setWidget(self.content)
+        self.body = QVBoxLayout(self.content)
+        self.body.setContentsMargins(16, 16, 16, 16)
+        self.body.setSpacing(6)
+        self._preview_label: QLabel | None = None
+        self._preview_path: str | None = None
+        thumbnails().loaded.connect(self._thumbnail_loaded)
+        self.show_nothing()
+
+    # -- building ------------------------------------------------------------------------
+
+    def _clear(self) -> None:
+        self._preview_label, self._preview_path = None, None
+        while self.body.count():
+            item = self.body.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+            elif item.layout() is not None:
+                _delete_layout(item.layout())
+
+    def _preview(self, path: str | None, fallback: str) -> None:
+        preview = QLabel()
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview.setFixedHeight(PREVIEW_H)
+        preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        preview.setMinimumWidth(1)  # the image scales down with a narrow panel
+        set_role(preview, "thumb")
+        preview.setText(fallback)
+        self._preview_label, self._preview_path = preview, path
+        self._set_preview(thumbnails().get(path, PREVIEW_W, PREVIEW_H))
+        self.body.addWidget(preview)
+        self.body.addSpacing(8)
+
+    def _set_preview(self, pixmap) -> None:
+        if pixmap is not None and self._preview_label is not None:
+            self._preview_label.setPixmap(pixmap)
+            self._preview_label.setScaledContents(True)
+
+    def _thumbnail_loaded(self, path: str) -> None:
+        if path and path == self._preview_path:
+            self._set_preview(thumbnails().get(path, PREVIEW_W, PREVIEW_H))
+
+    def _section(self, title: str, button: QPushButton | None = None) -> None:
+        row = QHBoxLayout()
+        row.addWidget(_label(title.upper(), "section", wrap=False))
+        row.addStretch(1)
+        if button is not None:
+            row.addWidget(button)
+        self.body.addSpacing(10)
+        self.body.addLayout(row)
+
+    def _title(self, caption: str, number: str, badges: list[tuple[str, str]]) -> None:
+        self.body.addWidget(_label(caption, "muted"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(_label(number, "hero", wrap=False))
+        for text, role in badges:
+            row.addWidget(_label(text, role, wrap=False))
+        row.addStretch(1)
+        self.body.addLayout(row)
+
+    def show_nothing(self, text: str = "Pick a version to see its details.") -> None:
+        self._clear()
+        self.body.addStretch(1)
+        label = _label(text, "muted")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.body.addWidget(label)
+        self.body.addStretch(2)
+
+    def show_work_version(
+        self, work: dict[str, Any], version: dict[str, Any], presence: list[dict[str, Any]]
+    ) -> None:
+        self._clear()
+        record = version.get("record") or {}
+        body = record.get("body") or {}
+        self._preview(version.get("thumbnail_path"), version.get("number_text", ""))
+        badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
+        self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
+        self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
+        self.body.addSpacing(8)
+
+        buttons = QHBoxLayout()
+        dcc = work.get("dcc") or ""
+        open_button = QPushButton(f"Open in {display_name(dcc)}" if dcc else "Open")
+        set_role(open_button, "primary")
+        open_button.setEnabled(bool(version.get("scene_exists")) and not version.get("deleted"))
+        open_button.clicked.connect(lambda: self.open_requested.emit(version))
+        folder_button = QPushButton("Open folder")
+        scene = version.get("abs_path") or ""
+        folder_button.clicked.connect(lambda: self.reveal_requested.emit(scene))
+        folder_button.setEnabled(bool(scene))
+        buttons.addWidget(open_button, 2)
+        buttons.addWidget(folder_button, 1)
+        self.body.addLayout(buttons)
+
+        edit = QPushButton("Edit notes")
+        edit.clicked.connect(lambda: self.edit_notes_requested.emit(version))
+        self._section("Notes", edit)
+        notes = str(version.get("notes") or "").strip()
+        self.body.addWidget(_label(notes or "No notes.", "" if notes else "muted"))
+
+        self._section("Who has this open")
+        if presence:
+            for person in presence:
+                self.body.addLayout(_presence_row(person))
+        else:
+            self.body.addWidget(_label("Nobody right now", "muted"))
+
+        copy = QPushButton("Copy path")
+        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(scene))
+        self._section("Scene file", copy)
+        path = _label(_breakable_path(scene) if scene else "(missing)", "mono")
+        self.body.addWidget(path)
+        if scene and not version.get("scene_exists"):
+            self.body.addWidget(_label("The scene file is missing on disk.", "danger"))
+        if body.get("derived_from"):
+            self.body.addWidget(_label("Saved from another version (a fork).", "muted"))
+        self.body.addStretch(1)
+
+    def show_publish_version(self, work: dict[str, Any], version: dict[str, Any]) -> None:
+        self._clear()
+        record = version.get("record") or {}
+        self._preview(version.get("thumbnail_path"), version.get("number_text", ""))
+        badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
+        self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
+        self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
+        self.body.addSpacing(8)
+
+        folder = version.get("folder") or ""
+        buttons = QHBoxLayout()
+        if self.dcc is not None:
+            name = display_name(self.dcc.get("name"))
+            for text, reference, allowed in (
+                ("Import", False, self.dcc.get("can_import", True)),
+                ("Reference", True, self.dcc.get("can_reference", True)),
+            ):
+                button = QPushButton(text)
+                button.setToolTip(f"{text} into the open {name} scene")
+                button.setEnabled(bool(allowed) and bool(folder) and not version.get("deleted"))
+                button.clicked.connect(
+                    lambda _=False, r=reference: self.import_requested.emit(version, r)
+                )
+                if not reference:
+                    set_role(button, "primary")
+                buttons.addWidget(button, 1)
+        live = QPushButton("Set live")
+        live.setToolTip("Consumers that follow the live publish get this version.")
+        live.setEnabled(not version.get("is_live") and not version.get("deleted"))
+        live.clicked.connect(lambda: self.set_live_requested.emit(version))
+        buttons.addWidget(live, 1)
+        reveal = QPushButton("Open folder")
+        reveal.setEnabled(bool(folder))
+        reveal.clicked.connect(lambda: self.reveal_requested.emit(folder))
+        buttons.addWidget(reveal, 1)
+        self.body.addLayout(buttons)
+
+        edit = QPushButton("Edit notes")
+        edit.clicked.connect(lambda: self.edit_notes_requested.emit(version))
+        self._section("Notes", edit)
+        notes = str(version.get("notes") or "").strip()
+        self.body.addWidget(_label(notes or "No notes.", "" if notes else "muted"))
+
+        self._section("Elements")
+        for element in version.get("elements") or []:
+            row = QHBoxLayout()
+            role = _label(str(element.get("role", "")), "badge", wrap=False)
+            row.addWidget(role)
+            name = os.path.basename(str(element.get("path", "")))
+            row.addWidget(
+                _label(name + ("  (entry)" if element.get("entry") else ""), wrap=False), 1
+            )
+            row.addWidget(_label(human_size(element.get("size")), "muted", wrap=False))
+            self.body.addLayout(row)
+            if not element.get("exists", True):
+                self.body.addWidget(_label("Missing on disk.", "danger"))
+        if not version.get("elements"):
+            self.body.addWidget(_label("No elements.", "muted"))
+
+        source = version.get("source_text")
+        if source:
+            self._section("Published from")
+            self.body.addWidget(_label(source))
+        inputs = version.get("inputs") or []
+        self._section("Inputs")
+        if inputs:
+            for item in inputs:
+                text = item.get("label") or item.get("publish_label") or item.get("id", "")
+                number = item.get("number")
+                self.body.addWidget(_label(f"{text} v{number:03d}" if number else str(text)))
+        else:
+            self.body.addWidget(_label("Nothing recorded.", "muted"))
+        self.body.addStretch(1)
+
+
+def _badge_role(fg: str) -> str:
+    return {
+        "live": "badge-live",
+        "promoted": "badge-promoted",
+        "danger": "badge-deleted",
+    }.get(fg, "badge")
+
+
+def _presence_row(person: dict[str, Any]) -> QHBoxLayout:
+    row = QHBoxLayout()
+    row.setSpacing(10)
+    avatar = QLabel(initials(str(person.get("name") or person.get("user") or "")))
+    avatar.setFixedSize(30, 30)
+    avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    set_role(avatar, "badge")
+    row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
+    name = person.get("name") or person.get("user") or "Someone"
+    host = person.get("host")
+    number = person.get("work_version_number")
+    what = f"v{number:03d}" if isinstance(number, int) else "this work"
+    dcc = display_name(person.get("dcc")) if person.get("dcc") else ""
+    since = local_time(person.get("since"))
+    text = f"{name}{f' ({host})' if host else ''} has had {what} open"
+    if dcc:
+        text += f" in {dcc}"
+    if since:
+        text += f" since {since}"
+    column = QVBoxLayout()
+    column.setSpacing(0)
+    column.addWidget(_label(text))
+    state = str(person.get("state") or "")
+    column.addWidget(_label(state, "live" if state == "live" else "muted"))
+    row.addLayout(column, 1)
+    return row
+
+
+def _delete_layout(layout) -> None:
+    while layout.count():
+        item = layout.takeAt(0)
+        if item.widget() is not None:
+            item.widget().deleteLater()
+        elif item.layout() is not None:
+            _delete_layout(item.layout())

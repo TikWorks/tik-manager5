@@ -8,6 +8,7 @@ from tik_manager5.sidecar.api import Dispatcher
 from tik_manager5.sidecar.errors import InvalidParams
 
 from ..engine.conftest import FakeSceneHandler
+from .conftest import ARDA
 
 
 def _extract(directory):
@@ -264,3 +265,67 @@ def test_hub_methods_over_file_store(tmp_path):
     assert kinds == ["project", "task", "category", "category", "work"]
     hits = rpc.call("search.works", {"handle": handle, "query": "hero"})["hits"]
     assert len(hits) == 1
+
+
+def test_details_without_file_checks(api, opened, tmp_path, monkeypatch):
+    """check_files false: no file system call per version (a share is slow), and the
+    existence fields are null for files.exist to fill in for what is on screen."""
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
+
+    def extract(directory):
+        (directory / "cache.abc").write_bytes(b"abc")
+        return [("cache", directory / "cache.abc")]
+
+    engine.publish(v1.id, extract, "cache")
+    stats = []
+    real = type(tmp_path).is_file
+    monkeypatch.setattr(type(tmp_path), "is_file", lambda self: stats.append(self) or real(self))
+    (detail,) = c("work_versions.details", work_id=work_id, check_files=False)["work_versions"]
+    assert detail["scene_exists"] is None
+    assert detail["abs_path"] == str(tmp_path / v1.body["scene_path"])
+    assert detail["thumbnail_path"] == str(tmp_path / v1.body["thumbnail"])
+    (pv,) = c("publish_versions.details", work_id=work_id, check_files=False)["publish_versions"]
+    assert pv["elements"][0]["exists"] is None and pv["elements"][0]["abs_path"]
+    assert stats == []
+
+    scene = detail["abs_path"]
+    outside = str(tmp_path.parent / "elsewhere.ma")
+    found = c("files.exist", paths=[scene, scene + ".gone", outside])["exists"]
+    assert found == {scene: True, scene + ".gone": False, outside: False}
+
+
+def test_projects_index_in_a_local_cache(tmp_path):
+    """With cache_dir, an opened project keeps its index in SQLite on local disk, so the
+    next open reads only new events instead of every record on the share."""
+    from tik_manager5.cache import LocalCache
+    from tik_manager5.cache.location import cache_file
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+
+    root = tmp_path / "show"
+    root.mkdir()
+    caches = tmp_path / "caches"
+    rpc = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=caches))
+    handle = rpc.call("project.open", {"project_root": str(root)})["handle"]
+    rpc.call("create.project", {"handle": handle, "name": "Show"})
+    engine = rpc.api.project(handle).engine
+    assert isinstance(engine.index.cache, LocalCache)
+    assert cache_file(caches, root, "arda@ws1").is_file()
+    rpc.call("project.close", {"handle": handle})
+
+    again = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=caches))
+    handle = again.call("project.open", {"project_root": str(root)})["handle"]
+    names = [n["label"] for n in again.call("project.tree", {"handle": handle})["nodes"]]
+    assert names == ["Show"]
+
+
+def test_cache_files_differ_per_project_and_actor(tmp_path):
+    from tik_manager5.cache.location import cache_file
+
+    a = cache_file(tmp_path, "/mnt/a/show", "arda@ws1")
+    assert a == cache_file(tmp_path, "/mnt/a/show/", "arda@ws1")
+    assert a != cache_file(tmp_path, "/mnt/b/show", "arda@ws1")
+    assert a != cache_file(tmp_path, "/mnt/a/show", "anil@ws1")
+    assert a.name.startswith("show-") and a.suffix == ".sqlite"

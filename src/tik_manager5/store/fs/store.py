@@ -26,7 +26,8 @@ import socket
 import threading
 import time
 from collections.abc import Iterator, Mapping
-from datetime import UTC, datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -174,7 +175,7 @@ class FileStore:
     # Records ---------------------------------------------------------------
     def record_path(self, record_id: str) -> Path:
         """Where a record lives. Derived from the id alone."""
-        stamp = datetime.fromtimestamp(id_timestamp_ms(record_id) / 1000, UTC)
+        stamp = datetime.fromtimestamp(id_timestamp_ms(record_id) / 1000, timezone.utc)
         return self._root / "records" / f"{stamp:%Y-%m}" / record_id[-2:] / f"{record_id}.json"
 
     def put_record(self, record: Record) -> Receipt:
@@ -199,16 +200,25 @@ class FileStore:
         return Record.from_dict(data)
 
     def iter_records(self, kind: str | None = None) -> Iterator[Record]:
+        # One file per record: on a share each read waits on the network, so reads run
+        # side by side in batches. Order is still listing order.
         base = self._root / "records"
-        for month in _listdir(base):
-            for shard in _listdir(base / month):
-                folder = base / month / shard
-                for name in _listdir(folder):
-                    if not name.endswith(".json"):
-                        continue
-                    try:
-                        raw = atomic.read_bytes_shared(folder / name)
-                    except (FileNotFoundError, NotADirectoryError):
+        folders = [
+            base / month / shard for month in _listdir(base) for shard in _listdir(base / month)
+        ]
+        if not folders:
+            return
+        with ThreadPoolExecutor(max_workers=_READERS, thread_name_prefix="tik-read") as pool:
+            paths = [
+                folder / name
+                for folder, names in zip(folders, pool.map(_listdir, folders), strict=True)
+                for name in names
+                if name.endswith(".json")
+            ]
+            for start in range(0, len(paths), _READ_BATCH):
+                batch = paths[start : start + _READ_BATCH]
+                for raw in pool.map(_read_or_none, batch):
+                    if raw is None:
                         continue
                     data = _load_json(raw)
                     if not isinstance(data, dict):
@@ -360,12 +370,13 @@ class FileStore:
 
     def _is_abandoned(self, claimed_at: str) -> bool:
         try:
-            when = datetime.fromisoformat(claimed_at)
+            # Before 3.11 fromisoformat does not read a trailing "Z".
+            when = datetime.fromisoformat(claimed_at.replace("Z", "+00:00"))
         except ValueError:
             return False
         if when.tzinfo is None:
-            when = when.replace(tzinfo=UTC)
-        return datetime.now(UTC) - when > self._abandon_after
+            when = when.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - when > self._abandon_after
 
     # Pointers --------------------------------------------------------------
     def pointer_path(self, name: str) -> Path:
@@ -580,6 +591,18 @@ class FileStore:
             if isinstance(doc, dict):
                 out.append(presence_from_doc(scope_id, actor, doc))
         return out
+
+
+#: Reads in flight at once when scanning every record (``iter_records``).
+_READERS = 16
+_READ_BATCH = 512
+
+
+def _read_or_none(path: Path) -> bytes | None:
+    try:
+        return atomic.read_bytes_shared(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
 
 
 def _listdir(folder: Path) -> list[str]:

@@ -1,0 +1,802 @@
+"""What the hub's buttons and menus do, as mixins of the main window.
+
+``StructureActions``: create, rename, retype, delete and restore subprojects, tasks and
+categories. ``VersionActions``: open, reveal, notes, live publish, works from files, delete
+and restore. ``DccActions``: the DCC bar and every action that runs inside the DCC that
+opened the hub (Save New Work, Increment Version, Ingest Version, Publish Scene, Load,
+Import, Reference).
+"""
+
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QMenu,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub.api import HubError
+from tik_manager5_hub.dccs import (
+    DccResolver,
+    display_name,
+    normalise_dcc,
+    open_in_dcc,
+    reveal,
+)
+from tik_manager5_hub.owner import set_owner
+from tik_manager5_hub.views.dialogs import FormDialog, confirm
+from tik_manager5_hub.views.works_panel import WorksPanel
+from tik_manager5_hub.workers import POLL_MS, Poller
+
+if TYPE_CHECKING:
+    from tik_manager5_hub.main_window import MainWindow
+
+__all__ = ["DccActions", "StructureActions", "VersionActions", "CategoryPicker"]
+
+SUBPROJECT_TYPES = ("asset", "character", "prop", "sequence", "shot", "episode", "global")
+ASSET_CATEGORIES = ("Model", "Assembly", "LookDev", "Rig")
+SHOT_CATEGORIES = ("Layout", "Animation", "Lighting", "Fx", "Comp")
+SHOT_TYPES = ("shot", "sequence", "episode", "season")
+
+
+def _ok(result: Any) -> Any:
+    """A DCC action's result, or HubError when the DCC said it failed."""
+    if isinstance(result, dict) and result.get("ok") is False:
+        raise HubError(str(result.get("message") or "The DCC could not do it."), "DccRefused")
+    return result
+
+
+class CategoryPicker(QWidget):
+    """Checkboxes for a task's categories, with a field to add one.
+
+    ``existing`` rows are ``(label, id, deleted)``: unchecking a live one deletes it,
+    checking a deleted one restores it. Presets not taken yet show unchecked.
+    """
+
+    def __init__(self, presets, checked=(), existing=(), parent=None):
+        super().__init__(parent)
+        self.boxes: list[tuple[QCheckBox, str | None, bool]] = []
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.grid = QGridLayout()
+        self.grid.setHorizontalSpacing(14)
+        layout.addLayout(self.grid)
+        taken = set()
+        for label, record_id, deleted in existing:
+            self._add(label, record_id, deleted, checked=not deleted)
+            taken.add(label.lower())
+        for name in presets:
+            if name.lower() not in taken:
+                self._add(name, None, False, checked=name in checked)
+                taken.add(name.lower())
+        row = QHBoxLayout()
+        self.new_name = QLineEdit()
+        self.new_name.setPlaceholderText("Add a category, e.g. Groom")
+        add = QPushButton("Add")
+        add.clicked.connect(self._add_typed)
+        self.new_name.returnPressed.connect(self._add_typed)
+        row.addWidget(self.new_name, 1)
+        row.addWidget(add)
+        layout.addLayout(row)
+
+    def _add(self, label: str, record_id: str | None, deleted: bool, checked: bool) -> None:
+        box = QCheckBox(label + ("  (deleted)" if deleted else ""))
+        box.setChecked(checked)
+        index = len(self.boxes)
+        self.grid.addWidget(box, index // 3, index % 3)
+        self.boxes.append((box, record_id, deleted))
+
+    def _add_typed(self) -> None:
+        name = self.new_name.text().strip()
+        if not name:
+            return
+        for box, _id, _deleted in self.boxes:
+            if box.text().split("  (")[0].lower() == name.lower():
+                box.setChecked(True)
+                break
+        else:
+            self._add(name, None, False, checked=True)
+        self.new_name.clear()
+
+    def changes(self) -> dict[str, list]:
+        """``{"create": [names], "delete": [ids], "restore": [ids]}``."""
+        out: dict[str, list] = {"create": [], "delete": [], "restore": []}
+        for box, record_id, deleted in self.boxes:
+            name = box.text().split("  (")[0]
+            if record_id is None:
+                if box.isChecked():
+                    out["create"].append(name)
+            elif deleted and box.isChecked():
+                out["restore"].append(record_id)
+            elif not deleted and not box.isChecked():
+                out["delete"].append(record_id)
+        return out
+
+
+def _presets(subproject_type: str | None) -> tuple[list[str], list[str]]:
+    """Category presets and the ones ticked by default, for a subproject's type."""
+    if (subproject_type or "") in SHOT_TYPES:
+        return [*SHOT_CATEGORIES, *ASSET_CATEGORIES], ["Layout", "Animation", "Lighting", "Comp"]
+    return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
+
+
+class StructureActions:
+    def connect_structure_signals(self: MainWindow) -> None:
+        tree = self.tree_panel
+        tree.new_subproject.connect(self.new_subproject)
+        tree.new_task.connect(self.new_task)
+        tree.new_category.connect(self.new_category)
+        tree.edit_node.connect(self.edit_node)
+        tree.delete_node.connect(self.delete_node)
+        tree.restore_node.connect(self.restore_node)
+
+    def _where(self: MainWindow, node: dict[str, Any] | None) -> str:
+        crumbs = self.breadcrumb(node["id"]) if node and node["kind"] != "project" else ""
+        name = getattr(self, "_project_name", "")
+        return f"In {name}" + (f" / {crumbs}" if crumbs else "")
+
+    def new_subproject(self: MainWindow, parent: dict[str, Any] | None) -> None:
+        parent = parent or self.tree_panel.root_node()
+        if parent is None:
+            return
+        dialog = FormDialog(self, "New Subproject", self._where(parent), action="Create")
+        dialog.add_text("name", "Name", placeholder="SH0030, Hero, Props...")
+        dialog.add_choice(
+            "type", "Type", [(t, t) for t in SUBPROJECT_TYPES], "asset", editable=True
+        )
+        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+        dialog.apply = lambda d: self.api.call(
+            "create.subproject",
+            parent_id=parent["id"],
+            name=d.value("name").strip(),
+            subproject_type=str(d.value("type")).strip() or "asset",
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            created = dialog.result_value or {}
+            self.tree_panel.set_nodes(self.nodes)
+            self.reload_and_select(created.get("id"))
+            self.set_status(f"Created subproject {dialog.value('name').strip()}")
+
+    def new_task(self: MainWindow, parent: dict[str, Any] | None) -> None:
+        if parent is None or parent["kind"] != "subproject":
+            self.set_status("Pick a subproject to add a task to.", error=True)
+            return
+        dialog = FormDialog(self, "New Task", self._where(parent), action="Create")
+        dialog.add_text("name", "Name", placeholder="model, anim, light...")
+        presets, ticked = _presets(parent.get("type"))
+        dialog._label("Categories")
+        picker = CategoryPicker(presets, ticked)
+        dialog.add_widget(picker)
+        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+        dialog.apply = lambda d: self.api.call(
+            "create.task",
+            parent_id=parent["id"],
+            name=d.value("name").strip(),
+            categories=picker.changes()["create"],
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.reload_and_select((dialog.result_value or {}).get("id"))
+            self.set_status(f"Created task {dialog.value('name').strip()}")
+
+    def new_category(self: MainWindow, task: dict[str, Any]) -> None:
+        dialog = FormDialog(self, "New Category", self._where(task), action="Create")
+        dialog.add_text("name", "Name", placeholder="Model, Animation...")
+        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+        dialog.apply = lambda d: self.api.call(
+            "create.category", task_id=task["id"], name=d.value("name").strip()
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.reload_and_select((dialog.result_value or {}).get("id"))
+            self.set_status(f"Created category {dialog.value('name').strip()}")
+
+    def edit_node(self: MainWindow, node: dict[str, Any]) -> None:
+        kind = node["kind"]
+        dialog = FormDialog(self, f"Edit {kind.title()}", self._where(node), action="Save")
+        dialog.add_text("name", "Name", str(node.get("label", "")))
+        dialog.add_hint(
+            "hint",
+            "Renaming changes the name shown everywhere. Folders on disk keep the name they "
+            "were created with.",
+        )
+        picker = None
+        if kind == "subproject":
+            dialog.add_choice(
+                "type",
+                "Type",
+                [(t, t) for t in SUBPROJECT_TYPES],
+                node.get("type") or "asset",
+                editable=True,
+            )
+        if kind == "task":
+            try:
+                everything = self.api.call("project.tree", include_deleted=True)["nodes"]
+            except HubError as exc:
+                self.fail(exc)
+                return
+            existing = [
+                (str(n.get("label", "")), n["id"], bool(n.get("deleted")))
+                for n in everything
+                if n["kind"] == "category" and n["parent_id"] == node["id"]
+            ]
+            parent = next((n for n in self.nodes if n["id"] == node.get("parent_id")), None)
+            presets, _ticked = _presets((parent or {}).get("type"))
+            dialog._label("Categories")
+            picker = CategoryPicker(presets, (), existing)
+            dialog.add_widget(picker)
+        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+
+        def apply(d):
+            label = d.value("name").strip()
+            if label != node.get("label"):
+                self.api.call("structure.rename", record_id=node["id"], label=label)
+            if kind == "subproject":
+                new_type = str(d.value("type")).strip()
+                if new_type and new_type != node.get("type"):
+                    self.api.call(
+                        "subproject.set_type", subproject_id=node["id"], subproject_type=new_type
+                    )
+            if picker is not None:
+                changes = picker.changes()
+                for record_id in changes["delete"]:
+                    self.api.call("structure.delete", record_id=record_id)
+                for record_id in changes["restore"]:
+                    self.api.call("structure.restore", record_id=record_id)
+                for name in changes["create"]:
+                    self.api.call("create.category", task_id=node["id"], name=name)
+            return label
+
+        dialog.apply = apply
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.reload_and_select(node["id"])
+            self.set_status(f"Saved {dialog.result_value}")
+
+    def delete_node(self: MainWindow, node: dict[str, Any]) -> None:
+        label = node.get("label", "")
+        if confirm(
+            self,
+            f"Delete {node['kind']}",
+            f"Delete {label} and everything under it?",
+            "It leaves the tree for everyone. No file on disk is touched, and Show deleted "
+            "brings it back with Restore.",
+            action="Delete",
+            danger=True,
+            apply=lambda _d: self.api.call("structure.delete", record_id=node["id"]),
+        ):
+            self.reload()
+            self.set_status(f"Deleted {label}")
+
+    def restore_node(self: MainWindow, node: dict[str, Any]) -> None:
+        try:
+            self.api.call("structure.restore", record_id=node["id"])
+        except HubError as exc:
+            self.fail(exc, f"Could not restore {node.get('label', '')}")
+            return
+        self.reload_and_select(node["id"])
+        self.set_status(f"Restored {node.get('label', '')}")
+
+    def reload_and_select(self: MainWindow, node_id: str | None) -> None:
+        self.reload()
+        if node_id:
+            self.tree_panel.select(node_id)
+
+
+class VersionActions:
+    def reveal_path(self: MainWindow, path: str) -> None:
+        if not path:
+            return
+        try:
+            reveal(path)
+        except OSError as exc:
+            self.fail(exc, "Could not open the folder")
+
+    def open_version(self: MainWindow, version: dict[str, Any] | None) -> None:
+        work = self.works_panel.selected_work()
+        if version is None or work is None:
+            return
+        if version["kind"] == "publish_version":
+            if self.api.dcc:
+                self.import_publish(version, False)
+            else:
+                self.reveal_path(version.get("folder") or "")
+            return
+        if self.api.dcc and normalise_dcc(work.get("dcc")) == normalise_dcc(
+            self.api.dcc.get("name")
+        ):
+            self.load_in_dcc(work, version)
+            return
+        scene = version.get("abs_path") or ""
+        dcc = normalise_dcc(work.get("dcc"), scene)
+        if not scene or not os.path.isfile(scene):
+            self.set_status("The scene file is missing on disk.", error=True)
+            return
+        if not dcc or dcc == "standalone":
+            self.reveal_path(scene)
+            return
+        body = (version.get("record") or {}).get("body") or {}
+        exe = DccResolver(self.settings.dcc_executables).resolve(dcc, body.get("dcc_version"))
+        if exe is None:
+            wanted = f"{display_name(dcc)} {body.get('dcc_version') or ''}".strip()
+            self.set_status(
+                f"{wanted} is not installed here. Set its path under dcc_executables in the "
+                "hub settings, or TIK_" + dcc.upper() + "_EXE.",
+                error=True,
+            )
+            return
+        try:
+            open_in_dcc(exe, scene, self.api.project_root)
+        except OSError as exc:
+            self.fail(exc, f"Could not start {display_name(dcc)}")
+            return
+        self.set_status(f"Opening {work.get('label')} {version['number_text']} in {exe.path}")
+
+    def edit_notes(self: MainWindow, version: dict[str, Any]) -> None:
+        dialog = FormDialog(
+            self,
+            "Edit notes",
+            f"{(self.works_panel.selected_work() or {}).get('label', '')} "
+            f"{version.get('number_text', '')}. Earlier notes are kept in the history.",
+            action="Save",
+        )
+        dialog.add_notes("notes", "Notes", str(version.get("notes") or ""))
+        dialog.validate = lambda d: (
+            "" if d.value("notes").strip() != str(version.get("notes") or "").strip() else " "
+        )
+        dialog.apply = lambda d: self.api.call(
+            "notes.add", record_id=version["id"], text=d.value("notes").strip()
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.refresh_versions(version["id"])
+            self.set_status("Saved the notes")
+
+    def set_live(self: MainWindow, version: dict[str, Any]) -> None:
+        try:
+            self.api.call("publish_versions.set_live", publish_version_id=version["id"])
+        except HubError as exc:
+            self.fail(exc, "Could not set it live")
+            return
+        self.refresh_versions(version["id"])
+        self.set_status(f"{version['number_text']} is live")
+
+    def promote(self: MainWindow, version: dict[str, Any]) -> None:
+        try:
+            self.api.call("publish_versions.promote", publish_version_id=version["id"])
+        except HubError as exc:
+            self.fail(exc, "Could not promote it")
+            return
+        self.refresh_versions(version["id"])
+        self.set_status(f"Promoted {version['number_text']}")
+
+    def refresh_versions(self: MainWindow, select: str | None = None) -> None:
+        work = self.works_panel.selected_work()
+        self.on_work_selected(work, select_version=select)
+
+    def _delete_or_restore_version(self: MainWindow, version: dict[str, Any]) -> None:
+        kind = version["kind"]
+        param = "work_version_id" if kind == "work_version" else "publish_version_id"
+        method = f"{kind}s.{'restore' if version.get('deleted') else 'delete'}"
+        what = (
+            f"{(self.works_panel.selected_work() or {}).get('label', '')} {version['number_text']}"
+        )
+        if not version.get("deleted") and not confirm(
+            self,
+            "Delete version",
+            f"Delete {what}?",
+            "It is hidden for everyone; its files stay on disk. Show deleted brings it back.",
+            action="Delete",
+            danger=True,
+        ):
+            return
+        try:
+            self.api.call(method, **{param: version["id"]})
+        except HubError as exc:
+            self.fail(exc)
+            return
+        self.refresh_versions(version["id"])
+        self.set_status(f"{'Restored' if version.get('deleted') else 'Deleted'} {what}")
+
+    def work_context_menu(self: MainWindow, work: dict[str, Any], pos) -> None:
+        menu = QMenu(self)
+        if self.api.dcc and not work.get("deleted"):
+            menu.addAction(
+                f"Ingest Version (the open {display_name(self.api.dcc.get('name'))} scene)",
+                self.ingest_version,
+            )
+            menu.addSeparator()
+        menu.addAction("Rename...", lambda: self.rename_work(work))
+        if work.get("deleted"):
+            menu.addAction("Restore", lambda: self._work_state(work, "restore"))
+        else:
+            menu.addAction("Delete...", lambda: self._work_state(work, "delete"))
+        menu.exec(pos)
+
+    def rename_work(self: MainWindow, work: dict[str, Any]) -> None:
+        dialog = FormDialog(
+            self, "Rename work", "Its folder and files keep their name.", action="Save"
+        )
+        dialog.add_text("name", "Name", str(work.get("label", "")))
+        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+        dialog.apply = lambda d: self.api.call(
+            "works.rename", work_id=work["id"], label=d.value("name").strip()
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.reveal_work(work["id"], tab=self.works_panel.tab)
+            self.set_status(f"Renamed to {dialog.value('name').strip()}")
+
+    def _work_state(self: MainWindow, work: dict[str, Any], verb: str) -> None:
+        if verb == "delete" and not confirm(
+            self,
+            "Delete work",
+            f"Delete {work.get('label', '')} and all its versions?",
+            "It is hidden for everyone; its files stay on disk. Show deleted brings it back.",
+            action="Delete",
+            danger=True,
+        ):
+            return
+        try:
+            self.api.call(f"works.{verb}", work_id=work["id"])
+        except HubError as exc:
+            self.fail(exc)
+            return
+        self.reload()
+        self.set_status(f"{'Deleted' if verb == 'delete' else 'Restored'} {work.get('label', '')}")
+
+    def version_context_menu(self: MainWindow, version: dict[str, Any], pos) -> None:
+        menu = QMenu(self)
+        deleted = bool(version.get("deleted"))
+        if version["kind"] == "work_version":
+            work = self.works_panel.selected_work() or {}
+            open_text = (
+                f"Load in this {display_name(self.api.dcc.get('name'))}"
+                if self.api.dcc
+                and normalise_dcc(work.get("dcc")) == normalise_dcc(self.api.dcc.get("name"))
+                else f"Open in {display_name(work.get('dcc'))}"
+            )
+            action = menu.addAction(open_text, lambda: self.open_version(version))
+            action.setEnabled(not deleted and bool(version.get("scene_exists")))
+            menu.addAction("Open folder", lambda: self.reveal_path(version.get("abs_path") or ""))
+            menu.addAction(
+                "Copy path",
+                lambda: QGuiApplication.clipboard().setText(version.get("abs_path") or ""),
+            )
+        else:
+            if self.api.dcc:
+                menu.addAction("Import", lambda: self.import_publish(version, False))
+                menu.addAction("Reference", lambda: self.import_publish(version, True))
+                menu.addSeparator()
+            live = menu.addAction("Set live", lambda: self.set_live(version))
+            live.setEnabled(not version.get("is_live") and not deleted)
+            promote = menu.addAction("Promote", lambda: self.promote(version))
+            promote.setEnabled(not version.get("is_promoted") and not deleted)
+            menu.addAction("Open folder", lambda: self.reveal_path(version.get("folder") or ""))
+        menu.addAction("Edit notes...", lambda: self.edit_notes(version))
+        menu.addSeparator()
+        menu.addAction(
+            "Restore" if deleted else "Delete...",
+            lambda: self._delete_or_restore_version(version),
+        )
+        menu.exec(pos)
+
+    def work_from_file(self: MainWindow) -> None:
+        category = self.selected_category()
+        if category is None:
+            self.set_status("Pick a category first.", error=True)
+            return
+        dialog = FormDialog(
+            self,
+            "New Work from File",
+            f"Copies the file in as v001 of a new work in {self.breadcrumb(category['id'])}.",
+            action="Create",
+        )
+        dialog.add_file("file", "File")
+        dialog.add_text("name", "Name", placeholder="main, blocking, proxy...")
+        dialog.add_notes("notes", "Notes")
+
+        def validate(d):
+            path = d.value("file").strip()
+            if not path:
+                return "Pick a file."
+            if not os.path.isfile(path):
+                return "That file does not exist."
+            return ""
+
+        dialog.validate = validate
+        dialog.apply = lambda d: self.api.call(
+            "works.create_from_file",
+            category_id=category["id"],
+            name=d.value("name").strip(),
+            file_path=d.value("file").strip(),
+            notes=d.value("notes").strip(),
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            result = dialog.result_value or {}
+            work = result.get("work") or {}
+            version = result.get("work_version") or {}
+            self.reveal_work(work.get("id"), version.get("id"))
+            self.set_status(
+                f"Created {work.get('body', {}).get('name', 'the work')}"
+                if result.get("created")
+                else "Added the file as the next version of the work with that name"
+            )
+
+
+class DccActions:
+    def attach_dcc(self: MainWindow) -> None:
+        """Show the DCC bar, stay in front of the DCC, and follow its scene."""
+        dcc = self.api.dcc
+        if not dcc:
+            return
+        self.dcc_bar.set_dcc(dcc)
+        self.dcc_bar.show()
+        self.dcc_bar_holder.show()
+        self.dcc_bar.increment_requested.connect(self.increment_version)
+        self.dcc_bar.publish_requested.connect(self.publish_scene)
+        self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
+        self._update_project_ui()
+        self.refresh_dcc_state()
+        api = self.api
+        seq = {"value": int((self.dcc_state or {}).get("seq") or 0)}
+
+        def step():
+            woke = api.raw("dcc.wait", since=seq["value"], timeout_ms=POLL_MS)
+            changed = woke.get("seq", seq["value"]) != seq["value"]
+            seq["value"] = woke.get("seq", seq["value"])
+            if changed or woke.get("raise"):
+                return {"changed": changed, "raise": bool(woke.get("raise"))}
+            return None
+
+        def deliver(woke):
+            if woke["raise"]:
+                self.bring_to_front()
+            if woke["changed"]:
+                self.refresh_dcc_state()
+
+        if self.live_updates:
+            self._dcc_poller = Poller(self.background, step, deliver).start()
+
+    def own_by_dcc(self: MainWindow) -> bool:
+        """Make the DCC's main window this window's owner (call once the window exists)."""
+        handle = (self.api.dcc or {}).get("window_handle")
+        return set_owner(self, handle) if handle else False
+
+    def bring_to_front(self: MainWindow) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def stop_dcc(self: MainWindow) -> None:
+        if getattr(self, "_dcc_poller", None) is not None:
+            self._dcc_poller.stop()
+            self._dcc_poller = None
+
+    @property
+    def dcc_state(self: MainWindow) -> dict[str, Any] | None:
+        return getattr(self, "_dcc_state", None)
+
+    def refresh_dcc_state(self: MainWindow) -> None:
+        if not self.api.dcc:
+            return
+        try:
+            state = self.api.raw("dcc.state", handle=self.api.handle)
+        except HubError as exc:
+            self.fail(exc, f"{display_name(self.api.dcc.get('name'))} stopped answering")
+            return
+        self._dcc_state = state
+        self.dcc_bar.set_state(state)
+        self.update_dcc_buttons()
+
+    def update_dcc_buttons(self: MainWindow) -> None:
+        if not hasattr(self, "save_new_work_button"):
+            return
+        attached = bool(self.api.dcc)
+        category = self.selected_category() if self.api.is_open else None
+        work = self.works_panel.selected_work()
+        on_works = self.works_panel.tab == WorksPanel.WORKS
+        self.save_new_work_button.setVisible(attached)
+        self.ingest_button.setVisible(attached)
+        self.save_new_work_button.setEnabled(bool(category) and not (category or {}).get("deleted"))
+        self.save_new_work_button.setToolTip(
+            "Save the open scene as v001 of a new work here."
+            if category
+            else "Pick a category to save the scene into."
+        )
+        self.ingest_button.setEnabled(bool(work) and on_works and not (work or {}).get("deleted"))
+        self.ingest_button.setToolTip(
+            "Save the open scene as the next version of the selected work."
+            if work
+            else "Pick a work to add the open scene to."
+        )
+        self.work_from_file_button.setEnabled(bool(category))
+
+    def _formats(self: MainWindow) -> tuple[list[str], str]:
+        formats = list((self.api.dcc or {}).get("formats") or [])
+        ctx = (self.dcc_state or {}).get("context") or {}
+        default = ctx.get("file_format") or (formats[0] if formats else "")
+        return formats, default
+
+    def _scene_dialog(
+        self: MainWindow,
+        title: str,
+        where: str,
+        action: str,
+        *,
+        with_format: bool = True,
+        with_name: bool = False,
+    ) -> FormDialog:
+        dialog = FormDialog(self, title, where, action=action)
+        dialog.background = self.background
+        dialog.busy_text = f"{display_name((self.api.dcc or {}).get('name'))} is working..."
+        if with_name:
+            dialog.add_text("name", "Name", placeholder="main, blocking, proxy...")
+            dialog.add_hint("preview", "")
+        if with_format:
+            formats, default = self._formats()
+            if len(formats) > 1:
+                dialog.add_choice("format", "File format", [(f, f) for f in formats], default)
+            else:
+                dialog.add_hint("format", default)
+        dialog.add_notes("notes", "Notes", placeholder="What changed in this version?")
+        return dialog
+
+    def _after_scene_action(self: MainWindow, result: dict[str, Any], status: str) -> None:
+        self.refresh_dcc_state()
+        ctx = (self.dcc_state or {}).get("context") or {}
+        published_work = result.get("work_id") or ctx.get("work_id")
+        if result.get("publish_version_id") and published_work:
+            self.reveal_work(published_work, result["publish_version_id"], tab=WorksPanel.PUBLISH)
+        elif result.get("work_id"):
+            self.reveal_work(result["work_id"], result.get("work_version_id"))
+        self.set_status(result.get("message") or status)
+
+    def save_new_work(self: MainWindow) -> None:
+        category = self.selected_category()
+        if category is None or not self.api.dcc:
+            return
+        task = next((n for n in self.nodes if n["id"] == category["parent_id"]), {})
+        dialog = self._scene_dialog(
+            "Save New Work", self.breadcrumb(category["id"]), "Save", with_name=True
+        )
+        _formats, default = self._formats()
+        prefix = f"{task.get('name', '')}_{category.get('name', '')}"
+
+        def validate(d):
+            typed = d.value("name").strip()
+            d.fields["preview"].setText(f"The work will be named {prefix}_{typed or '...'}")
+            return ""
+
+        dialog.validate = validate
+        dialog.apply = lambda d: _ok(
+            self.api.call(
+                "dcc.save_new_work",
+                category_id=category["id"],
+                name=d.value("name").strip(),
+                notes=d.value("notes").strip(),
+                file_format=d.value("format") or default,
+            )
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._after_scene_action(dialog.result_value or {}, "Saved the new work")
+
+    def increment_version(self: MainWindow) -> None:
+        ctx = (self.dcc_state or {}).get("context")
+        if not ctx:
+            return
+        dialog = self._scene_dialog("Increment Version", str(ctx.get("label", "")), "Save")
+        _formats, default = self._formats()
+        dialog.apply = lambda d: _ok(
+            self.api.call(
+                "dcc.increment_version",
+                notes=d.value("notes").strip(),
+                file_format=d.value("format") or default,
+            )
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._after_scene_action(dialog.result_value or {}, "Saved the next version")
+
+    def ingest_version(self: MainWindow) -> None:
+        work = self.works_panel.selected_work()
+        if work is None or not self.api.dcc:
+            return
+        where = f"{self.breadcrumb(work['parent_id'])} / {work.get('label', '')}"
+        dialog = self._scene_dialog("Ingest Version", where, "Save")
+        _formats, default = self._formats()
+        dialog.apply = lambda d: _ok(
+            self.api.call(
+                "dcc.ingest_version",
+                work_id=work["id"],
+                notes=d.value("notes").strip(),
+                file_format=d.value("format") or default,
+            )
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._after_scene_action(dialog.result_value or {}, "Saved the scene into the work")
+
+    def publish_scene(self: MainWindow) -> None:
+        ctx = (self.dcc_state or {}).get("context")
+        if not ctx:
+            return
+        dialog = self._scene_dialog(
+            "Publish Scene", str(ctx.get("label", "")), "Publish", with_format=False
+        )
+        dialog.busy_text = "Publishing..."
+        dialog.apply = lambda d: _ok(self.api.call("dcc.publish", notes=d.value("notes").strip()))
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._after_scene_action(dialog.result_value or {}, "Published")
+
+    def show_scene_work(self: MainWindow) -> None:
+        ctx = (self.dcc_state or {}).get("context")
+        if ctx:
+            self.reveal_work(ctx["work_id"], ctx.get("work_version_id"))
+
+    def load_in_dcc(self: MainWindow, work: dict[str, Any], version: dict[str, Any]) -> None:
+        self.refresh_dcc_state()
+        name = display_name(self.api.dcc.get("name"))
+        what = f"{work.get('label', '')} {version['number_text']}"
+        force = False
+        if (self.dcc_state or {}).get("modified"):
+            if not confirm(
+                self,
+                "Load",
+                f"Load {what} in {name}?",
+                "The open scene has unsaved changes. They are lost. Save them first with "
+                "Increment Version to keep them.",
+                action="Discard and Load",
+                danger=True,
+            ):
+                return
+            force = True
+        self.set_status(f"Loading {what} in {name}...")
+        self.setCursor(Qt.CursorShape.BusyCursor)
+
+        def done(result):
+            self.unsetCursor()
+            self.refresh_dcc_state()
+            self.set_status(f"Loaded {what} in {name}")
+
+        def failed(exc):
+            self.unsetCursor()
+            self.fail(exc, f"Could not load {what}")
+
+        self.background.run(
+            lambda: _ok(self.api.call("dcc.load", work_version_id=version["id"], force=force)),
+            done,
+            failed,
+        )
+
+    def import_publish(self: MainWindow, version: dict[str, Any], reference: bool) -> None:
+        path = version.get("folder")
+        if not path or not self.api.dcc:
+            return
+        verb = "Reference" if reference else "Import"
+        label = (self.works_panel.selected_work() or {}).get("label", "")
+        what = f"{label} publish {version['number_text']}"
+        self.set_status(f"{verb}ing {what}...")
+        self.setCursor(Qt.CursorShape.BusyCursor)
+
+        def done(result):
+            self.unsetCursor()
+            self.refresh_dcc_state()
+            self.set_status(f"{result.get('message') or verb + 'ed'} ({what})")
+
+        def failed(exc):
+            self.unsetCursor()
+            self.fail(exc, f"Could not {verb.lower()} {what}")
+
+        method = "dcc.reference" if reference else "dcc.import"
+        self.background.run(
+            lambda: _ok(self.api.call(method, path=path, publish_version_id=version["id"])),
+            done,
+            failed,
+        )

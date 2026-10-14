@@ -15,7 +15,6 @@ Python 3.9 syntax.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 
 from tik_bridge.handlers.maya import MayaHandler
@@ -67,7 +66,7 @@ def host():
             window_handle=_main_window_handle(handler),
         ).start()
     except (ImportError, SyntaxError, EngineUnavailable) as exc:
-        _tell("Tik Manager needs Maya 2025 or newer (Python 3.11+) for now: %s" % exc)
+        _tell("Tik Manager needs Maya 2024 or newer (Python 3.10+): %s" % exc)
         return None
     _STATE["host"] = started
     _watch_scene(started)
@@ -101,7 +100,9 @@ def _hub_running() -> bool:
 
 
 def _launch(args, env) -> None:
-    _STATE["hub"] = subprocess.Popen(args, env=env)
+    from tik_bridge.session import spawn_hub
+
+    _STATE["hub"] = spawn_hub(args, env)
 
 
 def show_hub():

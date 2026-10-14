@@ -1,5 +1,5 @@
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -42,7 +42,7 @@ def test_record_path_is_sharded_by_month_and_id(root):
     store.put_record(rec)
     path = store.record_path(rec.id)
     assert path.is_file()
-    month = datetime.now(UTC).strftime("%Y-%m")
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
     assert path.relative_to(root).parts == ("records", month, rec.id[-2:], f"{rec.id}.json")
     assert canonical.loads(path.read_bytes())["kind"] == "task"
     # No temp files are left behind.
@@ -128,7 +128,7 @@ def test_abandoned_claim_is_derived(root):
     store.claim(stream, 2, "tok2", {"user": "arda"})
     store.promote_claim(stream, 2, "tok2", new_id())
     # Age both claims by two days.
-    old = (datetime.now(UTC) - timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    old = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat().replace("+00:00", "Z")
     for n in (1, 2):
         path = root / "claims" / stream / f"v{n:05d}.claim"
         doc = canonical.loads(path.read_bytes())

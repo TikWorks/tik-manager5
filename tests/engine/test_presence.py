@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -14,7 +14,7 @@ from tik_manager5.store.port import Presence
 
 from .conftest import ANIL, ARDA
 
-NOW = datetime(2026, 9, 26, 10, 7, tzinfo=UTC)
+NOW = datetime(2026, 9, 26, 10, 7, tzinfo=timezone.utc)
 
 
 def note(beat=1, heartbeat_at="2026-09-26T10:06:00.000Z", actor="anil@ws2", **info):
@@ -104,7 +104,7 @@ def test_forgets_notes_that_disappear(tracker, clock):
 def test_open_by_fields(tracker):
     (seen,) = tracker.observe("w1", [note(name="Anil")])
     assert seen.live and seen.name == "Anil" and seen.user == "anil"
-    assert seen.since == datetime(2026, 9, 26, 10, 2, tzinfo=UTC)
+    assert seen.since == datetime(2026, 9, 26, 10, 2, tzinfo=timezone.utc)
     (bare,) = tracker.observe("w1", [note()])
     assert bare.name == "anil"
 

@@ -30,7 +30,7 @@ Metadata (TM4's ``fps``, ``start_frame``, ``end_frame``, ``resolution``, resolve
 what differs in ``details`` (TM4's metadata pre-checks, which warn); ``publish`` hands it
 to the plugins as ``context.metadata``.
 
-The engine needs Python 3.11. DCCs that ship 3.9 or 3.10 will talk to the
+The engine needs Python 3.10. DCCs that ship 3.9 or older will talk to the
 engine through the sidecar (``RemoteEngine``); that transport is not built yet,
 so ``open_engine`` raises ``EngineUnavailable`` there with a clear message.
 
@@ -56,6 +56,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 __all__ = [
@@ -69,13 +70,14 @@ __all__ = [
     "CategoryChoice",
     "find_project_root",
     "find_hub_command",
+    "find_hub_python",
     "launch_hub",
     "open_engine",
 ]
 
 LOG = logging.getLogger(__name__)
 
-ENGINE_MIN_PYTHON = (3, 11)
+ENGINE_MIN_PYTHON = (3, 10)
 METADATA_DIR = ".tik"
 HUB_ENV = "TIK_HUB_COMMAND"
 
@@ -91,7 +93,7 @@ class EngineUnavailable(RuntimeError):
 class RemoteEngine:
     """The engine, reached through the sidecar (JSON-RPC over localhost HTTP).
 
-    DCCs on Python 3.9/3.10 cannot import the engine in process. They will
+    DCCs on Python 3.9 or older cannot import the engine in process. They will
     start or find the sidecar, read its port and bearer token from the
     per-user launch file (decision 0001, section 3), and call the same methods
     ``Session`` calls on ``Engine``: ``get``, ``children``, ``label``,
@@ -113,59 +115,95 @@ class RemoteEngine:
 def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
     """How to start the hub from this bridge, or None when there is no hub to start.
 
-    ``home`` is the folder holding ``bridge/`` (default: this bridge's). Looked up in order:
-    an installed Tik Manager (``<home>/hub/Tik.Hub``, or the macOS app's
-    ``Contents/MacOS/Tik.Hub``), then a source checkout's newest built hub
-    (``hub/src/Tik.Hub/bin/...``), then ``dotnet run`` on that checkout. A build older than
-    the checkout's hub sources is skipped for ``dotnet run`` (which rebuilds it) when
-    ``dotnet`` is installed: a stale hub lacks what this bridge needs. A checkout's hub gets
-    ``--engine-path <home>/src`` so its sidecar runs this engine.
+    ``home`` is the folder holding ``bridge/`` (default: this bridge's). The hub is
+    ``<home>/hub/run_hub.py`` (PySide6), run with the first Python found by
+    ``find_hub_python``.
     """
     if home is None:
         home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    exe = "Tik.Hub.exe" if sys.platform.startswith("win") else "Tik.Hub"
-    for candidate in (
-        os.path.join(home, "hub", exe),
-        os.path.join(home, "..", "..", "MacOS", exe),
-    ):
-        if os.path.isfile(candidate):
-            return [os.path.normpath(candidate)]
-    project = os.path.join(home, "hub", "src", "Tik.Hub")
-    if not os.path.isdir(project):
+    script = os.path.join(home, "hub", "run_hub.py")
+    if not os.path.isfile(script):
         return None
-    engine = ["--engine-path", os.path.join(home, "src")]
-    built = []
-    for config in ("Release", "Debug"):
-        bin_dir = os.path.join(project, "bin", config)
-        if not os.path.isdir(bin_dir):
-            continue
-        for framework in os.listdir(bin_dir):
-            path = os.path.join(bin_dir, framework, exe)
-            if os.path.isfile(path):
-                built.append((os.path.getmtime(path), path))
-    dotnet = shutil.which("dotnet")
-    if built:
-        newest_mtime, newest = max(built)
-        if dotnet is None or newest_mtime >= _newest_source_mtime(os.path.join(home, "hub")):
-            return [newest] + engine
-    if dotnet:
-        return [dotnet, "run", "--project", project, "--"] + engine
+    python = find_hub_python(home)
+    return [python, os.path.normpath(script)] if python else None
+
+
+#: The hub's own floor (PySide6 needs it; the engine alone runs on 3.10).
+HUB_MIN_PYTHON = (3, 11)
+
+
+def _can_run_hub() -> bool:
+    """True when this process's Python could run the hub: 3.11+ with PySide6."""
+    if _python() < HUB_MIN_PYTHON:
+        return False
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("PySide6") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def find_hub_python(home: str) -> Optional[str]:
+    """A Python to run the hub with: ``TIK_HUB_PYTHON``, then Tik Manager's bundled Python
+    (``<home>/python``), then the DCC's own (``mayapy`` beside ``maya.exe``), then this
+    process's Python, then ``python3`` on PATH. The hub needs Python 3.11+ with PySide6,
+    so the DCC's own Python is skipped when it lacks them (Maya 2024: 3.10 and PySide2);
+    a Python on PATH that lacks them reports so when the hub starts."""
+    windows = sys.platform.startswith("win")
+    candidates = [os.environ.get("TIK_HUB_PYTHON", "")]
+    bundled = os.path.join(home, "python")
+    candidates += [
+        os.path.join(bundled, "python.exe"),
+        os.path.join(bundled, "bin", "python3"),
+    ]
+    # The DCC's own Python only when it can run the hub: Maya 2024's mayapy is Python
+    # 3.10 with PySide2, so there the bundled Python (or one on PATH) runs it.
+    if _can_run_hub():
+        here = os.path.dirname(sys.executable or "")
+        candidates += [
+            os.path.join(here, "mayapy.exe" if windows else "mayapy"),
+        ]
+        name = os.path.basename(sys.executable or "").lower()
+        if name.startswith("python") or name.startswith("mayapy"):
+            candidates.append(sys.executable)
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return os.path.normpath(candidate)
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        # Windows' "python3" may be the Microsoft Store alias, which only prints how to
+        # install Python; and a Python on PATH often lacks PySide6. Either would start
+        # nothing, silently, so a PATH Python must prove it can run the hub first.
+        if found and "windowsapps" not in found.lower() and _python_runs_hub(found):
+            return found
     return None
 
 
-def _newest_source_mtime(hub_dir: str) -> float:
-    """When the hub's sources (code, XAML, project files) under ``hub_dir/src`` last changed."""
-    newest = 0.0
-    for name in ("Directory.Build.props",):
-        path = os.path.join(hub_dir, name)
-        if os.path.isfile(path):
-            newest = max(newest, os.path.getmtime(path))
-    for root, dirs, files in os.walk(os.path.join(hub_dir, "src")):
-        dirs[:] = [d for d in dirs if d not in ("bin", "obj")]
-        for name in files:
-            if name.endswith((".cs", ".axaml", ".csproj", ".props")):
-                newest = max(newest, os.path.getmtime(os.path.join(root, name)))
-    return newest
+_HUB_CHECK = (
+    "import sys, importlib.util; "
+    "sys.exit(0 if sys.version_info >= (3, 11) and importlib.util.find_spec('PySide6') else 1)"
+)
+_CHECKED: dict = {}
+
+
+def _python_runs_hub(python: str) -> bool:
+    """True when ``python`` is 3.11+ with PySide6 (asked once per path, without a window)."""
+    if python not in _CHECKED:
+        kwargs = {"creationflags": _NO_WINDOW} if sys.platform.startswith("win") else {}
+        try:
+            done = subprocess.run(
+                [python, "-c", _HUB_CHECK],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                **kwargs,
+            )
+            _CHECKED[python] = done.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _CHECKED[python] = False
+    return _CHECKED[python]
 
 
 def launch_hub(
@@ -188,8 +226,9 @@ def launch_hub(
         args = list(args) + ["--runtime-dir", runtime_dir]
     if not args:
         message = (
-            "Could not find the Tik Manager hub. Install Tik Manager, or set %s to the "
-            "command that starts it." % HUB_ENV
+            "Could not find the Tik Manager hub. It needs Python 3.11+ with PySide6: install "
+            "Tik Manager (it brings its own), or set TIK_HUB_PYTHON to a Python with PySide6 "
+            "(or %s to the command that starts the hub)." % HUB_ENV
         )
         print("tik: " + message)
         return ActionResult("open_hub", False, message)
@@ -232,7 +271,7 @@ def open_engine(
     """An in-process ``Engine`` on the project's ``FileStore``.
 
     ``user`` defaults to ``TIK_USER`` or the login name; the store actor is
-    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.11.
+    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.10.
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason
@@ -992,8 +1031,64 @@ def _clock(when) -> str:
         return ""
 
 
+#: Windows: start the hub without a console window (``CREATE_NO_WINDOW``).
+_NO_WINDOW = 0x08000000
+
+
+def hub_log_path() -> str:
+    """Where a hub started from a DCC writes its output (it has no console)."""
+    return os.path.join(tempfile.gettempdir(), "tik_manager5_hub.log")
+
+
+def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
+    """Start the hub detached from the DCC: no console window on Windows (``mayapy`` and
+    ``python`` are console programs), and its output goes to ``hub_log_path()`` so a
+    hub that fails to start still says why."""
+    kwargs = {}
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = _NO_WINDOW
+    log_path = hub_log_path()
+    with open(log_path, "ab") as log:
+        start = log.tell()
+        process = subprocess.Popen(
+            args,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            close_fds=True,
+            **kwargs,
+        )
+    # A hub that cannot start (no PySide6, a broken install) exits at once. Say why here,
+    # where the artist clicked, instead of failing silently.
+    try:
+        code = process.wait(timeout=_START_GRACE_S)
+    except subprocess.TimeoutExpired:
+        return process
+    if code == 0:
+        return process
+    raise RuntimeError(
+        "The hub did not start (exit code %s). %s" % (code, _log_tail(log_path, start))
+    )
+
+
+#: How long ``spawn_hub`` watches a new hub for an immediate failure.
+_START_GRACE_S = 0.8
+
+
+def _log_tail(path: str, start: int, lines: int = 4) -> str:
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(start)
+            text = stream.read().decode("utf-8", "replace").strip()
+    except OSError:
+        text = ""
+    tail = "\n".join(text.splitlines()[-lines:])
+    return ("Its last words:\n" + tail) if tail else "See %s." % path
+
+
 def _spawn(args: List[str], env: dict) -> None:
-    subprocess.Popen(args, env=env)
+    spawn_hub(args, env)
 
 
 def _failed(action: str, exc: BaseException) -> ActionResult:

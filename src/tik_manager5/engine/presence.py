@@ -35,7 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from tik_manager5.store.port import Presence
 
@@ -66,7 +66,7 @@ def parse_time(value: str) -> datetime | None:
         when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except (ValueError, TypeError):
         return None
-    return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+    return when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -112,7 +112,7 @@ class PresenceTracker:
         live_for: float = 3 * DEFAULT_HEARTBEAT_INTERVAL,
         expire_after: timedelta = DEFAULT_EXPIRE_AFTER,
         clock: Callable[[], float] = time.monotonic,
-        wall: Callable[[], datetime] = lambda: datetime.now(UTC),
+        wall: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
         self.live_for = float(live_for)
         self.expire_after = expire_after

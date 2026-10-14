@@ -19,7 +19,7 @@ import os
 import signal
 import sys
 import threading
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from tik_manager5 import __version__
@@ -104,7 +104,9 @@ def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
         "pid": os.getpid(),
         "port": server.port,
         "token": server.token,
-        "started_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "started_at": datetime.now(timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z"),
         "version": __version__,
         "protocol_version": PROTOCOL_VERSION,
     }

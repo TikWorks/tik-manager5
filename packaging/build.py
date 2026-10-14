@@ -4,7 +4,8 @@ The CI workflow ``.github/workflows/package.yml`` runs these steps; each also ru
 
     python packaging/build.py version [--format pep440|semver|numeric]
     python packaging/build.py fetch-python TARGET --out FILE
-    python packaging/build.py stage TARGET --out DIR --wheel WHEEL --hub DIR
+    python packaging/build.py fetch-qt TARGET --out DIR
+    python packaging/build.py stage TARGET --out DIR --wheel WHEEL [--qt-wheels DIR]
         (--python-archive FILE | --python-venv)
     python packaging/build.py linux-tarball --stage DIR --out DIR
     python packaging/build.py macos-app --stage DIR --out DIR
@@ -16,15 +17,16 @@ A staged folder (the "home") is what gets installed::
     python/        a private CPython 3.13 (python-build-standalone, pinned in python-pins.json)
     src/tik_manager5/       the engine, unpacked from its wheel (src/tik_engine-*.dist-info too)
     bridge/        the DCC bridge (tik_bridge), found by ``tik dcc install`` beside src/
-    hub/           the self-contained hub (Tik.Hub or Tik.Hub.exe); it finds ../python itself
-    bin/           tik.cmd (Windows) or tik and tik-hub (macOS, Linux)
+    hub/           the hub: run_hub.py and tik_manager5_hub, run by python/ (which has PySide6)
+    bin/           tik.cmd and tik-hub.cmd (Windows) or tik and tik-hub (macOS, Linux)
     wheels/        the engine wheel, for anyone who wants it in their own Python
     licenses/      COPYING, COPYING.LESSER, the hub's LICENSE
     VERSION
 
 The private Python gets a ``tik_manager5.pth`` pointing at ``../src`` so
-``python -m tik_manager5.cli`` works with no environment variables. Downloads happen only
-here, at build time; the packages make no network calls.
+``python -m tik_manager5.cli`` works with no environment variables, and PySide6 (the
+PySide6-Essentials and shiboken6 wheels pinned in python-pins.json) in its site-packages.
+Downloads happen only here, at build time; the packages make no network calls.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import urllib.parse
 import urllib.request
 import venv
 import zipfile
@@ -121,6 +124,60 @@ def fetch_python(target: str, out: Path) -> Path:
     return out
 
 
+def fetch_qt(target: str, out: Path) -> list[Path]:
+    """Download the pinned PySide6 wheels for ``target`` into ``out`` and check their SHA-256."""
+    out.mkdir(parents=True, exist_ok=True)
+    wheels = []
+    for pin in pins()["pyside6"]["targets"][target]:
+        path = out / _wheel_name(pin["url"])
+        if not path.is_file():
+            print(f"downloading {pin['url']}")
+            partial = path.with_suffix(".part")
+            with (
+                urllib.request.urlopen(pin["url"], timeout=300) as response,
+                open(partial, "wb") as handle,
+            ):
+                shutil.copyfileobj(response, handle)
+            partial.replace(path)
+        wheels.append(path)
+    verify_qt(target, out)
+    print(f"{out}: PySide6 wheels match the pins")
+    return wheels
+
+
+def _wheel_name(url: str) -> str:
+    return urllib.parse.unquote(url.rsplit("/", 1)[-1])
+
+
+def verify_qt(target: str, folder: Path) -> list[Path]:
+    """The pinned PySide6 wheels for ``target`` in ``folder``, each checked against its pin."""
+    wheels = []
+    for pin in pins()["pyside6"]["targets"][target]:
+        path = folder / _wheel_name(pin["url"])
+        if not path.is_file():
+            raise SystemExit(f"{folder} has no {path.name}; run fetch-qt {target} first")
+        actual = sha256(path)
+        if actual != pin["sha256"]:
+            raise SystemExit(
+                f"{path}: SHA-256 {actual} does not match the pin {pin['sha256']} for {target}"
+            )
+        wheels.append(path)
+    return wheels
+
+
+def _install_wheel(wheel: Path, site: Path) -> None:
+    """Unpack a binary wheel into ``site`` (what pip does for one with no .data folder),
+    keeping the executable bits zip files record."""
+    with zipfile.ZipFile(wheel) as archive:
+        for info in archive.infolist():
+            if info.filename.split("/", 1)[0].endswith(".data"):
+                raise SystemExit(f"{wheel.name} has a .data folder; unpacking it is not supported")
+            target = archive.extract(info, site)
+            mode = (info.external_attr >> 16) & 0o777
+            if mode and not info.is_dir():
+                os.chmod(target, mode)
+
+
 def _extract_python(archive: Path, home: Path) -> None:
     with tarfile.open(archive) as tar:
         if hasattr(tarfile, "data_filter"):
@@ -184,10 +241,24 @@ HOME_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
 exec "$HOME_DIR/python/bin/python3" -E -s -m tik_manager5.cli "$@"
 """
 
+PYSIDE6_NOTICE = """The hub runs on PySide6 {version} (Qt for Python) and the Qt {version}
+libraries it carries, unmodified, in python/ (site-packages/PySide6 and shiboken6).
+
+They are used under the GNU Lesser General Public License v3 (COPYING.LESSER, with
+COPYING). Their source code: https://download.qt.io/official_releases/QtForPython/ and
+https://code.qt.io/cgit/pyside/pyside-setup.git/ (tag v{version}). You may replace them with
+another build of the same version.
+"""
+
+TIK_HUB_CMD = """@echo off
+rem Start the Tik Manager 5 hub with the Python installed with Tik Manager, without a console.
+start "" "%~dp0..\\python\\pythonw.exe" -E -s "%~dp0..\\hub\\run_hub.py" %*
+"""
+
 TIK_HUB_SH = """#!/bin/sh
-# Start the Tik Manager 5 hub.
+# Start the Tik Manager 5 hub with the Python installed with Tik Manager.
 HOME_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
-exec "$HOME_DIR/hub/Tik.Hub" "$@"
+exec "$HOME_DIR/python/bin/python3" -E -s "$HOME_DIR/hub/run_hub.py" "$@"
 """
 
 
@@ -195,10 +266,12 @@ def stage(
     target: str,
     out: Path,
     wheel: Path,
-    hub: Path | None,
     python_archive: Path | None = None,
     python_venv: bool = False,
+    qt_wheels: Path | None = None,
 ) -> Path:
+    """Lay out the install folder. Without ``qt_wheels`` the bundled Python gets no PySide6
+    (local tests of the layout); every package build passes them."""
     if target not in TARGETS:
         raise SystemExit(f"unknown target {target!r}; expected one of {', '.join(TARGETS)}")
     if out.exists():
@@ -233,16 +306,19 @@ def stage(
     sp.mkdir(parents=True, exist_ok=True)
     rel = os.path.relpath(src, sp).replace("\\", "/")
     _write(sp / "tik_manager5.pth", rel + "\n")
+    if qt_wheels is not None:
+        for qt_wheel in verify_qt(target, qt_wheels):
+            _install_wheel(qt_wheel, sp)
+        _write(licenses / "PySide6-NOTICE.txt", PYSIDE6_NOTICE.format(**pins()["pyside6"]))
 
-    if hub is not None:
-        _copy_tree(hub, out / "hub")
-        for name in ("Tik.Hub", "Tik.Hub.exe"):
-            exe = out / "hub" / name
-            if exe.is_file():
-                exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    # The hub runs from source on the bundled Python; run_hub.py finds ../src itself.
+    (out / "hub").mkdir()
+    shutil.copy2(REPO / "hub" / "run_hub.py", out / "hub" / "run_hub.py")
+    _copy_tree(REPO / "hub" / "tik_manager5_hub", out / "hub" / "tik_manager5_hub")
 
     if target.startswith("win"):
         _write(out / "bin" / "tik.cmd", TIK_CMD, newline="\r\n")
+        _write(out / "bin" / "tik-hub.cmd", TIK_HUB_CMD, newline="\r\n")
     else:
         _write(out / "bin" / "tik", TIK_SH, executable=True)
         _write(out / "bin" / "tik-hub", TIK_HUB_SH, executable=True)
@@ -276,6 +352,7 @@ def _precompile(home: Path, target: str) -> None:
                 "-q",
                 str(home / "src"),
                 str(home / "bridge"),
+                str(home / "hub"),
             ],
             check=True,
             capture_output=True,
@@ -312,7 +389,7 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>{name}</string>
   <key>CFBundleDisplayName</key><string>{name}</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
-  <key>CFBundleExecutable</key><string>Tik.Hub</string>
+  <key>CFBundleExecutable</key><string>{executable}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>{short}</string>
   <key>CFBundleVersion</key><string>{numeric}</string>
@@ -324,36 +401,34 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+#: The app's executable in Contents/MacOS: starts the hub on the bundled Python.
+APP_EXECUTABLE = "TikManager"
+
+APP_LAUNCHER = """#!/bin/sh
+# Start the Tik Manager 5 hub with the Python inside this app.
+TIK=$(cd "$(dirname "$0")/../Resources/tik" && pwd -P)
+exec "$TIK/python/bin/python3" -E -s "$TIK/hub/run_hub.py" "$@"
+"""
+
+
 def macos_app(stage_dir: Path, out: Path) -> Path:
-    """``TikManager.app`` (shown as "Tik Manager"): the hub in Contents/MacOS, the rest in
-    Contents/Resources/tik."""
+    """``TikManager.app`` (shown as "Tik Manager"): the staged folder in Contents/Resources/tik
+    and a launcher in Contents/MacOS that runs the hub with its Python."""
     app = out / APP_BUNDLE
     if app.exists():
         shutil.rmtree(app)
     contents = app / "Contents"
     resources = contents / "Resources" / "tik"
     resources.parent.mkdir(parents=True)
-    hub = stage_dir / "hub"
-    if not hub.is_dir():
-        raise SystemExit(f"{stage_dir} has no hub/")
-    shutil.copytree(hub, contents / "MacOS", symlinks=True)
-    shutil.copytree(
-        stage_dir,
-        resources,
-        symlinks=True,
-        ignore=lambda d, names: ["hub"] if d == str(stage_dir) else [],
-    )
-    _write(
-        resources / "bin" / "tik-hub",
-        "#!/bin/sh\n"
-        'HERE=$(cd "$(dirname "$0")/../../.." && pwd -P)\n'
-        'exec "$HERE/MacOS/Tik.Hub" "$@"\n',
-        executable=True,
-    )
+    if not (stage_dir / "hub" / "run_hub.py").is_file():
+        raise SystemExit(f"{stage_dir} has no hub/run_hub.py")
+    shutil.copytree(stage_dir, resources, symlinks=True)
+    _write(contents / "MacOS" / APP_EXECUTABLE, APP_LAUNCHER, executable=True)
     _write(
         contents / "Info.plist",
         INFO_PLIST.format(
             name=APP_NAME,
+            executable=APP_EXECUTABLE,
             bundle_id=BUNDLE_ID,
             short=version_as("semver"),
             numeric=version_as("numeric"),
@@ -377,11 +452,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target", choices=TARGETS)
     p.add_argument("--out", type=Path, required=True)
 
+    p = sub.add_parser("fetch-qt", help="download the pinned PySide6 wheels and check them")
+    p.add_argument("target", choices=TARGETS)
+    p.add_argument("--out", type=Path, required=True)
+
     p = sub.add_parser("stage", help="lay out the install folder")
     p.add_argument("target", choices=TARGETS)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--wheel", type=Path, required=True)
-    p.add_argument("--hub", type=Path, help="the dotnet publish output folder")
+    p.add_argument("--qt-wheels", type=Path, help="the folder fetch-qt filled")
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--python-archive", type=Path)
     group.add_argument(
@@ -401,8 +480,17 @@ def main(argv: list[str] | None = None) -> int:
         print(version_as(args.format))
     elif args.command == "fetch-python":
         fetch_python(args.target, args.out)
+    elif args.command == "fetch-qt":
+        fetch_qt(args.target, args.out)
     elif args.command == "stage":
-        stage(args.target, args.out, args.wheel, args.hub, args.python_archive, args.python_venv)
+        stage(
+            args.target,
+            args.out,
+            args.wheel,
+            args.python_archive,
+            args.python_venv,
+            args.qt_wheels,
+        )
     elif args.command == "linux-tarball":
         linux_tarball(args.stage, args.out)
     elif args.command == "macos-app":

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sign "TikManager.app" inside out: every Mach-O file of the bundled Python and the hub,
+# Sign "TikManager.app" inside out: every Mach-O file of the bundled Python and PySide6,
 # then the bundle. IDENTITY "-" signs ad hoc (no certificate: the app runs after the user
 # allows it once in System Settings > Privacy & Security); a "Developer ID Application"
 # identity signs for notarization (hardened runtime, secure timestamp).
@@ -20,7 +20,7 @@ sign() {
     fi
 }
 
-# Mach-O files anywhere in the bundle (Python's .so/.dylib and executables, the hub's dylibs).
+# Mach-O files anywhere in the bundle (Python's .so/.dylib and executables, Qt's libraries).
 find "$APP/Contents" -type f | while IFS= read -r file; do
     if file -b "$file" | grep -q "Mach-O"; then
         sign "$file"

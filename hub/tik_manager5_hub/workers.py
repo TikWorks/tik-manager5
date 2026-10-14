@@ -1,0 +1,130 @@
+"""Running slow calls off the UI thread and handing their results back to it.
+
+``Background.run(fn, done, failed)`` runs ``fn()`` on a worker thread and calls ``done(result)``
+or ``failed(exc)`` on the UI thread. Scene actions (a Maya save or publish) and long polls
+go through here so the window never freezes while a DCC works.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from PySide6.QtCore import QObject, Signal, Slot
+
+__all__ = ["POLL_MS", "Background", "Poller"]
+
+#: How long one ``events.poll`` / ``dcc.wait`` long poll is held open, in milliseconds.
+POLL_MS = 20000
+
+
+class _Bridge(QObject):
+    deliver = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.deliver.connect(self._run, type=_queued())
+
+    @Slot(object)
+    def _run(self, callback):
+        callback()
+
+
+def _queued():
+    from PySide6.QtCore import Qt
+
+    return Qt.ConnectionType.QueuedConnection
+
+
+class Background:
+    def __init__(self, workers: int = 4):
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tik-hub")
+        self._bridge = _Bridge()
+        self._pending = 0
+        self._lock = threading.Lock()
+
+    def busy(self) -> bool:
+        """True while a job runs or its result has not reached the UI thread yet."""
+        return self._pending > 0
+
+    def _finish(self, callback: Callable[[], None] | None) -> Callable[[], None]:
+        def finish():
+            try:
+                if callback is not None:
+                    callback()
+            finally:
+                with self._lock:
+                    self._pending -= 1
+
+        return finish
+
+    def on_ui(self, callback: Callable[[], None]) -> None:
+        """Call ``callback`` on the UI thread (from any thread)."""
+        self._bridge.deliver.emit(callback)
+
+    def run(
+        self,
+        fn: Callable[[], Any],
+        done: Callable[[Any], None] | None = None,
+        failed: Callable[[BaseException], None] | None = None,
+    ) -> None:
+        def work():
+            try:
+                result = fn()
+            except BaseException as exc:  # handed to the UI, never lost on a thread
+                self.on_ui(self._finish(None if failed is None else (lambda e=exc: failed(e))))
+                return
+            self.on_ui(self._finish(None if done is None else (lambda r=result: done(r))))
+
+        with self._lock:
+            self._pending += 1
+        self._pool.submit(work)
+
+    def shutdown(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+class Poller:
+    """Calls ``step()`` again and again on its own thread until stopped.
+
+    ``step`` is a blocking long poll (``events.poll`` with ``wait_ms``, ``dcc.wait``); it
+    returns something for ``deliver`` (called on the UI thread) or None for nothing new.
+    A failing step backs off for ``retry_s`` seconds.
+    """
+
+    def __init__(
+        self,
+        background: Background,
+        step: Callable[[], Any],
+        deliver: Callable[[Any], None],
+        retry_s: float = 5.0,
+    ):
+        self._background = background
+        self._step = step
+        self._deliver = deliver
+        self._retry_s = retry_s
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="tik-hub-poll", daemon=True)
+
+    def start(self) -> Poller:
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                result = self._step()
+            except Exception:
+                self._stop.wait(self._retry_s)
+                continue
+            if result is not None and not self._stop.is_set():
+                self._background.on_ui(lambda r=result: self._deliver(r))
