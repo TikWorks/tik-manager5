@@ -279,6 +279,7 @@ def test_open_hub(session, project):
 
 def test_find_hub_command(tmp_path, monkeypatch):
     monkeypatch.setattr(session_mod, "_can_run_hub", lambda: True)
+    monkeypatch.setattr(session_mod, "_python_runs_hub", lambda python: True)
     monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
     monkeypatch.setattr(session_mod.sys, "executable", str(tmp_path / "maya" / "maya.exe"))
     monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
@@ -741,7 +742,16 @@ def test_the_hub_starts_without_a_console_window(monkeypatch, tmp_path):
     from tik_bridge import session
 
     started = []
-    monkeypatch.setattr(session.subprocess, "Popen", lambda args, **kw: started.append((args, kw)))
+
+    class Running:
+        def wait(self, timeout):
+            raise session.subprocess.TimeoutExpired("hub", timeout)
+
+    def popen(args, **kw):
+        started.append((args, kw))
+        return Running()
+
+    monkeypatch.setattr(session.subprocess, "Popen", popen)
     monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(session.sys, "platform", "win32")
     session._spawn(["python.exe", "run_hub.py"], {})
@@ -754,3 +764,36 @@ def test_the_hub_starts_without_a_console_window(monkeypatch, tmp_path):
     monkeypatch.setattr(session.sys, "platform", "linux")
     session._spawn(["python3", "run_hub.py"], {})
     assert "creationflags" not in started[1][1]
+
+
+def test_a_path_python_must_be_able_to_run_the_hub(tmp_path, monkeypatch):
+    """The Store alias and a Python without PySide6 start nothing, so they are not picked."""
+    from tik_bridge import session
+
+    monkeypatch.setattr(session, "_can_run_hub", lambda: False)
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
+    alias = r"C:\Users\a\AppData\Local\Microsoft\WindowsApps\python3.exe"
+    paths = {"python3": alias, "python": "/opt/py311/python"}
+    monkeypatch.setattr(session.shutil, "which", lambda name: paths.get(name))
+    asked = []
+    monkeypatch.setattr(session, "_python_runs_hub", lambda python: asked.append(python) or False)
+    assert session.find_hub_python(str(tmp_path)) is None
+    assert asked == ["/opt/py311/python"]  # the alias is never even run
+    monkeypatch.setattr(session, "_python_runs_hub", lambda python: True)
+    assert session.find_hub_python(str(tmp_path)) == "/opt/py311/python"
+
+
+def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    from tik_bridge import session
+
+    monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+    (tmp_path / "tik_manager5_hub.log").write_text("an older run\n")
+    script = "import sys; print('ModuleNotFoundError: No module named PySide6'); sys.exit(1)"
+    with pytest.raises(RuntimeError, match="No module named PySide6") as raised:
+        session.spawn_hub([sys.executable, "-c", script], dict(os.environ))
+    assert "older run" not in str(raised.value)
+    result = session.launch_hub(hub_command="", hub_finder=lambda: [sys.executable, "-c", script])
+    assert not result.ok and "did not start" in result.message

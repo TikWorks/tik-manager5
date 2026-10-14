@@ -181,9 +181,38 @@ def find_hub_python(home: str) -> Optional[str]:
             return os.path.normpath(candidate)
     for name in ("python3", "python"):
         found = shutil.which(name)
-        if found:
+        # Windows' "python3" may be the Microsoft Store alias, which only prints how to
+        # install Python; and a Python on PATH often lacks PySide6. Either would start
+        # nothing, silently, so a PATH Python must prove it can run the hub first.
+        if found and "windowsapps" not in found.lower() and _python_runs_hub(found):
             return found
     return None
+
+
+_HUB_CHECK = (
+    "import sys, importlib.util; "
+    "sys.exit(0 if sys.version_info >= (3, 11) and importlib.util.find_spec('PySide6') else 1)"
+)
+_CHECKED: dict = {}
+
+
+def _python_runs_hub(python: str) -> bool:
+    """True when ``python`` is 3.11+ with PySide6 (asked once per path, without a window)."""
+    if python not in _CHECKED:
+        kwargs = {"creationflags": _NO_WINDOW} if sys.platform.startswith("win") else {}
+        try:
+            done = subprocess.run(
+                [python, "-c", _HUB_CHECK],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                **kwargs,
+            )
+            _CHECKED[python] = done.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _CHECKED[python] = False
+    return _CHECKED[python]
 
 
 def launch_hub(
@@ -206,8 +235,9 @@ def launch_hub(
         args = list(args) + ["--runtime-dir", runtime_dir]
     if not args:
         message = (
-            "Could not find the Tik Manager hub. Install Tik Manager, or set %s to the "
-            "command that starts it." % HUB_ENV
+            "Could not find the Tik Manager hub. It needs Python 3.11+ with PySide6: install "
+            "Tik Manager (it brings its own), or set TIK_HUB_PYTHON to a Python with PySide6 "
+            "(or %s to the command that starts the hub)." % HUB_ENV
         )
         print("tik: " + message)
         return ActionResult("open_hub", False, message)
@@ -1026,8 +1056,10 @@ def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
     kwargs = {}
     if sys.platform.startswith("win"):
         kwargs["creationflags"] = _NO_WINDOW
-    with open(hub_log_path(), "ab") as log:
-        return subprocess.Popen(
+    log_path = hub_log_path()
+    with open(log_path, "ab") as log:
+        start = log.tell()
+        process = subprocess.Popen(
             args,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -1036,6 +1068,32 @@ def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
             close_fds=True,
             **kwargs,
         )
+    # A hub that cannot start (no PySide6, a broken install) exits at once. Say why here,
+    # where the artist clicked, instead of failing silently.
+    try:
+        code = process.wait(timeout=_START_GRACE_S)
+    except subprocess.TimeoutExpired:
+        return process
+    if code == 0:
+        return process
+    raise RuntimeError(
+        "The hub did not start (exit code %s). %s" % (code, _log_tail(log_path, start))
+    )
+
+
+#: How long ``spawn_hub`` watches a new hub for an immediate failure.
+_START_GRACE_S = 0.8
+
+
+def _log_tail(path: str, start: int, lines: int = 4) -> str:
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(start)
+            text = stream.read().decode("utf-8", "replace").strip()
+    except OSError:
+        text = ""
+    tail = "\n".join(text.splitlines()[-lines:])
+    return ("Its last words:\n" + tail) if tail else "See %s." % path
 
 
 def _spawn(args: List[str], env: dict) -> None:
