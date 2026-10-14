@@ -171,6 +171,9 @@ QPushButton[role="primary"]:hover {{ background: {accent}; }}
 QPushButton[role="primary"]:disabled {{ background: {accent_soft}; color: {muted}; }}
 QPushButton[role="danger"] {{ background: {danger}; color: white; border: none;
                              font-weight: 600; }}
+QPushButton[role="conflicts"] {{ background: transparent; border: none; color: {warning};
+                                 text-align: left; padding: 2px 0; }}
+QPushButton[role="conflicts"]:hover {{ text-decoration: underline; }}
 QPushButton[role="ghost"] {{ background: transparent; border: none; color: {muted};
                             padding: 5px 10px; }}
 QPushButton[role="ghost"]:hover {{ color: {text}; background: {hover}; }}
@@ -215,6 +218,11 @@ QMenu::separator {{ height: 1px; background: {border}; margin: 4px 6px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {border};
                        border-radius: 4px; background: {surface_alt}; }}
 QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QRadioButton {{ spacing: 8px; }}
+QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {muted};
+                          border-radius: 8px; background: {surface_alt}; }}
+QRadioButton::indicator:checked {{ border: 4px solid {accent}; width: 8px; height: 8px;
+                                  background: {on_accent}; }}
 
 QScrollBar:vertical {{ width: 10px; background: transparent; margin: 2px; }}
 QScrollBar:horizontal {{ height: 10px; background: transparent; margin: 2px; }}

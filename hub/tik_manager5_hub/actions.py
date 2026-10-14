@@ -36,6 +36,7 @@ from tik_manager5_hub.dccs import (
     reveal,
 )
 from tik_manager5_hub.owner import set_owner
+from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.works_panel import WorksPanel
@@ -175,6 +176,9 @@ class StructureActions:
         tree.new_category.connect(self.new_category)
         tree.edit_node.connect(self.edit_node)
         tree.edit_metadata.connect(self.edit_metadata)
+        tree.resolve_conflict.connect(self.resolve_conflict)
+        tree.next_conflict.connect(self.show_next_conflict)
+        tree.nodes_changed.connect(self.load_conflicts)
         tree.delete_node.connect(self.delete_node)
         tree.restore_node.connect(self.restore_node)
 
@@ -307,6 +311,62 @@ class StructureActions:
         status = edit_metadata(self, node, self._where(node))
         if status:
             self.set_status(status)
+
+    # Conflicts (docs/decisions/0003) ---------------------------------------------------
+
+    def load_conflicts(self: MainWindow) -> None:
+        """Read the project's conflicts off the UI thread: the line under the tree and the
+        conflicted nodes' tooltips."""
+        if not self.api.is_open:
+            self.project_conflicts = []
+            self.tree_panel.set_conflicts("", {})
+            return
+        root = self.api.project_root
+
+        def done(result):
+            if self.api.project_root != root:
+                return
+            self.project_conflicts = result["conflicts"]
+            texts: dict[str, list[str]] = {}
+            for conflict in self.project_conflicts:
+                texts.setdefault(conflict["target_id"], []).append(conflict["text"])
+            self.tree_panel.set_conflicts(summary_text(len(self.project_conflicts)), texts)
+
+        # Without the list the badges still show, from the nodes' own conflict fields.
+        self.background.run(lambda: self.api.call("conflicts.list"), done, lambda _exc: None)
+
+    def resolve_conflict(self: MainWindow, target: dict[str, Any], what: str = "") -> None:
+        """Resolve Conflict on a tree node, work, work version, publish version or an entry
+        of ``conflicts.list``."""
+        record_id = target.get("target_id") or target["id"]
+        if not what:
+            kind = str(target.get("kind", "")).replace("_", " ")
+            label = target.get("number_text") or target.get("label", "")
+            what = f"the {kind} \u201c{label}\u201d"
+        status = resolve_conflicts(self, record_id, what)
+        if status is None:
+            return
+        self.reload()
+        if target.get("kind") in ("work_version", "publish_version"):
+            self.refresh_versions(record_id)
+        self.set_status(status)
+
+    def show_next_conflict(self: MainWindow) -> None:
+        """The line under the tree: show the next conflicted record and offer to resolve it."""
+        conflicts = getattr(self, "project_conflicts", [])
+        if not conflicts:
+            return
+        self._next_conflict = getattr(self, "_next_conflict", 0)
+        conflict = conflicts[self._next_conflict % len(conflicts)]
+        self._next_conflict += 1
+        kind, record_id = conflict["kind"], conflict["target_id"]
+        if kind == "publish_version":
+            publish = next((n for n in self.nodes if n["id"] == conflict.get("parent_id")), None)
+            if publish is not None:
+                self.reveal_work(publish["parent_id"], record_id, tab=1)
+        elif kind != "project":
+            self.focus_record(record_id)
+        self.resolve_conflict(conflict)
 
     def delete_node(self: MainWindow, node: dict[str, Any]) -> None:
         label = node.get("label", "")
@@ -469,6 +529,9 @@ class VersionActions:
 
     def work_context_menu(self: MainWindow, work: dict[str, Any], pos) -> None:
         menu = QMenu(self)
+        if work.get("conflicts"):
+            menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict(work))
+            menu.addSeparator()
         if self.api.dcc and not work.get("deleted"):
             menu.addAction(
                 f"Ingest Version (the open {display_name(self.api.dcc.get('name'))} scene)",
@@ -516,6 +579,9 @@ class VersionActions:
     def version_context_menu(self: MainWindow, version: dict[str, Any], pos) -> None:
         menu = QMenu(self)
         deleted = bool(version.get("deleted"))
+        if version.get("conflicts"):
+            menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict(version))
+            menu.addSeparator()
         if version["kind"] == "work_version":
             work = self.works_panel.selected_work() or {}
             open_text = (

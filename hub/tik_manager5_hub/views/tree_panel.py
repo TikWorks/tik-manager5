@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub import theme
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
 from tik_manager5_hub.views.display import resized
 from tik_manager5_hub.views.icons import subproject_pixmap
 
@@ -115,6 +116,12 @@ class TreePanel(QFrame):
     edit_node = Signal(object)
     #: Edit Metadata on a project, subproject or task.
     edit_metadata = Signal(object)
+    #: Resolve Conflict on a conflicted node.
+    resolve_conflict = Signal(object)
+    #: The "N conflicts need a decision" line was clicked.
+    next_conflict = Signal()
+    #: ``set_nodes`` showed new nodes.
+    nodes_changed = Signal()
     delete_node = Signal(object)
     restore_node = Signal(object)
     show_deleted_changed = Signal(bool)
@@ -168,6 +175,12 @@ class TreePanel(QFrame):
         self.show_deleted = QCheckBox("Show deleted")
         self.show_deleted.toggled.connect(self.show_deleted_changed.emit)
         layout.addWidget(self.show_deleted)
+        self.conflict_button = QPushButton("")
+        set_role(self.conflict_button, "conflicts")
+        self.conflict_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.conflict_button.clicked.connect(self.next_conflict.emit)
+        self.conflict_button.hide()
+        layout.addWidget(self.conflict_button)
         self._update_buttons()
 
     # -- data ----------------------------------------------------------------------------
@@ -217,6 +230,24 @@ class TreePanel(QFrame):
             self.select(selected, emit=False)
         self._update_buttons()
         self.node_selected.emit(self.selected_node())
+        self.nodes_changed.emit()
+
+    def set_conflicts(self, summary: str, texts: dict[str, list[str]]) -> None:
+        """The line under the tree ("" hides it) and each conflicted node's sentences, shown
+        as its tooltip."""
+        self.conflict_button.setText(f"\u26a0  {summary}" if summary else "")
+        self.conflict_button.setVisible(bool(summary))
+        self.conflict_button.setToolTip("Click to go to the next one." if summary else "")
+        for node_id, item in self._items.items():
+            node = self.nodes[node_id]
+            if not node.get("conflicts"):
+                item.setToolTip(0, "")
+                continue
+            lines = texts.get(node_id) or [
+                f"Two people changed its {field_name(f)} at the same time."
+                for f in sorted(set(node["conflicts"]))
+            ]
+            item.setToolTip(0, "\n".join([*lines, "", CONFLICT_HINT]))
 
     def select(self, node_id: str, emit: bool = True) -> None:
         item = self._items.get(node_id)
@@ -290,6 +321,9 @@ class TreePanel(QFrame):
         """The right-click menu for ``node``, or for the empty space under the tree."""
         menu = QMenu(self)
         kind = node["kind"] if node else None
+        if node is not None and node.get("conflicts"):
+            menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict.emit(node))
+            menu.addSeparator()
         if node is None or kind == "subproject":
             target = node or self.root_node()
             menu.addAction("New subproject...", lambda: self.new_subproject.emit(target))
