@@ -172,9 +172,18 @@ _GENERAL = _keys(
             "user_templates",
             "path",
             "",
-            "User templates folder",
-            "Where Save as Template writes your project templates. Empty uses the default "
-            "folder next to your settings.",
+            "Project templates folder",
+            "Where Save as Template writes your project structure templates. Empty uses the "
+            "default folder next to your settings.",
+        ),
+        (
+            "scene_templates",
+            "path",
+            "",
+            "Scene templates folder",
+            "Your own scene files to start works from (Work from Template): lighting rigs, "
+            "comp scripts. The project's .tik/templates/scenes and the studio's "
+            "templates/scenes come first. Empty uses scene_templates next to your settings.",
         ),
     ],
 )

@@ -1367,6 +1367,55 @@ def _works_create_from_file(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any
 
 
 @method(
+    "templates.scenes",
+    "Scene templates for Work from Template (TM5-149): the project's, the studio's and the "
+    "user's, winners first, each with where it came from; one that an earlier folder "
+    "offers with the same label and DCC says which one shadows it.",
+    (
+        HANDLE,
+        Param("dcc", "string", required=False, nullable=True, default=None),
+        Param("category_id", "id", required=False, nullable=True, default=None),
+    ),
+    result="{templates: SceneTemplate[], folders: {scope, path, exists}[]}",
+)
+def _templates_scenes(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.scene_templates import template_roots
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        found = engine.scene_templates(p["dcc"], p["category_id"])
+        studio = engine.studio()
+        roots = template_roots(engine.project_root, studio.folder if studio else None)
+    return {
+        "templates": [t.to_dict() for t in found],
+        "folders": [{"scope": s, "path": str(r), "exists": r.is_dir()} for s, r in roots],
+    }
+
+
+@method(
+    "works.create_from_template",
+    "Start a work from a scene template: its file copied in, verified by sha256, as v001 "
+    "of a new work in a category (or the next work version of the live work with that name "
+    "and DCC). The work version's delivery names the template.",
+    (
+        HANDLE,
+        Param("category_id", "id"),
+        Param("template_id", "string"),
+        Param("name", "string", required=False, default=""),
+        Param("notes", "string", required=False, default=""),
+    ),
+    result="{work: Record, work_version: Record, created: boolean}",
+)
+def _works_create_from_template(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        work, work_version, created = engine.create_work_from_template(
+            p["category_id"], p["template_id"], p["name"], p["notes"]
+        )
+    return {"work": work.to_dict(), "work_version": work_version.to_dict(), "created": created}
+
+
+@method(
     "works.direct_publish",
     "TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by "
     "sha256) and its snapshot publish in one step, through the category's validators that "

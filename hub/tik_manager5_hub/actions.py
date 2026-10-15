@@ -844,6 +844,93 @@ class VersionActions:
             )
         return menu
 
+    def build_works_menu(self: MainWindow) -> QMenu:
+        """The works list's empty-area menu."""
+        menu = QMenu(self)
+        has_category = self.selected_category() is not None
+        menu.addAction("New Work from File...", lambda: self.work_from_file()).setEnabled(
+            has_category
+        )
+        menu.addAction("New Work from Template...", lambda: self.work_from_template()).setEnabled(
+            has_category
+        )
+        return menu
+
+    def work_from_template(self: MainWindow) -> dict[str, Any] | None:
+        """TM4's Create Work from Template (TM5-149): pick a scene template from the
+        project's, the studio's or your own, and start a work from it."""
+        category = self.selected_category()
+        if category is None:
+            self.set_status("Pick a category first.", error=True)
+            return None
+        dcc = normalise_dcc(self.api.dcc.get("name")) if self.api.dcc else None
+        try:
+            found = self.api.call("templates.scenes", dcc=dcc, category_id=category["id"])
+        except HubError as exc:
+            self.fail(exc, "Could not list the scene templates")
+            return None
+        templates = [t for t in found["templates"] if not t.get("shadowed_by")]
+        where = self.breadcrumb(category["id"])
+        if not templates:
+            looked = "\n".join(f["path"] for f in found["folders"])
+            what = f"{display_name(dcc)} scene templates" if dcc else "scene templates"
+            confirm(
+                self,
+                "No scene templates",
+                f"There are no {what} for {where} yet.",
+                "Put scene files (a lighting rig, a comp script) in one of these folders, the "
+                f"first winning over the others:\n{looked}",
+            )
+            return None
+        by_id = {t["id"]: t for t in templates}
+        dialog = FormDialog(
+            self,
+            "New Work from Template",
+            f"Copies the template in as v001 of a new work in {where}.",
+            action="Create",
+        )
+        scopes = {"project": "this project", "studio": "the studio", "user": "yours"}
+        combo = dialog.add_choice(
+            "template",
+            "Template",
+            [
+                (f"{t['label']}  ·  {display_name(t['dcc'])}  ·  {scopes[t['scope']]}", t["id"])
+                for t in templates
+            ],
+        )
+        about = dialog.add_hint("about")
+        name = dialog.add_text("name", "Name", templates[0]["label"])
+        dialog.add_notes("notes", "Notes", placeholder="From the template, unless you say more")
+        state = {"label": templates[0]["label"]}
+
+        def describe(*_args) -> None:
+            template = by_id.get(combo.currentData()) or templates[0]
+            lines = [template.get("description") or "", f"From {template['path']}"]
+            about.setText("\n".join(line for line in lines if line))
+            if name.text() == state["label"]:
+                name.setText(template["label"])
+            state["label"] = template["label"]
+
+        combo.currentIndexChanged.connect(describe)
+        describe()
+        dialog.validate = lambda d: "" if d.value("template") else "Pick a template."
+        dialog.apply = lambda d: self.api.call(
+            "works.create_from_template",
+            category_id=category["id"],
+            template_id=d.value("template"),
+            name=d.value("name").strip(),
+            notes=d.value("notes").strip(),
+        )
+        dialog.background = self.background
+        dialog.busy_text = "Copying in..."
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.result_value:
+            return None
+        result = dialog.result_value
+        work = result.get("work") or {}
+        self.reveal_work(work.get("id"), (result.get("work_version") or {}).get("id"))
+        self.set_status(f"Started {work.get('body', {}).get('name', 'the work')} from a template")
+        return result
+
     def work_from_file(self: MainWindow, paths: list[str] | None = None) -> None:
         """TM4's Save File as Work, Save Folder as Work and Direct Publish (TM5-107): one
         dialog for a picked path or for every file and folder dropped on the works. Each
@@ -1095,6 +1182,7 @@ class DccActions:
             else "Pick a work to add the open scene to."
         )
         self.work_from_file_button.setEnabled(bool(category))
+        self.work_from_template_button.setEnabled(bool(category))
 
     def _formats(self: MainWindow) -> tuple[list[str], str]:
         formats = list((self.api.dcc or {}).get("formats") or [])

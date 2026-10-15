@@ -210,6 +210,8 @@ class WorksPanel(QFrame):
     version_activated = Signal(object)
     tab_changed = Signal(int)
     work_menu = Signal(object, object)
+    #: Right-click on the works list's empty area (global position).
+    blank_menu = Signal(object)
     version_menu = Signal(object, object)
     #: Files or folders dropped from the OS (TM5-107): local paths.
     paths_dropped = Signal(list)
@@ -426,6 +428,8 @@ class WorksPanel(QFrame):
     def _menu(self, view: QListWidget, signal, pos) -> None:
         item = view.itemAt(pos)
         if item is None:
+            if view is self.works:
+                self.blank_menu.emit(view.viewport().mapToGlobal(pos))
             return
         if not item.isSelected():
             view.setCurrentItem(item)

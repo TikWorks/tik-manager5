@@ -45,6 +45,7 @@ from tik_manager5.engine.presence import (
 )
 from tik_manager5.engine.project import _TRACKER_LABELS, Projects
 from tik_manager5.engine.publishing import OutOfDate, Publishing, PublishTicket
+from tik_manager5.engine.scene_templates import SceneTemplate
 from tik_manager5.engine.settings import ResolvedSettings, Studio, UserSettings
 from tik_manager5.engine.work_versions import OpenContext, SceneHandler, WorkVersions
 from tik_manager5.engine.works import Works
@@ -442,6 +443,49 @@ class Engine:
         from the extension unless given; other files and folders are ``standalone``."""
         return self.works.create_from_file(
             self.principal, category_id, name, file_path, dcc=dcc, notes=notes, vendor=vendor
+        )
+
+    def scene_templates(
+        self, dcc: str | None = None, category_id: str | None = None
+    ) -> list[SceneTemplate]:
+        """Scene templates (TM4's Work from Template, TM5-149) from the project, the studio
+        and the user, winners first; ``dcc`` keeps one DCC's, ``category_id`` drops those
+        made for other categories."""
+        from tik_manager5.engine.scene_templates import list_templates
+
+        projects = self.index.records("project")
+        self.authorize("read", category_id or (projects[0].id if projects else None))
+        label = self.index.label(category_id) if category_id else None
+        studio = self.studio()
+        return list_templates(
+            self.project_root,
+            studio.folder if studio is not None else None,
+            dcc=dcc,
+            category_label=label,
+        )
+
+    def create_work_from_template(
+        self, category_id: str, template_id: str, name: str = "", notes: str = ""
+    ) -> tuple[Record, Record, bool]:
+        """Start a work from a scene template: its file copied in as v001 (or the next work
+        version of the live work of that name and DCC), as New Work from File does. The work
+        version's ``delivery`` names the template."""
+        from tik_manager5.engine.scene_templates import find_template
+
+        studio = self.studio()
+        template = find_template(
+            self.project_root, studio.folder if studio is not None else None, template_id
+        )
+        if template is None:
+            raise ValueError(f"there is no scene template {template_id!r} any more")
+        return self.works.create_from_file(
+            self.principal,
+            category_id,
+            name,
+            template.path,
+            dcc=template.dcc,
+            notes=notes or f"From the template {template.label}",
+            template={"id": template.id, "scope": template.scope, "label": template.label},
         )
 
     def publish_snapshot(

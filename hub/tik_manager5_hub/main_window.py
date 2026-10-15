@@ -234,6 +234,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "Copy a file or folder in as a work (or drop files and folders on the works)"
         )
         self.work_from_file_button.clicked.connect(lambda: self.work_from_file())
+        self.work_from_template_button = self.works_panel.add_action(QPushButton("+ From Template"))
+        self.work_from_template_button.setToolTip(
+            "Start a work from a scene template: a lighting rig, a comp script..."
+        )
+        self.work_from_template_button.clicked.connect(lambda: self.work_from_template())
+        self.works_panel.blank_menu.connect(lambda pos: self.build_works_menu().exec(pos))
         self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)

@@ -163,9 +163,11 @@ class Works:
         dcc: str | None = None,
         notes: str = "",
         vendor: str = "",
+        template: Mapping[str, Any] | None = None,
     ) -> tuple[Record, Record, bool]:
         """Copy ``file_path`` (a file, or a folder: TM5-107) in as the next work version of
-        the work ``name`` in a category.
+        the work ``name`` in a category. ``template`` (``{id, scope, label}``) says it was a
+        scene template (TM5-149).
 
         As in TM4, a live work of that name and DCC gets a new work version; otherwise a
         work is created first. Returns ``(work, work_version, created)``. ``dcc`` defaults
@@ -214,6 +216,8 @@ class Works:
         }
         if isinstance(vendor, str) and vendor.strip():
             delivery["vendor"] = vendor.strip()
+        if template:
+            delivery["template"] = {k: str(template.get(k) or "") for k in ("id", "scope", "label")}
         if source.is_dir():
             handler: FileCopy = FolderCopy(source, dcc)
             file_format = None

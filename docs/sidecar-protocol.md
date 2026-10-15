@@ -828,6 +828,36 @@ for a typed name the name rules refuse; `ParentDeleted` when the category or any
 above it is deleted; `NameCollision` when a deleted work still owns that folder (restore
 it instead). Needs `write_work_versions`.
 
+#### `templates.scenes`
+`{handle, dcc?: string | null, category_id?: Id | null}` → `{templates: SceneTemplate[],
+folders: {scope, path, exists}[]}`. Scene templates for Work from Template (TM5-149), from,
+in the order they win: the project (`<project>/.tik/templates/scenes`, and TM4's
+`<project>/_templates`), the studio (`<studio>/templates/scenes`, and TM4's
+`<commons>/_templates`) and the user (`general.scene_templates`, `TIK_SCENE_TEMPLATES`,
+else `scene_templates` beside the user's settings), searched to any depth. `dcc` keeps one
+DCC's templates (`standalone` keeps all); `category_id` drops templates whose sidecar lists
+other categories. `folders` says where it looked, for "no templates found in ...".
+
+```ts
+SceneTemplate = {
+  id: string,            // "<scope>:<path in its folder>", e.g. "studio:maya/light_rig.ma"
+  scope: "project" | "studio" | "user", label: string, dcc: string,
+  path: string, folder: string, description: string,
+  categories: string[],  // from <file>.template.json; [] suits every category
+  thumbnail: string | null,
+  shadowed_by: string    // the id of the template with the same label and DCC that wins
+}
+```
+
+A template is a file plus an optional `<file>.template.json` beside it: `{label,
+description, dcc, categories, thumbnail}` (the thumbnail relative to the file).
+
+#### `works.create_from_template`
+`{handle, category_id, template_id, name?: string = "", notes?: string = ""}` → `{work,
+work_version, created}`, as `works.create_from_file` with the template's file and DCC.
+The work version's `delivery` carries `template: {id, scope, label}`; notes default to
+"From the template <label>". -32602 when the template is gone.
+
 #### `works.direct_publish`
 `{handle, category_id, name, file_path, notes, dcc?: string | null, vendor?: string = ""}` →
 `{work, work_version, publish_version: Record, validations: object[] | null}`. TM4's Direct
