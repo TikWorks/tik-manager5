@@ -177,6 +177,10 @@ class Engine:
         self.publish_hooks: list[PublishHook] = default_publish_hooks()
         #: What the hooks said about the last publish (the DCC panel shows it).
         self.publish_messages: list[str] = []
+        #: The artist's choices for the hooks of the publish being made, set by whoever
+        #: publishes and cleared after it (``{"tracker": {"kitsu": "WIP"}}``: the status to
+        #: move the tracker task to; "" leaves it).
+        self.publish_options: dict[str, Any] = {}
 
     @classmethod
     def open(

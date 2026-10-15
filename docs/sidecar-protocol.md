@@ -1543,7 +1543,11 @@ version.
 
 #### `dcc.publish`
 `{handle, notes?, ignore?: {[validator: string]: string} | null, skip?: string[] | null,
-settings?: {[plugin: string]: object} | null}` → `DccResult`. `skip` names optional
+settings?: {[plugin: string]: object} | null, tracker?: {[tracker: string]: string} |
+null}` → `DccResult`. `tracker` is the status each linked production tracker's task moves
+to with this publish (`""` leaves it; left out, the link's `publish_status`); a status the
+studio keeps for supervisors (`publish.tracker_statuses`) is dropped and `details` says so.
+The post carries the publish version's thumbnail and its preview movie. `skip` names optional
 extracts the artist switched off (a required one runs anyway, and says so); `settings` are
 the artist's values per extract for this publish, on top of the category's. Validates,
 extracts and publishes the open work version. The publish comes only from a sealed work
@@ -1567,12 +1571,16 @@ PublishPlan = {
   validations: Check[],                  // state "idle" (or "unavailable")
   extracts: {plugin, label, optional, description, outputs: string[],
              settings: CatalogPlugin["settings"], values: object}[],
+  trackers: {tracker, label, task_id, task, status, statuses: string[], default}[],
+                                         // the tracker task the publish posts to, its
+                                         // status at the last sync, what the artist may
+                                         // pick (from the last sync) and the default
   details: string[]                      // plugins that did not load, extracts not here
 }
 ```
 
 #### `dcc.publish_start`
-`{handle, notes?, ignore?, skip?, settings?}` → `{started: boolean, job: integer}`. The
+`{handle, notes?, ignore?, skip?, settings?, tracker?}` → `{started: boolean, job: integer}`. The
 same publish as `dcc.publish`, started on its own thread so the request answers at once (a
 publish can run for minutes); `started` is false when one is already running. Read its
 steps and its `DccResult` with `dcc.publish_progress`.

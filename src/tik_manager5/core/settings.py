@@ -299,6 +299,16 @@ _PUBLISH = _keys(
             ("always", "clean"),
         ),
         (
+            "tracker_statuses",
+            "string",
+            "",
+            "Statuses artists may set",
+            "The production tracker statuses a publish may move its task to, separated by ;"
+            " (Kitsu, Flow and ftrack names). Empty offers every status the tracker lets"
+            " artists set, except approval ones (approved, final, done, complete, closed),"
+            " which stay with supervisors.",
+        ),
+        (
             "work_version_ingest",
             "combo",
             "warn",

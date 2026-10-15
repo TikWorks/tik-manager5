@@ -146,3 +146,39 @@ def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kits
     assert window._tracker_timer.interval() == 2 * 60 * 1000
     window.close_project()
     assert not window.tracker_chip.isVisible()
+
+
+def test_the_publish_window_offers_the_tracker_status(qtbot, window):
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    publish = PublishWindow(window.api, window.background)
+    qtbot.addWidget(publish)
+    plan = {
+        "ok": True,
+        "work_name": "SH0010_Animation_main",
+        "category": "Animation",
+        "work_version": 3,
+        "expected_number": 2,
+        "validations": [],
+        "extracts": [],
+        "trackers": [
+            {
+                "tracker": "kitsu",
+                "label": "Kitsu",
+                "task_id": "t1",
+                "task": "Animation",
+                "status": "Work In Progress",
+                "statuses": ["Todo", "Work In Progress", "Waiting For Approval"],
+                "default": "Waiting For Approval",
+            }
+        ],
+    }
+    publish.show_plan(plan)
+    combo = publish.tracker_rows["kitsu"]
+    assert combo.currentText() == "Waiting For Approval"
+    assert publish.options()["tracker"] == {"kitsu": "Waiting For Approval"}
+    combo.setCurrentIndex(combo.findData(""))
+    publish.show_plan(plan)  # read again after a failed publish: the choice stays
+    assert publish.options()["tracker"] == {"kitsu": ""}
+    publish.show_plan(dict(plan, trackers=[]))
+    assert "tracker" not in publish.options()

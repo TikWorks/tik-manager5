@@ -85,6 +85,8 @@ class RecordLink:
     #: Set when a person hid the record from a sync finding (``trackers.findings.hide``):
     #: ``{"by_sync": true, "reason": "canceled" | "missing"}``.
     hidden: dict[str, Any] | None = None
+    #: A tracker task's status at the last sync (on a category's link).
+    status: str = ""
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -119,6 +121,7 @@ def record_link(index, record: Record, tracker: str) -> RecordLink | None:
         str(value.get("name") or ""),
         dict(data) if isinstance(data, dict) else {},
         dict(hidden) if isinstance(hidden, dict) else None,
+        str(value.get("status") or ""),
     )
 
 

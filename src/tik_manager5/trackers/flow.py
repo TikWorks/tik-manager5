@@ -25,6 +25,11 @@ route                                                  used for
 ``POST /api/v1/entity/versions``                       the publish: a Version on the task
 ``POST /api/v1/entity/notes``                          the publish comment, on the task
 ``PUT  /api/v1/entity/tasks/<id>``                     the task's new ``sg_status_list``
+``POST /api/v1/entity/human_users/_search`` (email)    who published, to post as them
+``GET  .../versions/<id>/<field>/_upload``             where to upload the thumbnail
+                                                       (``image``) or movie
+                                                       (``sg_uploaded_movie``); then PUT the
+                                                       file there and POST the completion
 =====================================================  =======================================
 
 Searches send array filters (``application/vnd+shotgun.api3_array+json``) and page with
@@ -37,6 +42,7 @@ mid-session is renewed once.
 from __future__ import annotations
 
 import json
+import mimetypes
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,6 +52,7 @@ from typing import Any
 from tik_manager5 import __version__
 from tik_manager5.trackers.credentials import Credentials, normalize_url
 from tik_manager5.trackers.port import (
+    MOVIE_SUFFIXES,
     PostedComment,
     TrackerAuthError,
     TrackerEntity,
@@ -58,6 +65,7 @@ from tik_manager5.trackers.port import (
     TrackerUser,
     fetch_image,
     iso_date,
+    read_media,
 )
 
 __all__ = ["FlowTracker", "METADATA_PAIRING", "CANCELED_STATUSES"]
@@ -109,7 +117,13 @@ class FlowTracker:
 
     # Transport ------------------------------------------------------------------------
     def _send(
-        self, method: str, url: str, data: bytes | None, headers: dict[str, str]
+        self,
+        method: str,
+        url: str,
+        data: bytes | None,
+        headers: dict[str, str],
+        timeout: float | None = None,
+        expect_json: bool = True,
     ) -> tuple[int, Any]:
         headers = {
             "Accept": "application/json",
@@ -118,7 +132,7 @@ class FlowTracker:
         }
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with self._open(request, timeout=self.timeout) as response:
+            with self._open(request, timeout=timeout or self.timeout) as response:
                 status, raw = getattr(response, "status", 200), response.read()
         except urllib.error.HTTPError as exc:
             status = exc.code
@@ -139,6 +153,8 @@ class FlowTracker:
             )
         if not raw:
             return status, None
+        if not expect_json and status < 400:
+            return status, None  # a storage service's answer (S3 says nothing useful)
         try:
             return status, json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -408,6 +424,7 @@ class FlowTracker:
         *,
         work: str = "",
         version: int | None = None,
+        author_email: str = "",
     ) -> PostedComment:
         """A Version on the task's entity (``description`` the comment, ``sg_status_list``
         the status when given), a Note on the task linked to both, and the task's status
@@ -440,8 +457,11 @@ class FlowTracker:
             values["entity"] = entity
         if code:
             values["sg_status_list"] = code
-        if user.id.startswith("HumanUser:"):
-            values["user"] = {"type": "HumanUser", "id": _number(user.id, "HumanUser")}
+        author = self._human_user(author_email)
+        if author is None and user.id.startswith("HumanUser:"):
+            author = {"type": "HumanUser", "id": _number(user.id, "HumanUser")}
+        if author is not None:
+            values["user"] = author
         made = _flat((self._request("POST", "entity/versions", values) or {}).get("data") or {})
         if made.get("id") is None:
             raise TrackerError("Flow did not return the new version")
@@ -457,6 +477,7 @@ class FlowTracker:
                         "content": text,
                         "note_links": [link for link in (entity, version_link) if link],
                         "tasks": [task_link],
+                        **({"user": author} if author is not None else {}),
                     },
                 )
                 or {}
@@ -469,6 +490,67 @@ class FlowTracker:
             self._request("PUT", f"entity/tasks/{number}", {"sg_status_list": code})
         shown = self._statuses().get(code or str(task.get("sg_status_list") or ""), "")
         return PostedComment(f"Note:{note['id']}", task_id, shown, f"Version:{made['id']}")
+
+    def _human_user(self, email: str) -> dict[str, Any] | None:
+        """The Flow HumanUser with this email, as a link; None when there is none."""
+        if not email.strip():
+            return None
+        try:
+            found = self._search("human_users", [["email", "is", email.strip()]], ["email"])
+        except (TrackerNotFound, _Refused):
+            return None
+        return {"type": "HumanUser", "id": found[0]["id"]} if found else None
+
+    def attach_media(
+        self,
+        posted: PostedComment,
+        *,
+        thumbnail=None,
+        movie=None,
+        revision: int | None = None,
+    ) -> list[str]:
+        """The thumbnail as the Version's ``image`` and the movie as its
+        ``sg_uploaded_movie`` (what Flow's review player plays)."""
+        number = _number(posted.version_id, "Version") if posted.version_id else None
+        if number is None:
+            return []
+        done = []
+        picture = read_media(thumbnail)
+        if picture is not None:
+            self._upload(number, "image", *picture)
+            done.append("thumbnail")
+        clip = read_media(movie)
+        if clip is not None and clip[0].lower().endswith(MOVIE_SUFFIXES):
+            self._upload(number, "sg_uploaded_movie", *clip)
+            done.append("movie")
+        return done
+
+    def _upload(self, version: int, field: str, filename: str, data: bytes) -> None:
+        """Flow's three-step upload: ask where, PUT the bytes there, say it is done."""
+        answer = self._request(
+            "GET",
+            f"entity/versions/{version}/{field}/_upload",
+            query={"filename": filename},
+        )
+        info = answer.get("data") if isinstance(answer, dict) else None
+        links = answer.get("links") if isinstance(answer, dict) else None
+        if not isinstance(info, dict) or not isinstance(links, dict) or not links.get("upload"):
+            raise TrackerError(f"Flow did not say where to upload {filename}")
+        target = str(links["upload"])
+        if target.startswith("/"):
+            target = self.url + target
+        headers = {"Content-Type": mimetypes.guess_type(filename)[0] or "application/octet-stream"}
+        if target.startswith(self.url):
+            headers["Authorization"] = f"Bearer {self._token}"
+        status, put = self._send(
+            "PUT", target, data, headers, timeout=max(self.timeout, 300.0), expect_json=False
+        )
+        if status >= 400:
+            raise _Refused(f"Flow refused the upload of {filename} ({status}: {_error_text(put)})")
+        complete = str(links.get("complete_upload") or "")
+        if complete:
+            path = complete.split("/api/v1/", 1)[-1]
+            self._request("POST", path, {"upload_info": info, "upload_data": {}})
 
 
 def _error_text(answer: Any) -> str:

@@ -826,6 +826,7 @@ class Session:
         ignore: Union[Mapping[str, str], Sequence[str]] = (),
         skip: Sequence[str] = (),
         settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        tracker: Optional[Mapping[str, str]] = None,
     ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
         publish. A publish always comes from a sealed work version (TM5-106): unsaved
@@ -837,7 +838,19 @@ class Session:
         ignore, and why. The engine refuses an ignore without a reason, and records every
         validator's result on the publish version (decision 0012). ``skip`` names optional
         extracts the artist switched off, ``settings`` the artist's values per extract for
-        this publish. Each step's progress goes to ``self.progress`` as it runs."""
+        this publish. ``tracker`` is ``{tracker: status}``: the status each linked production
+        tracker's task moves to ("" leaves it; left out, the link's own). Each step's
+        progress goes to ``self.progress`` as it runs."""
+        options = {}
+        if tracker:
+            options["tracker"] = {str(k): str(v or "") for k, v in tracker.items()}
+        self.engine.publish_options = options
+        try:
+            return self._publish(notes, ignore, skip, settings)
+        finally:
+            self.engine.publish_options = {}
+
+    def _publish(self, notes, ignore, skip, settings):
         self.progress = []
         self._publish_options = {"skip": list(skip or ()), "settings": dict(settings or {})}
         ctx = self.context()
@@ -1275,6 +1288,7 @@ class Session:
                         "values": {},
                     }
                 ],
+                trackers=self._tracker_choices(ctx),
                 details=list(self.plugin_errors),
             )
         context = runner.context(
@@ -1336,8 +1350,20 @@ class Session:
             message="",
             validations=validations,
             extracts=extracts,
+            trackers=self._tracker_choices(ctx),
             details=list(self.plugin_errors) + out,
         )
+
+    def _tracker_choices(self, ctx) -> list:
+        """The production trackers this publish posts to, for the publish window: the task,
+        its status at the last sync, the statuses an artist may pick and the default."""
+        try:
+            from tik_manager5.trackers.push import publish_choices
+
+            return publish_choices(self.engine, ctx.work_version_id)
+        except Exception as exc:  # a tracker never stops a publish
+            LOG.debug("could not read the tracker choices: %s", exc)
+            return []
 
     def _scene_hash(self, ctx) -> Optional[str]:
         """The saved scene's content hash, so unchanged steps can be reused; None if unread."""

@@ -461,6 +461,7 @@ class DccHost:
                     ignore=p["ignore"] or {},
                     skip=p["skip"] or (),
                     settings=p["settings"] or {},
+                    tracker=p["tracker"] or None,
                 ),
             ),
             (
@@ -469,6 +470,7 @@ class DccHost:
                 Param("ignore", "object", required=False, nullable=True),
                 Param("skip", "array", required=False, nullable=True),
                 Param("settings", "object", required=False, nullable=True),
+                Param("tracker", "object", required=False, nullable=True),
             ),
         )
         add(
@@ -483,6 +485,7 @@ class DccHost:
                     ignore=p["ignore"] or {},
                     skip=p["skip"] or (),
                     settings=p["settings"] or {},
+                    tracker=p["tracker"] or None,
                 ),
             ),
             (
@@ -491,6 +494,7 @@ class DccHost:
                 Param("ignore", "object", required=False, nullable=True),
                 Param("skip", "array", required=False, nullable=True),
                 Param("settings", "object", required=False, nullable=True),
+                Param("tracker", "object", required=False, nullable=True),
             ),
             "{started, job}",
         )

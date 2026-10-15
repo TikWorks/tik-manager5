@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import secrets
 import sys
 import threading
@@ -70,6 +71,9 @@ class FakeKitsu:
         #: Kitsu's event log, newest last: every change below adds one.
         self.events: list[dict[str, Any]] = [{"id": "e0", "created_at": "2026-09-14T16:00:00"}]
         self.failure: int | None = None
+        #: Preview files made by add-preview, with what was uploaded to them.
+        self.previews: list[dict[str, Any]] = []
+        self._raw = b""
         self.lock = threading.RLock()
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
@@ -203,9 +207,18 @@ class FakeKitsu:
         self.stop()
 
     # Routes -----------------------------------------------------------------------------
-    def answer(self, method: str, path: str, query: dict[str, str], body: Any, token: str | None):
+    def answer(
+        self,
+        method: str,
+        path: str,
+        query: dict[str, str],
+        body: Any,
+        token: str | None,
+        raw: bytes = b"",
+    ):
         """(status, json) for one request."""
         with self.lock:
+            self._raw = raw
             self.requests.append((method, path))
             if path.startswith("/_fake/"):
                 return self._control(method, path, body)
@@ -247,6 +260,62 @@ class FakeKitsu:
             }
         if method == "GET" and parts == ["data", "projects"]:
             return 200, data["projects"]
+        if method == "GET" and parts == ["data", "persons"]:
+            return 200, [_public(p) for p in data["persons"]]
+        if (
+            method == "POST"
+            and len(parts) == 6
+            and parts[:2] == ["actions", "tasks"]
+            and parts[3] == "comments"
+            and parts[5] == "add-preview"
+        ):
+            comment = next((c for c in data["comments"] if c["id"] == parts[4]), None)
+            if comment is None or comment["object_id"] != parts[2]:
+                return 404, {"message": "Comment not found"}
+            body = body if isinstance(body, dict) else {}
+            preview = {
+                "id": str(uuid.uuid4()),
+                "task_id": parts[2],
+                "comment_id": comment["id"],
+                "revision": body.get("revision", 1),
+                "status": "processing",
+                "extension": "",
+                "uploaded": 0,
+                "filename": "",
+            }
+            self.previews.append(preview)
+            comment["previews"] = [*comment.get("previews", []), preview["id"]]
+            return 201, preview
+        if method == "POST" and parts[:2] == ["pictures", "preview-files"] and len(parts) == 3:
+            preview = next((p for p in self.previews if p["id"] == parts[2]), None)
+            if preview is None:
+                return 404, {"message": "Preview not found"}
+            found = re.search(rb'filename="([^"]*)"', self._raw)
+            if found is None:
+                return 400, {"message": "No file"}
+            filename = found.group(1).decode()
+            preview.update(
+                filename=filename,
+                extension=filename.rsplit(".", 1)[-1],
+                uploaded=len(self._raw),
+                status="ready",
+            )
+            return 201, preview
+        if (
+            method == "PUT"
+            and len(parts) == 4
+            and parts[:2] == ["actions", "preview-files"]
+            and parts[3] == "set-main-preview"
+        ):
+            preview = next((p for p in self.previews if p["id"] == parts[2]), None)
+            if preview is None:
+                return 404, {"message": "Preview not found"}
+            task = next(t for t in data["tasks"] if t["id"] == preview["task_id"])
+            for kind in ("assets", "shots", "sequences"):
+                for entity in data[kind]:
+                    if entity["id"] == task["entity_id"]:
+                        entity["preview_file_id"] = preview["id"]
+            return 200, {"id": task["entity_id"], "preview_file_id": preview["id"]}
         if method == "GET" and parts == ["data", "events", "last"]:
             limit = int(query.get("limit") or 100)
             return 200, list(reversed(self.events))[:limit]
@@ -292,6 +361,13 @@ class FakeKitsu:
             status_id = body.get("task_status_id")
             if status_id not in {s["id"] for s in data["task_status"]}:
                 return 400, {"message": "Status not found"}
+            author = person
+            if body.get("person_id"):
+                if person.get("role") not in ("admin", "manager") and not person.get("is_bot"):
+                    return 403, {"message": "Only managers can comment for someone else"}
+                author = next((p for p in data["persons"] if p["id"] == body["person_id"]), None)
+                if author is None:
+                    return 404, {"message": "Person not found"}
             comment = {
                 "id": str(uuid.uuid4()),
                 "type": "Comment",
@@ -299,7 +375,7 @@ class FakeKitsu:
                 "object_type": "Task",
                 "text": body.get("comment", ""),
                 "task_status_id": status_id,
-                "person_id": person["id"],
+                "person_id": author["id"],
                 "checklist": [],
                 "pinned": None,
                 "data": None,
@@ -353,7 +429,7 @@ class _Handler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization") or ""
         token = auth[len("Bearer ") :] if auth.startswith("Bearer ") else None
         try:
-            status, payload = self.server_state.answer(method, split.path, query, body, token)
+            status, payload = self.server_state.answer(method, split.path, query, body, token, raw)
         except Exception as exc:  # a fake's bug or a bad control call: say so, keep serving
             status, payload = 500, {"message": f"fake Kitsu error: {exc!r}"}
         picture = isinstance(payload, bytes)
@@ -369,6 +445,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         self._serve("POST")
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._serve("PUT")
 
 
 def main(argv: list[str] | None = None) -> int:

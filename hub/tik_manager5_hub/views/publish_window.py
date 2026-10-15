@@ -12,6 +12,11 @@ failure stays in its row with its message and detail, never in a popup.
 Better than TM4: a check's result is tied to the saved scene it ran on, so a result from
 before a save shows as stale; an ignore needs a reason, and every result is recorded on
 the publish version.
+
+For a project linked to a production tracker (TM5-144), a row under the notes names the
+tracker task the publish posts to, with its status at the last sync, and a "Status to"
+choice: the statuses the studio lets artists set, the link's default first selected, or
+"Leave as is". The thumbnail and preview movie go up with the post.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
@@ -163,6 +169,10 @@ class PublishWindow(QDialog):
         self.notes.setPlaceholderText("What is in this publish? (required)")
         self.notes.textChanged.connect(self._update_buttons)
         notes_layout.addWidget(self.notes, 1)
+        #: One row per linked tracker: (name, its status combo).
+        self.tracker_rows: dict[str, QComboBox] = {}
+        self.trackers_box = QVBoxLayout()
+        notes_layout.addLayout(self.trackers_box)
         split.addWidget(notes_box)
         split.setSizes([360, 220, 120])
 
@@ -229,6 +239,7 @@ class PublishWindow(QDialog):
         self.subheader.setText(sub)
         self.checks = {c["plugin"]: dict(c) for c in plan.get("validations") or []}
         self._fill_checks()
+        self._fill_trackers(plan.get("trackers") or [])
         self.extracts.setRowCount(0)
         self._extract_values = {}
         for extract in plan.get("extracts") or []:
@@ -324,12 +335,53 @@ class PublishWindow(QDialog):
             if not box.isChecked():
                 skip.append(self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole))
         settings = {k: v for k, v in self._extract_values.items() if v}
-        return {
+        out = {
             "notes": self.notes.toPlainText().strip(),
             "ignore": dict(self.reasons),
             "skip": skip,
             "settings": settings,
         }
+        if self.tracker_rows:
+            out["tracker"] = {
+                name: str(combo.currentData() or "") for name, combo in self.tracker_rows.items()
+            }
+        return out
+
+    def _fill_trackers(self, choices: list[dict[str, Any]]) -> None:
+        """A row per linked tracker: the task and its status, and the Status to choice
+        (kept when the plan is read again)."""
+        kept = {name: combo.currentData() for name, combo in self.tracker_rows.items()}
+        while self.trackers_box.count():
+            item = self.trackers_box.takeAt(0)
+            layout = item.layout()
+            while layout is not None and layout.count():
+                widget = layout.takeAt(0).widget()
+                if widget is not None:
+                    widget.deleteLater()
+        self.tracker_rows = {}
+        for choice in choices:
+            row = QHBoxLayout()
+            now = f" (now {choice['status']})" if choice.get("status") else ""
+            label = QLabel(f"{choice['label']} task {choice['task']}{now}. Status to:")
+            label.setToolTip(
+                "The publish posts its notes, thumbnail and preview to this task on "
+                f"{choice['label']} and moves it to the status picked here."
+            )
+            combo = QComboBox()
+            combo.addItem("Leave as is", "")
+            for status in choice.get("statuses") or []:
+                combo.addItem(status, status)
+            if not choice.get("statuses"):
+                combo.setToolTip(
+                    f"No statuses known yet: sync with {choice['label']} once to pick one."
+                )
+            wanted = kept.get(choice["tracker"], choice.get("default") or "")
+            combo.setCurrentIndex(max(combo.findData(wanted), 0))
+            row.addWidget(label)
+            row.addWidget(combo)
+            row.addStretch(1)
+            self.trackers_box.addLayout(row)
+            self.tracker_rows[choice["tracker"]] = combo
 
     def publish(self) -> None:
         options = self.options()

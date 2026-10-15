@@ -267,7 +267,7 @@ class Sync:
             if holder is None:
                 return  # its entity was skipped, and that was reported
             for task in tasks_of.get(entity_id, []):
-                self._ensure("category", "task", task.id, task.name, holder)
+                self._ensure("category", "task", task.id, task.name, holder, status=task.status)
 
         def task_of(entity: TrackerEntity, parent: _Node | None) -> None:
             categories(entity.id, self._ensure_entity(entity, parent, "task"))
@@ -428,11 +428,13 @@ class Sync:
         return f"new:{self._serial}"
 
     def _link_value(
-        self, entity: str, tracker_id: str, name: str, data: dict[str, Any]
+        self, entity: str, tracker_id: str, name: str, data: dict[str, Any], status: str = ""
     ) -> dict[str, Any]:
         value: dict[str, Any] = {"entity": entity, "id": tracker_id, "name": name}
         if data:
             value["data"] = dict(sorted(data.items()))
+        if status:
+            value["status"] = status
         return value
 
     def _ensure(
@@ -446,8 +448,11 @@ class Sync:
         subproject_type: str = "",
         metadata: dict[str, Any] | None = None,
         canceled: bool = False,
+        status: str = "",
     ) -> _Node | None:
-        """Find (by link, then by label) or plan the record mirroring one tracker entity."""
+        """Find (by link, then by label) or plan the record mirroring one tracker entity.
+        ``status`` is a tracker task's status, remembered on its category's link (the
+        publish window shows it)."""
         metadata = metadata or {}
         name = safe_name(raw_name, tracker_id) if entity != "root" else raw_name
         key = (kind, entity, tracker_id)
@@ -495,7 +500,7 @@ class Sync:
                         record.id,
                     )
                 )
-            self._plan_update(linked, name, metadata, path, what)
+            self._plan_update(linked, name, metadata, path, what, status)
             return _Node(record.id, path, record.id)
 
         if parent is None:
@@ -531,7 +536,7 @@ class Sync:
                     self._next_key(),
                     record_id=sibling.id,
                     metadata=self._new_metadata(sibling.id, metadata),
-                    link=self._link_value(entity, tracker_id, name, metadata),
+                    link=self._link_value(entity, tracker_id, name, metadata, status),
                 )
                 self._plan.changes.append(change)
                 planned.add(naming.collision_key(name))
@@ -591,7 +596,7 @@ class Sync:
             parent=parent.ref,
             subproject_type=subproject_type,
             metadata=dict(metadata),
-            link=self._link_value(entity, tracker_id, name, metadata),
+            link=self._link_value(entity, tracker_id, name, metadata, status),
         )
         self._plan.changes.append(change)
         return _Node(change.key, path, None)
@@ -612,7 +617,13 @@ class Sync:
         return out
 
     def _plan_update(
-        self, linked: RecordLink, name: str, metadata: dict[str, Any], path: str, what: str
+        self,
+        linked: RecordLink,
+        name: str,
+        metadata: dict[str, Any],
+        path: str,
+        what: str,
+        status: str = "",
     ) -> None:
         index = self._index
         record = linked.record
@@ -656,8 +667,14 @@ class Sync:
                     changed_md[key] = value
                     before = "unset" if own is None else md.format_value(own)
                     details.append(f"{key} {before} -> {md.format_value(value)}")
-        new_link = self._link_value(linked.entity, linked.id, name, metadata or linked.data)
-        old_link = self._link_value(linked.entity, linked.id, linked.name, linked.data)
+        if status and status != linked.status:
+            details.append(f"Status on {self.tracker.label} {linked.status or 'unset'} -> {status}")
+        new_link = self._link_value(
+            linked.entity, linked.id, name, metadata or linked.data, status or linked.status
+        )
+        old_link = self._link_value(
+            linked.entity, linked.id, linked.name, linked.data, linked.status
+        )
         if not rename_to and not changed_md and new_link == old_link:
             return
         if not details:

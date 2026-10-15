@@ -216,7 +216,18 @@ _FTRACK_SCHEMA = {
     "Type": {"id", "name", "sort"},
     "AssetType": {"id", "name", "short"},
     "Asset": {"id", "name", "context_id", "type_id"},
-    "AssetVersion": {"id", "asset_id", "task_id", "version", "comment", "user_id", "status_id"},
+    "AssetVersion": {
+        "id",
+        "asset_id",
+        "task_id",
+        "version",
+        "comment",
+        "user_id",
+        "status_id",
+        "thumbnail_id",
+    },
+    "FileComponent": {"id", "name", "file_type", "size", "version_id"},
+    "ComponentLocation": {"id", "component_id", "location_id", "resource_identifier"},
     "Note": {"id", "content", "parent_id", "parent_type", "user_id"},
     **{
         t: {
@@ -245,6 +256,8 @@ class FakeFtrack(FakeServer):
     def __init__(self) -> None:
         super().__init__()
         self.db: dict[str, list[dict[str, Any]]] = {}
+        #: FileComponent id -> the bytes PUT for it.
+        self.uploads: dict[str, bytes] = {}
         self._build()
 
     def _new(self, kind: str, **values: Any) -> dict[str, Any]:
@@ -415,6 +428,12 @@ class FakeFtrack(FakeServer):
 
     # The API ------------------------------------------------------------------------------
     def answer(self, method, path, query, headers, raw):
+        if method == "PUT" and path.startswith("/_upload/"):
+            component = self._find("FileComponent", path[len("/_upload/") :])
+            if component is None or headers.get("X-Upload-Token") != "fake":
+                return 403, {"message": "bad upload"}
+            self.uploads[component["id"]] = raw
+            return 200, None
         if method != "POST" or path.rstrip("/") != "/api":
             return 404, {"exception": "NotFound", "content": f"No route {method} {path}"}
         user = next(
@@ -455,6 +474,14 @@ class FakeFtrack(FakeServer):
             return self._query(str(operation.get("expression") or ""))
         if action == "create":
             return self._create(operation.get("entity_type"), operation.get("entity_data") or {})
+        if action == "get_upload_metadata":
+            component = self._find("FileComponent", operation.get("component_id"))
+            if component is None:
+                self._fail("No such component")
+            return {
+                "url": f"{self.url}/_upload/{component['id']}",
+                "headers": {"Content-Type": "application/octet-stream", "X-Upload-Token": "fake"},
+            }
         if action == "update":
             return self._update(
                 operation.get("entity_type"),
@@ -535,6 +562,8 @@ class FakeFtrack(FakeServer):
         "Asset": ("name", "context_id", "type_id"),
         "AssetVersion": ("asset_id", "task_id"),
         "Note": ("content", "parent_id", "parent_type", "user_id"),
+        "FileComponent": ("name",),
+        "ComponentLocation": ("component_id", "location_id", "resource_identifier"),
     }
 
     def _create(self, kind: Any, data: dict[str, Any]) -> dict[str, Any]:
@@ -554,6 +583,9 @@ class FakeFtrack(FakeServer):
                 v for v in self.db.get("AssetVersion", []) if v["asset_id"] == record["asset_id"]
             ]
             record["version"] = len(mine) + 1
+        if kind == "ComponentLocation":
+            if record["component_id"] not in self.uploads:
+                self._fail("The component's file was not uploaded")
         if kind == "Note" and not self._find(record["parent_type"], record["parent_id"]):
             self._fail(f"No {record['parent_type']} {record['parent_id']}")
         if kind == "Asset" and not any(self._find(k, record["context_id"]) for k in _CONTEXTS):
@@ -568,6 +600,11 @@ class FakeFtrack(FakeServer):
         record = self._find(str(kind), key[0] if key else None)
         if record is None:
             self._fail(f"No {kind} {key}")
+        if kind == "AssetVersion" and set(data) == {"thumbnail_id"}:
+            if not self._find("FileComponent", data["thumbnail_id"]):
+                self._fail("No such component")
+            record.update(data)
+            return {"action": "update", "data": {"__entity_type__": kind, **record}}
         if set(data) - {"status_id"}:
             self._fail(f"Cannot update {sorted(data)} here")
         if not self._find("Status", data["status_id"]):
@@ -627,6 +664,8 @@ _FLOW_FIELDS = {
         "description",
         "sg_status_list",
         "user",
+        "image",
+        "sg_uploaded_movie",
     },
     "Note": {"subject", "content", "project", "note_links", "tasks", "user"},
 }
@@ -646,6 +685,8 @@ class FakeFlow(FakeServer):
         self.db: dict[str, list[dict[str, Any]]] = {kind: [] for kind in _FLOW_TYPES}
         self.ids = itertools.count(1)
         self.tokens: dict[str, dict[str, Any]] = {}
+        #: (Version id, field) -> (file name, bytes) PUT by an upload.
+        self.uploads: dict[tuple[int, str], tuple[str, bytes]] = {}
         self._build()
 
     def _new(self, kind: str, **values: Any) -> dict[str, Any]:
@@ -878,6 +919,8 @@ class FakeFlow(FakeServer):
             kind = _FLOW_BY_COLLECTION.get(parts[1])
             if kind is None or (kind == "Episode" and not self.episodes_enabled):
                 raise self._error(400, "Invalid entity", f"Entity type {parts[1]!r} does not exist")
+            if len(parts) == 5 and parts[4] == "_upload" and kind == "Version":
+                return self._upload(method, parts[2], parts[3], query, raw)
             if method == "POST" and len(parts) == 3 and parts[2] == "_search":
                 if (headers.get("Content-Type") or "").split(";")[0] != _ARRAY:
                     raise self._error(400, "Bad content type", "array filters need " + _ARRAY)
@@ -1034,6 +1077,45 @@ class FakeFlow(FakeServer):
         if kind == "Version" and session.get("user") and "user" not in data:
             record["user"] = self._link(session["user"])
         return 201, {"data": self._shape(record, None)}
+
+    def _upload(self, method: str, version_id: str, field: str, query, raw: bytes):
+        """Flow's upload: GET says where, PUT sends the bytes, POST completes it."""
+        record = self._get("Version", version_id)
+        if record is None:
+            raise self._error(404, "Record not found", f"Version {version_id}")
+        if field not in ("image", "sg_uploaded_movie"):
+            raise self._error(400, "Invalid field", f"cannot upload to {field}")
+        base = f"/api/v1/entity/versions/{version_id}/{field}/_upload"
+        if method == "GET":
+            filename = query.get("filename") or ""
+            return 200, {
+                "data": {
+                    "timestamp": "2026-10-15T00:00:00Z",
+                    "upload_type": "Thumbnail" if field == "image" else "Attachment",
+                    "upload_id": None,
+                    "storage_service": "sg",
+                    "original_filename": filename,
+                    "multipart_upload": False,
+                },
+                "links": {
+                    "upload": f"{base}?signature=fake&filename={filename}",
+                    "complete_upload": base,
+                },
+            }
+        if method == "PUT":
+            if query.get("signature") != "fake":
+                raise self._error(403, "Forbidden", "bad upload signature")
+            self.uploads[(record["id"], field)] = (query.get("filename") or "", raw)
+            return 200, None
+        if method == "POST":
+            info = (_json(raw) or {}).get("upload_info") or {}
+            name = info.get("original_filename") or ""
+            sent = self.uploads.get((record["id"], field))
+            if sent is None or sent[0] != name:
+                raise self._error(400, "Upload not found", f"nothing uploaded for {name!r}")
+            record[field] = {"name": name, "size": len(sent[1])}
+            return 200, {"data": self._shape(record, [field])}
+        raise self._error(405, "Method not allowed", method)
 
     def _update(self, kind: str, entity_id: str, data: dict[str, Any]):
         record = self._get(kind, entity_id)

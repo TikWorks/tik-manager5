@@ -173,3 +173,30 @@ when a project opens and then every ten minutes (two while the tracker is unreac
   syncs stay quiet) and restores it when the tracker brings it back.
 - Tested against the local fakes only: the Kitsu events route and Flow's EventLogEntry
   search follow their documented APIs.
+
+## Publishing to the tracker (TM5-144)
+
+TM4's publish dialog showed a tracker task and a "status to" combo and uploaded the
+playblast. TM5's publish window does the same, and:
+
+- **The task and its status.** Sync remembers each tracker task's status on its
+  category's link (`status`), so the window shows "Kitsu task Animation (now Work In
+  Progress)" without asking the tracker.
+- **Statuses artists may set.** The studio's `publish.tracker_statuses` lists them; when it
+  is empty every status the tracker lets artists set is offered except approval ones
+  (approved, final, done, complete, closed). The link's `publish_status` is the default, and
+  "Leave as is" keeps the task's status. A status outside the list is dropped at post time
+  too, whoever asks. The choice reaches the publish hook through
+  `Engine.publish_options["tracker"]` and is kept on a pending push, so a retry sets it.
+- **Thumbnail and preview.** The publish version's thumbnail and its first preview movie go
+  up with the post: Kitsu gets a preview revision numbered as the publish version on the
+  comment (the movie, else the picture) and makes it the entity's thumbnail; Flow gets the
+  Version's `image` and `sg_uploaded_movie`; ftrack gets components on the AssetVersion in
+  the server location, the thumbnail as its `thumbnail_id`. An upload that fails leaves the
+  post posted with `media: "pending"`, and the retry uploads only the media.
+- **The right author.** The post is made as the tracker person whose email is the
+  publishing person's (the project's principal record), where the tracker allows a login to
+  post for someone (a Kitsu manager or bot, Flow and ftrack scripts); else as the login.
+- Who counts as a supervisor (so may pick approval statuses) waits for the people and
+  access work (TM5-120..126); until then the allowlist applies to every publish.
+- Tested against the local fakes only.

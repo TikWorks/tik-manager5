@@ -14,6 +14,7 @@ get_projects       ``projects()`` / ``project(id)``
 get_all_* + tasks  ``pull(project_id)`` -> ``TrackerSnapshot``
 status lists       ``statuses()``
 publish_version    ``post_publish(task_id, text, status)``
+(new in TM5)       ``attach_media(posted, thumbnail, movie)``
 =================  ===============================================
 
 An adapter turns its tracker's entities into ``TrackerEntity`` (``asset_type``, ``asset``,
@@ -27,8 +28,11 @@ Adapters are standard library only, like the rest of the engine. Errors are
 
 from __future__ import annotations
 
+import mimetypes
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from tik_manager5.core.errors import TikError
@@ -50,6 +54,10 @@ __all__ = [
     "TrackerSnapshot",
     "PostedComment",
     "TrackerPort",
+    "MEDIA_LIMIT",
+    "MOVIE_SUFFIXES",
+    "multipart",
+    "read_media",
 ]
 
 #: The tracker entities sync knows, in the order parents come before children.
@@ -204,6 +212,40 @@ class PostedComment:
     version_id: str = ""
 
 
+#: The largest thumbnail or preview movie uploaded with a publish.
+MEDIA_LIMIT = 2 * 1024 * 1024 * 1024
+#: Preview files a tracker plays as a movie.
+MOVIE_SUFFIXES = (".mov", ".mp4", ".m4v", ".avi", ".webm", ".mkv")
+
+
+def read_media(path: str | Path | None) -> tuple[str, bytes] | None:
+    """(file name, bytes) of a thumbnail or preview to upload; None when there is none,
+    it is missing or it is too big."""
+    if not path:
+        return None
+    source = Path(path)
+    try:
+        if not source.is_file() or source.stat().st_size > MEDIA_LIMIT:
+            return None
+        return source.name, source.read_bytes()
+    except OSError:
+        return None
+
+
+def multipart(field_name: str, filename: str, data: bytes) -> tuple[bytes, str]:
+    """A ``multipart/form-data`` body holding one file: (body, content type)."""
+    boundary = "tik" + secrets.token_hex(16)
+    kind = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    safe = filename.replace('"', "_").replace("\r", "_").replace("\n", "_")
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{field_name}"; filename="{safe}"\r\n'
+        f"Content-Type: {kind}\r\n\r\n"
+    ).encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    return head + data + tail, f"multipart/form-data; boundary={boundary}"
+
+
 @runtime_checkable
 class TrackerPort(Protocol):
     """One connection to one tracker server. ``name`` is the link key (``kitsu``),
@@ -239,8 +281,24 @@ class TrackerPort(Protocol):
         *,
         work: str = "",
         version: int | None = None,
+        author_email: str = "",
     ) -> PostedComment:
         """Comment on a task for a new publish version, moving it to ``status`` when given
         (TM4's ``publish_version``). ``work`` (the work's label) and ``version`` (the publish
-        version's number) name what trackers with versions of their own create."""
+        version's number) name what trackers with versions of their own create.
+        ``author_email`` is the artist who published: the post is made as the tracker person
+        with that email when the tracker allows it, else as the logged-in user."""
+        ...
+
+    def attach_media(
+        self,
+        posted: PostedComment,
+        *,
+        thumbnail: str | Path | None = None,
+        movie: str | Path | None = None,
+        revision: int | None = None,
+    ) -> list[str]:
+        """Upload the publish's thumbnail and preview movie onto what ``post_publish``
+        made (TM4 uploaded the playblast to Kitsu or ShotGrid). ``revision`` is the publish
+        version number. Returns what was attached (``thumbnail``, ``movie``)."""
         ...
