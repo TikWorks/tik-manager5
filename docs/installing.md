@@ -97,6 +97,21 @@ What it writes, all in your own user folders:
 
 Restart the DCC afterwards.
 
+### Houdini
+
+The **Tik Manager** menu and shelf have three tools, as in Tik Manager 4: **Tik Manager**
+opens the hub attached to this Houdini (in front of its main window), **New Version** and
+**Publish Scene** run on the open work version without the hub. On every start, open and
+save, `$JOB` is set to the project the scene is in (or `TIK_PROJECT_ROOT`), so file paths
+written as `$JOB/...` work on every machine.
+
+On first start Houdini builds the **Tik Import** nodes into
+`<user folder>/otls/tik_manager5_loaders.hda` (SOP and LOP). Drop one, press **Pick
+Publish...**, and choose whether it follows the publish's **LIVE** or **PROMOTED** version
+or a pinned number; LIVE and PROMOTED nodes pick up new versions when the scene opens.
+The node stores the publish's id, so renaming tasks or works never breaks it. Tik Import
+needs a Houdini whose Python runs Tik Manager (Houdini 20 or newer).
+
 ## Running a relay
 
 Only needed when your team shares a project through Dropbox, Google Drive, OneDrive or

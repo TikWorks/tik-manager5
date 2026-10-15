@@ -21,9 +21,10 @@ Python 3.9 syntax: this file runs inside Houdini.
 
 from __future__ import annotations
 
+import json
 import os
 import re
-from typing import List, Optional
+from typing import Any, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
@@ -40,6 +41,16 @@ HIP_FORMATS = [".hip", ".hiplc", ".hipnc"]
 #: Spare parameter names of an input stamp.
 STAMP_ID_PARM = "tik_publish_version_id"
 STAMP_NUMBER_PARM = "tik_publish_version_number"
+#: Spare parameter noting how a stamped node came in (JSON: role, mode, ingestor).
+STAMP_INGEST_PARM = "tik_ingest_info"
+
+#: Node type -> the parameter holding the file it reads (what update repaths).
+FILE_PARMS = {
+    "alembic": "fileName",
+    "file": "file",
+    "reference": "filepath1",
+    "sublayer": "filepath1",
+}
 
 #: Network roots a merged ``.hip`` can add nodes to.
 MERGE_ROOTS = ("/obj", "/stage", "/out", "/mat", "/ch", "/shop", "/img", "/tasks")
@@ -92,6 +103,17 @@ def node_name_for(path: str) -> str:
     stem = os.path.basename(_split_ext(path)[0])
     name = re.sub(r"[^A-Za-z0-9_]", "_", stem) or "tik_input"
     return "_" + name if name[0].isdigit() else name
+
+
+def set_job(project_root: Optional[str]) -> bool:
+    """Point ``$JOB`` at ``project_root`` (TM4's set project), so file parameters written as
+    ``$JOB/...`` resolve on every machine and OS. False when there is no root."""
+    if not project_root:
+        return False
+    root = str(project_root).replace("\\", "/").rstrip("/")
+    _hou().putenv("JOB", root)
+    os.environ["JOB"] = root
+    return True
 
 
 def job_relative(path: str) -> str:
@@ -240,6 +262,71 @@ class HoudiniHandler(DccHandler):
                 except (TypeError, ValueError):
                     number = 0
             yield publish_version_id, number, node.path()
+
+    def _node(self, node):
+        found = _hou().node(node) if isinstance(node, str) else node
+        if found is None:
+            raise LookupError("There is no node %s in the scene." % node)
+        return found
+
+    def read_input_paths(self) -> List[str]:
+        """The files this scene's own loaders read (Alembic and File SOPs, LOP references
+        and sublayers), expanded; nodes inside locked assets are left out."""
+        paths = []
+        for node in _hou().node("/").allSubChildren(recurse_in_locked_nodes=False):
+            parm = node.parm(FILE_PARMS.get(node.type().name(), ""))
+            value = parm.eval() if parm is not None else ""
+            if value:
+                paths.append(os.path.abspath(str(value)))
+        return paths
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        self._set_locked_string(
+            self._node(node), STAMP_INGEST_PARM, "Tik Ingest Info", json.dumps(dict(info))
+        )
+
+    def ingest_info(self, node) -> dict:
+        parm = self._node(node).parm(STAMP_INGEST_PARM)
+        if parm is None:
+            return {}
+        try:
+            info = json.loads(parm.eval() or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    def select_nodes(self, nodes) -> None:
+        hou = _hou()
+        hou.clearAllSelected()
+        for node in nodes:
+            self._node(node).setSelected(True)
+
+    def remove_input(self, node) -> None:
+        """Destroy the node; an ingest's geometry object goes with its only SOP."""
+        node = self._node(node)
+        parent = node.parent()
+        node.destroy()
+        if (
+            parent is not None
+            and parent.type().name() == "geo"
+            and parent.path().startswith("/obj/")
+            and not parent.children()
+        ):
+            parent.destroy()
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Point a loader (Alembic or File SOP, LOP reference or sublayer) at ``abs_path``;
+        a Tik Import loader moves to that version; a merged scene cannot be repathed."""
+        from tik_bridge.houdini_setup import loaders
+
+        node = self._node(node)
+        if loaders.is_loader(node):
+            return loaders.retarget(node, abs_path)
+        parm = node.parm(FILE_PARMS.get(node.type().name(), ""))
+        if parm is None:
+            return False
+        parm.set(job_relative(abs_path))
+        return True
 
     # -- ingest (TM4's ingest/source.py, alembic.py, stl.py, usd.py) -------------------------------
 

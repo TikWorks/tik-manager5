@@ -1099,6 +1099,7 @@ CatalogPlugin = {
   kind: "validator" | "extractor", name: string, label: string, description: string,
   scope: string, ignorable: boolean, optional: boolean, extensions: string[],
   dccs: string[],                                  // the DCCs that have it
+  dcc_extensions: {[dcc: string]: string[]},       // what it writes in each of them
   settings: {[key: string]: {default, type, label, choices: any[], help} | {group: {...}}}
 }
 ```

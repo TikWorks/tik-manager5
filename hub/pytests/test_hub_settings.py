@@ -272,8 +272,8 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     lines = preview_lines("Rig", rig["value"], dialog.catalog())
     houdini = next(line for line in lines if "Houdini" in line)
     assert houdini == (
-        "Rig in Houdini runs 0 validators and publishes the scene file as it is; "
-        "not in Houdini: forbidden_nodes, unique_names, ngons, source, alembic."
+        "Rig in Houdini runs 0 validators and produces source (.hip, .hiplc, .hipnc), "
+        "alembic (.abc); not in Houdini: forbidden_nodes, unique_names, ngons."
     )
 
 

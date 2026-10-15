@@ -58,4 +58,12 @@ def test_the_catalog_names_every_plugin_and_its_dccs(rpc, tmp_path, monkeypatch)
     assert forbidden["type"] == "list" and "unknown" in forbidden["default"]
     alembic = plugins[("extractor", "alembic")]
     assert alembic["extensions"] == [".abc"] and alembic["settings"]
+    # Houdini's own plugins too (TM5-46); a name both DCCs have says what each writes.
+    source = plugins[("extractor", "source")]
+    assert source["dccs"] == ["maya", "houdini"]
+    assert source["dcc_extensions"] == {
+        "maya": [".mb", ".ma"],
+        "houdini": [".hip", ".hiplc", ".hipnc"],
+    }
+    assert plugins[("validator", "missing_files")]["dccs"] == ["houdini"]
     assert not any(p["kind"] == "ingestor" for p in got["plugins"])

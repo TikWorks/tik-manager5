@@ -160,9 +160,12 @@ def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "extensions": list(getattr(plugin, "extensions", ()) or ()),
                     "settings": schema_dict(plugin().settings_schema()),
                     "dccs": [],
+                    "dcc_extensions": {},
                 }
             if dcc not in entry["dccs"]:
                 entry["dccs"].append(dcc)
+                # Same name, other files: Houdini's source writes .hip, Maya's .mb.
+                entry["dcc_extensions"][dcc] = list(getattr(info.plugin, "extensions", ()) or ())
         for e in registry.errors:
             errors.setdefault(
                 e.source,

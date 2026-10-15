@@ -72,10 +72,7 @@ def preview_lines(category: str, definition: dict[str, Any], catalog: dict[str, 
         count = len(have["validator"])
         line = f"{category} in {display_name(dcc)} runs {count} validator{'s' * (count != 1)}"
         if produced:
-            outputs = ", ".join(
-                p["name"] + (f" ({', '.join(p['extensions'])})" if p["extensions"] else "")
-                for p in produced
-            )
+            outputs = ", ".join(_output(p, dcc) for p in produced)
             line += f" and produces {outputs}"
         else:
             # The bridge publishes the scene file when no listed extract runs there.
@@ -84,6 +81,12 @@ def preview_lines(category: str, definition: dict[str, Any], catalog: dict[str, 
             line += f"; not in {display_name(dcc)}: {', '.join(missing)}"
         lines.append(line + ".")
     return lines
+
+
+def _output(plugin: dict[str, Any], dcc: str) -> str:
+    """``source (.hip, .hiplc, .hipnc)``: what an extractor writes in ``dcc``."""
+    extensions = (plugin.get("dcc_extensions") or {}).get(dcc, plugin.get("extensions") or [])
+    return plugin["name"] + (f" ({', '.join(extensions)})" if extensions else "")
 
 
 class _PluginList(QGroupBox):

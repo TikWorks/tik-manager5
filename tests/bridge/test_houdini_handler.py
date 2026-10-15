@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-import types
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -20,239 +19,7 @@ from tik_bridge.handlers.houdini import (
 )
 from tik_bridge.session import Session
 
-
-class LicenseType:
-    Commercial = "Commercial"
-    Indie = "Indie"
-    Apprentice = "Apprentice"
-    ApprenticeHD = "ApprenticeHD"
-    Education = "Education"
-
-
-class Parm:
-    def __init__(self, value=""):
-        self.value = value
-        self.locked = False
-
-    def set(self, value, **_kwargs):
-        if self.locked:
-            raise RuntimeError("parm is locked")
-        self.value = value
-
-    def eval(self):
-        return self.value
-
-    def lock(self, on):
-        self.locked = on
-
-
-class StringParmTemplate:
-    def __init__(self, name, label, num_components):
-        assert num_components == 1
-        self.name, self.label = name, label
-
-
-class ParmTemplateGroup:
-    def __init__(self, templates):
-        self.templates = list(templates)
-
-    def append(self, template):
-        self.templates.append(template)
-
-
-#: Parameters each fake node type starts with.
-TYPE_PARMS = {
-    "alembic": ["fileName"],
-    "file": ["file"],
-    "reference": ["filepath1"],
-    "sublayer": ["filepath1"],
-}
-
-
-class Node:
-    def __init__(self, hou, path, node_type, locked=False):
-        self.hou, self._path, self.type, self.locked_hda = hou, path, node_type, locked
-        self.parms = {name: Parm() for name in TYPE_PARMS.get(node_type, [])}
-        self.spare = []
-        hou.nodes[path] = self
-
-    def path(self):
-        return self._path
-
-    def name(self):
-        return self._path.rsplit("/", 1)[-1]
-
-    def children(self):
-        prefix = self._path.rstrip("/") + "/"
-        return [
-            n
-            for p, n in self.hou.nodes.items()
-            if p != self._path and p.startswith(prefix) and "/" not in p[len(prefix) :]
-        ]
-
-    def allSubChildren(self, recurse_in_locked_nodes=True):  # noqa: N802
-        out = []
-        for child in self.children():
-            out.append(child)
-            if recurse_in_locked_nodes or not child.locked_hda:
-                out.extend(child.allSubChildren(recurse_in_locked_nodes))
-        return out
-
-    def createNode(self, node_type, node_name=None):  # noqa: N802
-        base = node_name or node_type + "1"
-        name, i = base, 1
-        parent = self._path.rstrip("/")
-        while f"{parent}/{name}" in self.hou.nodes:
-            name, i = f"{base}{i}", i + 1
-        node = Node(self.hou, f"{parent}/{name}", node_type)
-        if node_type == "geo":
-            Node(self.hou, node.path() + "/file1", "file")  # old Houdinis add one
-        return node
-
-    def setName(self, name, unique_name=False):  # noqa: N802
-        del self.hou.nodes[self._path]
-        self._path = self._path.rsplit("/", 1)[0] + "/" + name
-        self.hou.nodes[self._path] = self
-
-    def destroy(self):
-        del self.hou.nodes[self._path]
-
-    def moveToGoodPosition(self):  # noqa: N802
-        pass
-
-    def parm(self, name):
-        return self.parms.get(name)
-
-    def parmTemplateGroup(self):  # noqa: N802
-        return ParmTemplateGroup(self.spare)
-
-    def setParmTemplateGroup(self, group):  # noqa: N802
-        for template in group.templates:
-            if template.name not in self.parms:
-                self.parms[template.name] = Parm()
-        self.spare = list(group.templates)
-
-
-class FlipbookSettings:
-    def __init__(self, log):
-        self.log = log
-
-    def stash(self):
-        return self
-
-    def __getattr__(self, name):
-        def record(*args):
-            self.log[name] = args[0] if len(args) == 1 else args
-
-        return record
-
-
-class SceneViewer:
-    def __init__(self, hou):
-        self.hou = hou
-        self.settings = {}
-
-    def flipbookSettings(self):  # noqa: N802
-        return FlipbookSettings(self.settings)
-
-    def curViewport(self):  # noqa: N802
-        return "viewport"
-
-    def flipbook(self, viewport, settings):
-        assert viewport == "viewport"
-        self.hou.calls.append(("flipbook", dict(self.settings)))
-        Path(self.settings["output"]).write_bytes(b"jpg")
-
-
-class HipFile:
-    def __init__(self, hou):
-        self.hou = hou
-        self._path = "/home/artist/untitled.hip"
-        self.new = True
-        self.dirty = False
-
-    def path(self):
-        return self._path
-
-    def isNewFile(self):  # noqa: N802
-        return self.new
-
-    def hasUnsavedChanges(self):  # noqa: N802
-        return self.dirty
-
-    def save(self, file_name=None, **_kwargs):
-        self.hou.calls.append(("save", file_name))
-        if file_name:
-            self._path = file_name
-        Path(self._path).write_text("hip " + Path(self._path).suffix)
-        self.new = self.dirty = False
-
-    def load(self, path, suppress_save_prompt=False, ignore_load_warnings=False):
-        self.hou.calls.append(("load", path, suppress_save_prompt))
-        self._path, self.new, self.dirty = path, False, False
-
-    def merge(self, path, node_pattern="*", overwrite_on_conflict=False, **_kwargs):
-        self.hou.calls.append(("merge", path, node_pattern, overwrite_on_conflict))
-        geo = Node(self.hou, "/obj/merged_geo", "geo")
-        upstream = Node(self.hou, "/obj/merged_geo/abc", "alembic")
-        upstream.parms[STAMP_ID_PARM] = Parm("pub-upstream")
-        upstream.parms[STAMP_NUMBER_PARM] = Parm("7")
-        return geo
-
-
-class Playbar:
-    def __init__(self):
-        self.frame_range = (1.0, 120.0)
-        self.playback_range = (1001.0, 1100.0)
-
-    def frameRange(self):  # noqa: N802
-        return self.frame_range
-
-    def playbackRange(self):  # noqa: N802
-        return self.playback_range
-
-    def setFrameRange(self, start, end):  # noqa: N802
-        self.frame_range = (start, end)
-
-    def setPlaybackRange(self, start, end):  # noqa: N802
-        self.playback_range = (start, end)
-
-
-def make_hou(license_category="Commercial"):
-    hou = types.ModuleType("hou")
-    hou.calls = []
-    hou.nodes = {}
-    hou.env = {}
-    hou.ui_available = True
-    hou.license = license_category
-    hou.licenseCategoryType = LicenseType
-    hou.licenseCategory = lambda: hou.license
-    hou.isApprentice = lambda: hou.license == "Apprentice"
-    hou.applicationVersion = lambda: (20, 5, 370)
-    hou.isUIAvailable = lambda: hou.ui_available
-    hou.hipFile = HipFile(hou)
-    hou.playbar = Playbar()
-    hou.current_fps = 24.0
-
-    def set_fps(value):
-        hou.current_fps = value
-        hou.playbar.frame_range = (0.0, 0.0)  # Houdini rescales the playbar
-
-    hou.fps = lambda: hou.current_fps
-    hou.setFps = set_fps
-    hou.frame = lambda: 1042.0
-    hou.getenv = lambda name, default=None: hou.env.get(name, default)
-    hou.StringParmTemplate = StringParmTemplate
-    viewer = SceneViewer(hou)
-    hou.viewer = viewer
-    hou.paneTabType = types.SimpleNamespace(SceneViewer="SceneViewer")
-    desktop = types.SimpleNamespace(paneTabOfType=lambda kind: viewer)
-    hou.ui = types.SimpleNamespace(curDesktop=lambda: desktop)
-    hou.qt = types.SimpleNamespace(mainWindow=lambda: "houdini-main-window")
-    for path in ("/", "/obj", "/out"):
-        Node(hou, path, "root")
-    hou.node = lambda path: hou.nodes.get(path)
-    return hou
+from .fake_hou import Node, Parm, make_hou
 
 
 @pytest.fixture
@@ -312,7 +79,7 @@ def test_scene_state_open_and_plain_save(hou, tmp_path):
 def test_thumbnail_flipbooks_current_frame(hou, tmp_path):
     path = tmp_path / "thumbs" / "main_v001.jpg"
     assert HoudiniHandler().capture_thumbnail(str(path), 220, 124)
-    ((name, settings),) = [c for c in hou.calls if c[0] == "flipbook"]
+    ((name, settings, _camera),) = [c for c in hou.calls if c[0] == "flipbook"]
     assert settings["frameRange"] == (1042.0, 1042.0)
     assert settings["output"] == str(path).replace("\\", "/")
     assert settings["resolution"] == (220, 124)
@@ -347,9 +114,9 @@ def test_stamps_round_trip_and_ingest(hou, tmp_path):
     abc = tmp_path / "publish" / "ALEMBIC_bob_v003.abc"
     (sop_path,) = handler.ingest(str(abc), "pub-abc", 3, mode="import")
     sop = hou.nodes[sop_path]
-    assert sop.type == "alembic"
+    assert sop.type_name == "alembic"
     assert sop_path == "/obj/ALEMBIC_bob_v003/ALEMBIC_bob_v003"
-    assert sop.parm("fileName").eval() == "$JOB/publish/ALEMBIC_bob_v003.abc"
+    assert sop.parm("fileName").unexpandedString() == "$JOB/publish/ALEMBIC_bob_v003.abc"
     # TM4 empties the new geo container of Houdini's default nodes.
     assert [n.name() for n in hou.nodes["/obj/ALEMBIC_bob_v003"].children()] == ["ALEMBIC_bob_v003"]
     assert sop.parm(STAMP_ID_PARM).eval() == "pub-abc"
@@ -358,13 +125,13 @@ def test_stamps_round_trip_and_ingest(hou, tmp_path):
 
     (usd_path,) = handler.ingest("/elsewhere/set.v2.usd", "pub-usd", 2, mode="reference")
     assert usd_path == "/stage/set_v2"
-    assert hou.nodes[usd_path].type == "reference"
+    assert hou.nodes[usd_path].type_name == "reference"
     assert hou.nodes[usd_path].parm("filepath1").eval() == "/elsewhere/set.v2.usd"
     (layer_path,) = handler.ingest("/elsewhere/lighting.usda", "pub-lgt", 1, mode="sublayer")
-    assert hou.nodes[layer_path].type == "sublayer"
+    assert hou.nodes[layer_path].type_name == "sublayer"
 
     (file_path,) = handler.ingest(str(tmp_path / "rock.bgeo.sc"), "pub-rock", 5)
-    assert hou.nodes[file_path].type == "file"
+    assert hou.nodes[file_path].type_name == "file"
     assert file_path.endswith("/rock")
 
     merged = handler.ingest(str(tmp_path / "SOURCE_fx_v001.hip"), "pub-fx", 1, mode="reference")
@@ -407,7 +174,7 @@ def test_name_and_path_helpers(hou):
     assert job_relative("D:/other/b.abc") == "D:/other/b.abc"
 
 
-def test_session_over_houdini_handler(hou, project):
+def test_session_over_houdini_handler(hou, project, tmp_path):
     hou.license = "Indie"
     handler = HoudiniHandler()
     session = Session(project["engine"], handler)
@@ -420,7 +187,10 @@ def test_session_over_houdini_handler(hou, project):
     assert Path(hou.hipFile.path()).name == "anim_Animation_main_v001.hiplc"
     assert session.context().label == "anim / Animation / v001, yours"
 
-    handler.ingest("/lib/ALEMBIC_rock_v002.abc", "pub-rock", 2)
+    rock = tmp_path / "lib" / "ALEMBIC_rock_v002.abc"
+    rock.parent.mkdir()
+    rock.write_bytes(b"abc")
+    handler.ingest(str(rock), "pub-rock", 2)
     hou.hipFile.dirty = True
     up = session.increment_version("with a rock")
     assert up.ok, up.message
