@@ -1,11 +1,12 @@
 """Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
 
 The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
-Categories, Metadata, Production Tracker) for the open project, and Studio (Preview,
-Categories, Metadata) for the studio folder. Each value shows where it comes from: set on
-this page, inherited from the studio, or the built-in default. Editing a value sets it on
-this page; Reset drops this page's value so the inherited one applies again. Nothing is
-written until Apply or OK, and Cancel throws the changes away, as in TM4 (decision 0011).
+Scene Checks, Publishing, Categories, Metadata, Plugin Settings, Production Tracker) for
+the open project, and Studio (the same, without the tracker) for the studio folder. Each
+value shows where it comes from: set on this page, inherited from the studio,
+or the built-in default. Editing a value sets it on this page; Reset drops this page's
+value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
+throws the changes away, as in TM4 (decision 0011).
 
 User settings that are the hub's own (theme, projects root, DCC executables) go to
 ``hub.json``; everything else goes through the engine (``settings.apply``): the user's
@@ -32,6 +33,9 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -51,11 +55,17 @@ from tik_manager5_hub.dccs import (
     DccResolver,
     display_name,
     executable_key,
+    normalise_dcc,
     split_executable_key,
     version_in_path,
 )
 from tik_manager5_hub.settings import THEMES, HubSettings
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.category_publish import (
+    CategoryPublishDialog,
+    _SettingsForm,
+    summary,
+)
 
 __all__ = ["SettingsDialog"]
 
@@ -238,6 +248,119 @@ class _Page(QScrollArea):
         self.layout_.addStretch(1)
 
 
+class _PluginsPage(_Page):
+    """Plugin Settings at one scope (TM5-169): pick a validator or extractor, set its
+    values for every publish of the studio or the project. Empty fields inherit (the
+    placeholder shows what), and a setting bound to metadata says which key it follows."""
+
+    def __init__(self, dialog: SettingsDialog, scope: str, section: dict, items: dict, where=""):
+        super().__init__(section["label"], section.get("help", ""), where)
+        self.dialog, self.scope, self.section = dialog, scope, section["name"]
+        self.items = {k: v for (s, k), v in items.items() if s == self.section}
+        self.catalog_plugins: list[dict[str, Any]] = []
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.plugins = QListWidget()
+        self.plugins.setMinimumWidth(220)
+        self.plugins.currentItemChanged.connect(lambda _c, _p: self._show())
+        row.addWidget(self.plugins)
+        self.form = _SettingsForm()
+        row.addWidget(self.form, 1)
+        self.add(body, 1)
+        self.shown: str | None = None
+        self.loaded = False
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        super().showEvent(event)
+        self.load()
+
+    def load(self) -> None:
+        """List the catalog's plugins that have settings (read once, when first shown)."""
+        if self.loaded:
+            return
+        self.loaded = True
+        catalog = self.dialog.catalog() or {}
+        self.catalog_plugins = [p for p in catalog.get("plugins") or [] if p.get("settings")]
+        for plugin in self.catalog_plugins:
+            set_here = self.scope in (self.items.get(plugin["name"], {}).get("scopes") or {})
+            text = f"{plugin['label']}  ·  {plugin['kind']}" + ("  ·  set" if set_here else "")
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, plugin["name"])
+            self.plugins.addItem(item)
+        if self.plugins.count():
+            self.plugins.setCurrentRow(0)
+
+    def select(self, name: str) -> None:
+        self.load()
+        for row in range(self.plugins.count()):
+            if self.plugins.item(row).data(Qt.ItemDataRole.UserRole) == name:
+                self.plugins.setCurrentRow(row)
+
+    def _values(self, name: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(this scope's values, what it inherits) for one plugin."""
+        item = self.items.get(name, {"scopes": {}, "default": None})
+        pending = self.dialog.pending_value(self.scope, self.section, name)
+        here = (item.get("scopes") or {}).get(self.scope) or {}
+        if pending is not _NOTHING:
+            here = pending or {}
+        return dict(here), dict(inherited(item, self.scope)[0] or {})
+
+    def _show(self) -> None:
+        current = self.plugins.currentItem()
+        name = current.data(Qt.ItemDataRole.UserRole) if current else None
+        self.shown = name
+        plugin = next((p for p in self.catalog_plugins if p["name"] == name), None)
+        if plugin is None:
+            self.form.show_plugin(None, None, {})
+            return
+        here, above = self._values(name)
+        spec = {"label": plugin["label"], "settings": _deep_copy(plugin.get("settings") or {})}
+        _inherit(spec["settings"], above)
+        self.form.show_plugin(spec, None, here)
+        for editor, _spec in self.form.editors.values():
+            if isinstance(editor, QComboBox):
+                editor.currentIndexChanged.connect(lambda _i: self._edited())
+            else:
+                editor.editingFinished.connect(self._edited)
+
+    def _edited(self) -> None:
+        if self.shown is None:
+            return
+        values = self.form.values()
+        self.dialog.stage(self.scope, self.section, self.shown, values or None)
+
+
+def _deep_copy(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _deep_copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_deep_copy(v) for v in value]
+    return value
+
+
+def _inherit(schema: dict[str, Any], values: dict[str, Any]) -> None:
+    """Show inherited ``values`` (the studio's, on the project page) as the defaults, and
+    a bound setting's metadata key in its tooltip."""
+    for key, spec in schema.items():
+        if "group" in spec:
+            _inherit(spec["group"], values.get(key) or {})
+            continue
+        if key in values:
+            spec["default"] = values[key]
+        if spec.get("from_metadata"):
+            spec["source"] = f"follows {spec['from_metadata']} metadata"
+
+
+def _unused_here(definition: dict[str, Any], dcc: str | None) -> str:
+    """Why the attached DCC ignores this key, or "" when it uses it (or none is attached)."""
+    users = [str(d) for d in definition.get("dccs") or []]
+    if not dcc or not users or normalise_dcc(dcc) in {normalise_dcc(u) for u in users}:
+        return ""
+    names = ", ".join(display_name(u) for u in users)
+    return f"{display_name(dcc)} does not use this; only {names} does."
+
+
 class _KeysPage(_Page):
     """A section's fixed keys at one scope (Preview, General, Viewers)."""
 
@@ -260,6 +383,16 @@ class _KeysPage(_Page):
                 label.setToolTip(definition["help"])
             editor = _Editor(definition)
             editor.setToolTip(definition.get("help", ""))
+            unused = _unused_here(definition, dialog.attached_dcc())
+            if definition.get("dccs"):
+                users = ", ".join(display_name(d) for d in definition["dccs"])
+                label.setText(f"{definition['label']}  ·  {users} only")
+            if unused:
+                # A key the attached DCC does not use (TM5-152): greyed, still editable
+                # for the DCCs that do.
+                set_role(label, "muted")
+                editor.setProperty("unused", True)
+                label.setToolTip(f"{unused} {definition.get('help', '')}".strip())
             badge = _Badge()
             reset = QPushButton("Reset")
             set_role(reset, "small")
@@ -310,7 +443,7 @@ class _DefinitionsPage(_Page):
         self.items = {k: v for (s, k), v in items.items() if s == self.section}
         self.categories = self.section == "categories"
         columns = (
-            ["Name", "Type", "Archived", "From", ""]
+            ["Name", "Type", "Archived", "Publish", "From", ""]
             if self.categories
             else ["Key", "Type", "Default", "Choices", "From", ""]
         )
@@ -388,6 +521,11 @@ class _DefinitionsPage(_Page):
             archived.toggled.connect(lambda _on, k=key: self._edited(k))
             self.table.setCellWidget(row, 1, kind)
             self.table.setCellWidget(row, 2, _centered(archived))
+            publish = QPushButton(summary(value))
+            set_role(publish, "small")
+            publish.setToolTip("The validations and extracts a publish of this category runs.")
+            publish.clicked.connect(lambda _=False, k=key: self.edit_publish(k))
+            self.table.setCellWidget(row, 3, publish)
             widgets: list[QWidget] = [kind, archived]
         else:
             kind = QComboBox()
@@ -405,6 +543,8 @@ class _DefinitionsPage(_Page):
             self.table.setCellWidget(row, 3, choices)
             widgets = [kind, default, choices]
         name.setData(Qt.ItemDataRole.UserRole, widgets)
+        # What the row does not edit (a category's validations and extracts) is kept.
+        name.setData(Qt.ItemDataRole.UserRole + 1, dict(value))
         badge = _Badge()
         badge.show_source(source, here=here, pending=pending)
         self.table.setCellWidget(row, self.table.columnCount() - 2, _centered(badge))
@@ -415,6 +555,24 @@ class _DefinitionsPage(_Page):
         # The table shows the widgets it holds, so the button sits in a holder it can hide in.
         self.table.setCellWidget(row, self.table.columnCount() - 1, _centered(reset))
         reset.setVisible(here)
+
+    def edit_publish(self, key: str, exec_dialog: bool = True) -> CategoryPublishDialog | None:
+        """Open the category's publish editor; OK stages the new definition."""
+        row = self._row_of(key)
+        catalog = self.dialog.catalog()
+        if row < 0 or catalog is None:
+            return None
+        current = self._value_of(key) or {}
+        dialog = CategoryPublishDialog(key, current, catalog, parent=self)
+        if exec_dialog and dialog.exec() == QDialog.DialogCode.Accepted:
+            self.publish_edited(key, dialog.value())
+        return dialog
+
+    def publish_edited(self, key: str, value: dict[str, Any]) -> None:
+        row = self._row_of(key)
+        self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
+        self.table.cellWidget(row, 3).setText(summary(value))
+        self._edited(key)
 
     def _row_of(self, key: str) -> int:
         for row in range(self.table.rowCount()):
@@ -427,7 +585,8 @@ class _DefinitionsPage(_Page):
         widgets = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         if self.categories:
             kind, archived = widgets
-            return {"type": kind.currentData(), "archived": archived.isChecked()}
+            kept = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {}
+            return dict(kept, type=kind.currentData(), archived=archived.isChecked())
         kind, default, choices = widgets
         enum = [c.strip() for c in choices.text().split(",") if c.strip()]
         value: dict[str, Any] = {"type": kind.currentData(), "default": None}
@@ -631,7 +790,25 @@ class _GeneralPage(_KeysPage):
         hint = QLabel("Set Project lists the projects in this folder.")
         set_role(hint, "muted")
         grid.addWidget(hint, 2, 1)
+        self.plugin_dirs = QPlainTextEdit("\n".join(dialog.hub.plugin_dirs))
+        self.plugin_dirs.setPlaceholderText("One folder per line")
+        self.plugin_dirs.setFixedHeight(76)
+        self.plugin_dirs.textChanged.connect(dialog.hub_changed)
+        grid.addWidget(QLabel("Plugin folders"), 3, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(self.plugin_dirs, 3, 1)
+        plugins_hint = QLabel(
+            "Validators, extracts and ingests a DCC started from the hub loads, after the "
+            "studio's (<studio folder>/plugins), the project's (.tik/plugins) and your own. "
+            "TM4 plugin folders work unchanged."
+        )
+        plugins_hint.setWordWrap(True)
+        set_role(plugins_hint, "muted")
+        grid.addWidget(plugins_hint, 4, 1)
         self.layout_.insertWidget(self.layout_.count() - 2, grid_holder)
+
+    def plugin_dirs_value(self) -> list[str]:
+        lines = (line.strip() for line in self.plugin_dirs.toPlainText().splitlines())
+        return [line for line in lines if line]
 
 
 def _centered(widget: QWidget) -> QWidget:
@@ -692,6 +869,7 @@ class SettingsDialog(QDialog):
         self._hub_dirty = False
         self.resolved: dict[str, Any] = {}
         self.pages: dict[str, QWidget] = {}
+        self._catalog: dict[str, Any] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 12)
@@ -743,6 +921,10 @@ class SettingsDialog(QDialog):
 
     # -- data ----------------------------------------------------------------------------
 
+    def attached_dcc(self) -> str | None:
+        """The DCC the hub was opened from, if any: its preview keys are the ones shown."""
+        return (getattr(self.api, "dcc", None) or {}).get("name") or None
+
     def reload(self, page: str = "") -> None:
         """Read every setting again and rebuild the pages (pending changes are kept)."""
         try:
@@ -753,6 +935,16 @@ class SettingsDialog(QDialog):
         for (scope, section, key), value in list(self.pending.items()):
             self.stage(scope, section, key, value)  # drops what is stored already
         self._build(page or self.current_page())
+
+    def catalog(self) -> dict[str, Any] | None:
+        """``plugins.catalog``: what a category's publish can list, read once."""
+        if self._catalog is None:
+            try:
+                self._catalog = self.api.raw("plugins.catalog", handle=self.api.handle)
+            except HubError as exc:
+                self.show_problem(f"Could not list the publish plugins: {exc.message}")
+                return None
+        return self._catalog
 
     def pending_value(self, scope: str, section: str, key: str) -> Any:
         return self.pending.get((scope, section, key), _NOTHING)
@@ -859,11 +1051,13 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
-            for name in ("preview", "categories", "metadata"):
+            for name in ("preview", "checks", "publish", "categories", "metadata", "plugins"):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
                     continue
                 cls = _DefinitionsPage if section["definitions"] else _KeysPage
+                if name == "plugins":
+                    cls = _PluginsPage
                 self._add_page(
                     group,
                     f"{scope}/{name}",
@@ -932,6 +1126,7 @@ class SettingsDialog(QDialog):
             if isinstance(general, _GeneralPage):
                 self.hub.theme = general.theme.currentData()
                 self.hub.projects_root = general.projects_root.value()
+                self.hub.plugin_dirs = general.plugin_dirs_value()
             self.hub.dcc_executables = self.dcc_page.executables()
             self.hub.save()
             self._hub_dirty = False

@@ -92,6 +92,24 @@ class FormDialog(QDialog):
         buttons.addWidget(self.ok_button)
         outer.addSpacing(6)
         outer.addLayout(buttons)
+        self._buttons = buttons
+        #: The ``add_choice_button`` key that closed the dialog; None for the main button.
+        self.choice: str | None = None
+
+    def add_choice_button(self, key: str, label: str, *, danger: bool = False) -> QPushButton:
+        """Another way to close the dialog, left of Cancel: it accepts without ``apply``
+        and sets ``choice`` to ``key`` (Discard and Load beside Increment, then Load)."""
+        button = QPushButton(label)
+        button.setObjectName(f"choice_{key}")
+        set_role(button, "danger" if danger else "ghost")
+
+        def chosen() -> None:
+            self.choice = key
+            self.accept()
+
+        button.clicked.connect(chosen)
+        self._buttons.insertWidget(self._buttons.indexOf(self.cancel_button), button)
+        return button
 
     # -- fields --------------------------------------------------------------------------
 
@@ -163,12 +181,15 @@ class FormDialog(QDialog):
         self.body.addWidget(box)
         return box
 
-    def add_file(self, key: str, label: str, caption: str = "Choose a file") -> QLineEdit:
+    def add_file(
+        self, key: str, label: str, caption: str = "Choose a file", *, folders: bool = False
+    ) -> QLineEdit:
+        """A path field with Browse... (and Folder... when ``folders``)."""
         self._label(label)
         row = QHBoxLayout()
         edit = QLineEdit()
         edit.textChanged.connect(self.recheck)
-        browse = QPushButton("Browse...")
+        browse = QPushButton("File..." if folders else "Browse...")
 
         def pick():
             path, _ = QFileDialog.getOpenFileName(self, caption, edit.text())
@@ -178,6 +199,16 @@ class FormDialog(QDialog):
         browse.clicked.connect(pick)
         row.addWidget(edit, 1)
         row.addWidget(browse)
+        if folders:
+            folder = QPushButton("Folder...")
+
+            def pick_folder():
+                path = QFileDialog.getExistingDirectory(self, "Choose a folder", edit.text())
+                if path:
+                    edit.setText(path)
+
+            folder.clicked.connect(pick_folder)
+            row.addWidget(folder)
         self.fields[key] = edit
         self.body.addLayout(row)
         return edit

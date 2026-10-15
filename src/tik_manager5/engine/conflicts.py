@@ -18,6 +18,7 @@ from typing import Any
 from tik_manager5.core import metadata as md
 from tik_manager5.core.annotations import tracker_of
 from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
@@ -174,7 +175,7 @@ def describe(conflict: FieldConflict) -> str:
     """The conflict in one sentence, e.g. "Renamed to “Hero” by anil and to “Villain” by
     arda at the same time; showing “Villain”." Values are listed by writer name."""
     pairs = sorted(
-        zip(conflict.values, _who(conflict.values), strict=True), key=lambda p: (p[1], p[0].text)
+        zip_equal(conflict.values, _who(conflict.values)), key=lambda p: (p[1], p[0].text)
     )
     phrases = [(*_phrase(conflict.field, v.value), who) for v, who in pairs]
     verbs = {verb for verb, _, _ in phrases}

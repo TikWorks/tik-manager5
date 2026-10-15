@@ -30,9 +30,9 @@ Metadata (TM4's ``fps``, ``start_frame``, ``end_frame``, ``resolution``, resolve
 what differs in ``details`` (TM4's metadata pre-checks, which warn); ``publish`` hands it
 to the plugins as ``context.metadata``.
 
-The engine needs Python 3.10. DCCs that ship 3.9 or older will talk to the
-engine through the sidecar (``RemoteEngine``); that transport is not built yet,
-so ``open_engine`` raises ``EngineUnavailable`` there with a clear message.
+The engine runs in process on Python 3.9 or newer (TM5-156), so every DCC from
+Maya 2023, Houdini 19.5 and Nuke 14 on runs every action. Older DCC Pythons get
+``EngineUnavailable`` from ``open_engine`` with a clear message (``RemoteEngine``).
 
 Presence: opening a work version, starting a new work and incrementing the
 version write this user's presence note for the work (``Engine.open_presence``).
@@ -57,7 +57,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
     "ENGINE_MIN_PYTHON",
@@ -66,6 +66,7 @@ __all__ = [
     "RemoteEngine",
     "Session",
     "SessionContext",
+    "check_entry",
     "OpenByOther",
     "CategoryChoice",
     "find_project_root",
@@ -77,7 +78,7 @@ __all__ = [
 
 LOG = logging.getLogger(__name__)
 
-ENGINE_MIN_PYTHON = (3, 10)
+ENGINE_MIN_PYTHON = (3, 9)
 METADATA_DIR = ".tik"
 HUB_ENV = "TIK_HUB_COMMAND"
 
@@ -91,24 +92,21 @@ class EngineUnavailable(RuntimeError):
 
 
 class RemoteEngine:
-    """The engine, reached through the sidecar (JSON-RPC over localhost HTTP).
+    """What a DCC older than the engine's floor gets: a clear refusal.
 
-    DCCs on Python 3.9 or older cannot import the engine in process. They will
-    start or find the sidecar, read its port and bearer token from the
-    per-user launch file (decision 0001, section 3), and call the same methods
-    ``Session`` calls on ``Engine``: ``get``, ``children``, ``label``,
-    ``new_work_version``, ``save``, ``prepare_publish``, ``commit_publish``...
-    The scene handler stays in the DCC: the sidecar would ask the bridge to
-    save to the path it generated.
-
-    Not implemented yet.
+    The engine runs in process in every DCC on Python 3.9 or newer (TM5-156): Maya 2023,
+    Houdini 19.5, Nuke 14, Blender 2.93, 3ds Max 2023 and everything since, which is the
+    3-4 years of back versions Tik Manager supports. In process, every action (publish,
+    checks, ingest, people and access) works the same as in the newest DCC, with no
+    second process to start or keep alive. Older DCCs (Python 3.7: Maya 2022, Houdini
+    19.0, Nuke 13) can still use the hub on its own to browse and open files.
     """
 
     def __init__(self, endpoint: str = "", token: str = ""):
         raise EngineUnavailable(
-            "Tik Manager's engine needs Python %d.%d+ and this DCC runs Python %d.%d. "
-            "The sidecar connection for older DCC Pythons is not built yet."
-            % (ENGINE_MIN_PYTHON + _python())
+            "Tik Manager's engine needs Python %d.%d+ (Maya 2023, Houdini 19.5, Nuke 14 or "
+            "newer) and this application runs Python %d.%d. Open the Tik Manager hub on its "
+            "own to browse the project." % (ENGINE_MIN_PYTHON + _python())
         )
 
 
@@ -128,7 +126,7 @@ def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
     return [python, os.path.normpath(script)] if python else None
 
 
-#: The hub's own floor (PySide6 needs it; the engine alone runs on 3.10).
+#: The hub's own floor (PySide6 needs it; the engine alone runs on 3.9).
 HUB_MIN_PYTHON = (3, 11)
 
 
@@ -271,7 +269,7 @@ def open_engine(
     """An in-process ``Engine`` on the project's ``FileStore``.
 
     ``user`` defaults to ``TIK_USER`` or the login name; the store actor is
-    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.10.
+    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.9.
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason
@@ -322,6 +320,23 @@ class SessionContext:
     file_format: str
     #: Others who have this work open right now, earliest first.
     open_by: Tuple[OpenByOther, ...] = ()
+    #: The work's newest work version: its number, id and author (TM5-155).
+    latest_number: Optional[int] = None
+    latest_id: Optional[str] = None
+    latest_author: str = ""
+
+    @property
+    def is_latest(self) -> bool:
+        """The open version is the work's newest (or the newest cannot be read)."""
+        return self.latest_number is None or self.latest_number <= self.number
+
+    @property
+    def latest_text(self) -> str:
+        """``"latest is v005 by anil"``; "" when the open version is the latest."""
+        if self.is_latest:
+            return ""
+        by = " by %s" % self.latest_author if self.latest_author else ""
+        return "latest is v%03d%s" % (self.latest_number, by)
 
     @property
     def label(self) -> str:
@@ -331,6 +346,8 @@ class SessionContext:
         text = "%s / %s / v%03d, %s" % (task, self.category, self.number, who)
         if self.frozen:
             text += ", published"
+        if not self.is_latest:
+            text += ", " + self.latest_text
         if self.open_by:
             text += ", also open by " + ", ".join(o.text for o in self.open_by)
         return text
@@ -364,6 +381,13 @@ class ActionResult:
     increment_reason: Optional[str] = None
     details: List[str] = dataclasses.field(default_factory=list)
     error: Optional[BaseException] = None
+    #: For ``validate``, ``fix`` and ``select``: one entry per validator (``check_entry``).
+    checks: List[dict] = dataclasses.field(default_factory=list)
+    #: For ``validate``: the saved scene's hash the checks ran on (a later change makes
+    #: them stale in the publish window).
+    scene_hash: Optional[str] = None
+    #: For ``ingest``: the ingestor that ran, and the element's role and path.
+    ingested: Optional[dict] = None
 
     @property
     def fell_back(self) -> bool:
@@ -400,11 +424,23 @@ class Session:
         self.handler = handler
         self._runner = runner
         self._runner_checked = runner is not None
+        #: The project the plugins were loaded for (None: a runner handed in).
+        self._runner_root = None
+        #: Plugins that did not load, said on every publish (never skipped silently).
+        self.plugin_errors = []
         self.hub_command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
         self._launcher = launcher or _spawn
         self._hub_finder = hub_finder or find_hub_command
         #: The work this session holds a presence note for.
         self.presence_work: Optional[str] = None
+        #: The last result of each validator ``validate`` ran: ``fix`` and ``select`` use it.
+        self._checked: dict = {}
+        #: The running (or last) publish's step events, for the publish window.
+        self.progress: List[dict] = []
+        self._sealed: List[str] = []
+        self._publish_options: dict = {"skip": [], "settings": {}}
+        #: The publish element open read-only (``open_read_only``), while it is open.
+        self._read_only: Optional[dict] = None
 
     # -- context ------------------------------------------------------------------------
 
@@ -444,7 +480,24 @@ class Session:
             scene_path=work_version.body.get("scene_path", ""),
             file_format=work_version.body.get("file_format", ""),
             open_by=tuple(self.others(work.id)),
+            **self._latest_of(work.id),
         )
+
+    def _latest_of(self, work_id: str) -> dict:
+        """``latest_number``, ``latest_id`` and ``latest_author`` of a work. Never raises."""
+        try:
+            versions = self.engine.index.work_versions(work_id)
+        except Exception as exc:
+            LOG.debug("could not list the versions of %s: %s", work_id, exc)
+            return {}
+        if not versions:
+            return {}
+        latest = max(versions, key=lambda v: int(v.body.get("number", 0)))
+        return {
+            "latest_number": int(latest.body.get("number", 0)),
+            "latest_id": latest.id,
+            "latest_author": str(latest.body.get("author", "")),
+        }
 
     def others(self, work_id: str) -> List[OpenByOther]:
         """Who else has ``work_id`` open. Empty when presence cannot be read."""
@@ -468,6 +521,9 @@ class Session:
         ctx = self.context()
         if ctx is not None:
             return ctx.label
+        read_only = self.read_only()
+        if read_only is not None:
+            return read_only["label"]
         if self.handler.get_scene_file():
             return "Not a Tik Manager work version"
         return "Untitled scene"
@@ -549,24 +605,53 @@ class Session:
         except Exception as exc:
             LOG.debug("could not clear presence of %s: %s", work_id, exc)
 
+    def set_project(self) -> List[str]:
+        """Point the DCC at this project (``handler.set_project_context``), with every other
+        mount of the projects root mapped to this machine's (the ``paths`` settings).
+        Returns what changed; a DCC that cannot set it is not an error."""
+        setter = getattr(self.handler, "set_project_context", None)
+        if setter is None:
+            return []
+        remap = {}
+        root_map = getattr(self.engine, "root_map", None)
+        if callable(root_map):
+            try:
+                roots = root_map()
+                local = roots.local
+                if local:
+                    remap = {alias: local for alias in roots.aliases if alias != local}
+            except Exception as exc:  # unreadable settings: no remap
+                LOG.debug("path roots unavailable: %s", exc)
+        try:
+            return list(setter(str(self.engine.project_root), remap) or [])
+        except Exception as exc:
+            return ["Could not set the project: %s" % exc]
+
     # -- actions ------------------------------------------------------------------------------
 
     def save(self, notes: str = "") -> ActionResult:
         """Save over the open work version, or increment the version when the engine requires it."""
         ctx = self.context()
+        if ctx is None and self.read_only() is not None:
+            return self._refuse_read_only("save")
         if ctx is None:
             return ActionResult(
                 "save",
                 False,
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
+        refused = self._preflight_refusal("save", ctx.work_id, "save")
+        if refused is not None:
+            return refused
         increment_version_required = _increment_version_required()
+        project = self.set_project()
         try:
             record = self.engine.save(ctx.work_version_id, self.handler)
         except increment_version_required as exc:
             reason = getattr(exc, "reason", str(exc))
             result = self._increment_version(ctx, notes, action="save")
             if result.ok:
+                result.details = project + result.details
                 result.increment_reason = reason
                 result.message = "Save became Increment Version: %s. Saved v%03d." % (
                     reason,
@@ -581,12 +666,14 @@ class Session:
             True,
             "Saved v%03d." % ctx.number,
             work_version=record,
-            details=self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id),
         )
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
         ctx = self.context()
+        if ctx is None and self.read_only() is not None:
+            return self._refuse_read_only("increment_version")
         if ctx is None:
             return ActionResult(
                 "increment_version",
@@ -595,12 +682,26 @@ class Session:
             )
         return self._increment_version(ctx, notes, file_format=file_format)
 
+    def _refuse_read_only(self, action: str) -> ActionResult:
+        held = self._read_only or {}
+        return ActionResult(
+            action,
+            False,
+            "The scene is %s. Use Save New Work or Ingest Version to keep a copy as a "
+            "work version." % held.get("label", "read-only"),
+        )
+
     def ingest_version(
         self, work_id: str, notes: str = "", file_format: Optional[str] = None
     ) -> ActionResult:
         """TM4's Ingest Version: save the open scene, whatever it is, as the next work version
         of ``work_id``."""
+        refused = self._preflight_refusal("ingest_version", work_id, "ingest")
+        if refused is not None:
+            return refused
         ctx = self.context()
+        source = self._ingest_source()
+        project = self.set_project()
         try:
             record = self.engine.new_work_version(
                 work_id,
@@ -608,6 +709,8 @@ class Session:
                 notes,
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
+                from_publish_version=self._read_only_source(),
+                ingested_from=source,
             )
         except Exception as exc:
             return _failed("ingest_version", exc)
@@ -617,8 +720,100 @@ class Session:
             True,
             "Saved v%03d." % record.body["number"],
             work_version=record,
-            details=self._mismatches(work_id),
+            details=project + self._mismatches(work_id),
         )
+
+    # -- pre-flight (TM5-153) ------------------------------------------------------------
+
+    def check(self, action: str = "save", record_id: Optional[str] = None) -> List[dict]:
+        """What in the open scene differs from the project before ``action`` (``save``,
+        ``increment``, ``ingest``, ``new_work``, ``open``, ``publish``): one dict per
+        ``Finding`` (``key``, ``message``, ``scene``, ``expected``, ``fixable``,
+        ``blocking``). ``record_id`` defaults to the open work. Never raises: a check that
+        cannot run finds nothing."""
+        if record_id is None:
+            ctx = self.context()
+            if ctx is None:
+                return []
+            record_id = ctx.work_id
+        facts = getattr(self.handler, "scene_facts", None)
+        preflight = getattr(self.engine, "preflight", None)
+        if facts is None or preflight is None:
+            return []
+        try:
+            return [f.to_dict() for f in preflight(record_id, facts(), action)]
+        except Exception as exc:
+            LOG.debug("pre-flight of %s failed: %s", record_id, exc)
+            return []
+
+    def _preflight_refusal(self, action: str, record_id: str, check: str):
+        """An ActionResult refusing ``action`` when a pre-flight finding blocks it, else
+        None. Its ``details`` list every finding, so the panel can say what to fix."""
+        found = self.check(check, record_id)
+        blocking = [f for f in found if f.get("blocking")]
+        if not blocking:
+            return None
+        return ActionResult(
+            action,
+            False,
+            "The project blocks this until the scene matches: %s"
+            % " ".join(f["message"] for f in blocking),
+            details=[f["message"] for f in found],
+        )
+
+    def apply_project_settings(
+        self, record_id: Optional[str] = None, keys: Optional[List[str]] = None
+    ) -> ActionResult:
+        """Set the open scene's fps, frame range and resolution (or only ``keys``) from the
+        metadata of ``record_id``, the open work by default: a pre-flight's Fix, and the
+        DCC bar's Apply Project Settings."""
+        action = "apply_project_settings"
+        if record_id is None:
+            ctx = self.context()
+            if ctx is None:
+                return ActionResult(
+                    action, False, "Save this scene as a Tik Manager work version first."
+                )
+            record_id = ctx.work_id
+        values = self.metadata(record_id)
+        apply = getattr(self.handler, "apply_metadata", None)
+        if not values or apply is None:
+            return ActionResult(action, True, "The project sets nothing this DCC can apply.")
+        try:
+            if keys is None:
+                done = list(apply(values))
+            else:
+                done = list(apply(values, list(keys)))
+        except Exception as exc:
+            return _failed(action, exc)
+        if not done:
+            return ActionResult(action, True, "The scene already matches the project.")
+        return ActionResult(action, True, "; ".join(done) + ".", details=done)
+
+    def _ingest_source(self) -> Optional[dict]:
+        """``{path, sha256, host}`` of the scene Ingest Version takes in (TM5-155): the file
+        as it was last saved on disk, hashed before the new version is written. None for
+        an untitled scene. Never raises."""
+        import hashlib
+        import socket
+
+        try:
+            scene = self.handler.get_scene_file()
+        except Exception:
+            scene = None
+        if not scene:
+            return None
+        out = {"path": str(scene), "host": socket.gethostname()}
+        try:
+            if os.path.isfile(scene):
+                digest = hashlib.sha256()
+                with open(scene, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(1 << 20), b""):
+                        digest.update(chunk)
+                out["sha256"] = digest.hexdigest()
+        except OSError as exc:
+            LOG.debug("could not hash %s: %s", scene, exc)
+        return out
 
     def metadata_mismatches(self, record_id: str) -> List[str]:
         """What in the open scene differs from ``record_id``'s metadata (TM4's pre-checks)."""
@@ -631,6 +826,11 @@ class Session:
         action: str = "increment_version",
         file_format: Optional[str] = None,
     ):
+        if action == "increment_version":
+            refused = self._preflight_refusal(action, ctx.work_id, "increment")
+            if refused is not None:
+                return refused
+        project = self.set_project() if action == "increment_version" else []
         try:
             record = self.engine.new_work_version(
                 ctx.work_id,
@@ -647,7 +847,7 @@ class Session:
             True,
             "Saved v%03d." % record.body["number"],
             work_version=record,
-            details=self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id),
         )
 
     def new_work(
@@ -665,13 +865,20 @@ class Session:
         ``apply_metadata`` is false, the scene first takes the fps, frame range and
         resolution the category's task inherits (``details`` says what was set).
         """
-        applied: List[str] = []
+        applied: List[str] = self.set_project()
         try:
             work = self._find_work(category_id, name)
+            if apply_metadata:
+                applied += self.apply_metadata(category_id)
+            # Checked before an empty work is created (TM5-153).
+            refused = self._preflight_refusal(
+                "new_work", work.id if work is not None else category_id, "new_work"
+            )
+            if refused is not None:
+                refused.details = applied + refused.details
+                return refused
             if work is None:
                 work = self.engine.create_work(category_id, name, self.handler.name)
-            if apply_metadata:
-                applied = self.apply_metadata(category_id)
             ctx = self.context()
             record = self.engine.new_work_version(
                 work.id,
@@ -679,6 +886,7 @@ class Session:
                 notes,
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
+                from_publish_version=self._read_only_source(),
             )
         except Exception as exc:
             return _failed("new_work", exc)
@@ -691,6 +899,226 @@ class Session:
             details=applied,
         )
 
+    def save_selection_as_work(
+        self,
+        category_id: str,
+        name: str,
+        notes: str = "",
+        file_format: Optional[str] = None,
+    ) -> ActionResult:
+        """TM4's Export Selection as Work: save what is selected as the next version of
+        work ``name`` in ``category_id`` (v001 of a new one). The open scene keeps its own
+        name and unsaved changes, so it stays the work it was and nothing is applied to it."""
+        action = "save_selection_as_work"
+        if not getattr(self.handler, "can_save_selection", False):
+            return ActionResult(
+                action, False, "%s cannot export the selection as a work." % self.handler.name
+            )
+        try:
+            count = getattr(self.handler, "selection_count", lambda: None)
+            if count() == 0:  # before an empty work is created
+                return ActionResult(
+                    action, False, "Nothing is selected. Select what to export first."
+                )
+            ctx = self.context()
+            work = self._find_work(category_id, name)
+            refused = self._preflight_refusal(
+                action, work.id if work is not None else category_id, "new_work"
+            )
+            if refused is not None:
+                return refused
+            if work is None:
+                work = self.engine.create_work(category_id, name, self.handler.name)
+            record = self.engine.new_work_version(
+                work.id,
+                self.handler,
+                notes,
+                derived_from=ctx.work_version_id if ctx is not None else None,
+                file_format=file_format or self._file_format(None),
+                selection=True,
+            )
+        except Exception as exc:
+            return _failed(action, exc)
+        return ActionResult(
+            action,
+            True,
+            "Exported the selection as %s v%03d. The open scene stays as it was."
+            % (work.body.get("name", name), record.body["number"]),
+            work_version=record,
+        )
+
+    def capture_thumbnail(self, version_id: str) -> ActionResult:
+        """TM4's Replace Thumbnail from the viewport: capture the DCC's view as the
+        thumbnail of a work or publish version (a new image; the old one is kept)."""
+        import shutil
+        import tempfile
+
+        action = "capture_thumbnail"
+        if not getattr(self.handler, "thumbnails_enabled", True):
+            return ActionResult(action, False, "%s has no view to capture." % self.handler.name)
+        folder = tempfile.mkdtemp(prefix="tik_thumbnail_")
+        try:
+            path = os.path.join(folder, "view.jpg")
+            width, height = self.engine.work_versions.thumbnail_resolution()
+            written = self.handler.thumbnail(path, width, height)
+            if not written:
+                return ActionResult(action, False, "Could not capture the view.")
+            self.engine.replace_thumbnail(version_id, written, "viewport")
+        except Exception as exc:
+            return _failed(action, exc)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        return ActionResult(action, True, "Replaced the thumbnail with the current view.")
+
+    # -- previews (TM5-152) ---------------------------------------------------------------
+
+    def _preview_extractor(self):
+        """``(runner, plugin)`` of this DCC's ``preview`` extractor; ``plugin`` is None when
+        there is none here."""
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        if registry is None:
+            return runner, None
+        try:
+            return runner, registry.get("extractor", "preview", runner.dcc).plugin()
+        except KeyError:
+            return runner, None
+
+    def _preview_values(self, runner, plugin, ctx, context) -> dict:
+        """The preview extractor's values: its defaults, the studio's, then the category's."""
+        configure = getattr(runner, "_configure", None)
+        values = dict(configure(plugin, context, None).settings if configure else {})
+        if not values:
+            values = dict(plugin.default_settings())
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        values.update(overrides.get("preview") or {})
+        return values
+
+    def preview_options(self) -> dict:
+        """What Create Preview offers for the open scene: ``cameras`` (every camera the
+        extractor sees), ``selected`` (the ones it would use), ``start_frame``,
+        ``end_frame``, ``resolution`` and ``label`` (the work and version). ``ok`` is False,
+        with a ``message``, when no preview can be made here."""
+        ctx = self.context()
+        if ctx is None:
+            return {"ok": False, "message": "Save this scene as a Tik Manager work version first."}
+        runner, plugin = self._preview_extractor()
+        if plugin is None:
+            return {"ok": False, "message": "%s makes no previews here." % self.handler.name}
+        context = runner.context(
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
+            preview=self.preview_settings(),
+        )
+        try:
+            values = self._preview_values(runner, plugin, ctx, context)
+            cameras = [str(c) for c in plugin.default_settings().get("cameras") or []]
+        except Exception as exc:
+            return {"ok": False, "message": "%s: %s" % (type(exc).__name__, exc)}
+        metadata = context.metadata or {}
+        project = dict(context.preview or {})
+        resolution = list(values.get("resolution") or [1920, 1080])
+        if "resolution" in metadata:
+            resolution = list(metadata["resolution"])
+        elif resolution == [1920, 1080] and project.get("resolution"):
+            resolution = list(project["resolution"])
+        ranges = None
+        try:
+            ranges = self.handler.get_ranges()
+        except Exception:
+            ranges = None
+
+        def frame(key, attribute):
+            if metadata.get(key) is not None:
+                return metadata[key]
+            if values.get(key) is not None:
+                return values[key]
+            return getattr(ranges, attribute, None)
+
+        return {
+            "ok": True,
+            "message": "",
+            "work_version_id": ctx.work_version_id,
+            "label": "%s v%03d" % (ctx.work_name, int(ctx.number)),
+            "cameras": cameras,
+            "selected": [str(c) for c in values.get("cameras") or cameras],
+            "start_frame": frame("start_frame", "start"),
+            "end_frame": frame("end_frame", "end"),
+            "resolution": [int(v) for v in resolution[:2]],
+            "modified": bool(self.handler.is_modified()),
+        }
+
+    def create_preview(
+        self,
+        cameras: Optional[List[str]] = None,
+        start_frame: Optional[float] = None,
+        end_frame: Optional[float] = None,
+        resolution: Optional[List[int]] = None,
+        label: str = "",
+    ) -> ActionResult:
+        """TM4's Create Preview: run this DCC's preview extractor (the one a publish runs)
+        on the open scene into a new folder of its work version, and record it there. The
+        values given win over the category's, the studio's and the extractor's own."""
+        action = "create_preview"
+        ctx = self.context()
+        if ctx is None:
+            return ActionResult(
+                action, False, "Save this scene as a Tik Manager work version first."
+            )
+        runner, plugin = self._preview_extractor()
+        if plugin is None:
+            return ActionResult(action, False, "%s makes no previews here." % self.handler.name)
+        try:
+            from tik_manager5.plugins.runner import extract_with
+
+            context = runner.context(
+                category=ctx.category,
+                name=ctx.work_name,
+                metadata=self.metadata(ctx.work_id),
+                metadata_from=self.metadata_from(ctx.work_id),
+                preview=self.preview_settings(),
+            )
+            values = self._preview_values(runner, plugin, ctx, context)
+            given = {
+                "cameras": list(cameras) if cameras else None,
+                "start_frame": start_frame,
+                "end_frame": end_frame,
+                "resolution": list(resolution) if resolution else None,
+            }
+            values.update({k: v for k, v in given.items() if v is not None})
+            modified = bool(self.handler.is_modified())
+            folder = self.engine.new_preview_folder(ctx.work_version_id)
+            outcome = extract_with(plugin, folder, context.with_settings(values))
+            if outcome.state != "ok" or not outcome.elements:
+                _remove_empty(folder)
+                message = outcome.message or "The preview wrote nothing."
+                return ActionResult(action, False, message, details=[outcome.detail or ""])
+            elements = [(e.role, e.path) for e in outcome.elements]
+            settings = {k: values.get(k) for k in ("cameras", "start_frame", "end_frame")}
+            settings["resolution"] = values.get("resolution")
+            self.engine.record_preview(
+                ctx.work_version_id,
+                folder,
+                elements,
+                label=label,
+                settings=settings,
+                modified=modified,
+            )
+        except Exception as exc:
+            return _failed(action, exc)
+        movies = [p for _r, p in elements if str(p).lower().endswith(_VIDEO)]
+        made = "a movie" if movies else "the images"
+        message = "Made a preview of %s v%03d (%s)." % (
+            ctx.work_name,
+            int(ctx.number),
+            made,
+        )
+        if modified:
+            message += " The scene has unsaved changes: the preview shows them."
+        return ActionResult(action, True, message)
+
     # -- metadata -------------------------------------------------------------------------
 
     def metadata(self, record_id: str) -> dict:
@@ -700,6 +1128,36 @@ class Session:
             return dict(self.engine.metadata(record_id).values)
         except Exception as exc:
             LOG.debug("could not read the metadata of %s: %s", record_id, exc)
+            return {}
+
+    def metadata_from(self, record_id: str) -> dict:
+        """Which record set each metadata key a record sees (``{"start_frame": "SH010"}``),
+        for the settings' sources (TM5-169). Empty when it cannot be read."""
+        try:
+            return {
+                item.key: str(item.source.label or item.source.kind)
+                for item in self.engine.metadata(record_id)
+            }
+        except Exception as exc:
+            LOG.debug("could not read the metadata sources of %s: %s", record_id, exc)
+            return {}
+
+    def plugin_layers(self) -> list:
+        """The studio's and the project's ``plugins`` settings, as the runner's layers
+        (TM5-169). Empty when they cannot be read: plugins then use their defaults."""
+        try:
+            return self.engine.settings().plugin_layers()
+        except Exception as exc:
+            LOG.debug("could not read the plugin settings: %s", exc)
+            return []
+
+    def preview_settings(self) -> dict:
+        """The project's preview settings (resolution, HUDs, ffmpeg...). Empty when they
+        cannot be read: previews then use their own defaults."""
+        try:
+            return dict(self.engine.settings().section("preview"))
+        except Exception as exc:
+            LOG.debug("could not read the preview settings: %s", exc)
             return {}
 
     def apply_metadata(self, record_id: str) -> List[str]:
@@ -747,9 +1205,39 @@ class Session:
                 return work
         return None
 
-    def publish(self, notes: str = "", ignore: Sequence[str] = ()) -> ActionResult:
+    def publish(
+        self,
+        notes: str = "",
+        ignore: Union[Mapping[str, str], Sequence[str]] = (),
+        skip: Sequence[str] = (),
+        settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        tracker: Optional[Mapping[str, str]] = None,
+    ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
-        publish. Unsaved changes are saved first (maybe as Increment Version)."""
+        publish. A publish always comes from a sealed work version (TM5-106): unsaved
+        changes, a scene file changed outside Tik Manager, or a validator's fix are saved
+        as a new work version first (with the publish notes), and the publish comes from
+        that one, so its backlink is exact.
+
+        ``ignore`` is ``{validator: reason}``: the failed validators the artist chose to
+        ignore, and why. The engine refuses an ignore without a reason, and records every
+        validator's result on the publish version (decision 0012). ``skip`` names optional
+        extracts the artist switched off, ``settings`` the artist's values per extract for
+        this publish. ``tracker`` is ``{tracker: status}``: the status each linked production
+        tracker's task moves to ("" leaves it; left out, the link's own). Each step's
+        progress goes to ``self.progress`` as it runs."""
+        options = {}
+        if tracker:
+            options["tracker"] = {str(k): str(v or "") for k, v in tracker.items()}
+        self.engine.publish_options = options
+        try:
+            return self._publish(notes, ignore, skip, settings)
+        finally:
+            self.engine.publish_options = {}
+
+    def _publish(self, notes, ignore, skip, settings):
+        self.progress = []
+        self._publish_options = {"skip": list(skip or ()), "settings": dict(settings or {})}
         ctx = self.context()
         if ctx is None:
             return ActionResult(
@@ -757,52 +1245,263 @@ class Session:
                 False,
                 "Save this scene as a Tik Manager work version before publishing.",
             )
+        reasons = _ignore_reasons(ignore)
+        missing = sorted(name for name, reason in reasons.items() if not reason)
+        if missing:
+            return ActionResult(
+                "publish",
+                False,
+                "Say why %s may be ignored; nothing was published." % ", ".join(missing),
+            )
+        ignore = list(reasons)
         details = []
-        if self.handler.is_modified():
-            saved = self.save(notes)
-            if not saved.ok:
-                saved.action = "publish"
-                return saved
-            details.append(saved.message)
-            ctx = self.context()
-            if ctx is None:
-                return ActionResult("publish", False, "The saved scene could not be found again.")
+        self._sealed = []
+        ctx, failed = self._seal(ctx, notes, details)
+        if failed is not None:
+            return failed
         runner = self._plugin_runner()
         try:
             workflow_runner = _as_workflow_runner(runner)
             if workflow_runner is not None:
-                result = self._publish_with_workflow(workflow_runner, ctx, notes, ignore, details)
+                result = self._publish_with_workflow(workflow_runner, ctx, notes, reasons, details)
             elif runner is not None:
-                result = self._publish_with_runner(runner, ctx, notes, ignore, details)
+                result = self._publish_with_runner(runner, ctx, notes, reasons, details)
             else:
                 result = self._publish_scene_copy(ctx, notes)
         except Exception as exc:
             result = _failed("publish", exc)
-        result.details = details + result.details
+        result.details = details + list(self.plugin_errors) + result.details
+        if result.ok and self._sealed:
+            result.message = " ".join([result.message] + self._sealed)
         if result.ok:
             # What the engine's publish hooks said (a production tracker comment, say).
             for line in getattr(self.engine, "publish_messages", None) or []:
                 result.details.append(str(line))
         return result
 
+    def _seal(self, ctx, notes, out, fixed=False):
+        """``(context, None)`` of a work version the publish may come from: ``ctx`` when
+        the scene is what it saved, else a new work version saved now. ``fixed``: the
+        validators ran since the last check, so only their changes in the open scene are
+        looked for (the file is not hashed again). ``(None, failed result)`` when the
+        save failed."""
+        if self.handler.is_modified():
+            why = (
+                "The validators' fixes changed the scene"
+                if fixed
+                else "The scene had unsaved changes"
+            )
+            held = "the validators' fixes" if fixed else "the unsaved changes"
+        elif fixed:
+            return ctx, None
+        else:
+            try:
+                changed = bool(self.engine.scene_changed(ctx.work_version_id))
+            except Exception as exc:  # the engine's commit checks again
+                LOG.debug("could not compare the scene of v%03d: %s", ctx.number, exc)
+                changed = False
+            if not changed:
+                return ctx, None
+            why = "The file of v%03d changed after it was saved" % ctx.number
+            held = "the scene as it is on disk"
+        saved = self._increment_version(ctx, notes, action="publish")
+        if not saved.ok:
+            return None, saved
+        sealed = self.context()
+        if sealed is None:
+            return None, ActionResult("publish", False, "The saved scene could not be found again.")
+        out.append("%s; saved the scene as v%03d to publish from." % (why, sealed.number))
+        self._sealed.append("v%03d holds %s." % (sealed.number, held))
+        return sealed, None
+
     def _plugin_runner(self):
-        if self._runner_checked:
+        """The publish runner for this DCC: entry-point plugins, then Tik Manager's own
+        plugins for this DCC (``tik_bridge.plugins``), then the studio, project and user
+        plugin folders (``tik_manager5.plugins.folders``). Loaded once per project;
+        None when no plugin runs here (the publish copies the scene file)."""
+        root = str(self.engine.project_root)
+        if self._runner_checked and self._runner_root in (None, root):
+            if self._runner is not None:  # settings may have changed since it loaded
+                self._runner.plugin_settings = self.plugin_layers()
             return self._runner
         self._runner_checked = True
+        self._runner_root = root
+        self._runner = None
+        self.plugin_errors = []
         try:
-            from tik_manager5.plugins import PluginRegistry
+            from tik_bridge.plugins import builtin_folders
+            from tik_manager5.plugins import (
+                PluginRegistry,
+                SceneCopy,
+                default_plugin_folders,
+                load_plugins,
+            )
             from tik_manager5.workflows import WorkflowRunner
         except ImportError:
             return None
+        dcc = self.handler.name
         registry = PluginRegistry()
         try:
-            registry.load_entry_points()
-        except Exception as exc:  # a broken plugin never blocks the scene-copy publish
+            folders = builtin_folders(dcc) + default_plugin_folders(root)
+            load_plugins(registry, dcc, root, folders=folders)
+        except Exception as exc:  # a broken setup never blocks the scene-copy publish
             LOG.warning("could not load publish plugins: %s", exc)
-        if not registry.plugins("extractor", self.handler.name):
+            self.plugin_errors.append("Publish plugins: %s" % exc)
+        for error in registry.errors:
+            LOG.warning(
+                "plugin %s did not load: %s\n%s", error.source, error.message, error.traceback
+            )
+            self.plugin_errors.append("Plugin %s did not load: %s" % (error.source, error.message))
+        if not registry.plugins(None, dcc):
             return None
-        self._runner = WorkflowRunner(registry, self.handler.name, dcc_handler=self.handler)
+        if not registry.plugins("extractor", dcc):
+            registry.register(SceneCopy, origin="builtin")
+        self._runner = WorkflowRunner(registry, dcc, dcc_handler=self.handler)
+        self._runner.plugin_settings = self.plugin_layers()
         return self._runner
+
+    # -- checks --------------------------------------------------------------------------
+
+    def validator_names(self, ctx=None) -> List[str]:
+        """The scene validators a publish of the open work version runs, in order: the
+        category's ``validations`` when it lists them, else every validator enabled by
+        default here."""
+        ctx = ctx or self.context()
+        if ctx is not None:
+            listed = self.engine.required_validations(ctx.work_version_id)
+            if listed:
+                return listed
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        if registry is None:
+            return []
+        return [
+            info.name
+            for info in registry.plugins("validator", runner.dcc)
+            if info.plugin.enabled_by_default and getattr(info.plugin, "target", "scene") == "scene"
+        ]
+
+    def validate(self, plugin: Optional[str] = None) -> ActionResult:
+        """Run one scene validator, or all of them, without publishing (the publish
+        window's Validate). Each result is in ``checks``."""
+        ctx = self.context()
+        if ctx is None:
+            return ActionResult(
+                "validate", False, "Save this scene as a Tik Manager work version first."
+            )
+        names = [plugin] if plugin else self.validator_names(ctx)
+        runner = self._plugin_runner()
+        context = None
+        if runner is not None:
+            context = runner.context(
+                category=ctx.category,
+                name=ctx.work_name,
+                metadata=self.metadata(ctx.work_id),
+                metadata_from=self.metadata_from(ctx.work_id),
+                preview=self.preview_settings(),
+            )
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        checks = [
+            self._check(runner, context, name, settings=overrides.get(name)) for name in names
+        ]
+        failed = [c["label"] for c in checks if c["state"] == "failed"]
+        if not checks:
+            message = "No validators run here."
+        elif failed:
+            message = "%d of %d checks failed: %s." % (len(failed), len(checks), ", ".join(failed))
+        else:
+            message = "All %d checks passed." % len(checks)
+        result = ActionResult(
+            "validate", not failed, message, checks=checks, scene_hash=self._scene_hash(ctx)
+        )
+        result.details = list(self.plugin_errors)
+        return result
+
+    def fix(self, plugin: str) -> ActionResult:
+        """Run a validator's fix on what it last found, then report its new result."""
+        return self._act_on_check("fix", plugin)
+
+    def select(self, plugin: str) -> ActionResult:
+        """Select in the scene what a validator last found."""
+        return self._act_on_check("select", plugin)
+
+    def _act_on_check(self, action: str, plugin: str) -> ActionResult:
+        found = self._checked.get(plugin)
+        if found is None:
+            checked = self.validate(plugin)
+            found = self._checked.get(plugin)
+            if found is None:  # not loaded here, or it crashed
+                checks = checked.checks or [check_entry(plugin, plugin, "unavailable")]
+                why = checks[0]["message"] or "Nothing to %s." % action
+                return ActionResult(
+                    action, False, "%s: %s" % (checks[0]["label"], why), checks=checks
+                )
+        entry, result = dict(found[0]), found[1]
+        call = getattr(result, action, None)
+        if call is None:
+            verb = "fix" if action == "fix" else "select what it found"
+            return ActionResult(
+                action, False, "%s cannot %s." % (entry["label"], verb), checks=[entry]
+            )
+        try:
+            outcome = call()
+        except Exception as exc:
+            return _failed(action, exc)
+        if action == "select":
+            return ActionResult(action, True, "Selected what %s found." % entry["label"])
+        runner, context = found[2], found[3]
+        checked = self._check(runner, context, plugin, outcome)
+        ok = checked["state"] != "failed"
+        message = "%s %s: %s" % (
+            checked["label"],
+            "fixed" if ok else "still fails",
+            checked["message"] or checked["state"],
+        )
+        return ActionResult(action, ok, message, checks=[checked])
+
+    def _check(self, runner, context, name: str, result=None, settings=None) -> dict:
+        """Run validator ``name`` (or take ``result``) and remember it for fix and select."""
+        info = None
+        registry = getattr(runner, "registry", None)
+        if registry is not None:
+            try:
+                info = registry.get("validator", name, runner.dcc)
+            except KeyError:
+                info = None
+        if info is None:
+            self._checked.pop(name, None)
+            return check_entry(
+                name,
+                name,
+                "unavailable",
+                "Not available in %s." % self.handler.name,
+                ignorable=True,
+            )
+        if result is None:
+            try:
+                plugin = info.plugin()
+                configure = getattr(runner, "_configure", None)
+                configured = configure(plugin, context, None) if configure else context
+                if settings:  # the category's own settings for this validator
+                    configured = configured.with_settings(dict(configured.settings, **settings))
+                result = plugin.run(configured)
+            except Exception as exc:  # a crashing check reads as failed, never as passed
+                self._checked.pop(name, None)
+                return check_entry(name, info.label, "failed", "%s: %s" % (type(exc).__name__, exc))
+        state = getattr(result.state, "value", result.state)
+        entry = check_entry(
+            name,
+            info.label,
+            str(state),
+            result.message,
+            items=list(result.items),
+            ignorable=bool(result.ignorable),
+            fixable=result.fix is not None,
+            selectable=result.select is not None,
+            version=getattr(info, "version", ""),
+        )
+        self._checked[name] = (entry, result, runner, context)
+        return entry
 
     def _publish_scene_copy(self, ctx, notes):
         source = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
@@ -812,7 +1511,17 @@ class Session:
             shutil.copy2(source, target)
             return [("scene", target)]
 
-        record = self.engine.publish(ctx.work_version_id, extract, "scene", notes=notes)
+        # No plugin is loaded here: the category's validators are recorded as unavailable.
+        required = self.engine.required_validations(ctx.work_version_id)
+        validations = [
+            _validation_entry(
+                name, name, "", "", "unavailable", "No validators are loaded.", True, False, {}
+            )
+            for name in required
+        ]
+        record = self.engine.publish(
+            ctx.work_version_id, extract, "scene", notes=notes, validations=validations or None
+        )
         return ActionResult(
             "publish",
             True,
@@ -821,23 +1530,33 @@ class Session:
             publish_version=record,
         )
 
-    def _publish_with_workflow(self, runner, ctx, notes, ignore, out):
+    def _publish_with_workflow(self, runner, ctx, notes, reasons, out):
         """Publish through the category's workflow (``publish_workflow`` metadata, else the
         default). The publish version number is claimed only when the first step that
         writes files runs, so a failed scene check burns no number. A failed run keeps
         its run directory, so the next publish of this work version resumes."""
-        from tik_manager5.workflows import RunDir, library_for
+        from tik_manager5.workflows import RunDir
 
         context = runner.context(
-            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
+            preview=self.preview_settings(),
         )
-        library = library_for(self.engine)
-        selection = library.select(context.metadata, ctx.category)
-        workflow = None if selection.builtin else library.load(selection.name)
+        workflow = self._workflow_for(runner, ctx, context, out)
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        workflow = _tailored(workflow, runner, self._publish_options, out, overrides)
         tickets = []
+        current = [ctx]
 
         def prepare():
-            ticket = self.engine.prepare_publish(ctx.work_version_id)
+            # The scene checks (and their fixes) have run: publish from what they left.
+            sealed, failed = self._seal(current[0], notes, out, fixed=True)
+            if failed is not None:
+                raise _PublishStopped(failed)
+            current[0] = sealed
+            ticket = self.engine.prepare_publish(sealed.work_version_id)
             tickets.append(ticket)
             return ticket.directory, ticket.number
 
@@ -847,14 +1566,20 @@ class Session:
                 workflow,
                 context,
                 prepare=prepare,
-                ignore=ignore,
+                ignore=list(reasons),
                 run_dir=run_dir,
                 scene_hash=self._scene_hash(ctx),
+                progress=self.progress.append,
             )
+        except _PublishStopped as stop:
+            return stop.result
         except BaseException as exc:
             for ticket in tickets:
                 self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
             raise
+        ctx = current[0]
+        # A setting a plugin does not have, or of the wrong type, was not used: say so.
+        out.extend("Setting not used: %s" % w for w in result.warnings)
         for step in result.steps:
             if step.kind == "validator" and step.validation is not None:
                 if step.target == "scene" or step.state == "failed":
@@ -882,12 +1607,18 @@ class Session:
                 "%s; publish version v%03d of %s was released unpublished."
                 % (failure, ticket.number, ctx.work_name),
             )
-        elements = [(role, path) for role, path in result.elements]
+        # The extractors' own elements, so a bundle keeps its pieces (meta).
+        elements = _as_elements((e, step.plugin) for step in result.steps for e in step.elements)
         roles = [role for role, _path in elements]
-        entry = "scene" if "scene" in roles else roles[0]
-        record = self.engine.commit_publish(
-            ticket, elements, entry, notes=notes, workflow=result.provenance()
+        entry = _entry_role(roles)
+        validations = _workflow_validations(
+            runner, result, reasons, self.engine.required_validations(ctx.work_version_id)
         )
+        record = self._commit(
+            ticket, elements, entry, notes, workflow=result.provenance(), validations=validations
+        )
+        if isinstance(record, ActionResult):
+            return record
         run_dir.remove()
         return ActionResult(
             "publish",
@@ -896,6 +1627,142 @@ class Session:
             % (ctx.work_name, record.body["number"], ctx.number),
             publish_version=record,
         )
+
+    def _workflow_for(self, runner, ctx, context, out):
+        """The workflow a publish of ``ctx`` runs: one ``publish_workflow`` metadata names,
+        else the category's validations and extracts, else every plugin loaded here."""
+        from tik_manager5.workflows import category_workflow, library_for
+
+        library = library_for(self.engine)
+        selection = library.select(context.metadata, ctx.category)
+        if not selection.builtin:
+            return library.load(selection.name)
+        definition = self.engine.category_definition(ctx.work_version_id)
+        workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
+        for name in definition.get("extracts") or ():
+            try:
+                runner.registry.get("extractor", name, runner.dcc)
+            except KeyError:
+                out.append("%s is not available in %s." % (name, runner.dcc))
+        return workflow or runner.default_workflow()
+
+    def publish_plan(self) -> dict:
+        """What a publish of the open work version will do, for the publish window: the
+        work and about which publish version it becomes, every check (idle, not run yet)
+        and every extract with its settings, the files it writes and whether the artist may
+        switch it off. Nothing runs and nothing is written."""
+        ctx = self.context()
+        if ctx is None:
+            return {"ok": False, "message": "Save this scene as a Tik Manager work version first."}
+        runner = _as_workflow_runner(self._plugin_runner())
+        out: List[str] = []
+        header = {
+            "work_name": ctx.work_name,
+            "category": ctx.category,
+            "label": ctx.long_label,
+            "work_version": ctx.number,
+            "expected_number": self.engine.expected_publish_number(ctx.work_version_id),
+            "modified": bool(self.handler.is_modified()),
+            "scene_hash": self._scene_hash(ctx),
+        }
+        if runner is None:
+            return dict(
+                header,
+                ok=True,
+                message="",
+                validations=[],
+                extracts=[
+                    {
+                        "plugin": "scene",
+                        "label": "Scene file",
+                        "optional": False,
+                        "outputs": [os.path.basename(ctx.scene_path)],
+                        "settings": {},
+                        "values": {},
+                    }
+                ],
+                trackers=self._tracker_choices(ctx),
+                details=list(self.plugin_errors),
+            )
+        context = runner.context(
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
+            preview=self.preview_settings(),
+        )
+        workflow = self._workflow_for(runner, ctx, context, out)
+        registry = runner.registry
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        validations = []
+        for name in self.validator_names(ctx):
+            try:
+                info = registry.get("validator", name, runner.dcc)
+            except KeyError:
+                validations.append(
+                    check_entry(name, name, "unavailable", "Not available in %s." % runner.dcc)
+                )
+                continue
+            plugin = info.plugin()
+            entry = check_entry(
+                name,
+                info.label,
+                "idle",
+                ignorable=bool(plugin.ignorable),
+                fixable=plugin.fixable,
+                selectable=plugin.selectable,
+                version=info.version,
+            )
+            entry["description"] = _first_paragraph(info.plugin)
+            validations.append(entry)
+        extracts = []
+        for step in workflow.steps:
+            if step.kind != "extractor":
+                continue
+            info = registry.get("extractor", step.plugin, runner.dcc)
+            plugin = info.plugin()
+            if overrides.get(step.plugin) and not step.settings:
+                step = dataclasses.replace(step, settings=dict(overrides[step.plugin]))
+            resolved = runner._merged(
+                plugin, _StepView(step), None, context, getattr(workflow, "builtin", True)
+            )
+            values = resolved.values
+            extracts.append(
+                {
+                    "plugin": step.plugin,
+                    "label": info.label,
+                    "optional": bool(getattr(plugin, "optional", False)),
+                    "description": _first_paragraph(info.plugin),
+                    "outputs": [
+                        "%s%s" % (ctx.work_name, ext)
+                        for ext in (getattr(plugin, "extensions", ()) or ())[:1]
+                    ],
+                    "settings": _schema(plugin.settings_schema()),
+                    "values": _jsonable(values),
+                    # Where each value that is not the plugin's default came from.
+                    "sources": _jsonable(resolved.sources),
+                }
+            )
+        return dict(
+            header,
+            ok=True,
+            message="",
+            validations=validations,
+            extracts=extracts,
+            trackers=self._tracker_choices(ctx),
+            details=list(self.plugin_errors) + out,
+        )
+
+    def _tracker_choices(self, ctx) -> list:
+        """The production trackers this publish posts to, for the publish window: the task,
+        its status at the last sync, the statuses an artist may pick and the default."""
+        try:
+            from tik_manager5.trackers.push import publish_choices
+
+            return publish_choices(self.engine, ctx.work_version_id)
+        except Exception as exc:  # a tracker never stops a publish
+            LOG.debug("could not read the tracker choices: %s", exc)
+            return []
 
     def _scene_hash(self, ctx) -> Optional[str]:
         """The saved scene's content hash, so unchanged steps can be reused; None if unread."""
@@ -907,9 +1774,14 @@ class Session:
         except OSError:
             return None
 
-    def _publish_with_runner(self, runner, ctx, notes, ignore, out):
+    def _publish_with_runner(self, runner, ctx, notes, reasons, out):
+        ignore = list(reasons)
         context = runner.context(
-            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
+            preview=self.preview_settings(),
         )
         # Validate before claiming, so a failed check does not burn a publish version number.
         report = runner.validate(context, ignore=ignore)
@@ -917,6 +1789,9 @@ class Session:
             out.append("%s: %s" % (getattr(item, "plugin", "?"), getattr(item, "message", "")))
         if not report.passed:
             return ActionResult("publish", False, "Validation failed; nothing was published.")
+        ctx, failed = self._seal(ctx, notes, out, fixed=True)
+        if failed is not None:
+            return failed
         ticket = self.engine.prepare_publish(ctx.work_version_id)
         context = dataclasses.replace(context, publish_version=ticket.number)
         try:
@@ -933,8 +1808,19 @@ class Session:
                 % (failure, ticket.number, ctx.work_name),
             )
         roles = [role for role, _path in elements]
-        entry = "scene" if "scene" in roles else roles[0]
-        record = self.engine.commit_publish(ticket, elements, entry, notes=notes)
+        entry = _entry_role(roles)
+        validations = _report_validations(report, reasons)
+        ran = {v["plugin"] for v in validations}
+        for name in self.engine.required_validations(ctx.work_version_id):
+            if name not in ran:
+                ran.add(name)
+                message = "Not available in %s." % self.handler.name
+                validations.append(
+                    _validation_entry(name, name, "", "", "unavailable", message, True, False, {})
+                )
+        record = self._commit(ticket, elements, entry, notes, validations=validations)
+        if isinstance(record, ActionResult):
+            return record
         return ActionResult(
             "publish",
             True,
@@ -942,6 +1828,21 @@ class Session:
             % (ctx.work_name, record.body["number"], ctx.number),
             publish_version=record,
         )
+
+    def _commit(self, ticket, elements, entry, notes, **extra):
+        """Commit the prepared publish; when the engine refuses it (a publish gate), the
+        publish version is released and the refusal comes back as a failed result."""
+        from tik_manager5.engine.gates import PublishGateError
+
+        try:
+            return self.engine.commit_publish(ticket, elements, entry, notes=notes, **extra)
+        except PublishGateError as exc:
+            self._abandon(ticket, str(exc))
+            return ActionResult(
+                "publish",
+                False,
+                "%s; publish version v%03d was released unpublished." % (exc, ticket.number),
+            )
 
     def _extract(self, runner, ticket, context, ignore, out):
         """Run the extractors and the package validators into the prepared publish version.
@@ -953,7 +1854,9 @@ class Session:
         for x in outcomes:
             if x.state != "ok":
                 out.append("%s %s: %s" % (x.plugin, x.state, x.message))
-        elements = [(e.role, e.path) for x in outcomes if x.state == "ok" for e in x.elements]
+        elements = _as_elements(
+            (e, x.plugin) for x in outcomes if x.state == "ok" for e in x.elements
+        )
         if failed or not elements:
             return "Extraction failed", elements
         package = runner.validate(
@@ -993,14 +1896,1019 @@ class Session:
     # -- open ------------------------------------------------------------------------------------
 
     def open_work_version(self, work_version_id: str, force: bool = False) -> ActionResult:
-        """Open a work version's scene in the DCC (TM4's Load)."""
+        """Open a work version's scene in the DCC (TM4's Load). A project that pins
+        another version of the DCC with ``block`` refuses it (TM5-153)."""
+        refused = self._preflight_refusal("open", work_version_id, "open")
+        if refused is not None:
+            return refused
         try:
             opened = self.engine.open_work_version(work_version_id)
+            project = self.set_project()
             self.handler.open(str(opened.abs_path), force=force)
         except Exception as exc:
             return _failed("open", exc)
         self._track(opened.work_id, opened.work_version_id)
-        return ActionResult("open", True, "Opened v%03d." % opened.number)
+        return ActionResult("open", True, "Opened v%03d." % opened.number, details=project)
+
+    def work_from_publish(
+        self,
+        publish_version_id: str,
+        work_id: Optional[str] = None,
+        category_id: Optional[str] = None,
+        name: Optional[str] = None,
+        notes: str = "",
+        force: bool = False,
+    ) -> ActionResult:
+        """TM4's Load on a publish: open a publish version's source scene and save it at
+        once as a new work version, so nobody edits a published file (TM5-115).
+
+        The new work version goes to ``work_id``, else to work ``name`` in
+        ``category_id`` (made when missing), else to the publishing work. It records the
+        publish version (``from_publish_version`` and its inputs) and derives from the
+        work version it was published from. Opening and saving are one call on the DCC's
+        main thread; should the save fail, the scene that was open before comes back so
+        the published file is never left as the current scene."""
+        action = "work_from_publish"
+        try:
+            record, element, abs_path, source = self._source_scene(publish_version_id)
+            if work_id:
+                target = self.engine.index.get(work_id)
+            elif category_id and name:
+                target = self._find_work(category_id, name)
+                if target is None:
+                    target = self.engine.create_work(category_id, name, self.handler.name)
+            else:
+                target = self.engine.index.get(source["work_id"])
+        except Exception as exc:
+            return _failed(action, exc)
+        number = int(record.body.get("number", 0))
+        if not notes:
+            notes = "Work from %s publish v%03d." % (source["work_name"], number)
+        previous = None
+        try:
+            previous = self.handler.current_scene()
+        except Exception:  # an untitled scene, or a handler that cannot say
+            previous = None
+        try:
+            self.handler.open(abs_path, force=force)
+        except Exception as exc:
+            return _failed(action, exc)
+        try:
+            saved = self.engine.new_work_version(
+                target.id,
+                self.handler,
+                notes,
+                file_format=os.path.splitext(abs_path)[1] or None,
+                from_publish_version=record.id,
+            )
+        except Exception as exc:
+            message = str(exc) or type(exc).__name__
+            try:
+                if previous and os.path.normcase(previous) != os.path.normcase(abs_path):
+                    self.handler.open(previous, force=True)
+                    message += " The scene you had open is back."
+                else:
+                    message += " Do not save: the open scene is the published file."
+            except Exception:
+                message += " Do not save: the open scene is the published file."
+            return ActionResult(action, False, message, error=exc)
+        self._track(saved.parent_id, saved.id)
+        return ActionResult(
+            action,
+            True,
+            "Saved %s v%03d from publish v%03d."
+            % (target.body.get("name", ""), saved.body["number"], number),
+            work_version=saved,
+        )
+
+    def open_read_only(
+        self, publish_version_id: str, element: Optional[str] = None, force: bool = False
+    ) -> ActionResult:
+        """TM4's Load on a non-source element: open a publish element the DCC reads
+        without making a work version (TM5-166). A copy in a temporary folder is opened,
+        made read-only on disk, so the published file can never be written; the scene
+        reads "read-only <work> publish v003", Save and Increment Version are refused, and
+        Save New Work or Ingest Version from it record the publish version it came from."""
+        action = "open_read_only"
+        try:
+            if element:
+                record, entry, abs_path, source = self._element(publish_version_id, element)
+                if entry.get("bundled"):
+                    raise LookupError("A bundle folder cannot be opened as a scene.")
+            else:
+                record, entry, abs_path, source = self._source_scene(publish_version_id)
+        except Exception as exc:
+            return _failed(action, exc)
+        if not os.path.isfile(abs_path):
+            return ActionResult(action, False, "%s is missing on disk." % abs_path)
+        number = int(record.body.get("number", 0))
+        folder = tempfile.mkdtemp(prefix="tik_read_only_")
+        copy = os.path.join(folder, os.path.basename(abs_path))
+        try:
+            shutil.copy2(abs_path, copy)
+            os.chmod(copy, 0o444)
+            self.handler.open(copy, force=force)
+        except Exception as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            return _failed(action, exc)
+        self._forget_read_only()
+        label = "read-only %s publish v%03d" % (source["work_name"], number)
+        self._read_only = {
+            "publish_version_id": record.id,
+            "number": number,
+            "role": str(entry.get("role") or ""),
+            "work_id": source["work_id"],
+            "label": label,
+            "path": copy,
+        }
+        return ActionResult(action, True, "Opened %s." % label)
+
+    def read_only(self) -> Optional[dict]:
+        """The publish element open read-only, while the DCC still has that copy open."""
+        held = self._read_only
+        if held is None:
+            return None
+        try:
+            scene = self.handler.get_scene_file()
+        except Exception:
+            scene = None
+        if not scene or os.path.normcase(os.path.abspath(scene)) != os.path.normcase(held["path"]):
+            self._forget_read_only()
+            return None
+        return dict(held)
+
+    def _read_only_source(self) -> Optional[str]:
+        held = self.read_only()
+        return held["publish_version_id"] if held is not None else None
+
+    def _forget_read_only(self) -> None:
+        held, self._read_only = self._read_only, None
+        if held is not None:
+            folder = os.path.dirname(held["path"])
+            try:
+                os.chmod(held["path"], 0o644)
+            except OSError:
+                pass
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _source_scene(self, publish_version_id: str):
+        """The element of a publish version this DCC can open as a scene: its ``source``
+        element, else the entry or any element in one of the DCC's scene formats."""
+        record, _entry, _path, source = self._element(publish_version_id, None)
+        formats = {str(f).lower().lstrip(".") for f in self.handler.formats or ()}
+        elements = [e for e in record.body.get("elements") or [] if isinstance(e, Mapping)]
+        entry = record.body.get("entry")
+
+        def openable(e) -> bool:
+            ext = os.path.splitext(str(e.get("path", "")))[1].lower().lstrip(".")
+            return not e.get("bundled") and (not formats or ext in formats)
+
+        ranked = (
+            [e for e in elements if e.get("role") == "source" and openable(e)]
+            + [e for e in elements if e.get("role") == entry and openable(e)]
+            + [e for e in elements if openable(e)]
+        )
+        if not ranked:
+            raise LookupError(
+                "Publish v%03d has no %s scene to work from."
+                % (int(record.body.get("number", 0)), self.handler.name)
+            )
+        _r, element, abs_path, _s = self._element(publish_version_id, ranked[0].get("role"))
+        return record, element, abs_path, source
+
+    # -- ingest ----------------------------------------------------------------------------
+
+    def ingestors(self) -> List[dict]:
+        """Every ingestor loaded for this DCC, as plain data, in load order. The hub
+        ranks them per element with ``tik_manager5.plugins.rank_ingestors``."""
+        registry = getattr(self._plugin_runner(), "registry", None)
+        if registry is None:
+            return []
+        from tik_manager5.plugins import ingestor_entry
+
+        dcc = self.handler.name
+        return [ingestor_entry(info.plugin) for info in registry.plugins("ingestor", dcc)]
+
+    def ingest(
+        self,
+        publish_version_id: str,
+        mode: str = "import",
+        element: Optional[str] = None,
+        ingestor: Optional[str] = None,
+        namespace: str = "",
+        piece: Optional[str] = None,
+        follow: Optional[str] = None,
+    ) -> ActionResult:
+        """Bring one element of a publish version into the open scene (TM4's Import and
+        Reference) through an ingestor plugin, and stamp it.
+
+        ``follow`` (``"live"`` or ``"promoted"``) brings the element in from the publish's
+        LIVE or PROMOTED folder instead of its version folder, so a reference follows
+        the branch on reload (``publish.stable_paths``); the stamp names the version the
+        folder holds now.
+
+        ``piece`` names one piece of a bundle (one camera's playblast, one texture set):
+        only that piece comes in, matched to an ingestor by its own extension, with the
+        request's ``sequential`` set from the piece. Without it a bundle comes in whole.
+
+        ``element`` is the element's role or project-relative path (default: the entry
+        element); ``ingestor`` the plugin's name (default: the best match, by role, then
+        extension). The ingestor gets the publishing work's category, so the same alembic
+        comes in one way for Model and another for Animation, and both the receiving
+        task's metadata and the source's. With no ingestor plugins loaded at all, a scene
+        element comes in through the DCC handler as before."""
+        try:
+            found = self._element(publish_version_id, element)
+        except LookupError as exc:
+            return ActionResult(mode, False, str(exc), error=exc)
+        record, entry, abs_path, source = found
+        if follow:
+            try:
+                record, abs_path = self._stable_element(record, entry, follow)
+            except LookupError as exc:
+                return ActionResult(mode, False, str(exc), error=exc)
+            publish_version_id = record.id
+        number = int(record.body.get("number", 0))
+        role = str(entry.get("role") or "")
+        name = os.path.basename(abs_path)
+        if not os.path.exists(abs_path):
+            return ActionResult(mode, False, "%s is missing on disk." % name)
+        sequential = False
+        frames = None
+        colorspace = str(entry.get("colorspace") or "")
+        if piece:
+            pieces = entry.get("pieces") if isinstance(entry.get("pieces"), Mapping) else {}
+            if piece not in pieces:
+                return ActionResult(mode, False, "%s has no piece %s." % (name, piece))
+            sequential = bool(pieces[piece].get("sequential"))
+            frames = pieces[piece].get("sequence") or None
+            colorspace = str(pieces[piece].get("colorspace") or colorspace)
+            abs_path = os.path.join(abs_path, *str(pieces[piece]["path"]).split("/"))
+            name = "%s of %s" % (piece, name)
+        elif isinstance(entry.get("sequence"), Mapping):
+            # A folder that is one frame sequence: its ingestor gets the first frame and
+            # the range the publish recorded (TM5-166).
+            frames = entry["sequence"]
+            sequential = True
+            colorspace = str(frames.get("colorspace") or colorspace)
+            abs_path = os.path.join(abs_path, *str(frames["first_file"]).split("/"))
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        loaded = self.ingestors() if registry is not None else []
+        if not loaded:
+            return self._handler_ingest(abs_path, publish_version_id, number, mode, namespace)
+        from pathlib import Path
+
+        from tik_manager5.plugins import (
+            IngestRequest,
+            PluginFailure,
+            bundle_extensions,
+            rank_ingestors,
+            run_ingest,
+        )
+
+        folder = None if piece or frames else bundle_extensions(entry)
+        ranked = rank_ingestors(loaded, role, abs_path, mode, folder=folder)
+        if ingestor:
+            ranked = [e for e in ranked if e["name"] == ingestor]
+        if not ranked:
+            if ingestor:
+                message = "%s cannot %s a %s element (%s)." % (ingestor, mode, role, name)
+            else:
+                message = "No %s ingestor can %s a %s element (%s)." % (
+                    self.handler.name.title(),
+                    mode,
+                    role or "file",
+                    name,
+                )
+            return ActionResult(mode, False, message)
+        chosen = ranked[0]
+        ctx = self.context()
+        context = runner.context(
+            category=source["category"],
+            name=source["work_name"],
+            metadata=self.metadata(ctx.work_id) if ctx is not None else {},
+            source_metadata=self.metadata(source["work_id"]),
+        )
+        request = IngestRequest(
+            publish_version_id,
+            number,
+            role,
+            Path(abs_path),
+            mode,
+            namespace=namespace,
+            sequential=sequential,
+            frames=dict(frames) if frames else None,
+            colorspace=colorspace,
+        )
+        plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
+        before = set(self._stamped(publish_version_id))
+        try:
+            run_ingest(plugin, request, context)
+        except PluginFailure as exc:
+            details = [exc.detail] if exc.detail else []
+            return ActionResult(mode, False, exc.message, details=details)
+        info = {"role": role, "mode": mode, "ingestor": chosen["name"]}
+        if piece:
+            info["piece"] = piece
+        if follow:
+            info["follows"] = follow
+        for node in self._stamped(publish_version_id):
+            if node not in before:
+                self._note_ingest(node, info)
+        verb = "Referenced" if mode == "reference" else "Imported"
+        return ActionResult(
+            mode,
+            True,
+            "%s %s v%03d (%s) with %s."
+            % (verb, source["work_name"], number, name, chosen["label"]),
+            ingested={
+                "ingestor": chosen["name"],
+                "role": role,
+                "path": abs_path,
+                "piece": piece or None,
+            },
+        )
+
+    def _stable_element(self, record, entry, branch: str):
+        """``(publish version the branch folder holds, the element's path in it)``."""
+        from tik_manager5.engine import stable_paths as sp
+
+        if branch not in sp.BRANCH_FOLDERS:
+            raise LookupError("follow must be live or promoted, not %r." % branch)
+        publishing = self.engine.publishing
+        folder = publishing.stable_dir(record.parent_id)
+        info = sp.read_stable(folder, branch)
+        if info is None and not publishing.refresh_stable_paths(record.parent_id):
+            # Stable paths were turned on after this publish last moved: write them now.
+            info = sp.read_stable(folder, branch)
+        if info is None:
+            raise LookupError(
+                "This publish has no %s folder: set Stable paths in Settings > Publishing."
+                % sp.BRANCH_FOLDERS[branch]
+            )
+        held = (info.get("elements") or {}).get(str(entry.get("role") or ""))
+        holder = self.engine.index.find(str(info.get("publish_version_id") or ""))
+        if not held or holder is None:
+            raise LookupError(
+                "The %s folder has no %s element." % (sp.BRANCH_FOLDERS[branch], entry.get("role"))
+            )
+        return holder, os.path.join(str(folder), sp.BRANCH_FOLDERS[branch], held["path"])
+
+    def _stamped(self, publish_version_id: str) -> List[Any]:
+        """The scene nodes stamped with ``publish_version_id``."""
+        try:
+            stamps = list(self.handler.iter_input_stamps())
+        except Exception as exc:  # reading stamps never breaks an action
+            LOG.debug("could not read the input stamps: %s", exc)
+            return []
+        return [node for pv_id, _number, node in stamps if pv_id == publish_version_id]
+
+    def _note_ingest(self, node, info: dict) -> None:
+        try:
+            self.handler.write_ingest_info(node, info)
+        except Exception as exc:  # the stamp itself is there; the note only helps updates
+            LOG.debug("could not note how %s came in: %s", node, exc)
+
+    # -- scene inventory ---------------------------------------------------------------------
+
+    def inventory(self) -> List[dict]:
+        """What the open scene uses: one entry per stamped publish version, in the order
+        the stamps are found, with how it came in and whether it is out of date (not its
+        publish's live publish version)."""
+        groups = {}  # type: dict
+        for pv_id, number, node in self.handler.iter_input_stamps():
+            group = groups.setdefault(pv_id, {"number": number, "nodes": [], "info": {}})
+            group["nodes"].append(node)
+            if not group["info"]:
+                group["info"] = self.handler.ingest_info(node) or {}
+        if not groups:
+            return []
+        self.engine.refresh()
+        return [self._inventory_entry(pv_id, group) for pv_id, group in groups.items()]
+
+    def _node_label(self, node) -> str:
+        label = getattr(self.handler, "node_label", None)
+        return str(label(node)) if label is not None else str(node)
+
+    def _inventory_entry(self, pv_id: str, group: dict) -> dict:
+        index = self.engine.index
+        info = group["info"]
+        entry = {
+            "publish_version_id": pv_id,
+            "number": int(group["number"] or 0),
+            "nodes": [self._node_label(n) for n in group["nodes"]],
+            "mode": str(info.get("mode") or ""),
+            "role": str(info.get("role") or ""),
+            "ingestor": str(info.get("ingestor") or ""),
+            "follows": str(info.get("follows") or "pinned"),
+            "kind": "publish_version",
+            "unsafe": False,
+            "known": False,
+            "out_of_date": False,
+            "live_id": None,
+            "live_number": None,
+            "latest_number": None,
+            "versions": [],
+            "work_name": "",
+            "category": "",
+            "label": pv_id,
+        }
+        record = index.find(pv_id)
+        if record is None:  # another project's, or not synced here yet
+            return entry
+        if record.kind == "work_version":
+            return self._work_version_entry(record, entry)
+        ancestors = {r.kind: r for r in index.ancestors(record.id)}
+        work, category = ancestors.get("work"), ancestors.get("category")
+        live = self.engine.resolve(record.parent_id)
+        versions = [
+            {"id": v.id, "number": int(v.body.get("number", 0))}
+            for v in index.publish_versions(record.parent_id)
+        ]
+        entry.update(
+            known=True,
+            work_name=index.label(work.id) if work is not None else "",
+            category=index.label(category.id) if category is not None else "",
+            live_id=live.id if live is not None else None,
+            live_number=int(live.body.get("number", 0)) if live is not None else None,
+            latest_number=max([v["number"] for v in versions], default=None),
+            versions=versions,
+            out_of_date=live is not None and live.id != pv_id,
+        )
+        entry["label"] = "%s (%s)" % (entry["work_name"], entry["category"])
+        return entry
+
+    def _work_version_entry(self, record, entry: dict) -> dict:
+        """An inventory entry for a work version brought in unprotected (TM5-166): it is
+        out of date when its work has a newer work version."""
+        index = self.engine.index
+        work = index.get(record.parent_id)
+        category = index.find(work.parent_id or "")
+        versions = [
+            {"id": v.id, "number": int(v.body.get("number", 0))}
+            for v in index.work_versions(work.id)
+        ]
+        latest = versions[-1] if versions else None
+        entry.update(
+            kind="work_version",
+            unsafe=True,
+            known=True,
+            work_name=index.label(work.id),
+            category=index.label(category.id) if category is not None else "",
+            live_id=latest["id"] if latest else None,
+            live_number=latest["number"] if latest else None,
+            latest_number=latest["number"] if latest else None,
+            versions=versions,
+            out_of_date=latest is not None and latest["id"] != record.id,
+        )
+        entry["label"] = "%s (%s) work version" % (entry["work_name"], entry["category"])
+        return entry
+
+    def ingest_work_version(
+        self,
+        work_version_id: str,
+        mode: str = "reference",
+        namespace: str = "",
+        ingestor: Optional[str] = None,
+        accept_unsafe: bool = False,
+    ) -> ActionResult:
+        """TM4's Import and Reference of a work version (TM5-166). A work version is not
+        protected the way a publish is: its file can be saved over or deleted. So it comes
+        in only when ``accept_unsafe`` says the artist was warned, and not at all when the
+        project's ``publish.work_version_ingest`` is ``forbid``. It is stamped with the
+        work version's id, so the next work version lists it among its inputs, the
+        dependency tree shows it as an unsafe input, and the inventory says when its work
+        has moved on."""
+        try:
+            policy = self.engine.ctx.shared_setting("publish", "work_version_ingest")
+        except Exception:
+            policy = "warn"
+        if policy == "forbid":
+            return ActionResult(
+                mode,
+                False,
+                "This project does not allow bringing in work versions (Settings > "
+                "Publishing). Publish it and bring the publish in.",
+            )
+        if not accept_unsafe:
+            return ActionResult(
+                mode,
+                False,
+                "A work version is not protected: it can be saved over or deleted. "
+                "Bring it in only after the artist accepts that.",
+            )
+        index = self.engine.index
+        self.engine.refresh()
+        record = index.find(work_version_id)
+        if record is None or record.kind != "work_version":
+            return ActionResult(mode, False, "There is no work version %s." % work_version_id)
+        number = int(record.body.get("number", 0))
+        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(record.body["scene_path"])))
+        if not os.path.isfile(abs_path):
+            return ActionResult(mode, False, "%s is missing on disk." % abs_path)
+        work = index.get(record.parent_id)
+        category = index.find(work.parent_id or "")
+        before = set(self._stamped(record.id))
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        loaded = self.ingestors() if registry is not None else []
+        info = {"role": "source", "mode": mode, "ingestor": "", "kind": "work_version"}
+        info["unsafe"] = True
+        ranked = []
+        if loaded:
+            from tik_manager5.plugins import rank_ingestors
+
+            ranked = rank_ingestors(loaded, "source", abs_path, mode)
+            if ingestor:
+                ranked = [e for e in ranked if e["name"] == ingestor]
+        if not ranked and not ingestor:
+            # No plugin takes it: the DCC handler brings its own scene in.
+            result = self._handler_ingest(abs_path, record.id, number, mode, namespace)
+        else:
+            from pathlib import Path
+
+            from tik_manager5.plugins import IngestRequest, PluginFailure, run_ingest
+
+            if not ranked:
+                return ActionResult(
+                    mode,
+                    False,
+                    "No %s ingestor can %s %s."
+                    % (self.handler.name.title(), mode, os.path.basename(abs_path)),
+                )
+            chosen = ranked[0]
+            ctx = self.context()
+            context = runner.context(
+                category=index.label(category.id) if category is not None else "",
+                name=index.label(work.id),
+                metadata=self.metadata(ctx.work_id) if ctx is not None else {},
+                source_metadata=self.metadata(work.id),
+            )
+            request = IngestRequest(
+                record.id, number, "source", Path(abs_path), mode, namespace=namespace
+            )
+            plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
+            try:
+                run_ingest(plugin, request, context)
+            except PluginFailure as exc:
+                details = [exc.detail] if exc.detail else []
+                return ActionResult(mode, False, exc.message, details=details)
+            info["ingestor"] = chosen["name"]
+            result = ActionResult(mode, True, "")
+        if result.ok:
+            for node in self._stamped(record.id):
+                if node not in before:
+                    self._note_ingest(node, info)
+            verb = "Referenced" if mode == "reference" else "Imported"
+            result.message = "%s %s work version v%03d (unprotected)." % (
+                verb,
+                index.label(work.id),
+                number,
+            )
+        return result
+
+    def update_input(self, publish_version_id: str, to: Optional[str] = None) -> ActionResult:
+        """Move everything stamped with ``publish_version_id`` to ``to`` (default: its
+        publish's live publish version). A reference or cache is repathed in place so the
+        artist's edits stay; anything else is removed and brought in again the way it
+        first came in."""
+        nodes = self._stamped(publish_version_id)
+        if not nodes:
+            return ActionResult("update", False, "Nothing in the scene uses that version.")
+        self.engine.refresh()
+        record = self.engine.index.find(publish_version_id)
+        if record is not None and record.kind == "work_version":
+            return self._update_work_version_input(record, nodes, to)
+        if to is None and record is not None:
+            live = self.engine.resolve(record.parent_id)
+            to = live.id if live is not None else None
+        if not to:
+            return ActionResult("update", False, "There is no live version to update to.")
+        if to == publish_version_id:
+            return ActionResult("update", True, "Already up to date.")
+        info = self.handler.ingest_info(nodes[0]) or {}
+        role, mode = info.get("role") or None, info.get("mode") or "import"
+        piece = info.get("piece") or None
+        try:
+            target, entry, abs_path, source = self._element(to, role)
+        except LookupError as exc:
+            return ActionResult("update", False, str(exc), error=exc)
+        follows = info.get("follows") or None
+        if follows and to == self._branch_target(record, follows):
+            # It follows LIVE or PROMOTED: reload from the branch folder, which already
+            # holds ``to``.
+            try:
+                _held, abs_path = self._stable_element(target, entry, follows)
+            except LookupError as exc:
+                return ActionResult("update", False, str(exc), error=exc)
+        if piece:
+            pieces = entry.get("pieces") if isinstance(entry.get("pieces"), Mapping) else {}
+            if piece not in pieces:
+                message = "v%03d has no piece %s." % (int(target.body.get("number", 0)), piece)
+                return ActionResult("update", False, message)
+            abs_path = os.path.join(abs_path, *str(pieces[piece]["path"]).split("/"))
+        number = int(target.body.get("number", 0))
+        rest = []
+        try:
+            for node in nodes:
+                if self.handler.replace_input(node, abs_path):
+                    self.handler.write_input_stamp(node, to, number)
+                else:
+                    rest.append(node)
+            for node in rest:
+                self.handler.remove_input(node)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult("update", False, str(exc) or type(exc).__name__, error=exc)
+        if rest:
+            following = follows if follows and to == self._branch_target(record, follows) else None
+            again = self.ingest(
+                to, mode, role, info.get("ingestor") or None, piece=piece, follow=following
+            )
+            if not again.ok:
+                return ActionResult(
+                    "update",
+                    False,
+                    "Removed the old version but could not bring v%03d in: %s"
+                    % (number, again.message),
+                    details=again.details,
+                )
+        return ActionResult(
+            "update", True, "%s is now v%03d." % (source["work_name"] or "The input", number)
+        )
+
+    def _update_work_version_input(self, record, nodes, to: Optional[str]) -> ActionResult:
+        """Move an unprotected work version input to ``to`` (default: its work's newest)."""
+        index = self.engine.index
+        if to is None:
+            latest = index.latest_work_version(record.parent_id)
+            to = latest.id if latest is not None else None
+        if not to or to == record.id:
+            return ActionResult("update", True, "Already up to date.")
+        target = index.find(to)
+        if target is None or target.kind != "work_version":
+            return ActionResult("update", False, "There is no work version %s." % to)
+        info = self.handler.ingest_info(nodes[0]) or {}
+        mode = info.get("mode") or "reference"
+        number = int(target.body.get("number", 0))
+        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(target.body["scene_path"])))
+        rest = []
+        try:
+            for node in nodes:
+                if self.handler.replace_input(node, abs_path):
+                    self.handler.write_input_stamp(node, to, number)
+                else:
+                    rest.append(node)
+            for node in rest:
+                self.handler.remove_input(node)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult("update", False, str(exc) or type(exc).__name__, error=exc)
+        if rest:
+            again = self.ingest_work_version(
+                to, mode, ingestor=info.get("ingestor") or None, accept_unsafe=True
+            )
+            if not again.ok:
+                return ActionResult(
+                    "update",
+                    False,
+                    "Removed the old version but could not bring v%03d in: %s"
+                    % (number, again.message),
+                )
+        return ActionResult(
+            "update",
+            True,
+            "%s is now work version v%03d." % (index.label(record.parent_id), number),
+        )
+
+    def _branch_target(self, record, branch: str) -> Optional[str]:
+        """The publish version a branch folder of ``record``'s publish holds now."""
+        from tik_manager5.engine import stable_paths as sp
+
+        if record is None or branch not in sp.BRANCH_FOLDERS:
+            return None
+        info = sp.read_stable(self.engine.publishing.stable_dir(record.parent_id), branch)
+        return str(info.get("publish_version_id")) if info else None
+
+    def select_input(self, publish_version_id: str) -> ActionResult:
+        """Select what ``publish_version_id`` brought into the scene."""
+        nodes = self._stamped(publish_version_id)
+        try:
+            self.handler.select_nodes(nodes)
+        except Exception as exc:
+            return ActionResult("select", False, str(exc) or type(exc).__name__, error=exc)
+        return ActionResult("select", True, "Selected %d node(s)." % len(nodes))
+
+    def remove_input(self, publish_version_id: str) -> ActionResult:
+        """Take what ``publish_version_id`` brought in out of the scene."""
+        nodes = self._stamped(publish_version_id)
+        if not nodes:
+            return ActionResult("remove", False, "Nothing in the scene uses that version.")
+        try:
+            for node in nodes:
+                self.handler.remove_input(node)
+        except Exception as exc:
+            return ActionResult("remove", False, str(exc) or type(exc).__name__, error=exc)
+        return ActionResult("remove", True, "Removed %d node(s)." % len(nodes))
+
+    def _element(self, publish_version_id: str, element: Optional[str]):
+        """``(record, element, abs_path, source)`` of a publish version's element:
+        ``source`` names the publishing work, its category and id."""
+        index = self.engine.index
+        self.engine.refresh()
+        try:
+            record = index.get(publish_version_id)
+        except Exception:
+            raise LookupError("There is no publish version %s." % publish_version_id) from None
+        elements = [e for e in record.body.get("elements") or [] if isinstance(e, Mapping)]
+        entry_path = record.body.get("entry")
+        if element:
+            picked = [e for e in elements if element in (e.get("role"), e.get("path"))]
+        else:
+            picked = [e for e in elements if entry_path in (e.get("role"), e.get("path"))]
+            picked = picked or elements[:1]
+        if not picked:
+            raise LookupError(
+                "Publish version v%03d has no %s element."
+                % (int(record.body.get("number", 0)), element or "")
+            )
+        ancestors = {r.kind: r for r in index.ancestors(record.id)}
+        work, category = ancestors.get("work"), ancestors.get("category")
+        source = {
+            "work_id": work.id if work is not None else "",
+            "work_name": index.label(work.id) if work is not None else "",
+            "category": index.label(category.id) if category is not None else "",
+        }
+        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(picked[0].get("path"))))
+        return record, picked[0], abs_path, source
+
+    def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):
+        """No ingestor plugins here: the DCC handler brings the scene in and stamps it."""
+        before = set(self._stamped(publish_version_id))
+        try:
+            if hasattr(self.handler, "ingest"):
+                self.handler.ingest(abs_path, publish_version_id, number, mode=mode)
+            elif mode == "reference":
+                self.handler.reference_scene(abs_path)
+            else:
+                self.handler.import_scene(abs_path)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
+        for node in self._stamped(publish_version_id):
+            if node not in before:
+                self._note_ingest(node, {"role": "", "mode": mode, "ingestor": ""})
+        verb = "Referenced" if mode == "reference" else "Imported"
+        return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(abs_path)))
+
+
+def check_entry(
+    plugin,
+    label,
+    state,
+    message="",
+    items=(),
+    ignorable=True,
+    fixable=False,
+    selectable=False,
+    version="",
+) -> dict:
+    """One validator's result as the hub's publish window shows it."""
+    return {
+        "plugin": plugin,
+        "label": label or plugin,
+        "version": str(version or ""),
+        "state": state,
+        "message": message or "",
+        "items": [str(i) for i in items],
+        "ignorable": bool(ignorable),
+        "fixable": bool(fixable),
+        "selectable": bool(selectable),
+    }
+
+
+class _StepView:
+    """A ``Step`` as ``WorkflowRunner._merged`` reads it (``step.step.settings``)."""
+
+    def __init__(self, step):
+        self.step = step
+        self.id = step.id
+
+
+def _tailored(workflow, runner, options, out, overrides=None):
+    """``workflow`` without the optional extracts the artist switched off, with the
+    category's own plugin settings on its steps (``overrides``: the default workflow has
+    none of its own) and the artist's settings for this publish as each step's
+    ``run_settings`` (applied last and recorded as the artist's, TM5-169). Only a
+    built-in (straight line) workflow is changed; a studio's workflow file runs as
+    written."""
+    skip = set(options.get("skip") or ())
+    chosen = options.get("settings") or {}
+    overrides = overrides or {}
+    if workflow is None or not getattr(workflow, "builtin", False):
+        return workflow
+    if not (skip or chosen or overrides):
+        return workflow
+    steps = []
+    for step in workflow.steps:
+        if step.kind == "extractor" and step.plugin in skip:
+            try:
+                optional = getattr(
+                    runner.registry.get("extractor", step.plugin, runner.dcc).plugin,
+                    "optional",
+                    False,
+                )
+            except KeyError:
+                optional = True
+            if optional:
+                out.append("%s: skipped (switched off for this publish)." % step.plugin)
+                continue
+            out.append("%s cannot be switched off; it ran." % step.plugin)
+        if overrides.get(step.plugin) and not step.settings:
+            step = dataclasses.replace(step, settings=dict(overrides[step.plugin]))
+        if chosen.get(step.plugin):
+            step = dataclasses.replace(step, run_settings=dict(chosen[step.plugin]))
+        steps.append(step)
+    if any(s.kind == "extractor" for s in workflow.steps) and not any(
+        s.kind == "extractor" for s in steps
+    ):
+        raise ValueError("Every extract is switched off; switch one on to publish.")
+    return dataclasses.replace(workflow, steps=tuple(steps))
+
+
+class _PublishStopped(Exception):
+    """A publish stopped before any number was claimed; ``result`` says why."""
+
+    def __init__(self, result):
+        super().__init__(result.message)
+        self.result = result
+
+
+def _as_elements(items) -> list:
+    """Extractor outputs as ``(role, path)`` pairs the engine commits, keeping an element's
+    ``meta`` (a bundle's pieces). ``items`` may pair each output with the extractor that
+    made it: the name goes in the meta (the element's type, TM5-167), and a role two
+    extractors both made is qualified by the later one's name (``usd.preview``) so
+    neither is lost."""
+    out = []
+    seen = set()
+    for item in items:
+        extractor = None
+        if isinstance(item, tuple) and len(item) == 2 and hasattr(item[0], "role"):
+            item, extractor = item
+        role = getattr(item, "role", None)
+        if role is None:
+            out.append(tuple(item))
+            seen.add(out[-1][0])
+            continue
+        meta = dict(getattr(item, "meta", None) or {})
+        if extractor:
+            meta.setdefault("extractor", str(extractor))
+            if role in seen:
+                role = "%s.%s" % (extractor, role)
+        seen.add(role)
+        if meta:
+            from tik_manager5.plugins import ExtractedElement
+
+            out.append(ExtractedElement(role, item.path, meta))
+        else:
+            out.append((role, item.path))
+    return out
+
+
+def _first_paragraph(cls) -> str:
+    doc = cls.__dict__.get("__doc__") or getattr(sys.modules.get(cls.__module__), "__doc__", "")
+    text = " ".join((doc or "").strip().split("\n\n", 1)[0].split())
+    return text
+
+
+def _schema(schema) -> dict:
+    """A settings schema as JSON (``tik_manager5.sidecar.plugins.schema_dict``)."""
+    try:
+        from tik_manager5.sidecar.plugins import schema_dict
+    except ImportError:
+        return {}
+    return schema_dict(schema)
+
+
+def _jsonable(value):
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+def _entry_role(roles) -> str:
+    """The element a publish version opens with: the scene file (``scene``, or TM4's
+    ``source``), else the first one written."""
+    for role in ("scene", "source"):
+        if role in roles:
+            return role
+    return roles[0]
+
+
+def _ignore_reasons(ignore) -> dict:
+    """``{validator: reason}`` from a mapping, or from bare names (no reason given)."""
+    if isinstance(ignore, Mapping):
+        return {str(k): str(v or "").strip() for k, v in ignore.items()}
+    return {str(name): "" for name in ignore or ()}
+
+
+def _validation_entry(plugin, label, version, target, state, message, ignorable, ignored, reasons):
+    entry = {
+        "plugin": plugin,
+        "label": label or plugin,
+        "version": version or "",
+        "target": target or "scene",
+        "state": state,
+        "message": message or "",
+        "ignorable": bool(ignorable),
+        "ignored": bool(ignored),
+    }
+    if ignored:
+        entry["reason"] = reasons.get(plugin, "")
+    return entry
+
+
+def _workflow_validations(runner, result, reasons, required) -> list:
+    """Every validator step's result as the engine records it, then the category's required
+    validators that were not steps: ``not_run`` when loaded here, else ``unavailable``."""
+    registry = getattr(runner, "registry", None)
+    dcc = getattr(runner, "dcc", None)
+
+    def info(name):
+        try:
+            return registry.get("validator", name, dcc)
+        except (AttributeError, KeyError):
+            return None
+
+    ran = {r.step: r for r in result.steps}
+    entries = []
+    seen = set()
+    for step in result.provenance()["steps"]:
+        if step.get("kind") != "validator" or step["plugin"] in seen:
+            continue
+        name = step["plugin"]
+        seen.add(name)
+        found = info(name)
+        outcome = ran.get(step["id"])
+        state = outcome.state if outcome is not None else "not_run"
+        if state not in ("ok", "warning", "failed", "skipped"):
+            state = "not_run"
+        validation = getattr(outcome, "validation", None)
+        ignorable = (
+            validation.ignorable
+            if validation is not None
+            else getattr(getattr(found, "plugin", None), "ignorable", True)
+        )
+        entries.append(
+            _validation_entry(
+                name,
+                getattr(found, "label", name),
+                step.get("version"),
+                getattr(outcome, "target", ""),
+                state,
+                getattr(outcome, "message", ""),
+                ignorable,
+                bool(getattr(outcome, "ignored", False)),
+                reasons,
+            )
+        )
+    for name in required:
+        if name in seen:
+            continue
+        seen.add(name)
+        found = info(name)
+        state = "not_run" if found is not None else "unavailable"
+        message = "" if found is not None else "Not available in %s." % (dcc or "this DCC")
+        label = getattr(found, "label", name)
+        entries.append(_validation_entry(name, label, "", "", state, message, True, False, {}))
+    return entries
+
+
+def _report_validations(report, reasons) -> list:
+    """A duck-typed runner's validation report as the engine records it."""
+    ignored = set(getattr(report, "ignored", ()) or ())
+    entries = []
+    for item in getattr(report, "results", None) or []:
+        name = getattr(item, "plugin", "") or "validator"
+        state = getattr(getattr(item, "state", None), "value", getattr(item, "state", "ok"))
+        ignorable = getattr(item, "ignorable", True)
+        entries.append(
+            _validation_entry(
+                name,
+                name,
+                "",
+                "scene",
+                str(state),
+                getattr(item, "message", ""),
+                ignorable,
+                ignorable and name in ignored,
+                reasons,
+            )
+        )
+    return entries
 
 
 def _as_workflow_runner(runner):
@@ -1089,6 +2997,22 @@ def _log_tail(path: str, start: int, lines: int = 4) -> str:
 
 def _spawn(args: List[str], env: dict) -> None:
     spawn_hub(args, env)
+
+
+_VIDEO = (".mp4", ".mov", ".avi", ".mkv", ".webm")
+
+
+def _remove_empty(folder) -> None:
+    """Remove a preview folder a failed run left empty (and nothing else)."""
+    from pathlib import Path
+
+    try:
+        for path in sorted(Path(folder).rglob("*"), reverse=True):
+            if path.is_dir():
+                path.rmdir()
+        Path(folder).rmdir()
+    except OSError:
+        pass
 
 
 def _failed(action: str, exc: BaseException) -> ActionResult:

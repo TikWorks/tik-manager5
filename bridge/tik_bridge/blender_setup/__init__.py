@@ -8,11 +8,10 @@ Blender has no Qt main window. That needed PySide in Blender's Python (TM4
 shipped it for Windows under ``external/site-packages``; on Linux and macOS
 artists pip-installed PySide2 themselves).
 
-TM5 keeps the add-on and drops the Qt requirement: ``tik_manager5_addon.py``
-draws the panel natively in the 3D View sidebar (a "Tik" tab: context label,
-notes, the five actions) and adds a "Tik Manager" menu to the top bar. Its
-"Qt Panel" item still opens the Qt ``TikPanel`` the TM4 way, as a standalone
-top-level window pumped by a Blender timer, when PySide is importable.
+TM5 keeps the add-on and drops the Qt requirement: the hub is its own program,
+attached to Blender (``launch.py``), so Blender's Python needs no PySide.
+``tik_manager5_addon.py`` adds a "Tik Manager" menu to the top bar and a panel to
+the 3D View sidebar (a "Tik" tab: where the open file sits, and TM4's three tools).
 
 ``install_addon()`` writes the add-on into Blender's user add-ons folder with
 the bridge and engine paths filled in; enable "Tik Manager 5" in Preferences >

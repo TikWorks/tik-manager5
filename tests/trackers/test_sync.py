@@ -10,6 +10,14 @@ from tik_manager5.trackers.links import project_link, record_link, record_links
 
 from .conftest import ARDA, make_sync, sync
 
+#: The task types no default category matches: sync defines them for the project.
+DEFINED = {
+    "Concept": "asset",
+    "Storyboard": "shot",
+    "Modeling": "asset",
+    "Shading": "asset",
+    "Rigging": "asset",
+}
 TREE = [
     "Assets",
     "Assets/Character",
@@ -90,8 +98,10 @@ def test_dry_run_writes_nothing(linked):
     before = count_records(linked)
     plan = make_sync(linked).plan()
     assert count_records(linked) == before
-    assert plan.counts() == {"create": len(TREE), "link": 0, "update": 0}
-    assert [c.path for c in plan.changes] == TREE
+    assert plan.counts() == {"create": len(TREE), "link": 0, "update": 0, "define": len(DEFINED)}
+    assert [c.path for c in plan.changes if c.op != "define"] == TREE
+    defines = {c.name: c.metadata["type"] for c in plan.changes if c.op == "define"}
+    assert defines == DEFINED
     hero = next(c for c in plan.changes if c.path == "Assets/Character/Hero")
     assert hero.detail == "New task from Kitsu asset 'Hero'"
     sh10 = next(c for c in plan.changes if c.path == "Shots/SQ010/SH0010")
@@ -104,7 +114,7 @@ def test_dry_run_writes_nothing(linked):
 def test_sync_creates_tm4s_layout_with_links_and_metadata(linked, logged_in, root):
     result = sync(linked)
     assert result.failed == []
-    assert len(result.applied) == len(TREE)
+    assert len(result.applied) == len(TREE) + len(DEFINED)
     assert paths(linked) == TREE
     assets = find(linked, "Assets")
     assert linked.subproject_type(assets.id) == "asset"

@@ -55,12 +55,29 @@ __all__ = [
 
 #: The fields an annotation sets; ``metadata.<key>`` (one metadata value) is one too.
 ANNOTATION_FIELDS = frozenset(
-    {"label", "status", "note", "tag", "deleted", "subproject_type", "relay", "ingest"}
+    {
+        "label",
+        "status",
+        "note",
+        "tag",
+        "deleted",
+        "subproject_type",
+        "relay",
+        "ingest",
+        "scene_sha256",
+        "purged",
+        "thumbnail",
+        "preview",
+    }
 )
 
 #: Fields only their own engine paths write: ``ingest`` (a submission's state in the
-#: studio's inbox) is written by ``tik_manager5.inbox`` alone, never by a generic annotate call.
-RESERVED_ANNOTATION_FIELDS = frozenset({"ingest"})
+#: studio's inbox) is written by ``tik_manager5.inbox`` alone, never by a generic annotate call;
+#: ``scene_sha256`` (a work version's scene hash after a save over it, TM5-106) by ``Engine.save``;
+#: ``purged`` (the files a purge removed from disk, TM5-148) by ``tik_manager5.engine.purge``;
+#: ``thumbnail`` (a replaced thumbnail, TM5-151) by ``tik_manager5.engine.thumbnails``;
+#: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``.
+RESERVED_ANNOTATION_FIELDS = frozenset({"ingest", "scene_sha256", "purged", "thumbnail", "preview"})
 
 #: A submission's states in the studio's inbox, in the order they usually come
 #: (decision 0007). ``rejected`` and ``live`` are final.

@@ -109,6 +109,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.runtime_dir and not args.no_attach:
         try:
             api = connect_dcc(args.runtime_dir)
+            if (api.dcc or {}).get("hub_attached"):
+                # One hub per DCC (TM5-155): bring the one already attached forward.
+                api.raw("dcc.raise_hub")
+                return 0
         except (OSError, ValueError, HubError) as exc:
             QMessageBox.warning(
                 None,

@@ -1,71 +1,85 @@
-"""Open the panel in Nuke, or run one action from the menu.
+"""What Nuke's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
-TM4 parented its window to Nuke's ``DockMainWindow``; the panel does the same
-as a floating tool window. TM4's "New Version" / "Publish" items become
-``run_action``.
-
-Nuke 15 runs Python 3.10, below the in-process engine's 3.11: there the
-session reports that the sidecar is not built yet. Nuke 16 (Python 3.11) runs
-the engine in process.
+"Tik Manager" opens the hub attached to this Nuke, owned by its main window; TM4's "New
+Version" and "Publish Scene" ask for notes in a Nuke dialog and run without the hub when
+the open script is a work version.
 
 Python 3.9 syntax.
 """
 
 from __future__ import annotations
 
-from tik_bridge import dcc_launch
 from tik_bridge.handlers.nuke import NukeHandler
+from tik_bridge.hub_attach import HubAttach
 
-__all__ = ["make_session", "show_panel", "run_action"]
+__all__ = ["ATTACH", "host", "notify", "show_hub", "show_panel", "run_action"]
 
-_PANEL = {"widget": None}
+
+def _gui() -> bool:
+    import nuke
+
+    return bool(nuke.GUI)
 
 
 def _tell(message: str) -> None:
     import nuke
 
-    if nuke.GUI:
+    if _gui():
         nuke.message(message)
     else:
         print("Tik Manager: " + message)
 
 
-def make_session(handler=None):
-    return dcc_launch.make_session(handler or NukeHandler(), _tell)
+def _flash(message: str) -> None:
+    import nuke
+
+    nuke.tprint("Tik Manager: " + message)
+
+
+def _call_in_main(fn):
+    """Run ``fn`` on Nuke's main thread (the hub's requests arrive on a server thread);
+    a terminal session runs it where it is."""
+    if not _gui():
+        return fn()
+    import nuke
+
+    return nuke.executeInMainThreadWithResult(fn)
+
+
+def _ask_notes(title: str, button: str):
+    import nuke
+
+    if not _gui():
+        return ""
+    return nuke.getInput("%s notes:" % title, "")
+
+
+ATTACH = HubAttach(
+    NukeHandler,
+    "Nuke 14 or newer",
+    call_in_main=_call_in_main,
+    tell=_tell,
+    flash=_flash,
+    ask_notes=_ask_notes,
+)
+
+
+def host():
+    return ATTACH.host()
+
+
+def notify() -> None:
+    ATTACH.notify()
+
+
+def show_hub():
+    return ATTACH.show_hub()
 
 
 def show_panel():
-    """Show the panel over Nuke's main window, replacing an open one."""
-    session = make_session()
-    if session is None:
-        return None
-    panel = dcc_launch.show_floating_panel(
-        session, parent=session.handler.main_window(), previous=_PANEL["widget"]
-    )
-    _PANEL["widget"] = panel
-    return panel
+    """Menus made by earlier builds call this; it opens the hub."""
+    return ATTACH.show_hub()
 
 
-def run_action(action: str, notes: str = ""):
-    """Run one panel action without the panel; report failures in a dialog."""
-    import nuke
-
-    session = make_session()
-    if session is None:
-        return None
-    if action == "increment_version" and nuke.GUI:
-        text = nuke.getInput("Increment Version notes:", "")
-        if text is None:  # cancelled
-            return None
-        notes = text
-    result = dcc_launch.run_action(session, action, notes)
-    if not result.ok or result.fell_back:
-        _tell(result.message)
-    else:
-        nuke.tprint("Tik Manager: " + result.message)
-    if _PANEL["widget"] is not None:
-        try:
-            _PANEL["widget"].refresh()
-        except RuntimeError:
-            _PANEL["widget"] = None
-    return result
+def run_action(action: str, notes=None):
+    return ATTACH.run_action(action, notes)

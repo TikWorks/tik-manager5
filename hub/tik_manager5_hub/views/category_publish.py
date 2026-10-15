@@ -1,0 +1,441 @@
+"""A category's publish: which validators run and which extracts it produces, in order,
+with the category's own plugin settings (TM5-102, decision 0012).
+
+TM4's category definition is the publish contract: the same list in every DCC, where
+plugins a DCC does not have are left out. TM4 left them out silently; here every row says
+which DCCs have the plugin, and the preview under the lists says, per DCC, what a publish
+of this category runs and produces and what it leaves out.
+
+The catalog of plugins comes from ``plugins.catalog`` (Tik Manager's own, the studio's, the
+project's and the user's), read once per Settings window.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub.dccs import display_name
+from tik_manager5_hub.theme import set_role
+
+#: The definition's list per plugin kind.
+LISTS = {"validator": "validations", "extractor": "extracts"}
+
+NAME_ROLE = Qt.ItemDataRole.UserRole
+
+
+def summary(definition: dict[str, Any]) -> str:
+    """``2 validations · 3 extracts`` for a category's row."""
+    validations = len(definition.get("validations") or [])
+    extracts = len(definition.get("extracts") or [])
+    if "validations" not in definition and "extracts" not in definition:
+        return "Every plugin"
+    return f"{validations} validation{'s' * (validations != 1)} · " + (
+        f"{extracts} extract{'s' * (extracts != 1)}"
+    )
+
+
+def preview_lines(category: str, definition: dict[str, Any], catalog: dict[str, Any]) -> list[str]:
+    """Per DCC, what a publish of ``category`` runs: ``Model in Maya runs 7 validators and
+    produces source (.mb), alembic (.abc).`` plus what that DCC does not have."""
+    plugins = {(p["kind"], p["name"]): p for p in catalog.get("plugins") or []}
+    lines = []
+    for dcc in catalog.get("dccs") or []:
+        have = {"validator": [], "extractor": []}
+        missing = []
+        for kind, key in LISTS.items():
+            for name in definition.get(key) or []:
+                plugin = plugins.get((kind, name))
+                if plugin is not None and dcc in plugin["dccs"]:
+                    have[kind].append(plugin)
+                else:
+                    missing.append(name)
+        produced = have["extractor"]
+        count = len(have["validator"])
+        line = f"{category} in {display_name(dcc)} runs {count} validator{'s' * (count != 1)}"
+        if produced:
+            outputs = ", ".join(_output(p, dcc) for p in produced)
+            line += f" and produces {outputs}"
+        else:
+            # The bridge publishes the scene file when no listed extract runs there.
+            line += " and publishes the scene file as it is"
+        if missing:
+            line += f"; not in {display_name(dcc)}: {', '.join(missing)}"
+        lines.append(line + ".")
+    return lines
+
+
+def _output(plugin: dict[str, Any], dcc: str) -> str:
+    """``source (.hip, .hiplc, .hipnc)``: what an extractor writes in ``dcc``."""
+    extensions = (plugin.get("dcc_extensions") or {}).get(dcc, plugin.get("extensions") or [])
+    return plugin["name"] + (f" ({', '.join(extensions)})" if extensions else "")
+
+
+class _PluginList(QGroupBox):
+    """One ordered list (validations or extracts) with Add, Remove, Up and Down."""
+
+    def __init__(self, title: str, kind: str, names: list[str], catalog: dict, parent=None):
+        super().__init__(title, parent)
+        self.kind = kind
+        self.catalog = {p["name"]: p for p in catalog.get("plugins") or [] if p["kind"] == kind}
+        self.list = QListWidget()
+        self.list.setMinimumHeight(160)
+        self.choice = QComboBox()
+        self.choice.setMinimumWidth(200)
+        add = QPushButton("Add")
+        add.clicked.connect(self.add_choice)
+        remove = QPushButton("Remove")
+        remove.clicked.connect(self.remove_current)
+        up = QPushButton("Up")
+        up.clicked.connect(lambda: self.move(-1))
+        down = QPushButton("Down")
+        down.clicked.connect(lambda: self.move(1))
+        for button in (add, remove, up, down):
+            set_role(button, "small")
+        row = QHBoxLayout()
+        row.addWidget(self.choice, 1)
+        for button in (add, remove, up, down):
+            row.addWidget(button)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.list, 1)
+        layout.addLayout(row)
+        for name in names:
+            self._append(name)
+        self._refresh_choices()
+
+    def names(self) -> list[str]:
+        return [self.list.item(i).data(NAME_ROLE) for i in range(self.list.count())]
+
+    def _append(self, name: str) -> None:
+        plugin = self.catalog.get(name)
+        if plugin is None:
+            text = f"{name}  ·  not installed anywhere"
+            tip = f"No DCC has a {self.kind} called {name}."
+        else:
+            dccs = ", ".join(display_name(d) for d in plugin["dccs"])
+            text = f"{plugin['label']}  ·  {dccs}"
+            tip = plugin["description"] or plugin["label"]
+            if self.kind == "validator" and not plugin["ignorable"]:
+                text += "  ·  cannot be ignored"
+        item = QListWidgetItem(text)
+        item.setData(NAME_ROLE, name)
+        item.setToolTip(tip)
+        self.list.addItem(item)
+
+    def _refresh_choices(self) -> None:
+        taken = set(self.names())
+        self.choice.clear()
+        for name, plugin in sorted(self.catalog.items(), key=lambda kv: kv[1]["label"].lower()):
+            if name not in taken:
+                dccs = ", ".join(display_name(d) for d in plugin["dccs"])
+                self.choice.addItem(f"{plugin['label']} ({dccs})", name)
+                self.choice.setItemData(
+                    self.choice.count() - 1, plugin["description"], Qt.ItemDataRole.ToolTipRole
+                )
+
+    def add_choice(self, name: str | None = None) -> None:
+        name = name or self.choice.currentData()
+        if not name or name in self.names():
+            return
+        self._append(name)
+        self.list.setCurrentRow(self.list.count() - 1)
+        self._refresh_choices()
+
+    def remove_current(self) -> None:
+        row = self.list.currentRow()
+        if row >= 0:
+            self.list.takeItem(row)
+            self._refresh_choices()
+
+    def move(self, step: int) -> None:
+        row = self.list.currentRow()
+        target = row + step
+        if row < 0 or not 0 <= target < self.list.count():
+            return
+        item = self.list.takeItem(row)
+        self.list.insertItem(target, item)
+        self.list.setCurrentRow(target)
+
+
+class _SettingsForm(QGroupBox):
+    """The category's own values for one plugin's settings. Empty means the plugin's
+    default (shown as the placeholder)."""
+
+    def __init__(self, parent=None):
+        super().__init__("Settings", parent)
+        self.form = QFormLayout(self)
+        self.note = QLabel("Pick a plugin to set its values for this category.")
+        set_role(self.note, "muted")
+        self.note.setWordWrap(True)
+        self.form.addRow(self.note)
+        self.editors: dict[tuple[str, ...], tuple[QWidget, dict]] = {}
+
+    def show_plugin(self, plugin: dict | None, category: str | None, values: dict) -> None:
+        while self.form.rowCount() > 1:
+            self.form.removeRow(1)
+        self.editors = {}
+        if plugin is None:
+            self.note.setText("Pick a plugin to set its values for this category.")
+            return
+        settings = plugin.get("settings") or {}
+        fields: list[tuple[tuple[str, ...], dict]] = []
+        # No category (the Plugin Settings page): every group's fields, labelled by group.
+        group_label = category is None
+        for key, spec in settings.items():
+            if "group" in spec:
+                # TM4 kept per-category options in groups named after the category.
+                if group_label or key.casefold() == category.casefold():
+                    fields += [((key, k), s) for k, s in spec["group"].items() if "group" not in s]
+            else:
+                fields.append(((key,), spec))
+        if not fields:
+            self.note.setText(
+                f"{plugin['label']} has no settings" + ("." if group_label else f" for {category}.")
+            )
+            return
+        self.note.setText(
+            f"{plugin['label']}"
+            + ("" if group_label else f" for {category}")
+            + ". Empty fields keep the default."
+        )
+        for path, spec in fields:
+            current = values
+            for part in path:
+                current = current.get(part, {}) if isinstance(current, dict) else {}
+            editor = self._editor(spec, current if current != {} else None)
+            self.editors[path] = (editor, spec)
+            label = spec.get("label") or path[-1]
+            if group_label and len(path) > 1:
+                label = f"{path[0]}: {label}"
+            if spec.get("help"):
+                editor.setToolTip(spec["help"])
+            field: QWidget = editor
+            if spec.get("source"):
+                # Where the value comes from (TM5-169): "from SH010's start_frame".
+                field = QWidget()
+                row = QHBoxLayout(field)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.addWidget(editor, 1)
+                source = QLabel(spec["source"])
+                source.setObjectName("source")
+                set_role(source, "muted")
+                row.addWidget(source)
+            self.form.addRow(label, field)
+
+    def _editor(self, spec: dict, value: Any) -> QWidget:
+        kind = spec.get("type")
+        if spec.get("choices"):
+            box = QComboBox()
+            box.addItem(f"Default ({spec['default']})", None)
+            for choice in spec["choices"]:
+                box.addItem(str(choice), choice)
+            if value is not None:
+                box.setCurrentIndex(max(box.findData(value), 0))
+            return box
+        if kind in ("bool", "boolean"):
+            box = QComboBox()
+            box.addItem(f"Default ({'on' if spec['default'] else 'off'})", None)
+            box.addItem("On", True)
+            box.addItem("Off", False)
+            if value is not None:
+                box.setCurrentIndex(1 if value else 2)
+            return box
+        edit = QLineEdit("" if value is None else _text(value))
+        default = spec.get("default")
+        edit.setPlaceholderText("Default" if default in (None, "") else _text(default))
+        return edit
+
+    def values(self) -> dict:
+        """``{key: value}`` (``{group: {key: value}}`` in a group) of the fields set."""
+        out: dict = {}
+        for path, (editor, spec) in self.editors.items():
+            if isinstance(editor, QComboBox):
+                value = editor.currentData()
+            else:
+                try:
+                    value = _parse(editor.text(), spec.get("type"))
+                except ValueError:  # not a number: the default stays
+                    value = None
+            if value is None:
+                continue
+            target = out
+            for part in path[:-1]:
+                target = target.setdefault(part, {})
+            target[path[-1]] = value
+        return out
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value)
+    return str(value)
+
+
+def _parse(text: str, kind: str | None) -> Any:
+    text = text.strip()
+    if not text:
+        return None
+    if kind in ("int", "integer"):
+        return int(float(text))
+    if kind == "float":
+        return float(text)
+    if kind == "list" or (kind or "").startswith("vector"):
+        parts = [p.strip() for p in text.split(",") if p.strip()]
+        if (kind or "").startswith("vector"):
+            return [float(p) if "Float" in kind else int(float(p)) for p in parts]
+        return parts
+    return text
+
+
+class CategoryPublishDialog(QDialog):
+    """Edit one category's label, description, validations, extracts and plugin settings.
+    ``value()`` is the category definition to stage."""
+
+    def __init__(
+        self, category: str, definition: dict[str, Any], catalog: dict[str, Any], parent=None
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(f"{category} publish")
+        self.resize(980, 720)
+        self.category = category
+        self.definition = dict(definition)
+        self.catalog = catalog
+        self.plugins = {(p["kind"], p["name"]): p for p in catalog.get("plugins") or []}
+        self.settings: dict[str, dict] = {
+            k: dict(v) for k, v in (definition.get("settings") or {}).items()
+        }
+        self._shown: tuple[str, str] | None = None
+
+        outer = QVBoxLayout(self)
+        intro = QLabel(
+            "What a publish of this category runs, in this order, in every DCC. A plugin a "
+            "DCC does not have is left out there; the preview says where."
+        )
+        intro.setWordWrap(True)
+        set_role(intro, "muted")
+        outer.addWidget(intro)
+        names = QFormLayout()
+        self.label = QLineEdit(definition.get("label", ""))
+        self.label.setPlaceholderText(category)
+        self.description = QLineEdit(definition.get("description", ""))
+        self.description.setPlaceholderText("What this category is for")
+        names.addRow("Display name", self.label)
+        names.addRow("Description", self.description)
+        outer.addLayout(names)
+
+        grid = QGridLayout()
+        self.validations = _PluginList(
+            "Validations", "validator", list(definition.get("validations") or []), catalog
+        )
+        self.extracts = _PluginList(
+            "Extracts", "extractor", list(definition.get("extracts") or []), catalog
+        )
+        self.form = _SettingsForm()
+        grid.addWidget(self.validations, 0, 0)
+        grid.addWidget(self.extracts, 1, 0)
+        grid.addWidget(self.form, 0, 1, 2, 1)
+        grid.setColumnStretch(0, 3)
+        grid.setColumnStretch(1, 2)
+        outer.addLayout(grid, 1)
+        for plugin_list in (self.validations, self.extracts):
+            plugin_list.list.currentItemChanged.connect(
+                lambda item, _prev, kind=plugin_list.kind: self._picked(kind, item)
+            )
+            model = plugin_list.list.model()
+            model.rowsInserted.connect(self._update_preview)
+            model.rowsRemoved.connect(self._update_preview)
+            model.rowsMoved.connect(self._update_preview)
+
+        self.preview = QLabel("")
+        self.preview.setWordWrap(True)
+        self.preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        outer.addWidget(self.preview)
+        self.everything = QCheckBox("No lists: run every plugin a DCC loads")
+        self.everything.setToolTip(
+            "For a category whose publish is not curated yet: every validator and extractor "
+            "loaded in the DCC runs, as for a category nobody defined."
+        )
+        self.everything.setChecked("validations" not in definition and "extracts" not in definition)
+        self.everything.toggled.connect(self._everything_toggled)
+        outer.addWidget(self.everything)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+        self._everything_toggled(self.everything.isChecked())
+
+    def _everything_toggled(self, on: bool) -> None:
+        for widget in (self.validations, self.extracts, self.form):
+            widget.setEnabled(not on)
+        self._update_preview()
+
+    def _keep_form(self) -> None:
+        if self._shown is None:
+            return
+        _kind, name = self._shown
+        values = self.form.values()
+        if values:
+            self.settings[name] = values
+        else:
+            self.settings.pop(name, None)
+
+    def _picked(self, kind: str, item: QListWidgetItem | None) -> None:
+        self._keep_form()
+        if item is None:
+            self._shown = None
+            self.form.show_plugin(None, self.category, {})
+            return
+        name = item.data(NAME_ROLE)
+        self._shown = (kind, name)
+        self.form.show_plugin(
+            self.plugins.get((kind, name)), self.category, self.settings.get(name, {})
+        )
+
+    def _update_preview(self, *_args) -> None:
+        if self.everything.isChecked():
+            self.preview.setText("Every validator and extractor a DCC loads runs.")
+            return
+        lines = preview_lines(self.category, self._lists(), self.catalog)
+        self.preview.setText("\n".join(lines))
+
+    def _lists(self) -> dict[str, Any]:
+        return {"validations": self.validations.names(), "extracts": self.extracts.names()}
+
+    def value(self) -> dict[str, Any]:
+        self._keep_form()
+        out = {
+            k: v
+            for k, v in self.definition.items()
+            if k not in ("validations", "extracts", "settings", "label", "description")
+        }
+        if self.label.text().strip():
+            out["label"] = self.label.text().strip()
+        if self.description.text().strip():
+            out["description"] = self.description.text().strip()
+        if not self.everything.isChecked():
+            out.update(self._lists())
+            listed = set(out["validations"]) | set(out["extracts"])
+            settings = {k: v for k, v in self.settings.items() if k in listed and v}
+            if settings:
+                out["settings"] = settings
+        return out

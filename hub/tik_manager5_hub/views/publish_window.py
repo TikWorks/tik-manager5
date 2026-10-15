@@ -1,0 +1,641 @@
+"""The publish window: TM4's Publish Scene, with its validators and extracts, in the hub
+(TM5-103, decision 0012).
+
+Opened from the DCC's bar, it shows what the publish will do before anything runs
+(``dcc.publish_plan``): the work, about which publish version it becomes, one row per
+check and one per extract. The artist runs the checks, fixes or selects what they found,
+ignores an ignorable failure with a reason, switches optional extracts off, sets their
+values for this publish, writes the notes and publishes. The publish runs as a job in the
+DCC (``dcc.publish_start``) and the rows follow it live (``dcc.publish_progress``); a
+failure stays in its row with its message and detail, never in a popup.
+
+Better than TM4: a check's result is tied to the saved scene it ran on, so a result from
+before a save shows as stale; an ignore needs a reason, and every result is recorded on
+the publish version.
+
+For a project linked to a production tracker (TM5-144), a row under the notes names the
+tracker task the publish posts to, with its status at the last sync, and a "Status to"
+choice: the statuses the studio lets artists set, the link's default first selected, or
+"Leave as is". The thumbnail and preview movie go up with the post.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.category_publish import _SettingsForm
+
+#: How a check's state reads in its row, and its colour role.
+STATES = {
+    "idle": ("Not run", "muted"),
+    "running": ("Running...", "muted"),
+    "ok": ("Passed", "live"),
+    "warning": ("Warning", "warning"),
+    "failed": ("Failed", "danger"),
+    "ignored": ("Ignored", "warning"),
+    "stale": ("Scene changed", "muted"),
+    "unavailable": ("Not in this DCC", "muted"),
+    "skipped": ("Skipped", "muted"),
+    "not_run": ("Did not run", "muted"),
+}
+
+POLL_MS = 250
+
+
+class PublishWindow(QDialog):
+    """``api`` is attached to the DCC's sidecar; ``background`` runs the calls. ``published``
+    fires with the publish's DccResult when it worked."""
+
+    published = Signal(dict)
+
+    def __init__(self, api: HubApi, background, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Publish")
+        self.resize(1100, 820)
+        self.api = api
+        self.background = background
+        self.plan: dict[str, Any] = {}
+        self.checks: dict[str, dict[str, Any]] = {}
+        self.reasons: dict[str, str] = {}
+        self.scene_hash: str | None = None
+        self.result: dict[str, Any] | None = None
+        self.events: list[dict[str, Any]] = []
+        #: Asks the artist why a check may be ignored; returns "" for no answer.
+        self.ask_reason: Callable[[str], str] = self._ask_reason
+        self._timer = QTimer(self)
+        self._timer.setInterval(POLL_MS)
+        self._timer.timeout.connect(self._poll)
+        self._extract_values: dict[str, dict] = {}
+        self._shown_extract: str | None = None
+
+        outer = QVBoxLayout(self)
+        self.header = QLabel("Reading what this publish will do...")
+        set_role(self.header, "title")
+        self.header.setWordWrap(True)
+        self.subheader = QLabel("")
+        set_role(self.subheader, "muted")
+        self.subheader.setWordWrap(True)
+        outer.addWidget(self.header)
+        outer.addWidget(self.subheader)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        outer.addWidget(split, 1)
+
+        checks_box = QWidget()
+        checks_layout = QVBoxLayout(checks_box)
+        checks_layout.setContentsMargins(0, 0, 0, 0)
+        bar = QHBoxLayout()
+        title = QLabel("Validations")
+        set_role(title, "section")
+        bar.addWidget(title)
+        bar.addStretch(1)
+        self.validate_button = QPushButton("Validate All")
+        self.validate_button.clicked.connect(lambda: self.validate())
+        self.fix_all_button = QPushButton("Fix All")
+        self.fix_all_button.setToolTip("Run the Fix of every failed check that has one.")
+        self.fix_all_button.clicked.connect(self.fix_all)
+        bar.addWidget(self.validate_button)
+        bar.addWidget(self.fix_all_button)
+        checks_layout.addLayout(bar)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Check", "State", "What it found", "", "Ignore"])
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.itemSelectionChanged.connect(self._show_check_detail)
+        checks_layout.addWidget(self.table, 1)
+        self.detail = QLabel("")
+        self.detail.setWordWrap(True)
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        set_role(self.detail, "muted")
+        checks_layout.addWidget(self.detail)
+        split.addWidget(checks_box)
+
+        extracts_box = QWidget()
+        extracts_layout = QHBoxLayout(extracts_box)
+        extracts_layout.setContentsMargins(0, 0, 0, 0)
+        left = QVBoxLayout()
+        title = QLabel("Extracts")
+        set_role(title, "section")
+        left.addWidget(title)
+        self.extracts = QTableWidget(0, 3)
+        self.extracts.setHorizontalHeaderLabels(["Extract", "Writes", "State"])
+        self.extracts.verticalHeader().hide()
+        self.extracts.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.extracts.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        eheader = self.extracts.horizontalHeader()
+        eheader.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        eheader.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.extracts.itemSelectionChanged.connect(self._show_extract_settings)
+        left.addWidget(self.extracts, 1)
+        extracts_layout.addLayout(left, 3)
+        self.form = _SettingsForm()
+        self.form.setTitle("Settings for this publish")
+        extracts_layout.addWidget(self.form, 2)
+        split.addWidget(extracts_box)
+
+        notes_box = QWidget()
+        notes_layout = QVBoxLayout(notes_box)
+        notes_layout.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("Notes")
+        set_role(title, "section")
+        notes_layout.addWidget(title)
+        self.notes = QPlainTextEdit()
+        self.notes.setPlaceholderText("What is in this publish? (required)")
+        self.notes.textChanged.connect(self._update_buttons)
+        notes_layout.addWidget(self.notes, 1)
+        #: One row per linked tracker: (name, its status combo).
+        self.tracker_rows: dict[str, QComboBox] = {}
+        self.trackers_box = QVBoxLayout()
+        notes_layout.addLayout(self.trackers_box)
+        split.addWidget(notes_box)
+        split.setSizes([360, 220, 120])
+
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        outer.addWidget(self.problem)
+        footer = QHBoxLayout()
+        self.status = QLabel("")
+        set_role(self.status, "muted")
+        self.status.setWordWrap(True)
+        footer.addWidget(self.status, 1)
+        self.close_button = QPushButton("Close")
+        self.close_button.clicked.connect(self.reject)
+        self.publish_button = QPushButton("Publish")
+        set_role(self.publish_button, "primary")
+        self.publish_button.clicked.connect(self.publish)
+        footer.addWidget(self.close_button)
+        footer.addWidget(self.publish_button)
+        outer.addLayout(footer)
+        self._busy = False
+        self._update_buttons()
+
+    # -- calls -----------------------------------------------------------------------------
+
+    def _call(self, method: str, done: Callable[[Any], None], **params: Any) -> None:
+        self._set_busy(True)
+
+        def finished(result: Any) -> None:
+            self._set_busy(False)
+            done(result)
+
+        def failed(exc: BaseException) -> None:
+            self._set_busy(False)
+            self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
+
+        self.background.run(lambda: self.api.call(method, **params), finished, failed)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._update_buttons()
+
+    def load(self) -> None:
+        """Read the plan: what this publish will do."""
+        self._call("dcc.publish_plan", self.show_plan)
+
+    def show_plan(self, plan: dict[str, Any]) -> None:
+        self.plan = plan
+        if not plan.get("ok"):
+            self.header.setText("Nothing to publish")
+            self.show_problem(plan.get("message") or "The scene is not a work version.")
+            return
+        self.header.setText(
+            f"Publish {plan['work_name']}  ·  {plan['category']}  ·  about publish version "
+            f"v{plan['expected_number']:03d}"
+        )
+        sub = f"From work version v{plan['work_version']:03d}. "
+        sub += "The number is claimed when the files are written."
+        if plan.get("modified"):
+            sub += " The scene has unsaved changes: they are saved as a work version first."
+        if plan.get("details"):
+            sub += "\n" + "\n".join(plan["details"])
+        self.subheader.setText(sub)
+        self.checks = {c["plugin"]: dict(c) for c in plan.get("validations") or []}
+        self._fill_checks()
+        self._fill_trackers(plan.get("trackers") or [])
+        self.extracts.setRowCount(0)
+        self._extract_values = {}
+        for extract in plan.get("extracts") or []:
+            self._add_extract(extract)
+        if self.extracts.rowCount():
+            self.extracts.selectRow(0)
+        self._update_buttons()
+
+    def validate(self, plugin: str | None = None) -> None:
+        names = [plugin] if plugin else list(self.checks)
+        for name in names:
+            if self.checks.get(name, {}).get("state") != "unavailable":
+                self._set_state(name, "running")
+        params: dict[str, Any] = {"plugin": plugin} if plugin else {}
+        self._call("dcc.validate", self._checked, **params)
+
+    def _checked(self, result: dict[str, Any]) -> None:
+        if result.get("scene_hash"):
+            if self.scene_hash and result["scene_hash"] != self.scene_hash:
+                # The scene was saved since the other checks ran: they say nothing now.
+                for check in self.checks.values():
+                    if check["state"] in ("ok", "warning", "failed"):
+                        check["state"] = "stale"
+            self.scene_hash = result["scene_hash"]
+        for check in result.get("checks") or []:
+            self.checks[check["plugin"]] = dict(self.checks.get(check["plugin"], {}), **check)
+            if check["state"] != "failed":
+                self.reasons.pop(check["plugin"], None)
+        self._fill_checks()
+        self.status.setText(result.get("message") or "")
+        self._update_buttons()
+
+    def fix(self, plugin: str) -> None:
+        self._set_state(plugin, "running")
+        self._call("dcc.fix", self._checked, plugin=plugin)
+
+    def fix_all(self) -> None:
+        names = [n for n, c in self.checks.items() if c["state"] == "failed" and c["fixable"]]
+        if not names:
+            return
+
+        def step(result: dict[str, Any] | None = None) -> None:
+            if result is not None:
+                self._checked(result)
+            if names:
+                name = names.pop(0)
+                self._set_state(name, "running")
+                self._call("dcc.fix", step, plugin=name)
+
+        step()
+
+    def select(self, plugin: str) -> None:
+        self._call(
+            "dcc.select", lambda r: self.status.setText(r.get("message") or ""), plugin=plugin
+        )
+
+    # -- ignore ----------------------------------------------------------------------------
+
+    def _ask_reason(self, label: str) -> str:
+        text, ok = QInputDialog.getText(
+            self, "Ignore a check", f"Why may {label} be ignored for this publish?"
+        )
+        return text.strip() if ok else ""
+
+    def set_ignored(self, plugin: str, on: bool) -> None:
+        check = self.checks[plugin]
+        if on:
+            reason = self.ask_reason(check["label"])
+            if not reason:
+                self._fill_checks()  # no reason: the box goes back off
+                return
+            self.reasons[plugin] = reason
+        else:
+            self.reasons.pop(plugin, None)
+        self._fill_checks()
+        self._update_buttons()
+
+    # -- publish ---------------------------------------------------------------------------
+
+    def blocking(self) -> list[str]:
+        """The checks that stop the publish: failed and not ignored."""
+        return [
+            c["label"]
+            for n, c in self.checks.items()
+            if c["state"] == "failed" and n not in self.reasons
+        ]
+
+    def options(self) -> dict[str, Any]:
+        self._keep_extract_values()
+        skip = []
+        for row in range(self.extracts.rowCount()):
+            box = self.extracts.cellWidget(row, 0).findChild(QCheckBox)
+            if not box.isChecked():
+                skip.append(self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole))
+        settings = {k: v for k, v in self._extract_values.items() if v}
+        out = {
+            "notes": self.notes.toPlainText().strip(),
+            "ignore": dict(self.reasons),
+            "skip": skip,
+            "settings": settings,
+        }
+        if self.tracker_rows:
+            out["tracker"] = {
+                name: str(combo.currentData() or "") for name, combo in self.tracker_rows.items()
+            }
+        return out
+
+    def _fill_trackers(self, choices: list[dict[str, Any]]) -> None:
+        """A row per linked tracker: the task and its status, and the Status to choice
+        (kept when the plan is read again)."""
+        kept = {name: combo.currentData() for name, combo in self.tracker_rows.items()}
+        while self.trackers_box.count():
+            item = self.trackers_box.takeAt(0)
+            layout = item.layout()
+            while layout is not None and layout.count():
+                widget = layout.takeAt(0).widget()
+                if widget is not None:
+                    widget.deleteLater()
+        self.tracker_rows = {}
+        for choice in choices:
+            row = QHBoxLayout()
+            now = f" (now {choice['status']})" if choice.get("status") else ""
+            label = QLabel(f"{choice['label']} task {choice['task']}{now}. Status to:")
+            label.setToolTip(
+                "The publish posts its notes, thumbnail and preview to this task on "
+                f"{choice['label']} and moves it to the status picked here."
+            )
+            combo = QComboBox()
+            combo.addItem("Leave as is", "")
+            for status in choice.get("statuses") or []:
+                combo.addItem(status, status)
+            if not choice.get("statuses"):
+                combo.setToolTip(
+                    f"No statuses known yet: sync with {choice['label']} once to pick one."
+                )
+            wanted = kept.get(choice["tracker"], choice.get("default") or "")
+            combo.setCurrentIndex(max(combo.findData(wanted), 0))
+            row.addWidget(label)
+            row.addWidget(combo)
+            row.addStretch(1)
+            self.trackers_box.addLayout(row)
+            self.tracker_rows[choice["tracker"]] = combo
+
+    def publish(self) -> None:
+        options = self.options()
+        if not options["notes"]:
+            self.show_problem("Write what is in this publish first.")
+            return
+        blocking = self.blocking()
+        if blocking:
+            self.show_problem(
+                f"{', '.join(blocking)} failed. Fix it, or ignore it with a reason, to publish."
+            )
+            return
+        self.show_problem("")
+        self.events = []
+        self.status.setText("Publishing...")
+
+        def started(answer: dict[str, Any]) -> None:
+            self._set_busy(True)
+            self._timer.start()
+
+        self._call("dcc.publish_start", started, **options)
+
+    def _poll(self) -> None:
+        try:
+            state = self.api.call("dcc.publish_progress", since=len(self.events))
+        except HubError as exc:
+            self._timer.stop()
+            self._set_busy(False)
+            self.show_problem(exc.message)
+            return
+        for event in state.get("events") or []:
+            self.events.append(event)
+            self._show_event(event)
+        if not state.get("running") and state.get("result") is not None:
+            self._timer.stop()
+            self._set_busy(False)
+            self._finished(state["result"])
+
+    def _show_event(self, event: dict[str, Any]) -> None:
+        name, state = event.get("plugin", ""), event.get("state", "")
+        if event.get("kind") == "validator" and name in self.checks:
+            check = self.checks[name]
+            check["state"] = "ignored" if event.get("ignored") else state
+            if "message" in event:
+                check["message"] = event["message"]
+                check["detail"] = event.get("detail", "")
+            self._fill_checks()
+        elif event.get("kind") == "extractor":
+            row = self._extract_row(name)
+            if row >= 0:
+                text = STATES.get(state, (state, ""))[0]
+                if event.get("message") and state not in ("ok", "running"):
+                    text += f": {event['message']}"
+                item = QTableWidgetItem(text)
+                item.setToolTip(event.get("detail") or event.get("message") or "")
+                self.extracts.setItem(row, 2, item)
+        self.status.setText(f"{name}: {STATES.get(state, (state, ''))[0]}")
+
+    def _finished(self, result: dict[str, Any]) -> None:
+        self.result = result
+        lines = [str(d) for d in result.get("details") or [] if d]
+        if result.get("ok"):
+            self.status.setText(result.get("message") or "Published.")
+            self.published.emit(result)
+            self.accept()
+            return
+        self.show_problem("\n".join([result.get("message") or "The publish failed."] + lines))
+        self.load()  # the expected number and the checks' states move on
+
+    # -- rows ------------------------------------------------------------------------------
+
+    def _fill_checks(self) -> None:
+        selected = self._selected_check()
+        self.table.setRowCount(0)
+        for name, check in self.checks.items():
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            label = QTableWidgetItem(check["label"])
+            label.setData(Qt.ItemDataRole.UserRole, name)
+            label.setToolTip(check.get("description") or check["label"])
+            self.table.setItem(row, 0, label)
+            state = (
+                "ignored" if name in self.reasons and check["state"] == "failed" else check["state"]
+            )
+            text, role = STATES.get(state, (state, "muted"))
+            badge = QLabel(text)
+            set_role(badge, role)
+            self.table.setCellWidget(row, 1, badge)
+            message = check.get("message") or ""
+            if name in self.reasons:
+                message += f"  (ignored: {self.reasons[name]})"
+            self.table.setItem(row, 2, QTableWidgetItem(message))
+            actions = QWidget()
+            layout = QHBoxLayout(actions)
+            layout.setContentsMargins(2, 0, 2, 0)
+            for title, slot, enabled in (
+                ("Run", lambda _=False, n=name: self.validate(n), state != "unavailable"),
+                (
+                    "Fix",
+                    lambda _=False, n=name: self.fix(n),
+                    state == "failed" and check["fixable"],
+                ),
+                (
+                    "Select",
+                    lambda _=False, n=name: self.select(n),
+                    check["state"] in ("failed", "warning") and check["selectable"],
+                ),
+            ):
+                button = QPushButton(title)
+                set_role(button, "small")
+                button.setEnabled(enabled and not self._busy)
+                button.clicked.connect(slot)
+                layout.addWidget(button)
+            self.table.setCellWidget(row, 3, actions)
+            ignore = QCheckBox()
+            ignore.setChecked(name in self.reasons)
+            ignore.setEnabled(check["ignorable"] and check["state"] == "failed" and not self._busy)
+            if not check["ignorable"]:
+                ignore.setToolTip("This check cannot be ignored.")
+            ignore.toggled.connect(lambda on, n=name: self.set_ignored(n, on))
+            holder = QWidget()
+            hl = QHBoxLayout(holder)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hl.addWidget(ignore)
+            self.table.setCellWidget(row, 4, holder)
+            if name == selected:
+                self.table.selectRow(row)
+
+    def _selected_check(self) -> str | None:
+        rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+        if not rows:
+            return None
+        return self.table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+
+    def _show_check_detail(self) -> None:
+        name = self._selected_check()
+        check = self.checks.get(name or "")
+        if not check:
+            self.detail.setText("")
+            return
+        parts = [check.get("description") or ""]
+        if check.get("items"):
+            shown = ", ".join(check["items"][:20])
+            more = len(check["items"]) - 20
+            parts.append("Found: " + shown + (f" and {more} more" if more > 0 else ""))
+        if check.get("detail"):
+            parts.append(check["detail"])
+        self.detail.setText("\n".join(p for p in parts if p))
+
+    def _set_state(self, plugin: str, state: str) -> None:
+        if plugin in self.checks:
+            self.checks[plugin]["state"] = state
+            self._fill_checks()
+
+    def _add_extract(self, extract: dict[str, Any]) -> None:
+        row = self.extracts.rowCount()
+        self.extracts.insertRow(row)
+        box = QCheckBox(extract["label"])
+        box.setChecked(True)
+        box.setEnabled(bool(extract.get("optional")))
+        box.setToolTip(
+            (extract.get("description") or "")
+            + ("" if extract.get("optional") else "\nEvery publish of this category writes it.")
+        )
+        holder = QWidget()
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(6, 0, 6, 0)
+        hl.addWidget(box)
+        self.extracts.setCellWidget(row, 0, holder)
+        writes = QTableWidgetItem(", ".join(extract.get("outputs") or []) or "-")
+        writes.setData(Qt.ItemDataRole.UserRole, extract["plugin"])
+        writes.setData(Qt.ItemDataRole.UserRole + 1, extract)
+        self.extracts.setItem(row, 1, writes)
+        self.extracts.setItem(row, 2, QTableWidgetItem(STATES["idle"][0]))
+
+    def _extract_row(self, plugin: str) -> int:
+        for row in range(self.extracts.rowCount()):
+            if self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole) == plugin:
+                return row
+        return -1
+
+    def _keep_extract_values(self) -> None:
+        if self._shown_extract is not None:
+            self._extract_values[self._shown_extract] = self.form.values()
+
+    def _show_extract_settings(self) -> None:
+        self._keep_extract_values()
+        rows = self.extracts.selectionModel().selectedRows()
+        if not rows:
+            self._shown_extract = None
+            self.form.show_plugin(None, "", {})
+            return
+        extract = self.extracts.item(rows[0].row(), 1).data(Qt.ItemDataRole.UserRole + 1)
+        self._shown_extract = extract["plugin"]
+        plugin = {"label": extract["label"], "settings": extract.get("settings") or {}}
+        # The fields show this category's values as their defaults, and where each value
+        # that is not the plugin's own default came from (TM5-169).
+        _with_defaults(plugin["settings"], extract.get("values") or {})
+        _with_sources(plugin["settings"], extract.get("sources") or {})
+        self.form.show_plugin(
+            plugin, self.plan.get("category", ""), self._extract_values.get(extract["plugin"], {})
+        )
+
+    # -- state -----------------------------------------------------------------------------
+
+    def show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+    def _update_buttons(self) -> None:
+        ready = bool(self.plan.get("ok")) and not self._busy
+        self.validate_button.setEnabled(ready and bool(self.checks))
+        fixable = any(c["state"] == "failed" and c["fixable"] for c in self.checks.values())
+        self.fix_all_button.setEnabled(ready and fixable)
+        self.publish_button.setEnabled(ready and bool(self.notes.toPlainText().strip()))
+
+    def done(self, code: int) -> None:  # noqa: D401 - Qt's name
+        self._timer.stop()
+        super().done(code)
+
+
+def _with_defaults(schema: dict[str, Any], values: dict[str, Any]) -> None:
+    """Show ``values`` (the category's) as each field's default."""
+    for key, spec in schema.items():
+        if "group" in spec:
+            _with_defaults(spec["group"], values.get(key) or {})
+        elif key in values:
+            spec["default"] = values[key]
+
+
+def source_text(source: dict[str, Any]) -> str:
+    """``from SH010's start_frame`` for a value's source (TM5-169)."""
+    kind = source.get("source")
+    if kind == "metadata":
+        where = source.get("from") or "the metadata"
+        return f"from {where}'s {source.get('key', '')}".rstrip()
+    return {
+        "studio": "studio setting",
+        "project": "project setting",
+        "category": "category setting",
+        "workflow": "workflow setting",
+        "artist": "set for this publish",
+    }.get(str(kind), str(kind or ""))
+
+
+def _with_sources(schema: dict[str, Any], sources: dict[str, Any], prefix: str = "") -> None:
+    """Put each value's source on its field (``spec["source"]``), and say which metadata
+    a bound setting follows when nothing sets it yet."""
+    for key, spec in schema.items():
+        dotted = f"{prefix}{key}"
+        if "group" in spec:
+            _with_sources(spec["group"], sources, f"{dotted}.")
+        elif dotted in sources:
+            spec["source"] = source_text(sources[dotted])
+        elif spec.get("from_metadata"):
+            spec["source"] = f"follows {spec['from_metadata']} metadata"

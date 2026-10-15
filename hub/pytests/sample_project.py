@@ -34,7 +34,7 @@ import zlib
 from pathlib import Path
 
 from tik_manager5.engine import Engine, Principal
-from tik_manager5.plugins import Extractor, ValidationResult, Validator
+from tik_manager5.plugins import ExtractedElement, Extractor, ValidationResult, Validator
 
 ARDA = Principal("arda", "Arda Kutlu", "user")
 ANIL = Principal("anil", "Anil Demir", "user")
@@ -168,12 +168,15 @@ def build(root: Path) -> dict:
     work(sh10, "anim", "Animation", "blocking", "maya", 2, 0.95)
     light, _ = work(sh10, "light", "Lighting", "main", "houdini", 2, 0.66)
     work(sh10, "comp", "Comp", "main", "nuke", 3, 0.5)
-    work(sh20, "anim", "Layout", "main", "maya", 1, 0.3)
+    layout, layout_versions = work(sh20, "anim", "Layout", "main", "maya", 1, 0.3)
 
     def extract(directory: Path):
         (directory / "hero.abc").write_bytes(b"alembic" * 2000)
         (directory / "hero_preview.mov").write_bytes(b"mov" * 5000)
-        return [("cache", directory / "hero.abc"), ("preview", directory / "hero_preview.mov")]
+        return [
+            ExtractedElement("cache", directory / "hero.abc", {"extractor": "alembic"}),
+            ExtractedElement("preview", directory / "hero_preview.mov", {"extractor": "playblast"}),
+        ]
 
     geo1 = engine.publish(hero_versions[2].id, extract, "cache", notes="First")
     geo2 = engine.publish(hero_versions[3].id, extract, "cache", notes="Topo")
@@ -184,6 +187,42 @@ def build(root: Path) -> dict:
         return [("cache", directory / "anim.abc")]
 
     engine.publish(anim_versions[-1].id, anim_extract, "cache", inputs=[geo2.id])
+
+    def layout_extract(directory: Path):
+        # A playblast bundle: one image sequence per camera, its pieces named.
+        (directory / "layout.ma").write_text("maya layout")
+        folder = directory / "layout_preview"
+        folder.mkdir()
+        pieces = {}
+        for camera in ("persp", "shotCam"):
+            for frame in (1001, 1002, 1003):
+                (folder / f"{camera}.{frame}.jpg").write_bytes(b"jpg")
+            pieces[camera] = {
+                "path": f"{camera}.1001-1003#.jpg",
+                "extension": ".jpg",
+                "sequential": True,
+            }
+        # One mp4 per camera for review (TM5-105).
+        review = directory / "layout_review"
+        review.mkdir()
+        videos = {}
+        for camera in ("persp", "shotCam"):
+            (review / f"{camera}.mp4").write_bytes(b"mp4" * 300)
+            videos[camera] = {"path": f"{camera}.mp4", "extension": ".mp4", "sequential": False}
+        return [
+            ("source", directory / "layout.ma"),
+            ExtractedElement("preview", folder, {"bundle_info": pieces, "extractor": "preview"}),
+            ExtractedElement("review", review, {"bundle_info": videos, "extractor": "preview"}),
+        ]
+
+    # The layout was blocked with the first model publish and never updated (TM5-30).
+    engine.publish(
+        layout_versions[0].id,
+        layout_extract,
+        "source",
+        notes="Blocking cameras",
+        inputs=[geo1.id],
+    )
 
     # Other artists have works open (presence notes, as their DCC panels write them).
     anil = Engine.open(root, ANIL, host="ws-anil")
@@ -198,6 +237,8 @@ def build(root: Path) -> dict:
         "anim_work_name": anim.body["name"],
         "anim_category_id": anim.parent_id,
         "anim_task_id": anim_task.id,
+        "layout_work_id": layout.id,
+        "layout_category_id": layout.parent_id,
         "hero_model_work_id": hero_model.id,
         "hero_model_work_name": hero_model.body["name"],
         "hero_model_category_id": hero_model.parent_id,
@@ -682,9 +723,27 @@ def maya(runtime_dir: Path) -> None:
             self.scene: str | None = None
             self.modified = False
             self.hue = 0.6
+            self.stamps: dict[str, tuple[str, int]] = {}
+            self.notes: dict[str, dict] = {}
+            self.fps = 24.0
+            self.ranges = (1.0, 1.0, 100.0, 100.0)
 
         def get_dcc_version(self) -> str:
             return "2025"
+
+        def get_fps(self):
+            return self.fps
+
+        def set_fps(self, fps) -> None:
+            self.fps = float(fps)
+
+        def get_ranges(self):
+            from tik_bridge.handlers.base import FrameRanges
+
+            return FrameRanges(*self.ranges)
+
+        def set_ranges(self, ranges) -> None:
+            self.ranges = tuple(float(v) for v in ranges)
 
         def _save_as(self, abs_path: str) -> str:
             Path(abs_path).write_text("maya scene\n")
@@ -694,6 +753,13 @@ def maya(runtime_dir: Path) -> None:
         def _save(self, abs_path: str) -> None:
             Path(abs_path).write_text("maya scene (saved)\n")
             self.modified = False
+
+        def selection_count(self) -> int:
+            return 2  # a lamp and a chair are always selected
+
+        def _save_selection(self, abs_path: str) -> str:
+            Path(abs_path).write_text("maya scene: lamp, chair\n")
+            return abs_path
 
         def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
             write_png(Path(abs_path), width, height, self.hue)
@@ -721,6 +787,38 @@ def maya(runtime_dir: Path) -> None:
                 handle.write(f"reference {abs_path}\n")
             return "ref"
 
+        def iter_input_stamps(self):
+            for node, (publish_version_id, number) in self.stamps.items():
+                yield publish_version_id, number, node
+
+        def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+            self.stamps[str(node)] = (publish_version_id, int(number))
+
+        def write_ingest_info(self, node, info) -> None:
+            self.notes[str(node)] = dict(info)
+
+        def ingest_info(self, node) -> dict:
+            return dict(self.notes.get(str(node), {}))
+
+        def select_nodes(self, nodes) -> None:
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"select {' '.join(map(str, nodes))}\n")
+
+        def remove_input(self, node) -> None:
+            self.stamps.pop(str(node), None)
+            self.notes.pop(str(node), None)
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"remove {node}\n")
+
+    # The Animation category's publish (TM4's: forbidden_nodes and turtle, then source,
+    # alembic and preview) as stand-in plugins, loaded the way TIK_PLUGIN_PATH loads them.
+    plugins = runtime_dir / "plugins" / "maya"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "standin_publish.py").write_text(
+        MAYA_PUBLISH_PLUGINS.replace("@RUNTIME@", str(runtime_dir).replace("\\", "/")),
+        encoding="utf-8",
+    )
+    os.environ["TIK_PLUGIN_PATH"] = str(runtime_dir / "plugins")
     host = DccHost(FakeMaya(), runtime_dir=str(runtime_dir), principal=ARDA).start()
     print(json.dumps({"discovery": host.discovery, "runtime_dir": str(runtime_dir)}), flush=True)
     try:
@@ -728,6 +826,171 @@ def maya(runtime_dir: Path) -> None:
             pass
     finally:
         host.stop()
+
+
+MAYA_PUBLISH_PLUGINS = '''
+from pathlib import Path
+
+from tik_manager5.plugins import Extractor, Ingestor, Setting, ValidationResult, Validator
+
+RUNTIME = Path("@RUNTIME@")
+
+
+class ForbiddenNodes(Validator):
+    """Forbidden Nodes: node types a publish must not carry."""
+
+    name = "forbidden_nodes"
+    label = "Forbidden Nodes"
+    dcc = "maya"
+
+    def check(self, context):
+        if (RUNTIME / "cleaned").exists():
+            return ValidationResult.ok("No forbidden nodes.")
+        return ValidationResult.failed(
+            "2 forbidden nodes (unknown).", items=["|mystery1", "|mystery2"]
+        )
+
+    def fix(self, context, result):
+        (RUNTIME / "cleaned").write_text("yes")
+        if context.dcc is not None:  # deleting nodes leaves the scene modified, as in Maya
+            context.dcc.modified = True
+        return self.check(context)
+
+    def select(self, context, result):
+        (RUNTIME / "selected").write_text(" ".join(result.items))
+
+
+class Turtle(Validator):
+    """Turtle Nodes: no Turtle render nodes."""
+
+    name = "turtle"
+    label = "Turtle Nodes"
+    dcc = "maya"
+
+    def check(self, context):
+        found = ["|TurtleRenderOptions"]
+        return ValidationResult.failed("1 Turtle node in the scene.", items=found)
+
+    def select(self, context, result):
+        (RUNTIME / "selected").write_text(" ".join(result.items))
+
+
+class Source(Extractor):
+    """Source Scene: the scene file itself."""
+
+    name = "source"
+    label = "Source Scene"
+    dcc = "maya"
+    extensions = (".ma",)
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / (context.name + ".ma")
+        path.write_text(Path(context.dcc.get_scene_file()).read_text())
+        return [self.element(path)]
+
+
+class Alembic(Extractor):
+    """Alembic: the scene's geometry as an Alembic cache."""
+
+    name = "alembic"
+    label = "Alembic"
+    dcc = "maya"
+    extensions = (".abc",)
+    # As the real one: the frame range follows the start_frame / end_frame metadata.
+    settings = {
+        "Animation": {
+            "start_frame": Setting(
+                None, type="float", label="Start Frame", from_metadata="start_frame"
+            ),
+            "end_frame": Setting(None, type="float", label="End Frame", from_metadata="end_frame"),
+            "sub_steps": Setting(1, type="int", label="Sub Steps"),
+        }
+    }
+
+    def extract(self, output_dir, context):
+        steps = context.settings.get("Animation", {}).get("sub_steps", 1)
+        path = Path(output_dir) / (context.name + ".abc")
+        path.write_text("alembic, %s sub steps" % steps)
+        return [self.element(path)]
+
+
+class Preview(Extractor):
+    """Multi Preview: a playblast of every camera."""
+
+    name = "preview"
+    label = "Multi Preview"
+    dcc = "maya"
+    optional = True
+    extensions = (".jpg",)
+    settings = {
+        "cameras": Setting([], type="list"),
+        "start_frame": Setting(None, type="float"),
+        "end_frame": Setting(None, type="float"),
+        "resolution": Setting([1920, 1080], type="vector2Int"),
+    }
+
+    def default_settings(self):
+        values = super().default_settings()
+        values["cameras"] = ["|shotCam", "|witnessCam"]
+        return values
+
+    def extract(self, output_dir, context):
+        path = Path(output_dir) / (context.name + ".jpg")
+        path.write_bytes(b"jpg")
+        elements = [self.element(path)]
+        if context.settings.get("start_frame") is not None:  # Create Preview (TM5-152)
+            movie = Path(output_dir) / (context.name + "_review.mp4")
+            movie.write_text(repr(sorted(context.settings.items())))
+            elements.append(self.element(movie, role="review", preview=True))
+        return elements
+
+
+class IngestAlembic(Ingestor):
+    """Ingest Alembic: a cache comes in as the publishing category wants it."""
+
+    name = "alembic"
+    label = "Ingest Alembic"
+    dcc = "maya"
+    extensions = (".abc",)
+    modes = ("import", "reference")
+
+    def ingest(self, request, context):
+        with open(RUNTIME / "maya.log", "a", encoding="utf-8") as handle:
+            handle.write("%s %s %s\\n" % (request.mode, context.category, request.path))
+        context.dcc.write_input_stamp(request.path.stem, request.publish_version_id, request.number)
+        return self.stamp(request)
+
+
+class ImagePlane(Ingestor):
+    """Image Plane: an image or image sequence on the camera."""
+
+    name = "image_plane"
+    label = "Image Plane"
+    dcc = "maya"
+    extensions = (".jpg", ".png", ".exr")
+
+    def ingest(self, request, context):
+        with open(RUNTIME / "maya.log", "a", encoding="utf-8") as handle:
+            handle.write("image_plane %s %s\\n" % (request.sequential, request.path.name))
+        context.dcc.write_input_stamp(
+            "plane_" + request.path.name.split(".")[0], request.publish_version_id, request.number
+        )
+        return self.stamp(request)
+
+
+class ImportAnything(Ingestor):
+    """Import Anything: brings any file in as it is."""
+
+    name = "anything"
+    label = "Import Anything"
+    dcc = "maya"
+
+    def ingest(self, request, context):
+        with open(RUNTIME / "maya.log", "a", encoding="utf-8") as handle:
+            handle.write("anything %s %s\\n" % (request.mode, request.path))
+        context.dcc.write_input_stamp(request.path.stem, request.publish_version_id, request.number)
+        return self.stamp(request)
+'''
 
 
 def main(argv: list[str]) -> int:

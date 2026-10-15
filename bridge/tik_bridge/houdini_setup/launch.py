@@ -1,75 +1,91 @@
-"""Open the panel in Houdini, or run one action from the menu or shelf.
+"""What Houdini's Tik Manager menu and shelf run (``tik_bridge.hub_attach``).
 
-TM4 opened its main window parented to ``hou.qt.mainWindow()``; the panel
-does the same as a floating tool window. TM4's "New Version" / "Publish
-Scene" shelf tools become ``run_action``.
+"Tik Manager" opens the hub attached to this Houdini, owned by its main window; TM4's
+"New Version" and "Publish Scene" shelf tools ask for notes in a Houdini dialog and run
+without the hub when the open scene is a work version.
 
 Python 3.9 syntax.
 """
 
 from __future__ import annotations
 
-from tik_bridge import dcc_launch
 from tik_bridge.handlers.houdini import HoudiniHandler
+from tik_bridge.hub_attach import HubAttach
 
-__all__ = ["make_session", "show_panel", "run_action"]
-
-_PANEL = {"widget": None}
+__all__ = ["ATTACH", "host", "notify", "show_hub", "show_panel", "run_action"]
 
 
-def _tell(message: str, title: str = "Tik Manager") -> None:
+def _ui() -> bool:
     import hou
 
-    if hou.isUIAvailable():
-        hou.ui.displayMessage(message, title=title)
+    return bool(hou.isUIAvailable())
+
+
+def _tell(message: str) -> None:
+    import hou
+
+    if _ui():
+        hou.ui.displayMessage(message, title="Tik Manager")
     else:
-        print("%s: %s" % (title, message))
+        print("Tik Manager: " + message)
 
 
-def make_session(handler=None):
-    return dcc_launch.make_session(handler or HoudiniHandler(), _tell)
+def _flash(message: str) -> None:
+    import hou
+
+    if _ui():
+        hou.ui.setStatusMessage("Tik Manager: " + message)
+    else:
+        print("Tik Manager: " + message)
+
+
+def _call_in_main(fn):
+    """Run ``fn`` on Houdini's main thread (the hub's requests arrive on a server thread);
+    hython has no event loop, so there it runs where it is."""
+    if not _ui():
+        return fn()
+    import hdefereval
+
+    return hdefereval.executeInMainThreadWithResult(fn)
+
+
+def _ask_notes(title: str, button: str):
+    import hou
+
+    if not _ui():
+        return ""
+    choice, text = hou.ui.readInput(
+        "Notes:", buttons=(button, "Cancel"), default_choice=0, close_choice=1, title=title
+    )
+    return None if choice != 0 else text
+
+
+ATTACH = HubAttach(
+    HoudiniHandler,
+    "Houdini 19.5 or newer",
+    call_in_main=_call_in_main,
+    tell=_tell,
+    flash=_flash,
+    ask_notes=_ask_notes,
+)
+
+
+def host():
+    return ATTACH.host()
+
+
+def notify() -> None:
+    ATTACH.notify()
+
+
+def show_hub():
+    return ATTACH.show_hub()
 
 
 def show_panel():
-    """Show the panel over Houdini's main window, replacing an open one."""
-    session = make_session()
-    if session is None:
-        return None
-    panel = dcc_launch.show_floating_panel(
-        session, parent=session.handler.main_window(), previous=_PANEL["widget"]
-    )
-    _PANEL["widget"] = panel
-    return panel
+    """Shelves made by earlier builds call this; it opens the hub."""
+    return ATTACH.show_hub()
 
 
-def run_action(action: str, notes: str = ""):
-    """Run one panel action without the panel; report in a dialog or the status bar."""
-    import hou
-
-    session = make_session()
-    if session is None:
-        return None
-    if action == "increment_version" and hou.isUIAvailable():
-        button, text = hou.ui.readInput(
-            "Notes:",
-            buttons=("Save", "Cancel"),
-            default_choice=0,
-            close_choice=1,
-            title="Increment Version",
-        )
-        if button != 0:
-            return None
-        notes = text
-    result = dcc_launch.run_action(session, action, notes)
-    if not result.ok or result.fell_back:
-        _tell(result.message)
-    elif hou.isUIAvailable():
-        hou.ui.setStatusMessage("Tik Manager: " + result.message)
-    else:
-        print("Tik Manager: " + result.message)
-    if _PANEL["widget"] is not None:
-        try:
-            _PANEL["widget"].refresh()
-        except RuntimeError:  # the Qt object was deleted with its window
-            _PANEL["widget"] = None
-    return result
+def run_action(action: str, notes=None):
+    return ATTACH.run_action(action, notes)

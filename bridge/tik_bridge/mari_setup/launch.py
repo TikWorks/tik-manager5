@@ -1,0 +1,77 @@
+"""What Mari's Tik Manager menu runs (``tik_bridge.hub_attach``).
+
+"Tik Manager" opens the hub attached to this Mari, owned by its main window; TM4's "New
+Version" and "Publish" ask for notes in a Mari dialog and run without the hub when the
+open project is a work version. TM4 loaded its whole Qt UI into Mari; here the hub is its
+own program.
+
+``mari`` may only be used on the main thread, and the hub's requests arrive on the
+sidecar's server thread, so they go through :class:`QtMainThread`.
+
+Python 3.9 syntax.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from tik_bridge.handlers.mari import MariHandler
+from tik_bridge.hub_attach import HubAttach
+from tik_bridge.main_thread import QtMainThread
+
+__all__ = ["ATTACH", "MAIN", "MENU_ACTIONS", "menu_action", "notify"]
+
+MAIN = QtMainThread()
+
+
+def _tell(message: str) -> None:
+    import mari
+
+    mari.utils.message(message, "Tik Manager")
+
+
+def _flash(message: str) -> None:
+    import mari
+
+    mari.app.log("Tik Manager: " + message)
+
+
+def _ask_notes(title: str, button: str) -> Optional[str]:
+    """Notes from a dialog owned by Mari's window; None when cancelled."""
+    from tik_bridge import qt
+
+    text, ok = qt.QtWidgets.QInputDialog.getText(MariHandler().main_window(), title, "Notes:")
+    return str(text) if ok else None
+
+
+class _Attach(HubAttach):
+    def host(self):
+        MAIN.install()  # on the main thread: the menu's click
+        return super().host()
+
+
+ATTACH = _Attach(
+    MariHandler,
+    "Mari 6 or newer",
+    call_in_main=MAIN.call,
+    tell=_tell,
+    flash=_flash,
+    ask_notes=_ask_notes,
+)
+
+#: The menu's actions: (name, label, what HubAttach runs).
+MENU_ACTIONS = (
+    ("show_hub", "Tik Manager", "open_hub"),
+    ("new_version", "New Version", "increment_version"),
+    ("publish", "Publish", "publish"),
+)
+
+
+def notify(*_args) -> None:
+    """Mari's project signals call this: the project changed."""
+    ATTACH.notify()
+
+
+def menu_action(name: str):
+    action = {n: run for n, _label, run in MENU_ACTIONS}[name]
+    return ATTACH.run_action(action)

@@ -20,6 +20,11 @@ operation                                         used for
 ``create Note``, ``update Task (status_id)``      under the task's parent, a version on the
                                                   task with the comment, a note on the task,
                                                   and the task's status; one batch
+``query  User where email is <email>``            who published, to post as them
+``create FileComponent``, ``get_upload_metadata`` the thumbnail and preview movie: a
+then PUT to the URL it gives, ``create             component on the version, uploaded to the
+ComponentLocation``, ``update AssetVersion``      ftrack server location; the thumbnail
+                                                  becomes the version's ``thumbnail_id``
 ================================================  ===========================================
 
 Queries page with ``offset``/``limit`` and the result's ``metadata.next.offset``. Ids are
@@ -39,6 +44,7 @@ from typing import Any
 from tik_manager5 import __version__
 from tik_manager5.trackers.credentials import Credentials, normalize_url
 from tik_manager5.trackers.port import (
+    MOVIE_SUFFIXES,
     PostedComment,
     TrackerAuthError,
     TrackerEntity,
@@ -49,6 +55,9 @@ from tik_manager5.trackers.port import (
     TrackerTask,
     TrackerUnavailable,
     TrackerUser,
+    fetch_image,
+    iso_date,
+    read_media,
 )
 
 __all__ = ["FtrackTracker", "METADATA_PAIRING", "CANCELED_STATUSES"]
@@ -58,6 +67,9 @@ METADATA_PAIRING = {"fstart": "start_frame", "fend": "end_frame", "fps": "fps"}
 
 #: Status names that mean "not made any more" (TM4 and Kitsu: cancelled).
 CANCELED_STATUSES = {"omitted", "omit", "cancelled", "canceled"}
+
+#: ftrack's built-in server location (``ftrack.server``), where uploads go.
+SERVER_LOCATION = "3a372bde-05bc-11e4-8908-20c9d081909b"
 
 #: The asset type a publish's version goes under when the server has it.
 PUBLISH_ASSET_TYPE = "upload"
@@ -209,9 +221,25 @@ class FtrackTracker:
 
     def projects(self) -> list[TrackerProject]:
         found = [
-            _project(p) for p in self._query("select id, name, full_name, status from Project")
+            _project(p)
+            for p in self._query(
+                "select id, name, full_name, status, start_date, end_date, thumbnail_id "
+                "from Project"
+            )
         ]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
+
+    def thumbnail(self, project: TrackerProject) -> bytes | None:
+        """The project's thumbnail component, fetched with the API key."""
+        if not project.thumbnail_url:
+            return None
+        try:
+            user, key = self._key()
+        except TrackerError:
+            return None
+        headers = {"ftrack-user": user, "ftrack-api-key": key, "User-Agent": "tik-manager5"}
+        url = f"{self.url}/{project.thumbnail_url}"
+        return fetch_image(self._open, url, headers, self.timeout)
 
     def project(self, project_id: str) -> TrackerProject:
         found = self._query(
@@ -282,6 +310,7 @@ class FtrackTracker:
         *,
         work: str = "",
         version: int | None = None,
+        author_email: str = "",
     ) -> PostedComment:
         """An AssetVersion on the task (under an asset named after the work, beside the
         task) with the comment, a Note on the task, and the task's status when given."""
@@ -293,6 +322,7 @@ class FtrackTracker:
             raise TrackerNotFound(f"ftrack has no task {task_id}")
         task = found[0]
         user = self.connect()
+        author = self._user_id(author_email) or user.id
         status_id = ""
         status_name = str((task.get("status") or {}).get("name") or "")
         if status:
@@ -337,7 +367,7 @@ class FtrackTracker:
                     "asset_id": asset_id,
                     "task_id": str(task["id"]),
                     "comment": text,
-                    "user_id": user.id,
+                    "user_id": author,
                 },
             }
         )
@@ -350,7 +380,7 @@ class FtrackTracker:
                     "content": text,
                     "parent_id": str(task["id"]),
                     "parent_type": "Task",
-                    "user_id": user.id,
+                    "user_id": author,
                 },
             }
         )
@@ -376,6 +406,106 @@ class FtrackTracker:
             status_name,
             str(made.get("id") or version_id),
         )
+
+    def person_id(self, email: str) -> str:
+        """The ftrack user with this email, or ""."""
+        return self._user_id(email)
+
+    def _user_id(self, email: str) -> str:
+        """The ftrack user with this email, or ""."""
+        if not email.strip():
+            return ""
+        found = self._query(f"select id from User where email is {_quote(email.strip())}")
+        return str(found[0]["id"]) if found else ""
+
+    def attach_media(
+        self,
+        posted: PostedComment,
+        *,
+        thumbnail=None,
+        movie=None,
+        revision: int | None = None,
+    ) -> list[str]:
+        """The thumbnail and movie as components of the version, in the ftrack server
+        location; the thumbnail becomes the version's thumbnail."""
+        if not posted.version_id:
+            return []
+        done = []
+        picture = read_media(thumbnail)
+        if picture is not None:
+            component = self._upload(posted.version_id, "thumbnail", *picture)
+            self._call(
+                [
+                    {
+                        "action": "update",
+                        "entity_type": "AssetVersion",
+                        "entity_key": [posted.version_id],
+                        "entity_data": {"thumbnail_id": component},
+                    }
+                ]
+            )
+            done.append("thumbnail")
+        clip = read_media(movie)
+        if clip is not None and clip[0].lower().endswith(MOVIE_SUFFIXES):
+            name = "ftrackreview-mp4" if clip[0].lower().endswith(".mp4") else "movie"
+            self._upload(posted.version_id, name, *clip)
+            done.append("movie")
+        return done
+
+    def _upload(self, version_id: str, name: str, filename: str, data: bytes) -> str:
+        """A FileComponent on the version, its bytes PUT where ftrack says, and its place
+        in the server location. Returns the component's id."""
+        component = str(uuid.uuid4())
+        suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        _made, where = self._call(
+            [
+                {
+                    "action": "create",
+                    "entity_type": "FileComponent",
+                    "entity_data": {
+                        "id": component,
+                        "name": name,
+                        "file_type": suffix,
+                        "size": len(data),
+                        "version_id": version_id,
+                    },
+                },
+                {
+                    "action": "get_upload_metadata",
+                    "component_id": component,
+                    "file_name": filename,
+                    "file_size": len(data),
+                },
+            ]
+        )
+        url = where.get("url")
+        if not isinstance(url, str) or not url:
+            raise TrackerError(f"ftrack did not say where to upload {filename}")
+        headers = {str(k): str(v) for k, v in (where.get("headers") or {}).items()}
+        request = urllib.request.Request(url, data=data, headers=headers, method="PUT")
+        try:
+            with self._open(request, timeout=max(self.timeout, 300.0)) as response:
+                response.read()
+        except urllib.error.HTTPError as exc:
+            raise TrackerError(f"ftrack's storage refused {filename} (HTTP {exc.code})") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise TrackerUnavailable(f"Could not upload {filename} to ftrack: {reason}") from None
+        self._call(
+            [
+                {
+                    "action": "create",
+                    "entity_type": "ComponentLocation",
+                    "entity_data": {
+                        "id": str(uuid.uuid4()),
+                        "component_id": component,
+                        "location_id": SERVER_LOCATION,
+                        "resource_identifier": component,
+                    },
+                }
+            ]
+        )
+        return component
 
     def _asset_type(self) -> str:
         found = self._query("select id, short, name from AssetType")
@@ -418,9 +548,20 @@ def _int(value: Any) -> int:
 def _project(item: dict[str, Any]) -> TrackerProject:
     state = str(item.get("status") or "")
     shown = {"active": "Open", "hidden": "Closed"}.get(state.casefold(), state.capitalize())
+    thumbnail = str(item.get("thumbnail_id") or "")
     return TrackerProject(
-        str(item["id"]), str(item.get("full_name") or item.get("name") or "").strip(), shown
+        str(item["id"]),
+        str(item.get("full_name") or item.get("name") or "").strip(),
+        shown,
+        iso_date(_date_value(item.get("start_date"))),
+        iso_date(_date_value(item.get("end_date"))),
+        f"component/thumbnail?id={thumbnail}&size=300" if thumbnail else "",
     )
+
+
+def _date_value(value: Any) -> Any:
+    """ftrack sends dates as ``{"__type__": "datetime", "value": "..."}``."""
+    return value.get("value") if isinstance(value, dict) else value
 
 
 def _metadata(attributes: Any) -> dict[str, Any]:

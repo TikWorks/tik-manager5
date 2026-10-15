@@ -16,8 +16,12 @@ import re
 import string
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
+
+from tik_manager5.core import dccs as _registry
+from tik_manager5.plugins.folders import PLUGIN_PATH_ENV
 
 __all__ = [
     "DISPLAY_NAMES",
@@ -28,6 +32,7 @@ __all__ = [
     "display_name",
     "executable_key",
     "normalise_dcc",
+    "launch_env",
     "open_in_dcc",
     "open_with_viewer",
     "reveal",
@@ -36,47 +41,27 @@ __all__ = [
     "viewer_for",
 ]
 
-KNOWN_DCCS = ("maya", "houdini", "nuke", "blender")
-
-DISPLAY_NAMES = {
-    "maya": "Maya",
-    "houdini": "Houdini",
-    "nuke": "Nuke",
-    "blender": "Blender",
-    "3dsmax": "3ds Max",
-    "katana": "Katana",
-    "photoshop": "Photoshop",
-    "substance": "Substance",
-}
-
-_EXTENSIONS = {
-    ".ma": "maya",
-    ".mb": "maya",
-    ".hip": "houdini",
-    ".hipnc": "houdini",
-    ".hiplc": "houdini",
-    ".nk": "nuke",
-    ".nknc": "nuke",
-    ".blend": "blender",
-}
+#: Every DCC id, from the one table (``tik_manager5.core.dccs``, TM5-155).
+KNOWN_DCCS = _registry.dcc_ids()
+DISPLAY_NAMES = {spec.id: spec.display for spec in _registry.DCC_SPECS}
 
 
 def display_name(dcc: str | None) -> str:
     """``"Maya"`` for ``"maya"``; an unknown name is title-cased."""
-    name = (dcc or "").strip()
-    return DISPLAY_NAMES.get(name.lower(), name[:1].upper() + name[1:])
+    return _registry.display_name(dcc)
 
 
 def dcc_for_file(path: str) -> str | None:
-    return _EXTENSIONS.get(os.path.splitext(path)[1].lower())
+    spec = _registry.spec_for_file(path)
+    return spec.id if spec is not None else None
 
 
 def normalise_dcc(dcc: str | None, scene_path: str | None = None) -> str | None:
     """A work's ``dcc`` as one of the known names (TM4 wrote "Maya", "houdini_fx")."""
+    found = _registry.normalise(dcc)
+    if found:
+        return found
     name = (dcc or "").strip().lower()
-    for known in KNOWN_DCCS:
-        if name.startswith(known):
-            return known
     from_file = dcc_for_file(scene_path) if scene_path else None
     return from_file or (name or None)
 
@@ -116,13 +101,23 @@ class DccResolver:
     def windows(self) -> bool:
         return self.platform == "win32"
 
-    def resolve(self, dcc: str, preferred_version: str | None = None) -> DccExecutable | None:
+    def resolve(
+        self, dcc: str, preferred_version: str | None = None, *, pinned: str | None = None
+    ) -> DccExecutable | None:
+        """The executable to open a scene with. ``pinned`` is the version spec the project
+        pins (``2025``, ``>=20.5,<21``; TM5-153): only versions it allows are picked, the
+        scene's own version first when allowed, else the newest allowed. A path whose
+        version cannot be read is allowed."""
         dcc = dcc.lower()
+        allowed = _pinned_filter(pinned)
+        if allowed is not None and preferred_version and not allowed(preferred_version):
+            preferred_version = None  # the project's pin wins over the scene's version
         versioned = {
             version: path
             for key, path in self.configured.items()
             for name, version in [split_executable_key(key)]
             if name == dcc and version and self._exists(path)
+            if allowed is None or allowed(version)
         }
         if versioned:
             wanted = (preferred_version or "").strip()
@@ -130,17 +125,24 @@ class DccResolver:
                 picked = pick_version(list(versioned), wanted)
                 if picked:
                     return DccExecutable(dcc, versioned[picked], "settings")
-            elif not self.configured.get(dcc):
+            elif not self.configured.get(dcc) or allowed is not None:
                 newest = pick_version(list(versioned), None)
                 if newest:
                     return DccExecutable(dcc, versioned[newest], "settings")
+
+        def fits(path: str) -> bool:
+            version = version_in_path(path)
+            return allowed is None or not version or allowed(version)
+
         configured = self.configured.get(dcc)
-        if configured and self._exists(configured):
+        if configured and self._exists(configured) and fits(configured):
             return DccExecutable(dcc, configured, "settings")
         from_env = self._env(f"TIK_{dcc.upper()}_EXE")
-        if from_env and self._exists(from_env):
+        if from_env and self._exists(from_env) and fits(from_env):
             return DccExecutable(dcc, from_env, "environment")
         installed = self.installed(dcc)
+        if allowed is not None:
+            installed = [p for p in installed if fits(p)]
         if installed:
             picked = pick_version(installed, preferred_version)
             return DccExecutable(dcc, picked, "install folder") if picked else None
@@ -168,6 +170,15 @@ class DccResolver:
                     r"{r}\Blender Foundation\Blender*\blender.exe",
                     r"{r}\Blender*\blender.exe",
                 ],
+                "3dsmax": [r"{r}\Autodesk\3ds Max *\3dsmax.exe"],
+                "photoshop": [r"{r}\Adobe\Adobe Photoshop *\Photoshop.exe"],
+                "krita": [r"{r}\Krita*\bin\krita.exe"],
+                "substance": [
+                    r"{r}\Adobe\Adobe Substance 3D Painter*\Adobe Substance 3D Painter.exe"
+                ],
+                "mari": [r"{r}\Mari*\Bundle\bin\Mari*.exe"],
+                "katana": [r"{r}\Katana*\bin\katanaBin.exe"],
+                "gaffer": [r"{r}\gaffer-*\bin\gaffer.cmd"],
             }.get(dcc, [])
             return [p.format(r=root) for root in roots for p in per_root]
         if self.platform == "darwin":
@@ -181,12 +192,27 @@ class DccResolver:
                 ],
                 "nuke": ["/Applications/Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
                 "blender": ["/Applications/Blender*.app/Contents/MacOS/Blender"],
+                "photoshop": [
+                    "/Applications/Adobe Photoshop */Adobe Photoshop *.app/Contents/MacOS/"
+                    "Adobe Photoshop *"
+                ],
+                "krita": ["/Applications/krita.app/Contents/MacOS/krita"],
+                "substance": [
+                    "/Applications/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.app/"
+                    "Contents/MacOS/Adobe Substance 3D Painter"
+                ],
+                "mari": ["/Applications/Mari*/Mari*.app/Contents/MacOS/Mari*"],
             }.get(dcc, [])
         return {
             "maya": ["/usr/autodesk/maya*/bin/maya"],
             "houdini": ["/opt/hfs*/bin/houdinifx", "/opt/hfs*/bin/houdini"],
             "nuke": ["/usr/local/Nuke*/Nuke*", "/opt/Nuke*/Nuke*"],
             "blender": ["/opt/blender*/blender", "/usr/bin/blender", "/snap/bin/blender"],
+            "krita": ["/usr/bin/krita", "/opt/krita*/bin/krita"],
+            "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
+            "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
+            "katana": ["/opt/Katana*/katana", "/usr/local/Katana*/katana"],
+            "gaffer": ["/opt/gaffer-*/bin/gaffer", "/usr/local/gaffer-*/bin/gaffer"],
         }.get(dcc, [])
 
     def installed(self, dcc: str) -> list[str]:
@@ -231,13 +257,30 @@ def split_executable_key(key: str) -> tuple[str, str]:
 
 def version_in_path(path: str) -> str:
     """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
-    20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2. "" when it names none."""
+    20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025,
+    ``Adobe Photoshop 2025`` -> 2025.
+    "" when it names none."""
     parts = re.split(r"[\\/]", path)
     for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
+        year = re.match(r"(?:3ds\s?max|adobe photoshop)\s?(\d{4})", part, re.IGNORECASE)
+        if year:
+            return year.group(1)
         match = re.search(r"(\d+(?:\.\d+)*(?:v\d+)?)", part)
         if match and part.lower().startswith(("maya", "houdini", "hfs", "nuke", "blender")):
             return match.group(1)
     return ""
+
+
+def _pinned_filter(pinned: str | None) -> Callable[[str], bool] | None:
+    """``matches(version)`` for a pinned version spec; None without a readable pin."""
+    from tik_manager5.engine.preflight import VersionSpec
+
+    if not (pinned or "").strip():
+        return None
+    try:
+        return VersionSpec.parse(str(pinned)).matches
+    except ValueError:
+        return None
 
 
 def _path_names(dcc: str) -> list[str]:
@@ -268,9 +311,25 @@ def open_arguments(dcc: str, scene: str) -> list[str]:
     return ["-file", scene] if dcc == "maya" else [scene]
 
 
-def open_in_dcc(exe: DccExecutable, scene: str, project_root: str) -> subprocess.Popen:
-    """Start ``exe`` on ``scene`` with ``TIK_PROJECT_ROOT`` set."""
-    env = dict(os.environ, TIK_PROJECT_ROOT=project_root)
+def launch_env(
+    project_root: str, plugin_dirs: Sequence[str] = (), base: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The environment a DCC starts with: ``TIK_PROJECT_ROOT``, and the hub's plugin folders
+    ahead of any ``TIK_PLUGIN_PATH`` already set (the bridge loads them after the user's
+    own plugin folder)."""
+    env = dict(os.environ if base is None else base, TIK_PROJECT_ROOT=project_root)
+    folders = [d for d in plugin_dirs if d and d.strip()]
+    if folders:
+        current = env.get(PLUGIN_PATH_ENV, "")
+        env[PLUGIN_PATH_ENV] = os.pathsep.join(folders + ([current] if current else []))
+    return env
+
+
+def open_in_dcc(
+    exe: DccExecutable, scene: str, project_root: str, plugin_dirs: Sequence[str] = ()
+) -> subprocess.Popen:
+    """Start ``exe`` on ``scene`` with ``TIK_PROJECT_ROOT`` (and the plugin folders) set."""
+    env = launch_env(project_root, plugin_dirs)
     folder = os.path.dirname(scene)
     return subprocess.Popen(
         [exe.path, *open_arguments(exe.dcc, scene)],
@@ -350,3 +409,16 @@ def reveal(path: str) -> None:
     else:
         args = ["xdg-open", folder]
     subprocess.Popen(args)
+
+
+def has_scene_for(version: dict[str, Any] | None, dcc: dict[str, Any] | None) -> bool:
+    """Whether a publish version has an element ``dcc`` opens as a scene (one of its
+    ``formats``), so Work from Publish can open it (TM5-115)."""
+    if not version or not dcc:
+        return False
+    formats = {str(f).lower().lstrip(".") for f in dcc.get("formats") or ()}
+    for element in version.get("elements") or ():
+        ext = os.path.splitext(str(element.get("path", "")))[1].lower().lstrip(".")
+        if not element.get("bundled") and (not formats or ext in formats):
+            return True
+    return False

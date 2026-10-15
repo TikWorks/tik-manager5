@@ -29,6 +29,7 @@ class FakeCmds:
         }
         # node -> {"type": str, "referenced": bool, "attrs": {name: [value, locked]}}
         self.nodes: dict[str, dict] = {}
+        self.references: list[str] = []
         self.ranges = {
             "animationStartTime": 1.0,
             "minTime": 1001.0,
@@ -39,6 +40,19 @@ class FakeCmds:
     def _log(self, name, args, kwargs):
         self.calls.append((name, args, kwargs))
 
+    # -- project -------------------------------------------------------------
+    workspace_root = ""
+
+    def workspace(self, *args, **kwargs):
+        self._log("workspace", args, kwargs)
+        if kwargs.get("query"):
+            return self.workspace_root
+        self.workspace_root = args[0] + "/"
+        return None
+
+    def dirmap(self, **kwargs):
+        self._log("dirmap", (), kwargs)
+
     def add_node(self, name, node_type="transform", referenced=False):
         self.nodes[name] = {"type": node_type, "referenced": referenced, "attrs": {}}
 
@@ -46,6 +60,8 @@ class FakeCmds:
     def file(self, *args, **kwargs):
         self._log("file", args, kwargs)
         if kwargs.get("query"):
+            if kwargs.get("reference"):
+                return list(self.references)
             if kwargs.get("sceneName"):
                 return self.scene
             if kwargs.get("modified"):
@@ -65,6 +81,11 @@ class FakeCmds:
             self.add_node(ns + "RN", "reference")
             self.add_node(ns + ":geo", referenced=True)
             return [ns + ":geo"]
+        if kwargs.get("loadReference") or kwargs.get("removeReference"):
+            return None
+        if kwargs.get("exportSelected"):
+            Path(args[0]).write_text("//Maya selection")
+            return args[0]
         if kwargs.get("i"):
             self.add_node("|imported_grp")
             self.add_node("|imported_grp|child")
@@ -72,6 +93,11 @@ class FakeCmds:
         raise AssertionError(f"unexpected file call {args} {kwargs}")
 
     def referenceQuery(self, target, **kwargs):  # noqa: N802
+        if kwargs.get("nodes"):
+            prefix = target[: -len("RN")] + ":"
+            return [n for n in self.nodes if n.startswith(prefix)]
+        if kwargs.get("filename"):
+            return "/pub/" + target[: -len("RN")] + ".ma"
         if kwargs.get("referenceNode"):
             return target.split(":")[0] + "RN"
         if kwargs.get("isNodeReferenced"):
@@ -129,6 +155,8 @@ class FakeCmds:
     def ls(self, *args, **kwargs):
         if kwargs.get("dag"):
             return list(self.dag)
+        if kwargs.get("type"):
+            return [n for n, data in self.nodes.items() if data["type"] == kwargs["type"]]
         if kwargs.get("assemblies"):
             return [n for n in self.nodes if n.count("|") == 1]
         if args and isinstance(args[0], list):
@@ -141,6 +169,21 @@ class FakeCmds:
                 if attr in data["attrs"] and fnmatch.fnmatch(n.split(":")[-1], pattern)
             ]
         raise AssertionError((args, kwargs))
+
+    def listRelatives(self, node, **kwargs):  # noqa: N802
+        kind = kwargs.get("type")
+        return [
+            n
+            for n, data in self.nodes.items()
+            if n.startswith(node + "|") and (kind is None or data["type"] == kind)
+        ]
+
+    def select(self, nodes, **kwargs):
+        self._log("select", (list(nodes),), kwargs)
+
+    def delete(self, node):
+        self._log("delete", (node,), {})
+        self.nodes.pop(node)
 
     def playblast(self, **kwargs):
         self._log("playblast", (), kwargs)
@@ -259,6 +302,51 @@ def test_stamps_round_trip(maya, tmp_path):
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["5", True]
 
 
+def test_inventory_hooks(maya, tmp_path):
+    cmds, _ = maya
+    handler = MayaHandler()
+    (ref_node,) = handler.ingest(str(tmp_path / "rig.ma"), "pub-rig", 4, mode="reference")
+    handler.write_ingest_info(ref_node, {"role": "source", "mode": "reference"})
+    assert handler.ingest_info(ref_node) == {"role": "source", "mode": "reference"}
+    assert handler.ingest_info("rig:geo") == {}
+
+    handler.select_nodes([ref_node])
+    assert cmds.calls[-1] == ("select", (["rig:geo"],), {"replace": True})
+
+    assert handler.replace_input(ref_node, str(tmp_path / "rig_v005.mb"))
+    path = str(tmp_path / "rig_v005.mb").replace("\\", "/")
+    assert ("file", (path,), {"loadReference": "rigRN", "type": "mayaBinary"}) in cmds.calls
+
+    cmds.add_node("|hero")
+    cmds.add_node("|hero|heroCacheShape", "gpuCache")
+    cmds.nodes["|hero|heroCacheShape"]["attrs"]["cacheFileName"] = ["old.abc", False]
+    assert handler.replace_input("|hero", "/pub/hero_v002.abc")
+    assert cmds.nodes["|hero|heroCacheShape"]["attrs"]["cacheFileName"][0] == "/pub/hero_v002.abc"
+    (top,) = handler.ingest(str(tmp_path / "set.ma"), "pub-set", 2, mode="import")
+    assert not handler.replace_input(top, "/pub/set_v003.ma")  # an import cannot repath
+
+    handler.remove_input(ref_node)
+    assert ("file", ("/pub/rig.ma",), {"removeReference": True}) in cmds.calls
+    handler.remove_input("|hero")
+    assert "|hero" not in cmds.nodes
+
+
+def test_read_input_paths(maya):
+    cmds, _ = maya
+    cmds.references = ["/pub/rig.ma", "/pub/rig.ma{1}"]
+    cmds.add_node("|hero|heroShape", "gpuCache")
+    cmds.nodes["|hero|heroShape"]["attrs"]["cacheFileName"] = ["/pub/hero.abc", True]
+    cmds.add_node("rig:cache", "gpuCache", referenced=True)  # the rig's own input
+    cmds.add_node("crowd_abc", "AlembicNode")
+    cmds.nodes["crowd_abc"]["attrs"]["abc_File"] = ["/pub/crowd.abc", True]
+    assert MayaHandler().read_input_paths() == [
+        "/pub/rig.ma",
+        "/pub/rig.ma",
+        "/pub/hero.abc",
+        "/pub/crowd.abc",
+    ]
+
+
 def test_modified_scene_detection(maya):
     cmds, _ = maya
     handler = MayaHandler()
@@ -315,7 +403,13 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
 
     result = session.new_work(project["category"].id, "main", "from maya")
     assert result.ok, result.message
-    assert result.details == ["Set fps 24", "Set frame range 1001-1050", "Set resolution 2048x858"]
+    assert result.details == [
+        "Set the Maya project to " + str(engine.project_root).replace("\\", "/"),
+        "Set fps 24",
+        "Set frame range 1001-1050",
+        "Set resolution 2048x858",
+    ]
+    assert cmds.workspace_root.rstrip("/") == str(engine.project_root).replace("\\", "/")
     assert mel.fps == 24.0 and "currentUnit -time 24fps;" in mel.evals
     assert cmds.ranges == {
         "animationStartTime": 1001.0,
@@ -335,10 +429,31 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
     assert result.ok, result.message
     assert result.details == [
         "The scene runs at 30 fps; the project says 24 fps.",
-        "The scene's frame range is 1001-1080; the project says 1001-1050.",
+        "The scene's frame range is 1001-1050 (animation 1001-1080); the project says "
+        "1001-1050 (animation 1001-1050).",
     ]
     assert mel.fps == 30.0  # nothing was changed behind the artist's back
 
     # Opting out leaves the scene as it is.
     result = session.new_work(project["category"].id, "keep", apply_metadata=False)
     assert result.ok and result.details == [] and mel.fps == 30.0
+
+
+def test_export_selection_keeps_the_open_scene(maya, tmp_path, monkeypatch):
+    cmds, _ = maya
+    cmds.scene = str(tmp_path / "open.ma")
+    picked: list[str] = []
+    monkeypatch.setattr(
+        cmds, "ls", lambda *a, **k: list(picked) if k.get("selection") else [], raising=False
+    )
+    handler = MayaHandler()
+    assert handler.can_save_selection
+    target = tmp_path / "props" / "props_v001.mb"
+    with pytest.raises(RuntimeError, match="Nothing is selected"):
+        handler.save_selection(str(target))
+    picked.append("|lamp")
+    assert handler.save_selection(str(target)) == str(target)
+    call = cmds.calls[-1]
+    assert call[1] == (str(target),) and call[2]["exportSelected"] is True
+    assert call[2]["type"] == "mayaBinary" and call[2]["preserveReferences"] is True
+    assert cmds.scene == str(tmp_path / "open.ma")  # not renamed

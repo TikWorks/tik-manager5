@@ -36,6 +36,7 @@ __all__ = [
     "actor_for",
     "ASSIGNMENT_CAPABILITIES",
     "live_assignments",
+    "SYNC_PRINCIPAL",
 ]
 
 CAPABILITIES = frozenset(
@@ -78,9 +79,26 @@ ACTIONS: dict[str, str] = {
     "annotate.tracker_publish": "publish",
     # A submission's state in the inbox: validating, accepting or rejecting it.
     "annotate.ingest": "publish",
+    # A save over a work version records its new scene hash (TM5-106).
+    "annotate.scene_sha256": "write_work_versions",
     "annotate.status": "review",
+    # Deleting (TM5-148): your own unpublished work or work version; a lead deletes
+    # published work, publish versions and other people's work.
+    "delete_own": "write_work_versions",
+    "delete_any": "publish",
+    # Purging deleted files from disk (TM5-148).
+    "purge": "configure",
+    "annotate.purged": "configure",
+    # Omitting (a status annotation, TM5-147) a work or publish you made yourself; a lead
+    # omits anyone's with ``review``.
+    "omit_own": "write_work_versions",
     "annotate.note": "review",
     "annotate.tag": "review",
+    # Replacing a thumbnail (TM5-151): the version's author, or a reviewer.
+    "thumbnail_own": "write_work_versions",
+    "annotate.thumbnail": "review",
+    "preview_own": "write_work_versions",
+    "annotate.preview": "review",
 }
 
 
@@ -101,6 +119,12 @@ class Principal:
     @property
     def display_name(self) -> str:
         return self.name or self.id
+
+
+#: The service person production tracker sync writes as: the only one who may change a
+#: tracker-driven project's structure (TM5-145). With grants (gateway, server) it needs
+#: ``configure`` on the project like any person.
+SYNC_PRINCIPAL = Principal("tik-tracker-sync", "Tracker sync", "service")
 
 
 def actor_for(principal: Principal | str, host: str | None = None) -> str:

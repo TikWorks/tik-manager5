@@ -1,0 +1,196 @@
+"""New Project from a production tracker (TM5-142): the tracker project browser, against
+the fake Kitsu the engine's tracker tests use."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QDialog
+
+from tik_manager5_hub.views.new_project import NewProjectDialog
+from tik_manager5_hub.views.tracker_browser import TrackerProjectBrowser
+
+_FAKE = Path(__file__).resolve().parents[2] / "tests" / "trackers" / "fake_kitsu.py"
+
+
+def _fake_kitsu():
+    spec = importlib.util.spec_from_file_location("hub_fake_kitsu", _FAKE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def kitsu(tmp_path, monkeypatch):
+    from tik_manager5.trackers.credentials import env_names, save_credentials
+
+    monkeypatch.setenv("TIK_TRACKERS_CONFIG", str(tmp_path / "trackers.json"))
+    for name in env_names("kitsu").values():
+        monkeypatch.delenv(name, raising=False)
+    fake = _fake_kitsu()
+    with fake.FakeKitsu() as server:
+        server.project["has_avatar"] = True
+        save_credentials("kitsu", server.url, login=fake.LOGIN, password=fake.PASSWORD)
+        yield server
+
+
+def _browser(qtbot, window, kitsu, tmp_path):
+    browser = TrackerProjectBrowser(
+        window.api, "kitsu", kitsu.url, background=window.background, cache_dir=tmp_path / "c"
+    )
+    qtbot.addWidget(browser)
+    return browser
+
+
+def test_the_browser_lists_searches_and_hides_closed_projects(qtbot, window, kitsu, tmp_path):
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    assert browser.load()
+    shown = [browser.list.item(i) for i in range(browser.list.count())]
+    visible = [i.text().splitlines()[0] for i in shown if not i.isHidden()]
+    assert visible == ["Sintel Shorts"]
+    assert browser.note.text() == "1 project, 1 closed hidden"
+    assert "2026-09-01 to 2027-03-31" in browser.items[kitsu.project["id"]].text()
+    browser.show_closed.setChecked(True)
+    assert browser.note.text() == "2 projects"
+    browser.search.setText("arch")
+    assert browser.note.text() == "1 project"
+    browser.search.clear()
+    browser.as_thumbnails.setChecked(True)
+    qtbot.waitUntil(lambda: not browser.items[kitsu.project["id"]].icon().isNull(), timeout=5000)
+    assert list((tmp_path / "c").iterdir())  # kept for next time
+    assert browser.select("Sintel Shorts")
+    browser.use()
+    assert browser.result() == QDialog.DialogCode.Accepted
+    assert browser.chosen["project"]["name"] == "Sintel Shorts"
+
+
+def test_a_bad_address_says_so(qtbot, window, kitsu, tmp_path):
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.url.setText("")
+    assert not browser.load() and "address" in browser.problem.text()
+
+
+def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.load()
+    browser.select("Sintel Shorts")
+    browser.use()
+    dialog = NewProjectDialog(window.api, str(tmp_path), parent=window)
+    qtbot.addWidget(dialog)
+    dialog.select_template("Empty Project")
+    dialog.set_tracker_source(browser.chosen)
+    assert dialog.name.text() == "Sintel Shorts"
+    assert dialog.settings["fps"].text() == "24"
+    assert dialog.ok_button.isEnabled()
+    dialog.create()
+    assert dialog.created["project_root"] == str(tmp_path / "Sintel Shorts")
+    assert dialog.created["sync"]["failed"] == []
+    window.open_project(dialog.created["project_root"])
+    window.settle()
+    labels = {n["label"] for n in window.nodes}
+    assert {"Assets", "Shots", "Hero"} <= labels
+
+    panel = window.tree_panel  # the tracker owns the structure (the default, TM5-145)
+    assert dialog.tracker_owns.isChecked()
+    assert panel.structure_owner() == "Kitsu"
+    hero = next(n for n in window.nodes if n["label"] == "Hero")
+    assert hero["locked_by"] == "Kitsu"
+    panel.select(hero["id"])
+    assert not panel.add_task_button.isEnabled() and not panel.delete_button.isEnabled()
+    assert "Managed by Kitsu" in panel.delete_button.toolTip()
+    menu = {a.text(): a.isEnabled() for a in panel.build_menu(hero).actions()}
+    assert menu["New category..."] is False and menu["Delete..."] is False
+    assert menu["Edit..."] is True
+    dialog2 = NewProjectDialog(window.api, str(tmp_path), parent=window)
+    qtbot.addWidget(dialog2)
+    dialog2.set_tracker_source(browser.chosen)
+    dialog2.set_tracker_source(None)
+    assert dialog2.name.text() == "" and not dialog2.tracker_clear.isVisibleTo(dialog2)
+
+
+def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kitsu, tmp_path):
+    from tik_manager5_hub.views.tracker_sync import TrackerFindingsDialog
+
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.load()
+    browser.select("Sintel Shorts")
+    browser.use()
+    dialog = NewProjectDialog(window.api, str(tmp_path), parent=window)
+    qtbot.addWidget(dialog)
+    dialog.select_template("Empty Project")
+    dialog.set_tracker_source(browser.chosen)
+    dialog.create()
+
+    kitsu.cancel(kitsu.find("Sword")["id"])
+    window.open_project(dialog.created["project_root"])
+    qtbot.waitUntil(lambda: window.tracker_status is not None, timeout=10000)
+    window.settle()
+    assert window.tracker_status["state"] == "up_to_date"  # cancelling changes nothing here
+    assert window.tracker_chip.text() == "Kitsu: up to date, 1 to review"
+    assert window._tracker_timer.isActive()
+
+    review = window.review_tracker()
+    assert isinstance(review, TrackerFindingsDialog)
+    assert review.select("Assets/Prop/Sword")
+    assert review.hide_button.isEnabled() and not review.restore_button.isEnabled()
+    assert review.resolve("hide")
+    window.reload()
+    assert "Sword" not in {n["label"] for n in window.nodes}
+    assert window.tracker_chip.text() == "Kitsu: up to date"
+
+    kitsu.cancel(kitsu.find("Sword")["id"], canceled=False)
+    assert review.sync_now()
+    assert review.select("Assets/Prop/Sword")
+    assert review.restore_button.isEnabled()
+    assert review.resolve("restore")
+    window.reload()
+    assert "Sword" in {n["label"] for n in window.nodes}
+    review.close()
+
+    kitsu.fail_with(503)
+    window.auto_sync_tracker()
+    qtbot.waitUntil(lambda: window.tracker_status["state"] == "offline", timeout=10000)
+    assert window.tracker_chip.text().startswith("Kitsu offline since ")
+    assert window._tracker_timer.interval() == 2 * 60 * 1000
+    window.close_project()
+    assert not window.tracker_chip.isVisible()
+
+
+def test_the_publish_window_offers_the_tracker_status(qtbot, window):
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    publish = PublishWindow(window.api, window.background)
+    qtbot.addWidget(publish)
+    plan = {
+        "ok": True,
+        "work_name": "SH0010_Animation_main",
+        "category": "Animation",
+        "work_version": 3,
+        "expected_number": 2,
+        "validations": [],
+        "extracts": [],
+        "trackers": [
+            {
+                "tracker": "kitsu",
+                "label": "Kitsu",
+                "task_id": "t1",
+                "task": "Animation",
+                "status": "Work In Progress",
+                "statuses": ["Todo", "Work In Progress", "Waiting For Approval"],
+                "default": "Waiting For Approval",
+            }
+        ],
+    }
+    publish.show_plan(plan)
+    combo = publish.tracker_rows["kitsu"]
+    assert combo.currentText() == "Waiting For Approval"
+    assert publish.options()["tracker"] == {"kitsu": "Waiting For Approval"}
+    combo.setCurrentIndex(combo.findData(""))
+    publish.show_plan(plan)  # read again after a failed publish: the choice stays
+    assert publish.options()["tracker"] == {"kitsu": ""}
+    publish.show_plan(dict(plan, trackers=[]))
+    assert "tracker" not in publish.options()

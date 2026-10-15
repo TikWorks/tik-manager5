@@ -15,6 +15,7 @@ in-process ``Engine``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -38,10 +39,15 @@ from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import is_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
+from tik_manager5.engine.deletion import deleted_info
 from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
 from tik_manager5.engine.presence import OpenBy
+from tik_manager5.engine.previews import previews_of
 from tik_manager5.engine.publishing import RESOLVE_VIA
+from tik_manager5.engine.task_kinds import task_kinds
+from tik_manager5.engine.thumbnails import SOURCES, current_thumbnail
 from tik_manager5.sidecar.errors import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
@@ -231,6 +237,28 @@ class Method:
 REGISTRY: dict[str, Method] = {}
 
 HANDLE = Param("handle", "string", description="A handle returned by project.open.")
+#: On the structure edits: a reason to change structure a production tracker owns
+#: (TM5-145). Needs configure; the reason is kept in the project's history.
+OVERRIDE_LOCK = Param(
+    "override_lock",
+    "string",
+    required=False,
+    nullable=True,
+    default=None,
+    description="A reason to change structure the project's production tracker owns.",
+)
+#: On the deletes (TM5-148): why, kept as a note "Deleted: <reason>".
+DELETE_REASON = Param(
+    "reason", "string", required=False, default="", description="Why, kept with the delete."
+)
+#: On the restores: restore the deleted records above it first (TM4's Resurrect).
+WITH_PARENTS = Param(
+    "with_parents",
+    "boolean",
+    required=False,
+    default=False,
+    description="Restore the deleted records above it first.",
+)
 
 
 def method(name: str, summary: str, params: tuple[Param, ...] = (), result: str = "null"):
@@ -907,6 +935,24 @@ def _publish_versions_out_of_date(api: SidecarApi, p: dict[str, Any]) -> dict[st
 
 
 @method(
+    "publish_versions.dependencies",
+    "The dependency tree: what a work version or publish version used (up), or which "
+    "works use a work's publish and which of them are on an older publish version (down).",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        Param("direction", "string", required=False, default="up", enum=("up", "down")),
+        Param("depth", "integer", required=False, default=6),
+    ),
+    result="{root: DependencyNode, hidden: integer, out_of_date: integer}",
+)
+def _publish_versions_dependencies(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return engine.dependencies(p["record_id"], p["direction"], p["depth"])
+
+
+@method(
     "publish_versions.verify",
     "Re-hash a publish version package against its record and manifest.",
     (HANDLE, Param("publish_version_id", "id")),
@@ -1054,15 +1100,48 @@ def _create_project(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None
             "string",
             description="asset, sequence, shot, ..., global or a studio type",
         ),
+        OVERRIDE_LOCK,
     ),
     result="Record",
 )
 def _create_subproject(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(
             engine.create_subproject(p["parent_id"], p["name"], p["subproject_type"])
         )
+
+
+@method(
+    "create.tasks",
+    "Create the same task (name and categories) under several subprojects or the project "
+    "at once (TM4's New Task for a multiple selection). Every parent is checked before "
+    "anything is written: one refusal writes nothing and lists each parent's problem.",
+    (
+        HANDLE,
+        Param("parent_ids", "array", description="subproject or project ids"),
+        Param("name", "string"),
+        Param(
+            "categories",
+            "array",
+            required=False,
+            default=[],
+            description="Category names to create in each task (Model, Rig, ...).",
+        ),
+        OVERRIDE_LOCK,
+    ),
+    result="{tasks: Record[]}",
+)
+def _create_tasks(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    categories = p["categories"]
+    if not all(isinstance(c, str) for c in categories):
+        raise InvalidParams("categories must be strings")
+    if not all(isinstance(i, str) and i for i in p["parent_ids"]):
+        raise InvalidParams("parent_ids must be record ids")
+    project, engine = _engine(api, p)
+    with project.lock, _unlocked(engine, p):
+        made = engine.create_tasks(p["parent_ids"], p["name"], categories)
+        return {"tasks": [record_dict(r) for r in made]}
 
 
 @method(
@@ -1079,6 +1158,7 @@ def _create_subproject(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | N
             default=[],
             description="Category names to create in the task (Model, Rig, ...).",
         ),
+        OVERRIDE_LOCK,
     ),
     result="Record (the task)",
 )
@@ -1087,19 +1167,19 @@ def _create_task(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     if not all(isinstance(c, str) for c in categories):
         raise InvalidParams("categories must be strings")
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.create_task(p["parent_id"], p["name"], categories))
 
 
 @method(
     "create.category",
     "Create a category (Model, Rig, ...) in a task.",
-    (HANDLE, Param("task_id", "id"), Param("name", "string")),
+    (HANDLE, Param("task_id", "id"), Param("name", "string"), OVERRIDE_LOCK),
     result="Record",
 )
 def _create_category(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.create_category(p["task_id"], p["name"]))
 
 
@@ -1122,17 +1202,23 @@ def _create_work(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
 
 
 # structure.* and subproject.* ---------------------------------------------------
+def _unlocked(engine, p: dict[str, Any]):
+    """``engine.override_lock`` when the call gives ``override_lock`` (a reason)."""
+    reason = p.get("override_lock")
+    return engine.override_lock(reason) if reason else contextlib.nullcontext()
+
+
 @method(
     "structure.rename",
     "Rename a subproject, task or category: a label annotation. Folders on disk keep the "
     "name the record was created with. The label must be a usable name and unique among "
     "the live siblings of the same kind (case-insensitive).",
-    (HANDLE, Param("record_id", "id"), Param("label", "string")),
+    (HANDLE, Param("record_id", "id"), Param("label", "string"), OVERRIDE_LOCK),
     result="Record (the label annotation)",
 )
 def _structure_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.rename(p["record_id"], p["label"]))
 
 
@@ -1140,13 +1226,18 @@ def _structure_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | No
     "structure.delete",
     "Delete a subproject, task or category: a deleted annotation. It and everything under "
     "it leave the tree; no file on disk is touched. structure.restore undoes it.",
-    (HANDLE, Param("record_id", "id")),
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        OVERRIDE_LOCK,
+        DELETE_REASON,
+    ),
     result="Record (the deleted annotation)",
 )
 def _structure_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
-        return record_dict(engine.delete(p["record_id"]))
+    with project.lock, _unlocked(engine, p):
+        return record_dict(engine.delete(p["record_id"], p["reason"]))
 
 
 @method(
@@ -1154,13 +1245,18 @@ def _structure_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | No
     "Restore a deleted subproject, task or category. Refused (ParentDeleted) while a record "
     "above it is deleted, and (NameCollision) when a live sibling of the same kind has "
     "taken its label.",
-    (HANDLE, Param("record_id", "id")),
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        OVERRIDE_LOCK,
+        WITH_PARENTS,
+    ),
     result="Record (the deleted=false annotation)",
 )
 def _structure_restore(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
-        return record_dict(engine.restore(p["record_id"]))
+    with project.lock, _unlocked(engine, p):
+        return record_dict(engine.restore(p["record_id"], p["with_parents"]))
 
 
 @method(
@@ -1175,17 +1271,202 @@ def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] |
         return record_dict(engine.set_subproject_type(p["subproject_id"], p["subproject_type"]))
 
 
+@method(
+    "records.omit",
+    "Omit a task, work or publish (TM4's soft hide): a status annotation, with the reason "
+    "as a note. The author of a work omits it with write_work_versions; anyone else needs "
+    "review. With publish.omitted_closes the engine then refuses new works, work versions "
+    "and publishes there (PermissionDenied, type Omitted).",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        DELETE_REASON,
+    ),
+    result="Record (the status annotation)",
+)
+def _records_omit(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.omit(p["record_id"], p["reason"]))
+
+
+@method(
+    "records.replace_thumbnail",
+    "Make an image a work or publish version's thumbnail (TM5-151): copied in beside the "
+    "original, never over it, and named by a thumbnail annotation. The version's author, "
+    "or anyone with review. source says where it came from: viewport, screen or file.",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        Param("source_path", "string"),
+        Param("source", "string", required=False, default="file", enum=SOURCES),
+    ),
+    result="{path, abs_path, annotation: Record}",
+)
+def _records_replace_thumbnail(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        annotation = engine.replace_thumbnail(p["record_id"], p["source_path"], p["source"])
+        path = annotation.body["value"]["path"]
+        return {
+            "path": path,
+            "abs_path": str(engine.ctx.abs_path(path)),
+            "annotation": record_dict(annotation),
+        }
+
+
+@method(
+    "records.thumbnails",
+    "Every thumbnail a work or publish version had, the current one first, with who "
+    "captured it, when and how (saved, published, viewport, screen or file).",
+    (HANDLE, Param("record_id", "id")),
+    result="{thumbnails: {path, abs_path, exists, by, at, source, current}[]}",
+)
+def _records_thumbnails(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        out = []
+        for entry in engine.thumbnail_history(p["record_id"]):
+            found = _project_file(engine, entry["path"], True)
+            out.append(
+                {
+                    **{k: v for k, v in entry.items() if k != "annotation_id"},
+                    "abs_path": found["abs_path"] if found else None,
+                    "exists": bool(found and found["exists"]),
+                }
+            )
+        return {"thumbnails": out}
+
+
+@method(
+    "records.previews",
+    "A work or publish version's previews (TM5-152), the newest first: each run's label, "
+    "who made it and when, whether the scene had unsaved changes, its settings, the movies "
+    "to play and its image sequences.",
+    (HANDLE, Param("record_id", "id")),
+    result="{previews: {label, by, at, modified, settings, folder, movies, sequences}[]}",
+)
+def _records_previews(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return {"previews": [_preview_dict(engine, e) for e in engine.previews_of(p["record_id"])]}
+
+
+def _preview_dict(engine: Engine, entry: dict[str, Any]) -> dict[str, Any]:
+    def where(rel: Any) -> str | None:
+        found = _project_file(engine, rel, False)
+        return found["abs_path"] if found else None
+
+    return {
+        "label": entry["label"],
+        "by": entry["by"],
+        "at": entry["at"],
+        "modified": entry["modified"],
+        "settings": entry["settings"],
+        "folder": where(entry["folder"]),
+        "movies": [
+            {"path": m, "abs_path": where(m), "exists": bool(_existing(engine, m))}
+            for m in entry["movies"]
+        ],
+        "sequences": [
+            {
+                **s,
+                "abs_folder": where(s["folder"]),
+                "abs_first_file": where(s["first_file"]),
+                "exists": bool(_existing(engine, s["first_file"])),
+            }
+            for s in entry["sequences"]
+        ],
+    }
+
+
+@method(
+    "records.delete_impact",
+    "What deleting a record hides, before anyone confirms it: the live subprojects, "
+    "tasks, categories, works, work versions and publish versions under it.",
+    (HANDLE, Param("record_id", "id")),
+    result="{counts: {subproject, task, category, work, work_version, publish_version}}",
+)
+def _records_delete_impact(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return {"counts": engine.delete_impact(p["record_id"])}
+
+
+@method(
+    "purge.plan",
+    "What purging would remove from disk: each record deleted on its own, deleted more "
+    "than older_than_days ago, with its files and sizes (a dry run). Needs configure.",
+    (
+        HANDLE,
+        Param("under_id", "id", required=False, nullable=True, default=None),
+        Param("older_than_days", "number", required=False, nullable=True, default=None),
+    ),
+    result="{items: PurgeItem[], size: number}",
+)
+def _purge_plan(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.purge import plan
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        items = plan(engine, p["under_id"], p["older_than_days"])
+    return {"items": [i.to_dict() for i in items], "size": sum(i.size for i in items)}
+
+
+@method(
+    "purge.run",
+    "Remove the files of these deleted records from disk and record what went (a purged "
+    "annotation with each file's sha256 and size). They can no longer be restored. Needs "
+    "configure.",
+    (
+        HANDLE,
+        Param("record_ids", "array"),
+        Param("older_than_days", "number", required=False, nullable=True, default=None),
+    ),
+    result="PurgeResult",
+)
+def _purge_run(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.purge import purge
+
+    project, engine = _engine(api, p)
+    ids = p["record_ids"]
+    if not all(isinstance(i, str) for i in ids):
+        raise InvalidParams("record_ids must be a list of ids")
+    with project.lock:
+        return purge(engine, ids, older_than_days=p["older_than_days"]).to_dict()
+
+
+@method(
+    "records.revive",
+    "Revive an omitted task, work or publish: a status annotation with value null.",
+    (HANDLE, Param("record_id", "id")),
+    result="Record (the status annotation)",
+)
+def _records_revive(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.revive(p["record_id"]))
+
+
 # works.*, versions and notes --------------------------------------------------
 @method(
     "works.create_from_file",
-    "TM4's New Work from File: copy a file in as v001 of a new work in a category (or as "
-    "the next work version of the live work with that name and DCC). The DCC comes from "
-    "the extension unless given; a file no DCC opens makes a standalone work.",
+    "TM4's New Work from File and Save Folder as Work: copy a file or a folder in, verified "
+    "by sha256, as v001 of a new work in a category (or as the next work version of the "
+    "live work with that name and DCC). The DCC comes from the extension unless given; a "
+    "folder or a file no DCC opens makes a standalone work.",
     (
         HANDLE,
         Param("category_id", "id"),
         Param("name", "string", description="What the artist typed; may be empty."),
-        Param("file_path", "string", description="Absolute path of the file to copy in."),
+        Param(
+            "file_path",
+            "string",
+            description="Absolute path of the file or folder to copy in.",
+        ),
         Param(
             "dcc",
             "string",
@@ -1194,6 +1475,7 @@ def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] |
             description="maya, houdini, nuke, blender, standalone, ...; null: from the extension.",
         ),
         Param("notes", "string", required=False, default=""),
+        Param("vendor", "string", required=False, default=""),
     ),
     result="{work: Record, work_version: Record, created: boolean}",
 )
@@ -1201,9 +1483,134 @@ def _works_create_from_file(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any
     project, engine = _engine(api, p)
     with project.lock:
         work, work_version, created = engine.create_work_from_file(
-            p["category_id"], p["name"], p["file_path"], dcc=p["dcc"], notes=p["notes"]
+            p["category_id"],
+            p["name"],
+            p["file_path"],
+            dcc=p["dcc"],
+            notes=p["notes"],
+            vendor=p["vendor"],
         )
     return {"work": work.to_dict(), "work_version": work_version.to_dict(), "created": created}
+
+
+@method(
+    "templates.scenes",
+    "Scene templates for Work from Template (TM5-149): the project's, the studio's and the "
+    "user's, winners first, each with where it came from; one that an earlier folder "
+    "offers with the same label and DCC says which one shadows it.",
+    (
+        HANDLE,
+        Param("dcc", "string", required=False, nullable=True, default=None),
+        Param("category_id", "id", required=False, nullable=True, default=None),
+    ),
+    result="{templates: SceneTemplate[], folders: {scope, path, exists}[]}",
+)
+def _templates_scenes(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.scene_templates import template_roots
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        found = engine.scene_templates(p["dcc"], p["category_id"])
+        studio = engine.studio()
+        roots = template_roots(engine.project_root, studio.folder if studio else None)
+    return {
+        "templates": [t.to_dict() for t in found],
+        "folders": [{"scope": s, "path": str(r), "exists": r.is_dir()} for s, r in roots],
+    }
+
+
+@method(
+    "works.create_from_template",
+    "Start a work from a scene template: its file copied in, verified by sha256, as v001 "
+    "of a new work in a category (or the next work version of the live work with that name "
+    "and DCC). The work version's delivery names the template.",
+    (
+        HANDLE,
+        Param("category_id", "id"),
+        Param("template_id", "string"),
+        Param("name", "string", required=False, default=""),
+        Param("notes", "string", required=False, default=""),
+    ),
+    result="{work: Record, work_version: Record, created: boolean}",
+)
+def _works_create_from_template(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        work, work_version, created = engine.create_work_from_template(
+            p["category_id"], p["template_id"], p["name"], p["notes"]
+        )
+    return {"work": work.to_dict(), "work_version": work_version.to_dict(), "created": created}
+
+
+@method(
+    "works.direct_publish",
+    "TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by "
+    "sha256) and its snapshot publish in one step, through the category's validators that "
+    "need no DCC and the publish gates. Notes are required.",
+    (
+        HANDLE,
+        Param("category_id", "id"),
+        Param("name", "string", description="What the artist typed; may be empty."),
+        Param("file_path", "string", description="Absolute path of the file or folder."),
+        Param("notes", "string"),
+        Param("dcc", "string", required=False, nullable=True),
+        Param("vendor", "string", required=False, default=""),
+    ),
+    result="{work: Record, work_version: Record, publish_version: Record, validations}",
+)
+def _works_direct_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.gates import check_validations
+    from tik_manager5.engine.works import STANDALONE, dcc_for_file
+    from tik_manager5.standalone import validate_file
+
+    project, engine = _engine(api, p)
+    if not str(p["notes"]).strip():
+        raise ValueError("say what this delivery is: a direct publish needs notes")
+    # Check the delivery before anything is copied, so a refused one leaves nothing behind.
+    source = Path(p["file_path"])
+    dcc = p["dcc"] or (STANDALONE if source.is_dir() else dcc_for_file(source))
+    validations = validate_file(engine, p["category_id"], source, dcc=dcc, name=p["name"])
+    if validations is not None:
+        required = engine.category_definition_of(p["category_id"]).get("validations") or []
+        check_validations(validations, required)
+    with project.lock:
+        work, work_version, _created = engine.create_work_from_file(
+            p["category_id"],
+            p["name"],
+            p["file_path"],
+            dcc=p["dcc"],
+            notes=p["notes"],
+            vendor=p["vendor"],
+        )
+        record = engine.publish_snapshot(work_version.id, p["notes"], validations)
+    return {
+        "work": work.to_dict(),
+        "work_version": work_version.to_dict(),
+        "publish_version": record.to_dict(),
+        "validations": validations,
+    }
+
+
+@method(
+    "publish_versions.snapshot",
+    "TM4's Publish Snapshot: publish a work version's file or folder as it is, with no "
+    "DCC, through the category's validators that need no DCC and the publish gates. "
+    "Notes are required.",
+    (HANDLE, Param("work_version_id", "id"), Param("notes", "string")),
+    result="{publish_version: Record, validations: object[] | null}",
+)
+def _publish_versions_snapshot(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    return _snapshot(project, engine, p["work_version_id"], p["notes"])
+
+
+def _snapshot(project, engine: Engine, work_version_id: str, notes: str) -> dict[str, Any]:
+    from tik_manager5.standalone import standalone_validations
+
+    validations = standalone_validations(engine, work_version_id)
+    with project.lock:
+        record = engine.publish_snapshot(work_version_id, notes, validations)
+    return {"publish_version": record.to_dict(), "validations": validations}
 
 
 @method(
@@ -1223,26 +1630,30 @@ def _works_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     "works.delete",
     "Delete a work: a deleted annotation. It, its work versions and its publish leave "
     "listings; no file is touched.",
-    (HANDLE, Param("work_id", "id")),
+    (HANDLE, Param("work_id", "id"), DELETE_REASON),
     result="Record (the deleted annotation)",
 )
 def _works_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.delete_work(p["work_id"]))
+        return record_dict(engine.delete_work(p["work_id"], p["reason"]))
 
 
 @method(
     "works.restore",
     "Restore a deleted work. Refused (ParentDeleted) under a deleted category, task or "
     "subproject, and (NameCollision) when a live work of the same DCC took its label.",
-    (HANDLE, Param("work_id", "id")),
+    (
+        HANDLE,
+        Param("work_id", "id"),
+        WITH_PARENTS,
+    ),
     result="Record (the deleted=false annotation)",
 )
 def _works_restore(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.restore_work(p["work_id"]))
+        return record_dict(engine.restore_work(p["work_id"], p["with_parents"]))
 
 
 def _version_method(kind_label: str, verb: str):
@@ -1252,8 +1663,9 @@ def _version_method(kind_label: str, verb: str):
         with project.lock:
             if engine.get(record_id).kind != kind_label:
                 raise WrongKind(f"{record_id} is not a {kind_label}")
-            action = engine.delete_version if verb == "delete" else engine.restore_version
-            return record_dict(action(record_id))
+            if verb == "delete":
+                return record_dict(engine.delete_version(record_id, p["reason"]))
+            return record_dict(engine.restore_version(record_id, p["with_parents"]))
 
     return run
 
@@ -1264,14 +1676,18 @@ for _kind in ("work_version", "publish_version"):
         f"{_kind}s.delete",
         f"Delete a {_words}: a deleted annotation. It leaves listings (unless "
         "include_deleted); its files stay on disk.",
-        (HANDLE, Param(f"{_kind}_id", "id")),
+        (HANDLE, Param(f"{_kind}_id", "id"), DELETE_REASON),
         result="Record (the deleted annotation)",
     )(_version_method(_kind, "delete"))
     method(
         f"{_kind}s.restore",
         f"Restore a deleted {_words}. Refused (ParentDeleted) while its work or anything "
         "above it is deleted.",
-        (HANDLE, Param(f"{_kind}_id", "id")),
+        (
+            HANDLE,
+            Param(f"{_kind}_id", "id"),
+            WITH_PARENTS,
+        ),
         result="Record (the deleted=false annotation)",
     )(_version_method(_kind, "restore"))
 del _kind, _words
@@ -1388,17 +1804,21 @@ def _type_of(record: Record, index=None) -> str:
     return ""
 
 
-def _project_file(engine: Engine, rel_path: Any, check: bool = True) -> dict[str, Any] | None:
+def _project_file(
+    engine: Engine, rel_path: Any, check: bool = True, folder: bool = False
+) -> dict[str, Any] | None:
     """``{abs_path, exists}`` for a project-relative POSIX path, or None when the path
-    is empty or would leave the project root. Unchecked, ``exists`` is None: no file
-    system call, which matters for hundreds of versions on a share."""
+    is empty or would leave the project root (``folder``: the path is a bundle's folder).
+    Unchecked, ``exists`` is None: no file system call, which matters for hundreds of
+    versions on a share."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         return None
     root = Path(os.path.abspath(engine.project_root))
     target = Path(os.path.abspath(engine.ctx.abs_path(rel_path)))
     if target != root and root not in target.parents:
         return None
-    return {"abs_path": str(target), "exists": target.is_file() if check else None}
+    exists = (target.is_dir() if folder else target.is_file()) if check else None
+    return {"abs_path": str(target), "exists": exists}
 
 
 def _existing(engine: Engine, rel_path: Any, check: bool = True) -> str | None:
@@ -1417,9 +1837,10 @@ def _readable(engine: Engine, record_id: str) -> bool:
 
 @method(
     "files.exist",
-    "Which of these absolute paths are existing files: for checking only what is on screen "
-    "(the selected version's scene, the thumbnails in view) after a details call with "
-    "check_files false. Paths outside the project are reported false without a look.",
+    "Which of these absolute paths are existing files, or folders (a bundle element): for "
+    "checking only what is on screen (the selected version's scene, the thumbnails in "
+    "view) after a details call with check_files false. Paths outside the project, and "
+    "the project root itself, are reported false without a look.",
     (HANDLE, Param("paths", "array", description="absolute file paths")),
     result="{exists: {[path: string]: boolean}}",
 )
@@ -1431,8 +1852,8 @@ def _files_exist(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw, str) or not raw:
             continue
         target = Path(os.path.abspath(raw))
-        inside = target == root or root in target.parents
-        out[raw] = bool(inside and target.is_file())
+        inside = root in target.parents
+        out[raw] = bool(inside and (target.is_file() or target.is_dir()))
     return {"exists": out}
 
 
@@ -1468,27 +1889,70 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             hidden[record_id] = answer
             return answer
 
+        kinds = task_kinds(index)
+        assignees = _assignees(index)
+        projects = index.records("project")
+        owner = engine.projects.structure_owner(projects[0].id) if projects else None
+        owner_label = TRACKERS[owner].label if owner in TRACKERS else (owner or "")
         for record in sorted(records, key=lambda r: r.id):
             deleted = index.is_deleted(record.id)
             if not p["include_deleted"] and under_deleted(record.id):
                 continue
             if not _readable(engine, record.id):
                 continue
-            nodes.append(
-                {
-                    "id": record.id,
-                    "kind": record.kind,
-                    "parent_id": record.parent_id,
-                    "name": str(record.body.get("name", "")),
-                    "label": index.label(record.id),
-                    "type": _type_of(record, index),
-                    "status": index.status(record.id),
-                    "deleted": deleted,
-                    "conflicts": conflicted.get(record.id, []),
-                    "trackers": _tracker_links(index, record),
-                }
-            )
+            node = {
+                "id": record.id,
+                "kind": record.kind,
+                "parent_id": record.parent_id,
+                "name": str(record.body.get("name", "")),
+                "label": index.label(record.id),
+                "type": _type_of(record, index),
+                "status": index.status(record.id),
+                "deleted": deleted,
+                "conflicts": conflicted.get(record.id, []),
+                "trackers": _tracker_links(index, record),
+                "locked_by": _locked_by(index, record, owner, owner_label),
+                "omitted": omitted_info(index, record.id) if record.kind in OMIT_KINDS else None,
+                "deleted_info": deleted_info(index, record.id) if deleted else None,
+                "created_by": record.created_by,
+            }
+            if record.kind == "task":
+                node["task_kind"] = kinds.get(record.id, "global")
+                node["assignees"] = assignees.get(record.id, [])
+            elif record.kind == "work":
+                # From the index, never a file: hundreds of versions stay one lookup.
+                versions = index.work_versions(record.id)
+                node["version_count"] = len(versions)
+                node["latest_number"] = int(versions[-1].body.get("number", 0)) if versions else 0
+            nodes.append(node)
     return {"nodes": nodes}
+
+
+def _assignees(index) -> dict[str, list[dict[str, str]]]:
+    """``{task id: [{id, name}]}`` from live ``assignment`` records (decision 0007)."""
+    out: dict[str, list[dict[str, str]]] = {}
+    for record in index.records("assignment"):
+        if index.is_deleted(record.id):
+            continue
+        principal_id = str(record.body.get("principal_id") or "")
+        task_id = str(record.body.get("task_id") or record.parent_id or "")
+        if not principal_id or not task_id:
+            continue
+        found = index.find(principal_id)
+        name = str(found.body.get("name") or principal_id) if found else principal_id
+        people = out.setdefault(task_id, [])
+        if all(p["id"] != principal_id for p in people):
+            people.append({"id": principal_id, "name": name})
+    return out
+
+
+def _locked_by(index, record: Record, owner: str | None, label: str) -> str:
+    """The tracker that owns this subproject, task or category (TM5-145): the project's
+    structure is driven by it and the record is linked to it. Empty otherwise."""
+    if owner is None or record.kind not in ("subproject", "task", "category"):
+        return ""
+    value = index.value(record.id, tracker_field(owner))
+    return label if isinstance(value, dict) and value.get("id") else ""
 
 
 def _tracker_links(index, record: Record) -> list[dict[str, Any]]:
@@ -1509,15 +1973,16 @@ def _tracker_links(index, record: Record) -> list[dict[str, Any]]:
         else:
             entity, tracker_id, shown = value.get("entity"), value.get("id"), value.get("name")
         if tracker_id:
-            out.append(
-                {
-                    "tracker": name,
-                    "label": info.label,
-                    "entity": str(entity or ""),
-                    "id": str(tracker_id),
-                    "name": str(shown or ""),
-                }
-            )
+            entry = {
+                "tracker": name,
+                "label": info.label,
+                "entity": str(entity or ""),
+                "id": str(tracker_id),
+                "name": str(shown or ""),
+            }
+            if record.kind == "project":
+                entry["drives_structure"] = bool(value.get("drives_structure"))
+            out.append(entry)
     return out
 
 
@@ -1552,7 +2017,12 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
         for work_version in found:
-            scene = _project_file(engine, work_version.body.get("scene_path"), check)
+            scene = _project_file(
+                engine,
+                work_version.body.get("scene_path"),
+                check,
+                folder=bool(work_version.body.get("folder")),  # a folder work (TM5-107)
+            )
             out.append(
                 {
                     "record": work_version.to_dict(),
@@ -1560,16 +2030,37 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "scene_exists": (scene["exists"] if scene else False)
                     if not check
                     else bool(scene and scene["exists"]),
-                    "thumbnail_path": _existing(engine, work_version.body.get("thumbnail"), check),
+                    "thumbnail_path": _existing(
+                        engine, current_thumbnail(index, work_version), check
+                    ),
                     "status": index.status(work_version.id),
                     "deleted": index.is_deleted(work_version.id),
+                    "deleted_info": deleted_info(index, work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
+                    "inputs": [
+                        _input_dict(index, i) for i in work_version.body.get("inputs") or []
+                    ],
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
+                    **_latest_preview(engine, previews_of(index, work_version)),
                 }
             )
     return {"work_versions": out}
+
+
+def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str, Any]:
+    """``previews`` (how many runs) and ``preview_media``: what Play Preview opens, the
+    newest run's first movie, else its first image (absolute, unchecked)."""
+    media = None
+    if previews:
+        latest = previews[0]
+        rel = latest["movies"][0] if latest["movies"] else None
+        if rel is None and latest["sequences"]:
+            rel = latest["sequences"][0]["first_file"]
+        found = _project_file(engine, rel, False) if rel else None
+        media = found["abs_path"] if found else None
+    return {"previews": len(previews), "preview_media": media}
 
 
 def _input_dict(index, input_id: Any) -> dict[str, Any]:
@@ -1586,8 +2077,12 @@ def _input_dict(index, input_id: Any) -> dict[str, Any]:
 def _element_dict(
     engine: Engine, element: Mapping[str, Any], entry: Any, check: bool = True
 ) -> dict[str, Any]:
-    found = _project_file(engine, element.get("path"), check)
+    bundled = bool(element.get("bundled"))
+    found = _project_file(engine, element.get("path"), check, folder=bundled)
+    pieces = element.get("pieces") if isinstance(element.get("pieces"), Mapping) else {}
     return {
+        "bundled": bundled,
+        "pieces": {str(k): dict(v) for k, v in pieces.items() if isinstance(v, Mapping)},
         "role": str(element.get("role", "")),
         "path": str(element.get("path", "")),
         "abs_path": found["abs_path"] if found else None,
@@ -1597,6 +2092,18 @@ def _element_dict(
         "size": element.get("size"),
         "sha256": element.get("sha256"),
         "entry": element.get("role") == entry,
+        # Frame sequences recorded at publish (TM5-166).
+        "sequence": dict(element["sequence"])
+        if isinstance(element.get("sequence"), Mapping)
+        else None,
+        "sequences": [dict(s) for s in element.get("sequences") or () if isinstance(s, Mapping)],
+        "colorspace": str(element.get("colorspace") or ""),
+        # What the element is (TM5-167); empty for publish versions made before it.
+        "extension": str(element.get("extension") or ""),
+        "extractor": str(element.get("extractor") or ""),
+        "preview": bool(element.get("preview")),
+        "files": element.get("files"),
+        "pieces_from": str(element.get("pieces_from") or ""),
     }
 
 
@@ -1620,6 +2127,7 @@ def _element_dict(
         ),
     ),
     result="{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null, "
+    "stable: {[branch]: {publish_version_id, number, path}}, "
     "publish_versions: PublishVersionDetail[]}",
 )
 def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
@@ -1636,12 +2144,14 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                 "publish_id": None,
                 "live_id": None,
                 "promoted_id": None,
+                "stable": {},
                 "publish_versions": [],
             }
         live = engine.resolve(publish.id)
         promoted = engine.resolve(publish.id, via="promoted")
         found = index.publish_versions(publish.id, include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
+        stable = _stable_folders(engine, publish.id, check, {"live": live, "promoted": promoted})
         for pv in found:
             body = pv.body
             elements = [
@@ -1655,9 +2165,10 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "is_live": live is not None and live.id == pv.id,
                     "is_promoted": promoted is not None and promoted.id == pv.id,
                     "deleted": index.is_deleted(pv.id),
+                    "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
-                    "thumbnail_path": _existing(engine, body.get("thumbnail"), check),
+                    "thumbnail_path": _existing(engine, current_thumbnail(index, pv), check),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),
@@ -1667,8 +2178,37 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         "publish_id": publish.id,
         "live_id": None if live is None else live.id,
         "promoted_id": None if promoted is None else promoted.id,
+        "stable": stable,
         "publish_versions": out,
     }
+
+
+def _stable_folders(engine, publish_id: str, check: bool, pointed) -> dict[str, Any]:
+    """The LIVE and PROMOTED folders (TM5-114): what each holds and where. With ``check``
+    read from their ``stable.json``; without, what the setting and pointers say they
+    hold, with no file system call."""
+    from tik_manager5.engine import stable_paths
+
+    folder = engine.publishing.stable_dir(publish_id)
+    wanted = stable_paths.branches_for(
+        engine.publishing.ctx.shared_setting("publish", "stable_paths")
+    )
+    out = {}
+    for branch, name in stable_paths.BRANCH_FOLDERS.items():
+        if check:
+            info = stable_paths.read_stable(folder, branch)
+        elif branch in wanted and pointed.get(branch) is not None:
+            record = pointed[branch]
+            info = {"publish_version_id": record.id, "number": record.body.get("number")}
+        else:
+            info = None
+        if info is not None:
+            out[branch] = {
+                "publish_version_id": info.get("publish_version_id"),
+                "number": info.get("number"),
+                "path": str(folder / name),
+            }
+    return out
 
 
 def _open_by_dict(seen: OpenBy, index) -> dict[str, Any]:
@@ -1910,6 +2450,7 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 # (making a project before one is open), settings.* (user, project and studio settings),
 # tracker.* (production trackers) and workflows.* (publish workflows).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
+from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
 from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401
 from tik_manager5.sidecar import trackers as _trackers  # noqa: E402, F401

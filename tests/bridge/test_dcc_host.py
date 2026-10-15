@@ -44,6 +44,7 @@ def test_hello_says_which_dcc(host):
     hello = client.call("engine.hello")
     assert hello["dcc"]["name"] == "maya" and hello["dcc"]["formats"] == [".ma", ".mb"]
     assert hello["dcc"]["can_import"] and hello["dcc"]["can_reference"]
+    assert hello["dcc"]["can_save_selection"]
     assert "dcc.save_new_work" in hello["capabilities"]["methods"]
     assert "project.open" in hello["capabilities"]["methods"]  # the whole sidecar is there
     assert hello["dcc"]["window_handle"] is None  # no owner window: the hub floats free
@@ -96,6 +97,23 @@ def test_save_increment_publish_load_from_the_hub(host, project, handler):
     assert handler.imported[-1] == ("reference", "/tmp/y.ma")
 
 
+def test_export_selection_as_work_over_rpc(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    handler.picked = ["lamp"]
+    result = client.call(
+        "dcc.save_selection_as_work",
+        handle=handle,
+        category_id=project["category"].id,
+        name="props",
+        file_format=".mb",
+    )
+    assert result["ok"], result["message"]
+    assert handler.scene is None  # the open scene was not renamed
+    assert handler.saves[-1][0] == "save_selection"
+    assert handler.saves[-1][1].endswith("anim_Animation_props_v001.mb")
+
+
 def test_increment_outside_a_work_says_why(host, project):
     client = _client(host)
     handle = client.call("project.open", project_root=str(project["root"]))["handle"]
@@ -129,3 +147,86 @@ def test_stop_removes_the_discovery_file(tmp_path, handler):
 
     assert not os.path.exists(path)
     host.stop()
+
+
+def test_checks_and_ignore_reasons_over_rpc(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )["ok"]
+    project["engine"].set_setting(
+        "categories", "Animation", {"type": "shot", "validations": ["turtle"]}
+    )
+    checked = client.call("dcc.validate", handle=handle)
+    assert checked["checks"][0]["state"] == "unavailable" and checked["ok"]
+    refused = client.call("dcc.fix", handle=handle, plugin="turtle")
+    assert refused["ok"] is False
+    published = client.call("dcc.publish", handle=handle, ignore={})
+    assert published["ok"], published["message"]
+    assert published["checks"] == []
+
+
+def test_a_publish_job_reports_its_steps_and_result(host, project):
+    import time
+
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )["ok"]
+    plan = client.call("dcc.publish_plan", handle=handle)
+    assert plan["ok"] and plan["expected_number"] == 1
+    started = client.call("dcc.publish_start", handle=handle, notes="job")
+    assert started["started"]
+    for _ in range(200):
+        state = client.call("dcc.publish_progress", handle=handle)
+        if not state["running"]:
+            break
+        time.sleep(0.05)
+    assert state["result"]["ok"], state["result"]["message"]
+    assert state["result"]["publish_version_id"]
+    assert state["job"] == started["job"]
+
+
+def test_capture_the_view_as_a_thumbnail(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call("engine.hello")["dcc"]["can_capture_thumbnail"]
+    saved = client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )
+    done = client.call("dcc.capture_thumbnail", handle=handle, record_id=saved["work_version_id"])
+    assert done["ok"], done["message"]
+    history = client.call("records.thumbnails", handle=handle, record_id=saved["work_version_id"])
+    assert [h["source"] for h in history["thumbnails"]] == ["viewport", "saved"]
+
+
+def test_create_preview_needs_a_preview_extractor(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call("engine.hello")["dcc"]["can_preview"]  # Maya ships one
+    assert not client.call("dcc.preview_options", handle=handle)["ok"]  # untitled
+    client.call("dcc.save_new_work", handle=handle, category_id=project["category"].id, name="m")
+    options = client.call("dcc.preview_options", handle=handle)
+    assert not options["ok"] and "makes no previews here" in options["message"]  # no Maya
+    done = client.call("dcc.create_preview", handle=handle, label="x")
+    assert not done["ok"]
+
+
+def test_one_hub_per_dcc(host, monkeypatch):
+    """TM5-155: while a hub polls dcc.wait the DCC knows one is attached, so the Tik
+    Manager button and a second hub raise it instead of opening another."""
+    from tik_bridge import dcc_host
+
+    client = _client(host)
+    assert not host.hub_attached()
+    assert client.call("engine.hello")["dcc"]["hub_attached"] is False
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    assert host.hub_attached()  # it polled a moment ago
+    assert client.call("engine.hello")["dcc"]["hub_attached"] is True
+    assert client.call("dcc.raise_hub") == {"ok": True}
+    assert client.call("dcc.wait", since=seq, timeout_ms=0)["raise"] is True
+    monkeypatch.setattr(dcc_host, "HUB_GONE_AFTER_S", 0.0)
+    assert not host.hub_attached()  # it stopped polling: gone
+    assert "capabilities" in client.call("engine.hello")["dcc"]

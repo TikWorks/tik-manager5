@@ -66,15 +66,23 @@ def test_the_whole_journey(tmp_path, capsys, monkeypatch, fake, tracker_config):
     code, out, _ = _run(capsys, "tracker", "sync", root, "--dry-run")
     assert code == 0
     lines = out.splitlines()
-    assert lines[1] == "Would change: 27 new, 0 linked, 0 updated"
+    assert lines[1] == "Would change: 27 new, 0 linked, 0 updated, 5 categories defined"
     assert "  + task       Assets/Character/Hero  (New task from Kitsu asset 'Hero')" in lines
     assert lines[-1] == "Dry run: nothing was written. Run without --dry-run to apply."
     assert any(line.startswith("  ! Assets/Prop/Old Tree:") for line in lines)
 
     code, out, _ = _run(capsys, "tracker", "sync", root)
-    assert code == 0 and out.splitlines()[1] == "Changed: 27 new, 0 linked, 0 updated"
+    assert (
+        code == 0
+        and out.splitlines()[1] == "Changed: 27 new, 0 linked, 0 updated, 5 categories defined"
+    )
     code, out, _ = _run(capsys, "tracker", "sync", root, "--json")
-    assert code == 0 and json.loads(out)["counts"] == {"create": 0, "link": 0, "update": 0}
+    assert code == 0 and json.loads(out)["counts"] == {
+        "create": 0,
+        "link": 0,
+        "update": 0,
+        "define": 0,
+    }
 
     code, out, _ = _run(capsys, "tracker", "status", root, "--check")
     assert code == 0

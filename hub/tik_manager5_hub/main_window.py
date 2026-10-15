@@ -12,9 +12,11 @@ import os
 from typing import Any
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -33,17 +35,33 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub import theme
 from tik_manager5_hub.actions import DccActions, StructureActions, VersionActions
 from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel
+from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
-from tik_manager5_hub.views.tree_panel import TreePanel
+from tik_manager5_hub.views.thumbs import is_image
+from tik_manager5_hub.views.tracker_sync import (
+    INTERVAL_MS,
+    OFFLINE_INTERVAL_MS,
+    TrackerFindingsDialog,
+    chip_text,
+)
+from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
 
 __all__ = ["MainWindow"]
+
+
+def _type_card(path_or_ext: str) -> str:
+    """The file type a row shows when there is no image: "MA", "EXR", "PSD"..."""
+    ext = str(path_or_ext or "").rsplit("/", 1)[-1]
+    ext = ext.rsplit(".", 1)[-1] if "." in ext else ext
+    return ext.upper()[:6]
 
 
 class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
@@ -54,12 +72,19 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         background: Background | None = None,
         *,
         live_updates: bool = True,
+        tracker_sync: bool = True,
     ):
         super().__init__()
         self.api = api
         self.settings = settings
         self.background = background or Background()
         self.live_updates = live_updates
+        #: Sync with the linked tracker on opening a project and every few minutes.
+        self.tracker_sync = tracker_sync
+        self.tracker_status: dict[str, Any] | None = None
+        self._tracker_token = 0
+        self._tracker_timer = QTimer(self, singleShot=True, interval=INTERVAL_MS)
+        self._tracker_timer.timeout.connect(self.auto_sync_tracker)
         self._project_name = ""
         self.nodes: list[dict[str, Any]] = []
         self.works: list[dict[str, Any]] = []
@@ -68,7 +93,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self._open_token = 0
         self._tree_token = 0
         self.last_problem = ""
+        #: Where the project being opened was before (``locate_project``, path roots).
+        self._moved_from = ""
         self._presence_token = 0
+        #: The attached DCC's ingestors for the open project (None: not asked yet).
+        self.ingestors: list[dict[str, Any]] | None = None
+        self._ingestors_for: str | None = None
         self._event_poller: Poller | None = None
         self._dcc_poller: Poller | None = None
         self._reload_timer = QTimer(self, singleShot=True, interval=300)
@@ -105,10 +135,17 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.status_text = QLabel("")
         self.statusBar().addWidget(self.status_dot)
         self.statusBar().addWidget(self.status_text, 1)
+        self.tracker_chip = QPushButton("")
+        self.tracker_chip.setFlat(True)
+        self.tracker_chip.setToolTip("The linked production tracker: what the last sync did")
+        self.tracker_chip.clicked.connect(self.review_tracker)
+        self.tracker_chip.hide()
+        self.statusBar().addPermanentWidget(self.tracker_chip)
         self.statusBar().setSizeGripEnabled(False)
 
         self.start_page.open_folder_requested.connect(self.choose_project)
         self.start_page.open_recent_requested.connect(self.open_project)
+        self.start_page.locate_requested.connect(self.locate_project)
         self.start_page.new_project_requested.connect(self.new_project)
         self.start_page.import_tm4_requested.connect(self.import_tm4_project)
         self.start_page.set_recent(settings.recent_projects)
@@ -210,15 +247,32 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.save_new_work_button = self.works_panel.add_action(QPushButton("Save New Work"))
         set_role(self.save_new_work_button, "primary")
         self.ingest_button = self.works_panel.add_action(QPushButton("Ingest Version"))
-        self.work_from_file_button = self.works_panel.add_action(QPushButton("+ Work from File"))
-        self.save_new_work_button.clicked.connect(self.save_new_work)
+        # One button for the other ways a work starts: from a file, from a scene template,
+        # or from the DCC's selection (the same entries as the works list's menu).
+        self.new_work_button = self.works_panel.add_action(QPushButton("+ New Work \u25be"))
+        self.save_new_work_button.clicked.connect(lambda: self.save_new_work())
         self.ingest_button.clicked.connect(self.ingest_version)
-        self.work_from_file_button.clicked.connect(self.work_from_file)
+        self.new_work_button.setToolTip(
+            "Start a work from a file or folder, from a scene template, or from the "
+            "DCC's selection (or drop files and folders on the works)"
+        )
+        self.new_work_button.clicked.connect(
+            lambda: self.build_works_menu().exec(
+                self.new_work_button.mapToGlobal(self.new_work_button.rect().bottomLeft())
+            )
+        )
+        self.works_panel.blank_menu.connect(lambda pos: self.build_works_menu().exec(pos))
+        self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
         self.tree_panel.show_deleted_changed.connect(lambda _on: self.reload())
+        self.tree_panel.show_omitted_changed.connect(lambda _on: self.reload())
+        self.tree_panel.everything_below_changed.connect(
+            lambda _on: self.on_node_selected(self.current_node)
+        )
         self.works_panel.tab_changed.connect(lambda _t: self.on_node_selected(self.current_node))
         self.works_panel.work_selected.connect(self.on_work_selected)
+        self.works_panel.browse_changed.connect(self.remember_selection)
         self.works_panel.version_selected.connect(self.on_version_selected)
         self.works_panel.version_activated.connect(self.open_version)
         self.works_panel.work_menu.connect(self.work_context_menu)
@@ -227,8 +281,20 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.reveal_requested.connect(self.reveal_path)
         self.details.edit_notes_requested.connect(self.edit_notes)
         self.details.import_requested.connect(self.import_publish)
+        self.details.ingest_requested.connect(self.ingest_element)
+        self.details.bundle_requested.connect(self.ingest_pieces)
         self.details.set_live_requested.connect(self.set_live)
+        self.details.dependencies_requested.connect(self.show_dependencies)
+        self.details.work_from_publish_requested.connect(self.work_from_publish)
+        self.details.read_only_requested.connect(self.open_read_only)
+        self.details.work_version_ingest_requested.connect(self.ingest_work_version)
+        self.details.snapshot_requested.connect(self.publish_snapshot)
         self.details.view_requested.connect(self.view_file)
+        self.details.thumbnail_requested.connect(self.view_thumbnail)
+        # Space shows the selected version's thumbnail in full, as TM4's lightbox.
+        space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
+        space.setContext(Qt.ShortcutContext.WidgetShortcut)
+        space.activated.connect(lambda: self.view_thumbnail())
         self.connect_structure_signals()
         return body
 
@@ -269,8 +335,24 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             background=self.background,
         )
         dialog.exec()
-        if dialog.synced and self.api.is_open:
-            self.reload()
+        if self.api.is_open:
+            self.load_display_ratio()  # the project's display ratio may have changed
+            if dialog.synced:
+                self.reload()
+            else:
+                self.reload_views_only()
+
+    def load_display_ratio(self) -> None:
+        """The project's thumbnail display ratio (Settings > Preview), for the details."""
+        from tik_manager5_hub.views.details_panel import parse_ratio
+
+        try:
+            resolved = self.api.raw("settings.get", handle=self.api.handle)
+        except Exception:  # noqa: BLE001 - an older sidecar: keep 16:9
+            return
+        for item in resolved.get("items", []):
+            if item.get("section") == "preview" and item.get("key") == "thumbnail_display_ratio":
+                self.details.display_ratio = parse_ratio(item.get("value"))
 
     # -- projects ------------------------------------------------------------------------
 
@@ -302,17 +384,30 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                     f"Sync with {link['label']}...", lambda n=link["tracker"]: self.sync_tracker(n)
                 )
             menu.addAction("Save as Template...", self.save_as_template)
+            menu.addAction("Purge Deleted Files...", self.purge_deleted)
             menu.addAction("Close project", self.close_project)
 
     def new_project(self) -> None:
         """TM4's New Project: make the folder from a structure template, then open it."""
         from tik_manager5_hub.views.new_project import NewProjectDialog
 
-        dialog = NewProjectDialog(self.api, self.settings.projects_root, parent=self)
+        dialog = NewProjectDialog(
+            self.api, self.settings.projects_root, parent=self, background=self.background
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.created:
             root = dialog.created["project_root"]
             self.open_project(root)
             self.set_status(f"Created {os.path.basename(os.path.normpath(root))}")
+
+    def purge_deleted(self) -> PurgeDialog:
+        """Reclaim disk from deleted items (TM5-148); owners only."""
+        dialog = PurgeDialog(self.api, parent=self)
+        dialog.purged.connect(self.reload)
+        if dialog.load():
+            dialog.exec()
+        else:
+            self.fail(HubError(dialog.problem.text()), "Could not list deleted files")
+        return dialog
 
     def import_tm4_project(self) -> None:
         """Preview a Tik Manager 4 project, import it, then open it."""
@@ -348,15 +443,21 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         reading shows on the start page. The project stays in the recent list either way,
         since a share that is slow to connect after login is not a deleted project."""
         self.remember_selection()
+        if not os.path.isdir(root):
+            local = self._localized(root)
+            if local is not None:
+                self._moved_from = root
+                root = local
         if not os.path.isdir(os.path.join(root, ".tik")):
+            reachable = os.path.isdir(root)
             problem = (
                 f"{root} is not a Tik Manager project: it has no .tik folder."
-                if os.path.isdir(root)
+                if reachable
                 else f"Cannot reach {root}. If it is on a network drive, check that the "
-                "drive is connected, then pick it again."
+                "drive is connected and open it again. If the project moved, locate it."
             )
             self.last_problem = problem
-            self.start_page.set_problem(problem)
+            self.start_page.set_problem(problem, missing="" if reachable else root)
             self.set_status(problem, error=True)
             return False
         # Opening reads the project's new events (all of them the first time on this
@@ -364,6 +465,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.stop_live_updates()
         if self.api.is_open:
             self.close_project()
+        self.ingestors, self._ingestors_for = None, None
         self._open_token += 1
         token = self._open_token
         name = os.path.basename(os.path.normpath(root)) or root
@@ -387,6 +489,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         def failed(exc):
             if token != self._open_token:
                 return
+            self._moved_from = ""
             self.start_page.set_opening("")
             message = exc.message if isinstance(exc, HubError) else str(exc)
             self.last_problem = message
@@ -396,16 +499,44 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.background.run(work, done, failed)
         return True
 
+    def _localized(self, root: str) -> str | None:
+        """``root`` through the path roots (another OS's drive, an old mount), when that
+        reaches a project here."""
+        try:
+            found = self.api.raw("settings.localize_path", path=root)
+        except Exception:  # noqa: BLE001 - no path roots: nothing to try
+            return None
+        local = str((found or {}).get("path") or "")
+        if local and local != root and os.path.isdir(os.path.join(local, ".tik")):
+            return os.path.normpath(local)
+        return None
+
+    def locate_project(self, missing: str) -> None:
+        """ "Moved? Locate it": open the folder the user picks in place of ``missing``."""
+        start = self.settings.projects_root or os.path.dirname(os.path.normpath(missing))
+        chosen = QFileDialog.getExistingDirectory(
+            self, f"Where is {os.path.basename(os.path.normpath(missing))} now?", start
+        )
+        if not chosen:
+            return
+        self._moved_from = missing
+        self.open_project(chosen)
+
     def _show_opened(
         self, root: str, focus: str | None, opened: dict[str, Any], nodes: list[dict]
     ) -> None:
-        self.settings.remember_project(root)
+        projects = opened.get("projects") or []
+        project_id = projects[0].get("id") if projects else None
+        moved_from, self._moved_from = self._moved_from, ""
+        self.settings.remember_project(root, project_id)
+        if moved_from and os.path.normcase(moved_from) != os.path.normcase(root):
+            self.settings.forget_project(moved_from)
         self.settings.save()
         self.start_page.set_recent(self.settings.recent_projects)
-        projects = opened.get("projects") or []
         name = (projects[0].get("body") or {}).get("name") if projects else None
         self._project_name = name or os.path.basename(os.path.normpath(root))
         self.tree_panel.nodes = {}
+        self.load_display_ratio()
         self._update_project_ui()
         self.nodes = nodes
         self.tree_panel.set_nodes(self.nodes)
@@ -416,6 +547,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.restore_selection()
         self.start_live_updates()
         self.refresh_dcc_state()
+        self.tracker_status = None
+        self.show_tracker_status()
+        if self.tracker_sync:
+            self.auto_sync_tracker()
 
     def remember_selection(self) -> None:
         """Note what the open project shows, so it opens there next time."""
@@ -431,6 +566,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 "work_id": work["id"] if work else None,
                 "version_id": version["id"] if version else None,
                 "tab": self.works_panel.tab,
+                "browse": {
+                    **self.works_panel.browse_state(),
+                    "everything_below": self.tree_panel.everything_below.isChecked(),
+                },
             },
         )
         self.settings.save()
@@ -438,6 +577,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def restore_selection(self) -> None:
         """Select what was selected when this project was last shown."""
         saved = self.settings.selection_for(self.api.project_root)
+        browse = saved.get("browse") if isinstance(saved.get("browse"), dict) else {}
+        self.works_panel.set_browse_state(browse)
+        below = self.tree_panel.everything_below
+        below.blockSignals(True)
+        below.setChecked(bool(browse.get("everything_below")))
+        below.blockSignals(False)
         node = next((n for n in self.nodes if n["id"] == saved.get("node_id")), None)
         if node is None:
             return
@@ -453,6 +598,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def close_project(self) -> None:
         self.remember_selection()
         self.stop_live_updates()
+        self._tracker_token += 1
+        self._tracker_timer.stop()
+        self.tracker_status = None
+        self.show_tracker_status()
         self.api.close_project()
         self.nodes, self.works = [], []
         self._update_project_ui()
@@ -487,6 +636,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.fail(exc, "Could not read the project")
             return
         self.tree_panel.set_nodes(self.nodes)
+        if self.api.dcc:  # someone may have saved a newer version of the open work
+            self.refresh_dcc_state()
 
     def refresh(self) -> None:
         """Refresh: read the tree again off the UI thread, keeping every selection."""
@@ -523,51 +674,76 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def _categories_in(self, node: dict[str, Any] | None) -> list[dict[str, Any]]:
         if node is None:
             return []
-        if node["kind"] == "category":
-            return [node]
-        if node["kind"] == "task":
-            return [
-                n for n in self.nodes if n["kind"] == "category" and n["parent_id"] == node["id"]
-            ]
-        return []
+        nodes = self.tree_panel.nodes or {n["id"]: n for n in self.nodes}
+        return categories_for(nodes, [node], self.tree_panel.everything_below.isChecked())
 
     def on_node_selected(self, node: dict[str, Any] | None, select_work: str | None = None) -> None:
+        picked = self.tree_panel.selected_nodes()
+        if node is not None and all(n["id"] != node["id"] for n in picked):
+            picked = [node]  # selected in code, not yet in the tree
         path = self.tree_panel.path_of(node["id"]) if node else []
         crumbs = [str(n.get("label", "")) for n in path[:-1]]
-        self.works_panel.set_header(" › ".join(crumbs), str(node.get("label", "")) if node else "")
+        title = str(node.get("label", "")) if node else ""
+        if len(picked) > 1:
+            crumbs = [", ".join(str(n.get("label", "")) for n in picked[:4])]
+            title = f"{len(picked)} selected"
+        self.works_panel.set_header(" › ".join(crumbs), title)
         self.update_dcc_buttons()
-        categories = self._categories_in(node)
-        if node is None or not categories and node["kind"] != "category":
-            hint = (
-                "Pick a task or a category to see its works."
-                if node is None or node["kind"] == "subproject"
-                else "This task has no categories yet. Edit it to add some."
-            )
+        nodes = self.tree_panel.nodes or {n["id"]: n for n in self.nodes}
+        below = self.tree_panel.everything_below.isChecked()
+        categories = categories_for(nodes, picked, below) if node else []
+        if not categories:
+            if node is None:
+                hint = "Pick a subproject, task or category to see its works."
+            elif node["kind"] == "task":
+                hint = "This task has no categories yet. Edit it to add some."
+            elif node["kind"] in ("subproject", "project") and not below:
+                hint = (
+                    "No tasks directly here. Tick Everything below to list the works of "
+                    "the tasks under it."
+                )
+            else:
+                hint = "No tasks here yet."
             self.works = []
             self.works_panel.set_message(hint)
             self.details.show_nothing("")
             return
         by_category = {c["id"]: c for c in categories}
+        tasks = {c["parent_id"] for c in categories}
+        several_tasks = len(tasks) > 1
         publish_tab = self.works_panel.tab == WorksPanel.PUBLISH
-        has_publish = {n["parent_id"] for n in self.nodes if n["kind"] == "publish"}
+        publishes = {n["parent_id"]: n for n in self.nodes if n["kind"] == "publish"}
+        show_omitted = self.tree_panel.show_omitted.isChecked()
         works = []
         for n in self.nodes:
             if n["kind"] != "work" or n["parent_id"] not in by_category:
                 continue
-            if publish_tab and n["id"] not in has_publish:
+            publish = publishes.get(n["id"])
+            if publish_tab and publish is None:
+                continue
+            # Omitted (TM5-147): hidden unless Show omitted; on the Publish tab the work's
+            # publish can be omitted on its own.
+            publish_omitted = (publish or {}).get("omitted") if publish_tab else None
+            if not show_omitted and (is_omitted(n) or publish_omitted):
                 continue
             works.append(
                 {
                     **n,
                     "dcc": normalise_dcc(n.get("type")) or n.get("type"),
-                    "category_label": by_category[n["parent_id"]]["label"]
-                    if node["kind"] == "task"
-                    else "",
+                    "category_label": self._category_label(
+                        by_category[n["parent_id"]], node["kind"], several_tasks
+                    ),
+                    "task_assignees": [
+                        p["id"]
+                        for p in nodes.get(by_category[n["parent_id"]]["parent_id"], {}).get(
+                            "assignees"
+                        )
+                        or []
+                    ],
+                    "publish_id": (publish or {}).get("id"),
+                    "publish_omitted": publish_omitted,
                 }
             )
-        works.sort(
-            key=lambda w: (str(w.get("category_label", "")), str(w.get("label", "")).lower())
-        )
         for work in works:
             work["open_by"] = self.presence.get(work["id"], [])
         self.works = works
@@ -581,7 +757,18 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.details.show_nothing("")
             return
         self.works_panel.set_message("")
+        self.works_panel.set_context(
+            str((self.api.project or {}).get("actor") or ""), (self.api.dcc or {}).get("name")
+        )
         self.works_panel.set_works(works, select_work)
+
+    def _category_label(self, category: dict[str, Any], node_kind: str, several: bool) -> str:
+        """A work row's category line: ``Animation`` under a task, ``anim / Animation``
+        when the list mixes tasks, "" when one category is selected."""
+        if several:
+            task = self.tree_panel.nodes.get(category.get("parent_id") or "") or {}
+            return f"{task.get('label', '')} / {category.get('label', '')}"
+        return str(category.get("label", "")) if node_kind != "category" else ""
 
     def on_work_selected(self, work: dict[str, Any] | None, select_version: str | None = None):
         """Show ``work``'s versions. They are read on a worker thread without touching
@@ -606,12 +793,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                     include_deleted=include_deleted,
                     check_files=False,
                 )["work_versions"]
-            return api.call(
+            found = api.call(
                 "publish_versions.details",
                 work_id=work["id"],
                 include_deleted=include_deleted,
                 check_files=False,
-            )["publish_versions"]
+            )
+            stable = found.get("stable") or {}
+            return [{**v, "stable": stable} for v in found["publish_versions"]]
 
         def show(found):
             if token != self._versions_token:
@@ -679,6 +868,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if detail.get("conflicts"):
             badges.append(("conflict", "warning", "warning_soft"))
         open_by = self._open_by_names(work, record)
+        body = record.get("body") or {}
+        scene = detail.get("abs_path") or ""
+        image = scene if not body.get("folder") and is_image(scene) else None
         return {
             **detail,
             "id": record["id"],
@@ -687,6 +879,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "number_text": f"v{number:03d}",
             "badges": badges,
             "open_by_names": open_by,
+            # What a row shows: its thumbnail, else a file work's own image (TM5-151),
+            # else a card naming the file type.
+            "thumb": detail.get("thumbnail_path") or image,
+            "card": "FOLDER"
+            if body.get("folder")
+            else _type_card(body.get("file_format") or scene),
         }
 
     def _decorate_publish_version(self, detail: dict[str, Any]) -> dict[str, Any]:
@@ -702,6 +900,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             badges.append(("deleted", "danger", "danger_soft"))
         elements = detail.get("elements") or []
         entry = next((e for e in elements if e.get("entry")), elements[0] if elements else None)
+        image = next(
+            (
+                e["abs_path"]
+                for e in elements
+                if not e.get("bundled") and is_image(e.get("abs_path"))
+            ),
+            None,
+        )
         return {
             **detail,
             "id": record["id"],
@@ -711,7 +917,16 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "badges": badges,
             "open_by_names": [],
             "folder": (entry or {}).get("abs_path"),
+            "thumb": detail.get("thumbnail_path") or image,
+            "card": _type_card((entry or {}).get("extension") or (entry or {}).get("path") or ""),
             "source_id": body.get("work_version_id"),
+            # The LIVE / PROMOTED folders holding this version (TM5-114): it can come in
+            # following them.
+            "follows": [
+                branch
+                for branch, held in (detail.get("stable") or {}).items()
+                if held.get("publish_version_id") == record["id"]
+            ],
         }
 
     def _check_files(self, version: dict[str, Any]) -> None:
@@ -759,6 +974,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.details.show_nothing()
             return
         self.details.dcc = self.api.dcc
+        self.details.ingestors = self.ingestors
+        self.details.preferred = dict(self.settings.ingestors)
         self._check_files(version)
         if version["kind"] == "work_version":
             people = [
@@ -776,6 +993,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 number = ((source or {}).get("body") or {}).get("number")
                 version["source_text"] = f"Work version v{number:03d}" if number else ""
             self.details.show_publish_version(work, version)
+            self.load_ingestors()
 
     def settle(self, timeout: float = 15.0) -> bool:
         """Process events until no background read is in flight (tests, benchmarks and
@@ -931,9 +1149,72 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self._event_poller.stop()
             self._event_poller = None
 
+    # -- tracker sync --------------------------------------------------------------------
+
+    def auto_sync_tracker(self, force: bool = False) -> None:
+        """Ask the engine to sync with the linked tracker, off the UI thread. It pulls only
+        when the tracker changed; the next check is scheduled when the answer arrives."""
+        self._tracker_timer.stop()
+        if not self.api.is_open:
+            return
+        self._tracker_token += 1
+        token, api, handle = self._tracker_token, self.api, self.api.handle
+
+        def work():
+            return api.call("tracker.auto_sync", handle=handle, force=force)
+
+        def done(status):
+            if token == self._tracker_token:
+                self.set_tracker_status(status)
+
+        def failed(_exc):
+            if token == self._tracker_token:
+                self._schedule_tracker_sync(OFFLINE_INTERVAL_MS)
+
+        self.background.run(work, done, failed)
+
+    def set_tracker_status(self, status: dict[str, Any]) -> None:
+        self.tracker_status = status
+        self.show_tracker_status()
+        if status.get("state") == "not_linked":
+            return
+        if status.get("state") == "synced":
+            self._reload_timer.start()
+        self._schedule_tracker_sync(
+            OFFLINE_INTERVAL_MS if status.get("state") in ("offline", "busy") else INTERVAL_MS
+        )
+
+    def _schedule_tracker_sync(self, interval: int) -> None:
+        if self.tracker_sync and self.api.is_open:
+            self._tracker_timer.start(interval)
+
+    def show_tracker_status(self) -> None:
+        text = chip_text(self.tracker_status)
+        self.tracker_chip.setText(text)
+        self.tracker_chip.setVisible(bool(text))
+        state = (self.tracker_status or {}).get("state")
+        set_role(self.tracker_chip, "danger" if state in ("offline", "login", "failed") else "")
+
+    def review_tracker(self) -> TrackerFindingsDialog | None:
+        """The findings of the last sync, with Hide, Restore and Sync Now."""
+        if not self.tracker_status:
+            return None
+        dialog = TrackerFindingsDialog(self.api, self.tracker_status, parent=self)
+
+        def changed():
+            self.tracker_status = dialog.status
+            self.show_tracker_status()
+            self._reload_timer.start()
+
+        dialog.changed.connect(changed)
+        dialog.open()
+        return dialog
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
         self.remember_selection()
         self.stop_live_updates()
+        self._tracker_token += 1
+        self._tracker_timer.stop()
         self.stop_dcc()
         self.search_results.hide()
         super().closeEvent(event)
@@ -947,7 +1228,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if node["kind"] == "category":
             return node
         work = self.works_panel.selected_work()
-        if node["kind"] == "task" and work is not None:
+        if work is not None:  # a task, subprojects or several nodes: the work's category
             return next((n for n in self.nodes if n["id"] == work["parent_id"]), None)
         return None
 

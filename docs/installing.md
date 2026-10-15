@@ -25,7 +25,9 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke and Blender on the computer;
+     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana and Gaffer
+     on the computer,
+     and the Tik Manager 5 panel to Photoshop;
    - **Open Tik Manager Hub** starts the hub.
 
 Start Maya (or another DCC), choose **Tik Manager > Panel** and click **Save New Work**:
@@ -72,7 +74,9 @@ It installs to `~/.local/share/tik-manager5`, adds `tik` and `tik-hub` to `~/.lo
 ## The DCCs
 
 `tik dcc list` shows what was found: each DCC's version, the Python it embeds and whether that
-Python can run Tik Manager (3.11 or newer: Maya 2025+, Houdini 20.5+, Nuke 16+, Blender 4.1+),
+Python can run Tik Manager (3.9 or newer: Maya 2023+, Houdini 19.5+, Nuke 14+, Blender 2.93+,
+3ds Max 2023+; the engine runs inside the DCC itself, TM5-156;
+Photoshop needs no Python: 2023 or newer runs the panel),
 and whether the integration is installed.
 
 ```
@@ -85,7 +89,8 @@ tik dcc install --all --uninstall
 It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
-`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE` or `TIK_BLENDER_EXE` (the hub reads the same variables).
+`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE`,
+`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE`, `TIK_KATANA_EXE` or `TIK_GAFFER_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -94,8 +99,185 @@ What it writes, all in your own user folders:
 | Houdini | `packages/tik_bridge.json` in each version's user folder (`houdini20.5`) |
 | Nuke | a marked block in `~/.nuke/init.py` and `menu.py`; the rest of those files is left alone |
 | Blender | the `tik_manager5` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it |
+| 3ds Max | `scripts/startup/tik_manager5.ms` and `tik_manager5_startup.py` in each version's user folder (`%LOCALAPPDATA%\Autodesk\3dsMax\2025 - 64bit\ENU\scripts`) |
+| Krita | the `tik_manager5` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc` |
+| Substance 3D Painter | `tik_manager5.py` in `Documents\Adobe\Adobe Substance 3D Painter\python\startup` (`~/Documents/...` on macOS and Linux), or in the first folder of `SUBSTANCE_PAINTER_PLUGINS_PATH` when it is set |
+| Mari | `tik_manager5.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux) |
+| Katana | a marked block in `~/.katana/init.py` (the rest of the file is left alone) and the `Shelves/tik_manager5` shelf |
+| Gaffer | `gui/tik_manager5.py` in `~/gaffer/startup`, which every Gaffer version reads |
+| Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
+
+### Houdini
+
+The **Tik Manager** menu and shelf have three tools, as in Tik Manager 4: **Tik Manager**
+opens the hub attached to this Houdini (in front of its main window), **New Version** and
+**Publish Scene** run on the open work version without the hub. On every start, open and
+save, `$JOB` is set to the project the scene is in (or `TIK_PROJECT_ROOT`), so file paths
+written as `$JOB/...` work on every machine.
+
+On first start Houdini builds the **Tik Import** nodes into
+`<user folder>/otls/tik_manager5_loaders.hda` (SOP and LOP). Drop one, press **Pick
+Publish...**, and choose whether it follows the publish's **LIVE** or **PROMOTED** version
+or a pinned number; LIVE and PROMOTED nodes pick up new versions when the scene opens.
+The node stores the publish's id, so renaming tasks or works never breaks it. Tik Import
+needs a Houdini whose Python runs Tik Manager (Houdini 20 or newer).
+
+### Nuke
+
+The **Tik Manager** menu and toolbar have the same three tools: **Tik Manager** opens the
+hub attached to this Nuke, **New Version** and **Publish Scene** ask for notes in Nuke's
+own dialog and run without the hub. When a script opens or saves, the script's project
+directory is set to its Tik Manager project, so Read and Write paths can stay relative,
+and an attached hub refreshes.
+
+A studio that installs Nuke plugins through a shared `NUKE_PATH` folder instead of each
+artist's `~/.nuke` writes the two files there with
+`tik_bridge.nuke_setup.write_site_folder(folder)`.
+
+Publishing renders every enabled Write node through the frame range set for the category
+and records each output's colorspace; Read nodes made by **Load** or **Import** carry the
+publish's id, so the hub's scene inventory can update them. Tik Manager in Nuke needs
+Nuke 15 or newer.
+
+### Blender
+
+The **Tik Manager** menu in the top bar, and the **Tik** tab of the 3D View sidebar, have
+the same three tools; the sidebar also shows where the open file sits in the project.
+**New Version** and **Publish Scene** ask for notes in a Blender dialog. Blender's Python
+needs no PySide: the hub is its own program, and its requests run on Blender's main
+thread through a timer, so the hub drives Blender while you keep working. On Windows the
+hub stays in front of Blender's window.
+
+Publishing writes the source `.blend` (as a copy, relative paths remapped), Alembic, FBX
+and USD of the objects a category chooses (object or collection names; empty means
+every visible object), and a viewport preview per camera. Ingest links or appends
+`.blend` files and imports Alembic, FBX and USD into a collection named after the file;
+linked libraries and Alembic caches update in place from the scene inventory. Tik
+Manager in Blender needs Blender 3.1 or newer.
+
+### 3ds Max
+
+The **Tik Manager** menu in the main menu bar has the same three tools (3ds Max 2025 and
+newer build it through the new menu system, 2024 through the old one); each is also a
+macro in the **Tik Manager** category of **Customize User Interface**, so it can go on a
+toolbar or a hotkey. **New Version** and **Publish Scene** ask for notes in a 3ds Max
+dialog. The hub's requests run on 3ds Max's main thread, and the hub stays in front of
+its window. Opening, saving, resetting or starting a new scene refreshes an attached hub.
+
+Publishing writes the source `.max` (as a copy), Alembic, FBX, USD and an STL bundle of
+the objects a category chooses (object or layer names; empty means every visible
+object), and a viewport preview per camera. Ingest merges or XRefs `.max` files and
+imports Alembic, FBX, USD and STL into a layer named after the file; XRef scenes and
+Alembic caches update in place from the scene inventory. Tik Manager in 3ds Max needs
+3ds Max 2024 or newer.
+
+### Krita
+
+The **Tik Manager** menu in Krita's menu bar (also under **Tools > Scripts**, where
+shortcuts can be set) has the same three tools; **New Version** and **Publish Scene** ask
+for notes in a Krita dialog. The plugin is switched on by the installer, so there is
+nothing to tick in the Python Plugin Manager. No Tik Manager window runs inside Krita:
+the hub is its own program, in front of Krita's window.
+
+Publishing writes the source `.kra` (a copy: the open document keeps its name), an image
+(png, jpg, tga, tif or webp, with Tik Manager 4's options), a layered PSD and an SVG of
+the visible vector layers (skipped when there are none). Ingest brings a published
+image, `.kra` or `.psd` in as a layer: Reference adds a file layer that the scene
+inventory updates in place, Import copies the pixels into a paint layer in the
+document's color space. Missing Files stops a publish whose file layers lost their
+files. Tik Manager in Krita needs Krita 5.2 or newer.
+
+### Substance 3D Painter
+
+The **Tik Manager** menu in Substance Painter's menu bar has the same three tools; **New
+Version** and **Publish** ask for notes in a Substance Painter dialog. Unlike Tik Manager
+4, no Tik Manager window loads inside Substance Painter, and there is no path to edit by
+hand: the installer writes the startup script with the paths filled in.
+
+Publishing writes the source `.spp` (a copy: the open project keeps its name) and a
+texture bundle: every texture set exported through an export preset. The preset, its
+shelf (`starter_assets` by default, or your own), the file format, bit depth, resolution
+and dilation are settings a studio can set for every publish; an empty resolution keeps
+each texture set's own. Texture Sets stops a publish with nothing to export.
+
+Ingest brings a published mesh (fbx, abc, obj, gltf, usd and more) in: with no project
+open it starts one from the mesh (UV tiles, as Tik Manager 4 did); with a project open it
+replaces the project's mesh and keeps the painting, and the scene inventory updates the
+mesh to a newer publish the same way. A published image comes in as a project resource,
+on the shelf. Tik Manager in Substance Painter needs one whose Python is 3.9 or newer.
+
+### Mari
+
+The **Tik Manager** menu in Mari's menu bar has the same three tools; **New Version** and
+**Publish** ask for notes in a Mari dialog. Mari keeps projects in its own cache and has
+no Save As, so a work version is a Mari **backup** in the work folder, named after the
+version (`Project-<work>_v003.mri`, with Mari's data beside it). The project remembers
+which backup it was saved to, so Tik Manager always knows the open work version (Tik
+Manager 4 guessed from the newest backup in the folder). Opening a work version restores
+its backup; an `.mra` archive is extracted and opened.
+
+Publishing writes a backup (`.mri`), an archive of the whole project (`.mra`) and a
+texture bundle: every channel of every object, one file per UDIM, through a file
+template and format the studio can set. Ingest brings a published mesh in: with no
+project open it starts one (Base Color, Specular, Roughness and Bump, as Tik Manager 4
+did); with a project open it is added as another object. The scene inventory updates a
+mesh to a newer publish as a new **geometry version** of the same object, so the paint
+stays. Published images go into the Image Manager. Missing Meshes stops a publish whose
+meshes lost their files. Tik Manager in Mari needs Mari 7 or newer.
+
+### Katana
+
+The **tik_manager5** shelf (the Shelf Actions button) has the same three tools; **New
+Version** and **Publish** ask for notes in a Katana dialog. Tik Manager 4's setup had you
+edit `init.py`, copy a shelf and fix icon paths by hand; the installer does it, and
+leaves anything else in `init.py` (Tik Manager 4's block included) as it was.
+
+Publishing writes the source `.katana` (a copy: the open project keeps its name and its
+unsaved state). Ingest brings published Alembic in through an Importomatic (one group
+per asset, as Tik Manager 4 did), USD through a `UsdIn` node and a `.katana` into a group
+of its own. Each node is stamped, so the scene inventory lists it and points an Alembic
+or USD reader at a newer publish in place. Missing Files stops a publish whose readers
+lost their files. Tik Manager in Katana needs Katana 6 or newer (Python 3.9).
+
+### Gaffer
+
+The **Tik Manager** menu in every script window has the same three tools; **New Version**
+and **Publish** ask for notes in a dialog and work on the script of the window you used.
+Tik Manager 4 had you copy a file into Gaffer's install folder (lost with every Gaffer
+upgrade); the installer writes it into your own startup folder instead.
+
+Publishing writes the source `.gfr` (a copy: the script keeps its name and unsaved
+state). Ingest brings published scenes (Alembic, USD, SCC, VDB) in through a
+`SceneReader`, images through an `ImageReader` and a `.gfr` into a Box of its own. Each
+node is stamped, so the scene inventory lists it and points a reader at a newer publish
+in place. Missing Files stops a publish whose readers lost their files. Tik Manager in
+Gaffer needs Gaffer 1.3 or newer (Python 3.10).
+
+### Photoshop
+
+Photoshop has no Python, so Tik Manager does not run inside it. **Plugins > Tik Manager 5**
+opens a small panel (a UXP plugin) with the same three tools and a notes box: type the
+notes, then click **New Version** or **Publish Scene**. The first click starts Tik
+Manager's Photoshop host in the background (Photoshop asks once whether the panel may
+start it); the panel and the host talk over a connection only this computer can open,
+with a key that changes every time the host starts. **Tik Manager** opens the hub
+attached to Photoshop, in front of its window on Windows. The host stops by itself when
+Photoshop and the hub have been closed for ten minutes; its log is `host.log` beside its
+link file (`%LOCALAPPDATA%\Tik\run\photoshop`).
+
+If the installer could not add the panel (Creative Cloud is not installed, or Adobe's
+installer refused it), double-click `tik_manager5.ccx` in Tik Manager's Photoshop folder.
+Nothing goes in the registry: unlike Tik Manager 4's panel there is no debug mode to
+unlock and no file to edit by hand.
+
+Publishing writes the document as a `.psd` (a `.psb` stays a `.psb`) and an image (png,
+jpg, tif or tga, set per category); Missing Links stops a publish whose linked smart
+objects lost their files. Ingest places a published image or document as a smart
+object: Reference links it, so the scene inventory updates it in place to a new version
+(its transform, masks and effects stay), Import embeds it. Tik Manager in Photoshop
+needs Photoshop 2023 (24.4) or newer, on Windows or macOS.
 
 ## Running a relay
 
@@ -105,13 +287,16 @@ another sync folder. On a sync folder, two people can save at the same moment an
 place. It never sees or stores your files, only numbers.
 
 **1. Start it** on a computer that stays on and that everyone can reach (a NAS, a small
-server, or one always-on workstation). The relay is a separate program in the `relay`
-folder of the Tik Manager 5 source code; it needs Tik Manager 5 installed on that computer
-too. From the source folder:
+server, or one always-on workstation). The relay comes in the **Tik Manager 5 Server**
+package (`tik-manager5-server-<version>-win-x64.zip`, or `-linux-x64.tar.gz`), a separate
+download from the artist's installer: it carries its own Python, the engine, the relay and
+the gateway, so the computer needs nothing else. Unpack it anywhere, then from that folder:
 
 ```
-python relay\run_relay.py serve --db D:\relay\relay.sqlite3 --host 0.0.0.0 --port 8765
+bin\tik-relay serve --db D:\relay\relay.sqlite3 --host 0.0.0.0 --port 8765
 ```
+
+(From the source code it is `python relay\run_relay.py ...` with the same arguments.)
 
 Leave it running. Without `--host` it only answers on that computer itself, which is
 handy for trying it out. Keep the `.sqlite3` file: it remembers the numbers. If the relay
@@ -121,7 +306,7 @@ is reachable over the internet, put it behind HTTPS (any reverse proxy can do th
 `tik info`):
 
 ```
-python relay\run_relay.py add-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
+bin\tik-relay add-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
 ```
 
 It prints the project's **secret**, a long password. Send it to your team privately (not
@@ -190,8 +375,10 @@ the published files those tasks use), and what they publish waits in your **inbo
 someone in the studio checks and accepts it. When the job ends you revoke the seat and it
 stops working at once.
 
-The gateway is a separate program in the `gateway` folder of the Tik Manager 5 source code.
-Run it on a studio machine that can reach the project folder, with Tik Manager 5 installed.
+The gateway comes in the **Tik Manager 5 Server** package (see Running a relay above). Run it
+on a studio machine that can reach the project folder, from the unpacked package's folder.
+The commands below use `python gateway\run_gateway.py`, the source-code form; with the
+package, `bin\tik-gateway` takes the same arguments.
 
 **1. Add the project** (once). `--url` is the address freelancers will reach the gateway at:
 
@@ -271,7 +458,7 @@ something is wrong (see `tik verify --help`).
 | `bridge/` | the DCC integration (`tik_bridge`) |
 | `hub/` | the hub (`run_hub.py` and `tik_manager5_hub`), run by `python/` |
 | `bin/` | `tik` and `tik-hub` (`tik.cmd` and `tik-hub.cmd` on Windows) |
-| `wheels/` | the engine wheel, for installing into another Python 3.10+ with pip |
+| `wheels/` | the engine wheel, for installing into another Python 3.9+ with pip |
 
 On macOS all of it is in `TikManager.app/Contents/Resources/tik`, and
 `TikManager.app/Contents/MacOS/TikManager` starts the hub with that Python. On Windows the

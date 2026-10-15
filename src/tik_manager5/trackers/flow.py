@@ -25,6 +25,11 @@ route                                                  used for
 ``POST /api/v1/entity/versions``                       the publish: a Version on the task
 ``POST /api/v1/entity/notes``                          the publish comment, on the task
 ``PUT  /api/v1/entity/tasks/<id>``                     the task's new ``sg_status_list``
+``POST /api/v1/entity/human_users/_search`` (email)    who published, to post as them
+``GET  .../versions/<id>/<field>/_upload``             where to upload the thumbnail
+                                                       (``image``) or movie
+                                                       (``sg_uploaded_movie``); then PUT the
+                                                       file there and POST the completion
 =====================================================  =======================================
 
 Searches send array filters (``application/vnd+shotgun.api3_array+json``) and page with
@@ -37,6 +42,7 @@ mid-session is renewed once.
 from __future__ import annotations
 
 import json
+import mimetypes
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,6 +52,7 @@ from typing import Any
 from tik_manager5 import __version__
 from tik_manager5.trackers.credentials import Credentials, normalize_url
 from tik_manager5.trackers.port import (
+    MOVIE_SUFFIXES,
     PostedComment,
     TrackerAuthError,
     TrackerEntity,
@@ -56,6 +63,9 @@ from tik_manager5.trackers.port import (
     TrackerTask,
     TrackerUnavailable,
     TrackerUser,
+    fetch_image,
+    iso_date,
+    read_media,
 )
 
 __all__ = ["FlowTracker", "METADATA_PAIRING", "CANCELED_STATUSES"]
@@ -107,7 +117,13 @@ class FlowTracker:
 
     # Transport ------------------------------------------------------------------------
     def _send(
-        self, method: str, url: str, data: bytes | None, headers: dict[str, str]
+        self,
+        method: str,
+        url: str,
+        data: bytes | None,
+        headers: dict[str, str],
+        timeout: float | None = None,
+        expect_json: bool = True,
     ) -> tuple[int, Any]:
         headers = {
             "Accept": "application/json",
@@ -116,7 +132,7 @@ class FlowTracker:
         }
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with self._open(request, timeout=self.timeout) as response:
+            with self._open(request, timeout=timeout or self.timeout) as response:
                 status, raw = getattr(response, "status", 200), response.read()
         except urllib.error.HTTPError as exc:
             status = exc.code
@@ -137,6 +153,8 @@ class FlowTracker:
             )
         if not raw:
             return status, None
+        if not expect_json and status < 400:
+            return status, None  # a storage service's answer (S3 says nothing useful)
         try:
             return status, json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -265,15 +283,47 @@ class FlowTracker:
         return self._user
 
     def projects(self) -> list[TrackerProject]:
-        found = [
-            _project(p)
-            for p in self._search(
-                "projects",
-                [["is_template", "is", False]],
-                ["name", "sg_status", "archived"],
+        base = ["name", "sg_status", "archived", "image"]
+        try:  # sites without project dates refuse them: ask again without
+            items = self._search(
+                "projects", [["is_template", "is", False]], [*base, "start_date", "end_date"]
             )
-        ]
+        except _Refused:
+            items = self._search("projects", [["is_template", "is", False]], base)
+        found = [_project(p) for p in items]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
+
+    def change_cursor(self, project_id: str) -> str | None:
+        """The id of the project's newest EventLogEntry (ids only grow), to tell whether a
+        sync has anything to pull. None when the site does not answer it."""
+        number = _number(project_id, "Project")
+        if number is None:
+            return None
+        try:
+            answer = self._request(
+                "POST",
+                "entity/event_log_entries/_search",
+                {
+                    "filters": [["project", "is", {"type": "Project", "id": number}]],
+                    "fields": ["id"],
+                    "sort": "-id",
+                    "page": {"number": 1, "size": 1},
+                },
+                content_type=ARRAY_FILTERS,
+            )
+        except (TrackerNotFound, _Refused):
+            return None
+        rows = answer.get("data") if isinstance(answer, dict) else None
+        if not isinstance(rows, list):
+            return None
+        return str(rows[0].get("id")) if rows and isinstance(rows[0], dict) else ""
+
+    def thumbnail(self, project: TrackerProject) -> bytes | None:
+        """The project's thumbnail, from the signed URL Flow gave with the project."""
+        if not project.thumbnail_url:
+            return None
+        headers = {"User-Agent": f"tik-manager5/{__version__}"}
+        return fetch_image(self._open, project.thumbnail_url, headers, self.timeout)
 
     def project(self, project_id: str) -> TrackerProject:
         number = _number(project_id, "Project")
@@ -374,6 +424,7 @@ class FlowTracker:
         *,
         work: str = "",
         version: int | None = None,
+        author_email: str = "",
     ) -> PostedComment:
         """A Version on the task's entity (``description`` the comment, ``sg_status_list``
         the status when given), a Note on the task linked to both, and the task's status
@@ -406,8 +457,11 @@ class FlowTracker:
             values["entity"] = entity
         if code:
             values["sg_status_list"] = code
-        if user.id.startswith("HumanUser:"):
-            values["user"] = {"type": "HumanUser", "id": _number(user.id, "HumanUser")}
+        author = self._human_user(author_email)
+        if author is None and user.id.startswith("HumanUser:"):
+            author = {"type": "HumanUser", "id": _number(user.id, "HumanUser")}
+        if author is not None:
+            values["user"] = author
         made = _flat((self._request("POST", "entity/versions", values) or {}).get("data") or {})
         if made.get("id") is None:
             raise TrackerError("Flow did not return the new version")
@@ -423,6 +477,7 @@ class FlowTracker:
                         "content": text,
                         "note_links": [link for link in (entity, version_link) if link],
                         "tasks": [task_link],
+                        **({"user": author} if author is not None else {}),
                     },
                 )
                 or {}
@@ -435,6 +490,72 @@ class FlowTracker:
             self._request("PUT", f"entity/tasks/{number}", {"sg_status_list": code})
         shown = self._statuses().get(code or str(task.get("sg_status_list") or ""), "")
         return PostedComment(f"Note:{note['id']}", task_id, shown, f"Version:{made['id']}")
+
+    def person_id(self, email: str) -> str:
+        """The Flow HumanUser with this email (``HumanUser:<id>``), or ""."""
+        found = self._human_user(email)
+        return f"HumanUser:{found['id']}" if found else ""
+
+    def _human_user(self, email: str) -> dict[str, Any] | None:
+        """The Flow HumanUser with this email, as a link; None when there is none."""
+        if not email.strip():
+            return None
+        try:
+            found = self._search("human_users", [["email", "is", email.strip()]], ["email"])
+        except (TrackerNotFound, _Refused):
+            return None
+        return {"type": "HumanUser", "id": found[0]["id"]} if found else None
+
+    def attach_media(
+        self,
+        posted: PostedComment,
+        *,
+        thumbnail=None,
+        movie=None,
+        revision: int | None = None,
+    ) -> list[str]:
+        """The thumbnail as the Version's ``image`` and the movie as its
+        ``sg_uploaded_movie`` (what Flow's review player plays)."""
+        number = _number(posted.version_id, "Version") if posted.version_id else None
+        if number is None:
+            return []
+        done = []
+        picture = read_media(thumbnail)
+        if picture is not None:
+            self._upload(number, "image", *picture)
+            done.append("thumbnail")
+        clip = read_media(movie)
+        if clip is not None and clip[0].lower().endswith(MOVIE_SUFFIXES):
+            self._upload(number, "sg_uploaded_movie", *clip)
+            done.append("movie")
+        return done
+
+    def _upload(self, version: int, field: str, filename: str, data: bytes) -> None:
+        """Flow's three-step upload: ask where, PUT the bytes there, say it is done."""
+        answer = self._request(
+            "GET",
+            f"entity/versions/{version}/{field}/_upload",
+            query={"filename": filename},
+        )
+        info = answer.get("data") if isinstance(answer, dict) else None
+        links = answer.get("links") if isinstance(answer, dict) else None
+        if not isinstance(info, dict) or not isinstance(links, dict) or not links.get("upload"):
+            raise TrackerError(f"Flow did not say where to upload {filename}")
+        target = str(links["upload"])
+        if target.startswith("/"):
+            target = self.url + target
+        headers = {"Content-Type": mimetypes.guess_type(filename)[0] or "application/octet-stream"}
+        if target.startswith(self.url):
+            headers["Authorization"] = f"Bearer {self._token}"
+        status, put = self._send(
+            "PUT", target, data, headers, timeout=max(self.timeout, 300.0), expect_json=False
+        )
+        if status >= 400:
+            raise _Refused(f"Flow refused the upload of {filename} ({status}: {_error_text(put)})")
+        complete = str(links.get("complete_upload") or "")
+        if complete:
+            path = complete.split("/api/v1/", 1)[-1]
+            self._request("POST", path, {"upload_info": info, "upload_data": {}})
 
 
 def _error_text(answer: Any) -> str:
@@ -496,8 +617,17 @@ def _int(value: Any) -> int:
 
 
 def _project(item: dict[str, Any]) -> TrackerProject:
+    """A Flow project. ``image`` is a signed URL to its thumbnail (no login needed)."""
     status = "Closed" if item.get("archived") else str(item.get("sg_status") or "")
-    return TrackerProject(str(item["id"]), str(item.get("name") or "").strip(), status)
+    image = item.get("image")
+    return TrackerProject(
+        str(item["id"]),
+        str(item.get("name") or "").strip(),
+        status,
+        iso_date(item.get("start_date")),
+        iso_date(item.get("end_date")),
+        image if isinstance(image, str) and image.startswith("http") else "",
+    )
 
 
 def _metadata(item: dict[str, Any]) -> dict[str, Any]:

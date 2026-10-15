@@ -53,3 +53,7 @@ class SceneHandler(Protocol):
     def read_input_stamps(self) -> list[str]:
         """Publish version ids the open scene loaded or referenced."""
         ...
+
+    # Optional: ``save_selection(path) -> str`` saves only the selection as a scene of its
+    # own (Export Selection as Work), ``can_save_selection`` says whether it works here and
+    # ``selection_count()`` how many things are selected (None when unknown).

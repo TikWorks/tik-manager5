@@ -10,6 +10,25 @@ running:
   (TM4's block included) is left alone.
 - Blender: the ``tik_manager5`` add-on in each version's ``scripts/addons`` plus a small
   ``scripts/startup`` module that enables it, so nothing has to be ticked.
+- 3ds Max (Windows): ``scripts/startup/tik_manager5.ms`` and the
+  ``scripts/tik_manager5_startup.py`` it runs, in each version's user folder
+  (``%LOCALAPPDATA%\\Autodesk\\3dsMax\\2025 - 64bit\\ENU``).
+- Krita: the ``tik_manager5`` Python plugin in ``pykrita`` (``%APPDATA%\\krita``,
+  ``~/.local/share/krita``, ``~/Library/Application Support/krita``), switched on in
+  ``kritarc`` so nothing has to be ticked in the Python Plugin Manager.
+- Substance 3D Painter: ``tik_manager5.py`` in its ``python/startup`` folder
+  (``Documents/Adobe/Adobe Substance 3D Painter``, or the first folder of
+  ``SUBSTANCE_PAINTER_PLUGINS_PATH``), which adds the Tik Manager menu.
+- Mari: ``tik_manager5.py`` in its Scripts folder (``Documents\\Mari\\Scripts``,
+  ``~/Mari/Scripts``), which adds the Tik Manager menu.
+- Katana: a marked block in ``~/.katana/init.py`` and the ``Shelves/tik_manager5`` shelf;
+  the rest of ``init.py`` (TM4's block included) is left alone.
+- Gaffer: ``gui/tik_manager5.py`` in the user's startup folder (``~/gaffer/startup``),
+  which every Gaffer version reads.
+- Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
+  talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
+  the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
+  Cloud has it (every Photoshop version shares the one panel).
 
 Running it again rewrites the same files. Removing takes out only what it wrote.
 """
@@ -42,6 +61,11 @@ __all__ = [
 
 _VERSION_DIR = re.compile(r"^\d+\.\d+$")
 _HOUDINI_PREF = re.compile(r"^houdini(\d+\.\d+)$")
+_MAX_PREF = re.compile(r"^(\d{4}) - 64bit$")
+#: The bridge module of each DCC's setup (``3dsmax`` is not a Python name).
+_SETUP_MODULES = {"3dsmax": "max_setup"}
+#: Whether a Photoshop install also runs Adobe's plugin installer (tests turn it off).
+PHOTOSHOP_REGISTER: dict = {"enabled": True}
 
 
 @dataclass
@@ -121,7 +145,7 @@ def engine_path_for_dccs() -> str:
 def _setup_module(bridge: Path, dcc: str) -> ModuleType:
     if str(bridge) not in sys.path:
         sys.path.insert(0, str(bridge))
-    return importlib.import_module(f"tik_bridge.{dcc}_setup")
+    return importlib.import_module("tik_bridge." + _SETUP_MODULES.get(dcc, f"{dcc}_setup"))
 
 
 # User folders -------------------------------------------------------------------
@@ -178,6 +202,81 @@ def nuke_dir(host: Host) -> Path:
     return host.home / ".nuke"
 
 
+def max_user_dir(host: Host) -> Path:
+    """``%LOCALAPPDATA%\\Autodesk\\3dsMax``: one ``<year> - 64bit`` folder per version."""
+    local = host.env.get("LOCALAPPDATA")
+    base = Path(local) if local else host.home / "AppData" / "Local"
+    return base / "Autodesk" / "3dsMax"
+
+
+def max_scripts_dirs(host: Host, version: str) -> list[Path]:
+    """The ``scripts`` folders of a 3ds Max version: one per language folder it has
+    (``ENU``, ``DEU``...), ``ENU`` when it has none yet."""
+    folder = max_user_dir(host) / f"{version} - 64bit"
+    languages = [p for p in _dirs(folder) if len(p.name) == 3 and p.name.isalpha()]
+    return [p / "scripts" for p in languages] or [folder / "ENU" / "scripts"]
+
+
+def krita_dir(host: Host) -> Path:
+    """Krita's resource folder, which holds ``pykrita``."""
+    if host.system == "windows":
+        appdata = host.env.get("APPDATA")
+        return (Path(appdata) if appdata else host.home / "AppData" / "Roaming") / "krita"
+    if host.system == "macos":
+        return host.home / "Library" / "Application Support" / "krita"
+    xdg = host.env.get("XDG_DATA_HOME")
+    return (Path(xdg) if xdg else host.home / ".local" / "share") / "krita"
+
+
+def kritarc_path(host: Host) -> Path:
+    """Krita's settings file, where Python plugins are switched on."""
+    if host.system == "windows":
+        local = host.env.get("LOCALAPPDATA")
+        return (Path(local) if local else host.home / "AppData" / "Local") / "kritarc"
+    if host.system == "macos":
+        return host.home / "Library" / "Preferences" / "kritarc"
+    xdg = host.env.get("XDG_CONFIG_HOME")
+    return (Path(xdg) if xdg else host.home / ".config") / "kritarc"
+
+
+def substance_dir(host: Host) -> Path:
+    """Substance 3D Painter's user Python folder (it holds ``startup``)."""
+    override = host.env.get("SUBSTANCE_PAINTER_PLUGINS_PATH", "")
+    first = next((p for p in override.split(os.pathsep) if p.strip()), "")
+    if first:
+        return Path(first)
+    documents = host.windows_documents if host.system == "windows" else host.home / "Documents"
+    return documents / "Adobe" / "Adobe Substance 3D Painter" / "python"
+
+
+def mari_scripts_dir(host: Host) -> Path:
+    """Mari's user Scripts folder, which Mari runs on start."""
+    if host.system == "windows":
+        return host.windows_documents / "Mari" / "Scripts"
+    return host.home / "Mari" / "Scripts"
+
+
+def katana_dir(host: Host) -> Path:
+    """Katana's user folder (``~/.katana``), which holds ``init.py`` and ``Shelves``."""
+    return host.home / ".katana"
+
+
+def gaffer_startup_dir(host: Host) -> Path:
+    """Gaffer's user startup folder (``~/gaffer/startup``), read by every version."""
+    return host.home / "gaffer" / "startup"
+
+
+def photoshop_dir(host: Host) -> Path:
+    """Tik Manager's Photoshop folder: the panel, its ``.ccx`` and the host launcher."""
+    if host.system == "windows":
+        local = host.env.get("LOCALAPPDATA")
+        base = Path(local) if local else host.home / "AppData" / "Local"
+        return base / "Tik" / "photoshop"
+    if host.system == "macos":
+        return host.home / "Library" / "Application Support" / "Tik" / "photoshop"
+    return host.home / ".local" / "share" / "tik" / "photoshop"
+
+
 def _dirs(base: Path) -> list[Path]:
     try:
         return sorted(p for p in base.iterdir() if p.is_dir())
@@ -194,6 +293,36 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
         return [Target(dcc, name, maya_app_dir(host) / "modules")]
     if dcc == "nuke":
         return [Target(dcc, name, nuke_dir(host))]
+    if dcc == "krita":
+        folder = krita_dir(host)
+        return [Target(dcc, name, folder / "pykrita")] if mine or folder.is_dir() else []
+    if dcc == "photoshop":
+        folder = photoshop_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
+    if dcc == "gaffer":
+        folder = gaffer_startup_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.parent.is_dir() else []
+    if dcc == "katana":
+        folder = katana_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
+    if dcc == "mari":
+        folder = mari_scripts_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.parent.is_dir() else []
+    if dcc == "substance":
+        folder = substance_dir(host)
+        return [Target(dcc, name, folder / "startup")] if mine or folder.is_dir() else []
+    if dcc == "3dsmax":
+        if host.system != "windows":
+            return []
+        versions = {i.pref_version for i in mine if i.pref_version}
+        versions |= {
+            m.group(1) for p in _dirs(max_user_dir(host)) if (m := _MAX_PREF.match(p.name))
+        }
+        return [
+            Target(dcc, f"{name} {v}" + ("" if f.parent.name == "ENU" else f" {f.parent.name}"), f)
+            for v in sorted(versions)
+            for f in max_scripts_dirs(host, v)
+        ]
     if dcc == "houdini":
         versions = {i.pref_version for i in mine if i.pref_version} | _existing_houdini_versions(
             host
@@ -234,11 +363,11 @@ def install(
             )
             continue
         for target in found:
-            actions.append(_install_one(target, bridge, engine_path))
+            actions.append(_install_one(host, target, bridge, engine_path))
     return actions
 
 
-def _install_one(target: Target, bridge: Path, engine_path: str) -> Action:
+def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> Action:
     folder = str(target.folder)
     try:
         setup = _setup_module(bridge, target.dcc)
@@ -248,6 +377,17 @@ def _install_one(target: Target, bridge: Path, engine_path: str) -> Action:
             paths = [setup.install_package(folder, str(bridge), engine_path)]
         elif target.dcc == "nuke":
             paths = list(setup.install(folder, str(bridge), engine_path))
+        elif target.dcc == "3dsmax":
+            paths = list(setup.install(folder, str(bridge), engine_path))
+        elif target.dcc == "krita":
+            paths = setup.install(folder, str(bridge), engine_path, str(kritarc_path(host)))
+        elif target.dcc in ("substance", "mari", "katana", "gaffer"):
+            paths = setup.install(folder, str(bridge), engine_path)
+        elif target.dcc == "photoshop":
+            paths = list(setup.install(folder, str(bridge), engine_path))
+            if PHOTOSHOP_REGISTER.get("enabled"):
+                note = setup.register(paths[1])
+                return Action(target.dcc, target.label, "installed", paths, note=note)
         else:
             paths = [
                 setup.install_addon(str(target.folder / "addons"), str(bridge), engine_path),
@@ -269,11 +409,11 @@ def uninstall(
     for dcc in dccs:
         _check(dcc)
         for target in targets(host, dcc, installs):
-            actions.append(_uninstall_one(target, bridge))
+            actions.append(_uninstall_one(host, target, bridge))
     return actions
 
 
-def _uninstall_one(target: Target, bridge: Path | None) -> Action:
+def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
     folder = target.folder
     try:
         if target.dcc == "maya":
@@ -288,6 +428,58 @@ def _uninstall_one(target: Target, bridge: Path | None) -> Action:
             if package.is_file():
                 package.unlink()
                 removed.append(str(package))
+        elif target.dcc == "3dsmax":
+            removed = []
+            for path in (
+                folder / "startup" / "tik_manager5.ms",
+                folder / "tik_manager5_startup.py",
+            ):
+                if path.is_file():
+                    path.unlink()
+                    removed.append(str(path))
+        elif target.dcc == "krita":
+            removed = []
+            for path in (folder / "tik_manager5.desktop", folder / "tik_manager5"):
+                if path.is_dir():
+                    _remove_tree(path)
+                    removed.append(str(path))
+                elif path.is_file():
+                    path.unlink()
+                    removed.append(str(path))
+            kritarc = kritarc_path(host)
+            if removed and kritarc.is_file():
+                lines = kritarc.read_text(encoding="utf-8").splitlines()
+                kept = [line for line in lines if not line.startswith("enable_tik_manager5=")]
+                kritarc.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        elif target.dcc in ("substance", "mari", "gaffer"):
+            removed = []
+            path = folder / ("gui" if target.dcc == "gaffer" else "") / "tik_manager5.py"
+            if path.is_file() and path.read_text(errors="replace").startswith(
+                "# Tik Manager 5 for "
+            ):
+                path.unlink()
+                removed.append(str(path))
+        elif target.dcc == "photoshop":
+            removed = []
+            for name in ("plugin", "tik_manager5.ccx", "tik_photoshop.vbs"):
+                path = folder / name
+                if path.is_dir():
+                    _remove_tree(path)
+                    removed.append(str(path))
+                elif path.is_file():
+                    path.unlink()
+                    removed.append(str(path))
+            app = folder / "Tik Manager Photoshop.app"
+            if app.is_dir():
+                _remove_tree(app)
+                removed.append(str(app))
+            if removed and bridge is not None and PHOTOSHOP_REGISTER.get("enabled"):
+                note = _setup_module(bridge, "photoshop").unregister()
+                return Action(target.dcc, target.label, "removed", removed, note=note)
+        elif target.dcc == "katana":
+            if bridge is None:
+                return Action(target.dcc, target.label, "skipped", note="no bridge to read")
+            removed = list(_setup_module(bridge, "katana").uninstall(str(folder)))
         elif target.dcc == "nuke":
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
@@ -306,6 +498,12 @@ def _uninstall_one(target: Target, bridge: Path | None) -> Action:
     return Action(target.dcc, target.label, "removed" if removed else "not installed", removed)
 
 
+def _remove_tree(path: Path) -> None:
+    import shutil
+
+    shutil.rmtree(path)
+
+
 def _check(dcc: str) -> None:
     if dcc not in DCCS:
         raise ValueError(f"unknown DCC {dcc!r}; expected one of {', '.join(DCCS)}")
@@ -318,8 +516,25 @@ def is_installed(host: Host, install: DccInstall) -> bool:
     if install.dcc == "nuke":
         init = nuke_dir(host) / "init.py"
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
+    if install.dcc == "photoshop":
+        return (photoshop_dir(host) / "plugin" / "tik.json").is_file()
+    if install.dcc == "gaffer":
+        return (gaffer_startup_dir(host) / "gui" / "tik_manager5.py").is_file()
+    if install.dcc == "katana":
+        return (katana_dir(host) / "Shelves" / "tik_manager5").is_dir()
+    if install.dcc == "mari":
+        return (mari_scripts_dir(host) / "tik_manager5.py").is_file()
+    if install.dcc == "substance":
+        return (substance_dir(host) / "startup" / "tik_manager5.py").is_file()
+    if install.dcc == "krita":
+        return (krita_dir(host) / "pykrita" / "tik_manager5" / "__init__.py").is_file()
     if not install.pref_version:
         return False
+    if install.dcc == "3dsmax":
+        return any(
+            (f / "startup" / "tik_manager5.ms").is_file()
+            for f in max_scripts_dirs(host, install.pref_version)
+        )
     if install.dcc == "houdini":
         return (
             houdini_pref_dir(host, install.pref_version) / "packages" / "tik_bridge.json"

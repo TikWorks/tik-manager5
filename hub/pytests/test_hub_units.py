@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from tik_manager5_hub.dccs import DccResolver, normalise_dcc, pick_version
 from tik_manager5_hub.settings import HubSettings
@@ -138,6 +139,39 @@ def test_dcc_paths_per_version_win_for_their_version():
     assert split_executable_key("houdini@20.5") == ("houdini", "20.5")
 
 
+def test_a_pinned_version_decides_which_dcc_opens_a_scene():
+    """TM5-153: the project pins Maya 2025, so a scene saved in 2027 opens in 2025."""
+    from tik_manager5_hub.dccs import DccResolver
+
+    def resolver(configured, installed=()):
+        return DccResolver(
+            configured,
+            platform="linux",
+            exists=lambda p: True,
+            env=lambda k: None,
+            drives=[],
+            globber=lambda p: list(installed) if "maya" in p else [],
+        )
+
+    paths = resolver({"maya@2025": "/m25", "maya@2026": "/m26", "maya@2027": "/m27"})
+    assert paths.resolve("maya", "2027", pinned="2025").path == "/m25"
+    assert paths.resolve("maya", "2026.1", pinned=">=2025,<2027").path == "/m26"
+    assert paths.resolve("maya", "2027", pinned=">=2025,<2027").path == "/m26"  # newest allowed
+    assert paths.resolve("maya", "2027", pinned="nonsense").path == "/m27"  # unreadable pin
+    installed = [
+        "/usr/autodesk/maya2024/bin/maya",
+        "/usr/autodesk/maya2025/bin/maya",
+        "/usr/autodesk/maya2027/bin/maya",
+    ]
+    found = resolver({}, installed)
+    assert found.resolve("maya", "2027", pinned="2025").path.endswith("maya2025/bin/maya")
+    assert found.resolve("maya", None, pinned="2026") is None  # not installed here
+    assert resolver({"maya": "/opt/maya2027/bin/maya"}).resolve("maya", pinned="2025") is None
+    assert resolver({"maya": "/opt/custom/maya"}).resolve("maya", pinned="2025").path == (
+        "/opt/custom/maya"
+    )  # a path that names no version is trusted
+
+
 def test_versions_in_install_paths():
     from tik_manager5_hub.dccs import version_in_path
 
@@ -164,3 +198,109 @@ def test_viewer_for_file_types(tmp_path):
     for n in (1, 2):
         (frames / f"f.{n:04d}.exr").write_text("")
     assert viewer_for(str(frames)) == "sequence_viewer"
+
+
+def test_sequence_text_names_range_colorspace_and_holes():
+    from tik_manager5_hub.views.details_panel import sequence_text
+
+    element = {
+        "sequence": {
+            "pattern": "plate.####.exr",
+            "first": 1001,
+            "last": 1010,
+            "count": 8,
+            "missing": [[1004, 1004], [1007, 1008]],
+            "missing_count": 3,
+        },
+        "colorspace": "ACEScg",
+    }
+    assert sequence_text(element) == (
+        "plate.####.exr, frames 1001-1010 (8), ACEScg; 3 missing: 1004, 1007-1008"
+    )
+    assert sequence_text({"path": "hero.abc"}) == ""
+
+
+def test_unprotected_inputs_read_as_such():
+    from tik_manager5_hub.views.dependencies_dialog import node_texts
+    from tik_manager5_hub.views.inventory_dialog import how_text
+
+    assert how_text({"mode": "reference", "unsafe": True}) == (
+        "Reference, work version (unprotected)"
+    )
+    node = {"kind": "work_version", "unsafe": True, "number": 3, "live_number": 5}
+    node.update(work_name="rig_Rig_main", category="Rig", out_of_date=True)
+    assert node_texts(node, "up")[2:] == [
+        "work v003",
+        "v005",
+        "behind its newest, unprotected work version",
+    ]
+
+
+def test_element_text_says_what_made_it():
+    from tik_manager5_hub.views.details_panel import element_text
+
+    assert element_text({"extractor": "alembic"}) == "Made by alembic"
+    assert element_text({"preview": True, "extractor": "playblast"}) == "Preview by playblast"
+    assert element_text({"bundled": True, "files": 3, "extractor": "usd"}) == "Made by usd, 3 files"
+    assert element_text({"role": "model"}) == ""
+    assert element_text({"preview": True, "extractor": "preview", "bundled": True, "files": 2}) == (
+        "Preview, 2 files"
+    )
+
+
+def test_dropped_names_and_paths(tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl
+
+    from tik_manager5_hub.actions import work_name_for
+    from tik_manager5_hub.views.works_panel import dropped_paths
+
+    folder = tmp_path / "SH010 plate"
+    folder.mkdir()
+    assert work_name_for(str(folder)) == "SH010_plate"
+    assert work_name_for("/in/client brief v2.pdf") == "client_brief_v2"
+    assert work_name_for("/in/---.pdf") == "file"
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(folder)), QUrl("https://example.com/a.png")])
+    assert dropped_paths(mime) == [str(folder)]
+    assert dropped_paths(QMimeData()) == []
+
+
+def test_delivery_text():
+    from tik_manager5_hub.views.details_panel import delivery_text
+
+    body = {
+        "delivery": {"source_path": "/in/SH010_plate", "vendor": "ACME"},
+        "scene_files": {"a": 1},
+    }
+    assert delivery_text(body) == "Delivered by ACME: SH010_plate, 1 file"
+    assert delivery_text({"delivery": {"source_path": "/in/x.pdf"}}) == "Copied in from x.pdf"
+    assert delivery_text({}) == ""
+
+
+def test_a_project_found_at_a_new_root_replaces_its_old_entry(tmp_path):
+    settings = HubSettings.load(tmp_path / "hub.json")
+    settings.remember_project("D:/jobs/a", "project-a")
+    settings.remember_project("D:/jobs/b", "project-b")
+    settings.add_bookmark("D:/jobs/a")
+    settings.remember_selection("D:/jobs/a", {"node_id": "n1"})
+    assert settings.remember_project("E:/archive/a", "project-a") == [
+        os.path.normcase(os.path.normpath("D:/jobs/a"))
+    ]
+    assert settings.recent_projects == ["E:/archive/a", "D:/jobs/b"]
+    assert settings.bookmarks == [os.path.normpath("E:/archive/a")]
+    assert settings.selection_for("E:/archive/a") == {"node_id": "n1"}
+    settings.save()
+    assert HubSettings.load(tmp_path / "hub.json").project_ids == settings.project_ids
+
+
+def test_ingest_provenance_and_the_latest_version_read_plainly():
+    """TM5-155: where Ingest Version took the scene from, and the bar's newer version."""
+    from tik_manager5_hub.views.dcc_bar import scene_text
+    from tik_manager5_hub.views.details_panel import delivery_text
+
+    body = {"ingested_from": {"path": "/tmp/scene.ma", "host": "ws12", "sha256": "ab" * 32}}
+    assert delivery_text(body) == "Ingested from /tmp/scene.ma on ws12 (sha256 abababababab)"
+    assert delivery_text({"ingested_from": {}}) == ""
+    ctx = {"number": 3, "work_name": "anim_main", "latest_text": "latest is v005 by anil"}
+    assert scene_text({"context": ctx})[0] == "anim_main v003, latest is v005 by anil"
+    assert scene_text({"context": dict(ctx, latest_text="")})[0] == "anim_main v003"

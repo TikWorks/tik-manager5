@@ -17,18 +17,27 @@ from __future__ import annotations
 import logging
 import os
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 from tik_manager5.core.dcc import SceneHandler
 from tik_manager5.core.errors import IncrementVersionRequired, TikError
 from tik_manager5.core.ids import new_id
+from tik_manager5.core.paths import RootMap
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import DccMismatch
+from tik_manager5.engine.publishing import (
+    current_scene_sha256,
+    hash_file,
+    hash_tree,
+    inputs_from_paths,
+)
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -95,21 +104,54 @@ class WorkVersions:
         derived_from: str | OpenContext | None = None,
         *,
         file_format: str | None = None,
+        from_publish_version: str | None = None,
+        delivery: Mapping[str, Any] | None = None,
+        selection: bool = False,
+        ingested_from: Mapping[str, Any] | None = None,
     ) -> Record:
-        """Save the open scene as the next work version of ``work_id`` and return its record."""
+        """Save the open scene as the next work version of ``work_id`` and return its record.
+
+        A handler with ``folder = True`` saves a folder (a folder work, TM5-107): the work
+        version is ``<work>_v<NNN>/`` and records each file's sha256 and size. ``delivery``
+        (``{source_path, vendor, received}``) records where a copied-in file came from.
+
+        ``from_publish_version`` (work from publish, TM5-115): the open scene is that
+        publish version's source. The record says so, lists it among its inputs, and
+        derives from the work version it was published from unless ``derived_from`` says
+        otherwise.
+
+        ``selection`` (Export Selection as Work, TM5-150): the handler saves only what is
+        selected (``handler.save_selection``) and the open scene keeps its own name. The
+        record says ``scope: selection``, and ``derived_from`` is the scene it came from.
+
+        ``ingested_from`` (Ingest Version, TM5-155): ``{path, sha256, host}`` of the scene
+        that was open, kept on the record as write-once provenance."""
         self.ctx.authorize(principal, "new_work_version", work_id)
         work = self.ctx.get(work_id, "work")
         if isinstance(derived_from, OpenContext):
             derived_from = derived_from.work_version_id
+        source = None
+        if from_publish_version is not None:
+            self.ctx.authorize(principal, "read", from_publish_version)
+            source = self.ctx.get(from_publish_version, "publish_version")
+            if derived_from is None:
+                origin = source.body.get("work_version_id")
+                derived_from = origin if origin and self.ctx.index.find(origin) else None
         if derived_from is not None:
             self.ctx.get(derived_from, "work_version")
         work_dcc = work.body.get("dcc", "")
         if naming.collision_key(handler.name) != naming.collision_key(work_dcc):
             raise DccMismatch(f"work {work.body.get('name')!r} is {work_dcc}, not {handler.name}")
+        folder = bool(getattr(handler, "folder", False))
+        save = handler.save_as
+        if selection:
+            save = _selection_saver(handler)
         formats = list(handler.formats)
-        ext = naming.normalize_extension(file_format or (formats[0] if formats else ""))
-        if formats and ext not in {naming.normalize_extension(f) for f in formats}:
-            raise ValueError(f"{handler.name} cannot save {ext}; it saves {formats}")
+        ext: str | None = None
+        if not folder:
+            ext = naming.normalize_extension(file_format or (formats[0] if formats else ""))
+            if formats and ext not in {naming.normalize_extension(f) for f in formats}:
+                raise ValueError(f"{handler.name} cannot save {ext}; it saves {formats}")
 
         subprojects, task_name, category_name, dcc, work_name = self.ctx.work_path_names(work)
         names = (subprojects, task_name, category_name, dcc, work_name)
@@ -125,7 +167,7 @@ class WorkVersions:
         target = self.ctx.abs_path(rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         # A failure here leaves the claim as is: it becomes abandoned, never reused.
-        written = handler.save_as(str(target))
+        written = save(str(target))
         try:
             scene_path = self.ctx.rel_path(written or target)
         except ValueError:
@@ -133,10 +175,23 @@ class WorkVersions:
                 f"{handler.name} wrote {written}, outside the project root "
                 f"{self.ctx.project_root}; v{number:03d} is left abandoned"
             ) from None
-        actual_format = Path(scene_path).suffix or ext
+        actual_format = "" if folder else (Path(scene_path).suffix or ext)
+        scene_sha, scene_files = _scene_hashes(self.ctx.abs_path(scene_path), handler)
 
         thumbnail = self._thumbnail(handler, names, number)
         inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
+        if source is not None:
+            inputs = list(dict.fromkeys([source.id, *inputs]))
+        # Files the scene reads with no stamp (referenced by hand) still count, found by
+        # their path among the publish versions' elements.
+        read_paths = getattr(handler, "read_input_paths", None)
+        if read_paths is not None:
+            try:
+                found = inputs_from_paths(self.ctx, read_paths() or ())
+            except Exception as exc:  # inputs are provenance; they never block a save
+                LOG.warning("could not read the scene's input files: %s", exc)
+                found = []
+            inputs = list(dict.fromkeys(inputs + found))
 
         body = {
             "number": number,
@@ -150,6 +205,21 @@ class WorkVersions:
             "inputs": inputs,
             "workstation": socket.gethostname(),
         }
+        if scene_sha:
+            body["scene_sha256"] = scene_sha  # what this work version is (TM5-106)
+        if folder:
+            body["folder"] = True
+            body["scene_files"] = scene_files or {}  # {relative path: [sha256, size]}
+        if delivery:
+            body["delivery"] = dict(delivery)
+        if source is not None:
+            body["from_publish_version"] = source.id
+        if selection:
+            body["scope"] = "selection"
+        if ingested_from:
+            body["ingested_from"] = {
+                k: ingested_from[k] for k in ("path", "sha256", "host") if ingested_from.get(k)
+            }
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
         self.ctx.store.promote_claim(work_id, number, token, record.id)
         streams.advance_pointer(
@@ -192,6 +262,17 @@ class WorkVersions:
         handler.save(str(self.ctx.abs_path(work_version.body["scene_path"])))
         return work_version
 
+    def scene_changed(self, work_version_id: str, principal: Principal) -> bool:
+        """True when the work version's scene file is not what was last saved through Tik
+        Manager (the DCC saved over it on its own, or someone replaced it). A publish from
+        it is refused until a new work version is saved. False when no hash was recorded."""
+        from tik_manager5.engine.publishing import recorded_scene_sha256
+
+        self.ctx.authorize(principal, "read", work_version_id)
+        work_version = self.ctx.get(work_version_id, "work_version")
+        recorded = recorded_scene_sha256(self.ctx, work_version)
+        return bool(recorded) and current_scene_sha256(self.ctx, work_version) != recorded
+
     def is_frozen(self, work_version_id: str, principal: Principal | None = None) -> bool:
         """True once any publish version (deleted ones too) was made from the work version."""
         if principal is not None:
@@ -214,14 +295,26 @@ class WorkVersions:
         )
 
     def context_for_path(
-        self, abs_path: str | os.PathLike[str], principal: Principal
+        self,
+        abs_path: str | os.PathLike[str],
+        principal: Principal,
+        root_map: RootMap | None = None,
     ) -> OpenContext | None:
         """The work version whose scene is ``abs_path``, or None (outside the project,
-        unknown, or deleted). An indexed lookup; the index catches up once on a miss."""
-        try:
-            rel = self.ctx.rel_path(abs_path)
-        except ValueError:
-            return None
+        unknown, or deleted). An indexed lookup; the index catches up once on a miss.
+
+        With ``root_map`` the path is found under the project root wherever either is
+        mounted (links resolved, aliases matched) instead of only as given."""
+        if root_map is None:
+            try:
+                rel = self.ctx.rel_path(abs_path)
+            except ValueError:
+                return None
+        else:
+            found = root_map.relative(abs_path, self.ctx.project_root)
+            if found is None:
+                return None
+            rel = found
         work_version = self.ctx.index.work_version_by_scene_path(rel)
         if work_version is None:
             self.ctx.index.refresh()  # another machine may have just saved it
@@ -271,3 +364,34 @@ class WorkVersions:
                 streams.abandoned_claims(self.ctx.store, wid, recorded, stale_after=stale_after)
             )
         return out
+
+
+def _scene_hashes(path: Path, handler: Any) -> tuple[str | None, dict[str, list] | None]:
+    """``(sha256, per-file hashes of a folder)`` of the saved scene. A handler that
+    verified its copy (``copied_sha256``) saves reading the files again. A hash never
+    fails a save: unreadable is ``(None, None)``."""
+    known = getattr(handler, "copied_sha256", None)
+    if known:
+        return str(known), getattr(handler, "copied_files", None)
+    try:
+        if path.is_dir():
+            sha, _size, files = hash_tree(path)
+            return sha, files
+        return (hash_file(path)[0], None) if path.is_file() else (None, None)
+    except OSError as exc:
+        LOG.warning("could not hash %s: %s", path, exc)
+        return None, None
+
+
+def _selection_saver(handler):
+    """``handler.save_selection``, checked before a number is claimed: a DCC that cannot
+    export its selection, or has nothing selected, burns no number."""
+    save = getattr(handler, "save_selection", None)
+    if save is None or not getattr(handler, "can_save_selection", True):
+        raise ValueError(f"{handler.name} cannot export the selection as a work")
+    if getattr(handler, "folder", False):
+        raise ValueError(f"{handler.name} saves folders; it cannot export the selection")
+    count = getattr(handler, "selection_count", None)
+    if count is not None and count() == 0:
+        raise ValueError("Nothing is selected. Select what to export first.")
+    return save

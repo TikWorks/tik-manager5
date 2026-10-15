@@ -66,7 +66,7 @@ def host():
             window_handle=_main_window_handle(handler),
         ).start()
     except (ImportError, SyntaxError, EngineUnavailable) as exc:
-        _tell("Tik Manager needs Maya 2024 or newer (Python 3.10+): %s" % exc)
+        _tell("Tik Manager needs Maya 2023 or newer (Python 3.9+): %s" % exc)
         return None
     _STATE["host"] = started
     _watch_scene(started)
@@ -74,8 +74,9 @@ def host():
 
 
 def _main_window_handle(handler):
-    """Maya's main window HWND on Windows (the hub's owner window), else None."""
-    if not sys.platform.startswith("win"):
+    """Maya's main window id, the hub's owner window: an HWND on Windows, an X11 window
+    on Linux (TM5-155). None on macOS, where another process's window cannot own it."""
+    if sys.platform == "darwin":
         return None
     try:
         window = handler.main_window()
@@ -110,7 +111,7 @@ def show_hub():
     started = host()
     if started is None:
         return None
-    if _hub_running():
+    if _hub_running() or started.hub_attached():  # one hub per Maya
         started.request_raise()
         return None
     scene = MayaHandler().current_scene()

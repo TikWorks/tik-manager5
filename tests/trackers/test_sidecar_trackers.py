@@ -73,6 +73,7 @@ def test_hub_journey(rpc, handle, fake, tracker_config):
         "project_name": "Sintel Shorts",
         "push_on_publish": True,
         "publish_status": "Waiting For Approval",
+        "drives_structure": False,
     }
     assert rpc.call("tracker.statuses", {"handle": handle})["statuses"][0] == "Todo"
 
@@ -99,11 +100,12 @@ def test_hub_journey(rpc, handle, fake, tracker_config):
             "entity": "project",
             "id": sintel["id"],
             "name": "Sintel Shorts",
+            "drives_structure": False,
         }
     ]
 
     applied = rpc.call("tracker.sync", {"handle": handle, "dry_run": False})
-    assert (applied["dry_run"], applied["applied"], applied["failed"]) == (False, 27, [])
+    assert (applied["dry_run"], applied["applied"], applied["failed"]) == (False, 32, [])
     nodes = rpc.call("project.tree", {"handle": handle})["nodes"]
     hero = next(n for n in nodes if n["label"] == "Hero")
     assert hero["trackers"] == [
@@ -132,3 +134,48 @@ def test_server_down_is_retryable(rpc, closed_port):
     error = _error(rpc, "tracker.login", {"url": url, "login": LOGIN, "password": PASSWORD})
     assert error["code"] == codes.TRACKER_UNAVAILABLE
     assert error["data"] == {"type": "TrackerUnavailable", "retryable": True}
+
+
+def test_auto_sync_and_findings(rpc, handle, fake):
+    assert rpc.call("tracker.auto_sync", {"handle": handle})["state"] == "not_linked"
+    rpc.call("tracker.login", {"url": fake.url, "login": LOGIN, "password": PASSWORD})
+    sintel = next(
+        p
+        for p in rpc.call("tracker.projects", {"url": fake.url})["projects"]
+        if p["name"] == "Sintel Shorts"
+    )
+    rpc.call("tracker.link", {"handle": handle, "url": fake.url, "project_id": sintel["id"]})
+
+    first = rpc.call("tracker.auto_sync", {"handle": handle})
+    assert first["state"] == "synced" and first["counts"]["create"] == 27
+    assert first["last"]["number"] == 1 and first["last"]["host"] == "ws1"
+    assert rpc.call("tracker.auto_sync", {"handle": handle})["state"] == "up_to_date"
+
+    fake.cancel(fake.find("Sword")["id"])
+    found = rpc.call("tracker.auto_sync", {"handle": handle})
+    (finding,) = [f for f in found["findings"] if f["action"]]
+    assert finding["code"] == "canceled"
+    done = rpc.call(
+        "tracker.resolve_finding",
+        {
+            "handle": handle,
+            "record_id": finding["record_id"],
+            "action": "hide",
+            "reason": "canceled",
+        },
+    )
+    assert done == {"done": "hide"}
+    labels = [n["label"] for n in rpc.call("project.tree", {"handle": handle})["nodes"]]
+    assert "Sword" not in labels
+    rpc.call(
+        "tracker.resolve_finding",
+        {"handle": handle, "record_id": finding["record_id"], "action": "restore"},
+    )
+    labels = [n["label"] for n in rpc.call("project.tree", {"handle": handle})["nodes"]]
+    assert "Sword" in labels
+
+    fake.fail_with(503)
+    offline = rpc.call("tracker.auto_sync", {"handle": handle})
+    assert offline["state"] == "offline" and offline["offline_since"]
+    statuses = rpc.call("tracker.statuses", {"handle": handle})
+    assert statuses["offline"] is True and statuses["statuses"] == offline["statuses"]

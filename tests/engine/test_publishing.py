@@ -69,14 +69,18 @@ def test_prepare_and_commit_publish(engine, shot, work_version, tmp_path):
             "path": ticket.rel_dir + "/cache.abc",
             "sha256": hashlib.sha256(b"abc-data").hexdigest(),
             "size": 8,
+            "extension": ".abc",
         },
         {
             "role": "preview",
             "path": ticket.rel_dir + "/sub/preview.mov",
             "sha256": hashlib.sha256(b"mov").hexdigest(),
             "size": 3,
+            "preview": True,
+            "extension": ".mov",
         },
     ]
+    assert body["previews"] == ["preview"]
     # The work's one publish: created on the first publish, named after the work.
     publish = engine.get(pv.parent_id)
     assert publish.kind == "publish" and publish.parent_id == shot["work"].id

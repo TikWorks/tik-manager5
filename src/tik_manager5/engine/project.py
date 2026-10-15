@@ -6,26 +6,45 @@ Publish records are created by ``tik_manager5.engine.publishing`` on a work's fi
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
 from tik_manager5.core.annotations import INGEST_STATES, RESERVED_ANNOTATION_FIELDS, tracker_of
+from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import (
     ASSIGNMENT_CAPABILITIES,
     CAPABILITIES,
     PRINCIPAL_TYPES,
+    SYNC_PRINCIPAL,
     Principal,
 )
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
+from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact
+from tik_manager5.engine.errors import (
+    BatchRefused,
+    InvalidName,
+    NameCollision,
+    ParentDeleted,
+    StructureLocked,
+    WrongKind,
+)
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.engine.omit import OMIT_KINDS, OMITTED, REASON_PREFIX
 from tik_manager5.relay.client import check_url
 
 __all__ = ["Projects", "STRUCTURE_KINDS", "VERSION_KINDS"]
+
+#: Annotations a tracker-driven project refuses on linked structure, and what to do instead.
+_LOCKED_FIELDS = {
+    "label": "rename it",
+    "deleted": "delete or restore it",
+    "subproject_type": "change its type",
+}
 
 # Children whose names share one directory on disk.
 _DIR_SIBLINGS = ("subproject", "task")
@@ -38,9 +57,77 @@ STRUCTURE_KINDS = ("subproject", "task", "category")
 VERSION_KINDS = ("work_version", "publish_version")
 
 
+#: How the structure lock names a tracker.
+_TRACKER_LABELS = {"kitsu": "Kitsu", "flow": "Flow", "ftrack": "ftrack"}
+
+
 class Projects:
     def __init__(self, ctx: EngineContext):
         self.ctx = ctx
+        #: Set while an owner overrides a tracker's structure lock (``Engine.override_lock``).
+        self.lock_override: str | None = None
+
+    # The tracker structure lock (TM5-145) ---------------------------------------------
+    def structure_owner(self, record_id: str) -> str | None:
+        """The tracker whose project link drives this project's structure
+        (``drives_structure``), or None."""
+        index = self.ctx.index
+        lineage = index.lineage(record_id) if index.find(record_id) is not None else []
+        project_id = lineage[-1] if lineage else None
+        if project_id is None:
+            return None
+        for field in index.annotated_fields(project_id, "tracker."):
+            value = index.value(project_id, field)
+            if isinstance(value, dict) and value.get("drives_structure"):
+                return tracker_of(field)
+        return None
+
+    def _linked_to(self, record_id: str, tracker: str) -> dict[str, Any] | None:
+        value = self.ctx.index.value(record_id, f"tracker.{tracker}")
+        if isinstance(value, dict) and value.get("id") and value.get("entity"):
+            return value
+        return None
+
+    def _check_lock(
+        self,
+        principal: Principal,
+        record_id: str,
+        what: str,
+        *,
+        linked_only: bool = True,
+        metadata_key: str | None = None,
+    ) -> None:
+        """Refuse a structure change the project's tracker owns. ``linked_only``: only a
+        record linked to the tracker is locked (a rename, delete, restore, type or synced
+        metadata value); otherwise the change is refused anywhere under the project (a new
+        subproject or task)."""
+        if principal.type == "service" and principal.id == SYNC_PRINCIPAL.id:
+            return
+        if self.lock_override is not None:
+            return
+        tracker = self.structure_owner(record_id)
+        if tracker is None:
+            return
+        if linked_only:
+            link = self._linked_to(record_id, tracker)
+            if link is None:
+                return  # made here (an override): not the tracker's
+            if metadata_key is not None and metadata_key not in (link.get("data") or {}):
+                return
+        label = _TRACKER_LABELS.get(tracker, tracker)
+        where = self._path(record_id)
+        raise StructureLocked(
+            f"{where} is managed by {label}: {what} there, then sync with {label}.",
+            tracker,
+        )
+
+    def _path(self, record_id: str) -> str:
+        index = self.ctx.index
+        record = index.get(record_id)
+        if record.kind == "project":
+            return "This project's structure"
+        names = [index.label(r.id) for r in index.ancestors(record_id) if r.kind != "project"]
+        return "/".join([*reversed(names), index.label(record_id)])
 
     # Helpers ---------------------------------------------------------------
     def _parent(self, parent_id: str, allowed: Iterable[str]) -> Record:
@@ -113,6 +200,7 @@ class Projects:
     ) -> Record:
         self.ctx.authorize(principal, "create_subproject", parent_id)
         self._parent(parent_id, ("project", "subproject"))
+        self._check_lock(principal, parent_id, "add subprojects", linked_only=False)
         naming.check_name(name, "subproject name")
         _check_type(subproject_type)
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
@@ -128,8 +216,42 @@ class Projects:
         categories: Iterable[str] = (),
     ) -> Record:
         """Create a task and, as TM4 does, its first categories (``Model``, ``Rig``...)."""
+        categories = self._check_task(principal, parent_id, name, categories)
+        return self._write_task(principal, parent_id, name, categories)
+
+    def create_tasks(
+        self,
+        principal: Principal,
+        parent_ids: Iterable[str],
+        name: str,
+        categories: Iterable[str] = (),
+    ) -> list[Record]:
+        """The same task (name and categories) under each of ``parent_ids``: TM4's New
+        Task (Multiple Selection). Every parent is checked before anything is written, so
+        a name taken under one of them refuses the whole batch (``BatchRefused`` lists
+        each parent's problem) instead of stopping halfway as TM4 did."""
+        parent_ids = list(dict.fromkeys(parent_ids))
+        if not parent_ids:
+            raise InvalidName("pick at least one subproject for the task")
+        categories = list(categories)
+        problems: list[tuple[str, str]] = []
+        checked: list[str] = []
+        for parent_id in parent_ids:
+            try:
+                checked = self._check_task(principal, parent_id, name, categories)
+            except (TikError, ValueError) as exc:
+                problems.append((parent_id, str(exc)))
+        if problems:
+            raise BatchRefused(problems)
+        return [self._write_task(principal, p, name, checked) for p in parent_ids]
+
+    def _check_task(
+        self, principal: Principal, parent_id: str, name: str, categories: Iterable[str]
+    ) -> list[str]:
+        """Everything ``create_task`` refuses, checked without writing; the categories."""
         self.ctx.authorize(principal, "create_task", parent_id)
         self._parent(parent_id, ("project", "subproject"))
+        self._check_lock(principal, parent_id, "add tasks", linked_only=False)
         naming.check_name(name, "task name")
         categories = list(categories)
         for category in categories:
@@ -142,6 +264,11 @@ class Projects:
                 )
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
         self._check_label(parent_id, "task", name)
+        return categories
+
+    def _write_task(
+        self, principal: Principal, parent_id: str, name: str, categories: list[str]
+    ) -> Record:
         body = {"name": name}
         task = self.ctx.write(Record.new("task", parent_id, principal.id, body))
         for category in categories:
@@ -151,6 +278,7 @@ class Projects:
     def create_category(self, principal: Principal, task_id: str, name: str) -> Record:
         self.ctx.authorize(principal, "create_category", task_id)
         self._parent(task_id, ("task",))
+        self._check_lock(principal, task_id, "add its tasks")
         naming.check_name(name, "category name")
         self._check_collision(name, self._siblings(task_id, ("category",)))
         self._check_label(task_id, "category", name)
@@ -268,6 +396,7 @@ class Projects:
         value: Any,
         *,
         reserved: bool = False,
+        action: str | None = None,
     ) -> Record:
         """Write one annotation. It supersedes what this index sees for (target, field).
 
@@ -275,6 +404,7 @@ class Projects:
         lists every actor's latest annotation of the field (docs/schema.md "Annotations").
         Notes are a log and supersede nothing. Reserved fields (``ingest``) are written only
         by their own module (``tik_manager5.inbox``), which passes ``reserved=True``.
+        ``action`` replaces the one the field needs (omitting your own work, ``omit``).
         """
         if field in RESERVED_ANNOTATION_FIELDS and not reserved:
             raise ValueError(f"{field} is written by its own commands, not as an annotation")
@@ -298,12 +428,22 @@ class Projects:
             publish_kinds = ("publish", "publish_version")
             published = target is not None and target.kind in publish_kinds
             action = "annotate.tracker_publish" if published else "annotate.tracker"
-        else:
+        elif action is None:
             action = f"annotate.{field}"
         self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
             raise WrongKind("annotations cannot be annotated")
+        if target.kind in STRUCTURE_KINDS:
+            if field in _LOCKED_FIELDS:
+                self._check_lock(principal, target_id, _LOCKED_FIELDS[field])
+            elif metadata_key is not None:
+                self._check_lock(
+                    principal,
+                    target_id,
+                    f"change {metadata_key}",
+                    metadata_key=metadata_key,
+                )
         if tracker is not None:
             value = _check_tracker_value(field, value)
         elif setting is not None:
@@ -331,10 +471,18 @@ class Projects:
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
         if field == "relay" and target.kind != "project":
             raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
+        if field == "thumbnail" and target.kind not in VERSION_KINDS:
+            raise WrongKind(f"only a version has a thumbnail; {target_id} is a {target.kind}")
+        if field == "preview" and target.kind not in VERSION_KINDS:
+            raise WrongKind(f"only a version has previews; {target_id} is a {target.kind}")
+        if field == "scene_sha256" and target.kind != "work_version":
+            raise WrongKind(f"only a work version has a scene hash; {target_id} is a {target.kind}")
         if field == "ingest" and target.kind != "submission":
             raise WrongKind(
                 f"only a submission has an ingest state; {target_id} is a {target.kind}"
             )
+        if field == "deleted" and value is False:
+            self._check_not_purged(target)
         # The editing rules hold for every client, annotations.set included.
         if target.kind in STRUCTURE_KINDS or target.kind == "work":
             if field == "label":
@@ -437,26 +585,91 @@ class Projects:
         """Change the display label. Files on disk keep the name the record was created with."""
         return self.annotate(principal, target_id, "label", label)
 
-    def delete(self, principal: Principal, target_id: str) -> Record:
-        """Tombstone a record. It and everything under it are hidden; no file is touched."""
-        return self.annotate(principal, target_id, "deleted", True)
+    def delete(self, principal: Principal, target_id: str, reason: str = "") -> Record:
+        """Tombstone a record. It and everything under it are hidden; no file is touched.
+        ``reason`` is kept as a note ("Deleted: ...", TM5-148)."""
+        target = self.ctx.get(target_id)
+        action = delete_action(self.ctx.index, principal.id, target)
+        if not isinstance(reason, str):
+            raise ValueError("the reason must be a string")
+        record = self.annotate(principal, target_id, "deleted", True, action=action)
+        if reason.strip():
+            self.annotate(
+                principal,
+                target_id,
+                "note",
+                DELETE_PREFIX + reason.strip(),
+                action=action or "annotate.deleted",
+            )
+        return record
 
     def revive(self, principal: Principal, target_id: str) -> Record:
-        return self.annotate(principal, target_id, "deleted", False)
+        target = self.ctx.get(target_id)
+        action = delete_action(self.ctx.index, principal.id, target)
+        return self.annotate(principal, target_id, "deleted", False, action=action)
+
+    def _check_not_purged(self, target: Record) -> None:
+        index = self.ctx.index
+        for record_id in index.lineage(target.id):
+            purged = index.value(record_id, "purged")
+            if isinstance(purged, dict):
+                when = str(purged.get("at") or "")[:10]
+                what = "its files were" if record_id == target.id else "the files under it were"
+                raise ValueError(
+                    f"{what} purged from disk by {purged.get('by') or '?'} on {when}: "
+                    "it cannot come back"
+                )
+
+    def restore_with_parents(self, principal: Principal, target_id: str) -> Record:
+        """TM4's Resurrect: restore the deleted records above ``target_id``, top down, then
+        it. Every name is checked first, so a clash writes nothing. Returns the target's
+        annotation (or its current state's record when it was not deleted itself)."""
+        index = self.ctx.index
+        index.refresh()
+        target = self.ctx.get(target_id)
+        chain = [index.get(i) for i in reversed(index.lineage(target_id)) if index.is_deleted(i)]
+        if not chain:
+            raise ValueError(f"{target.kind} {index.label(target_id)!r} is not deleted")
+        for record in chain:
+            self._check_not_purged(record)
+            if record.kind in STRUCTURE_KINDS or record.kind == "work":
+                try:
+                    self._check_sibling_label(record, index.label(record.id))
+                except NameCollision as exc:
+                    raise NameCollision(
+                        exc.name,
+                        exc.existing,
+                        exc.existing_id,
+                        f"a live {record.kind} is already named {exc.existing!r}: rename "
+                        "one of them before restoring",
+                    ) from None
+        last = None
+        for record in chain:
+            last = self.revive(principal, record.id)
+        return last
+
+    def delete_impact(self, principal: Principal, target_id: str) -> dict[str, int]:
+        self.ctx.authorize(principal, "read", target_id)
+        return impact(self.ctx.index, target_id)
 
     def rename_structure(self, principal: Principal, target_id: str, label: str) -> Record:
         """Rename a subproject, task or category (label only; folders keep their names)."""
         self._structure(target_id)
         return self.rename(principal, target_id, label)
 
-    def delete_structure(self, principal: Principal, target_id: str) -> Record:
+    def delete_structure(self, principal: Principal, target_id: str, reason: str = "") -> Record:
         """Delete a subproject, task or category: an annotation, never a file operation."""
         self._structure(target_id)
-        return self.delete(principal, target_id)
+        return self.delete(principal, target_id, reason)
 
-    def restore_structure(self, principal: Principal, target_id: str) -> Record:
-        """Undo a delete. Refused under a deleted parent or when a live sibling took the label."""
+    def restore_structure(
+        self, principal: Principal, target_id: str, with_parents: bool = False
+    ) -> Record:
+        """Undo a delete. Refused under a deleted parent (unless ``with_parents``) or when a
+        live sibling took the label."""
         self._structure(target_id)
+        if with_parents:
+            return self.restore_with_parents(principal, target_id)
         return self.revive(principal, target_id)
 
     # Works, work versions and publish versions -----------------------------
@@ -472,25 +685,65 @@ class Projects:
         self._of_kind(work_id, ("work",))
         return self.rename(principal, work_id, label)
 
-    def delete_work(self, principal: Principal, work_id: str) -> Record:
+    def delete_work(self, principal: Principal, work_id: str, reason: str = "") -> Record:
         """Delete a work: it, its work versions and its publish leave listings. No file is
         touched."""
         self._of_kind(work_id, ("work",))
-        return self.delete(principal, work_id)
+        return self.delete(principal, work_id, reason)
 
-    def restore_work(self, principal: Principal, work_id: str) -> Record:
+    def restore_work(
+        self, principal: Principal, work_id: str, with_parents: bool = False
+    ) -> Record:
         self._of_kind(work_id, ("work",))
+        if with_parents:
+            return self.restore_with_parents(principal, work_id)
         return self.revive(principal, work_id)
 
-    def delete_version(self, principal: Principal, record_id: str) -> Record:
+    def delete_version(self, principal: Principal, record_id: str, reason: str = "") -> Record:
         """Delete a work version or publish version (an annotation; its files stay)."""
         self._of_kind(record_id, VERSION_KINDS)
-        return self.delete(principal, record_id)
+        return self.delete(principal, record_id, reason)
 
-    def restore_version(self, principal: Principal, record_id: str) -> Record:
-        """Undo a delete. Refused while the work (or anything above it) is deleted."""
+    def restore_version(
+        self, principal: Principal, record_id: str, with_parents: bool = False
+    ) -> Record:
+        """Undo a delete. Refused while the work (or anything above it) is deleted, unless
+        ``with_parents``."""
         self._of_kind(record_id, VERSION_KINDS)
+        if with_parents:
+            return self.restore_with_parents(principal, record_id)
         return self.revive(principal, record_id)
+
+    # Omit and revive (TM5-147) ---------------------------------------------
+    def _omit_action(self, principal: Principal, target: Record) -> str:
+        """``omit_own`` for a work (or its publish) the principal made; a lead's otherwise."""
+        work = target
+        if target.kind == "publish":
+            work = self.ctx.index.find(target.parent_id or "") or target
+        mine = principal.id in (target.created_by, work.created_by)
+        return "omit_own" if target.kind != "task" and mine else "annotate.status"
+
+    def omit(self, principal: Principal, target_id: str, reason: str = "") -> Record:
+        """Omit a task, work or publish: a ``status`` annotation, with the reason as a note.
+        It stays readable and listed for whoever shows omitted items; ``revive`` undoes it."""
+        target = self._of_kind(target_id, OMIT_KINDS)
+        action = self._omit_action(principal, target)
+        if not isinstance(reason, str):
+            raise ValueError("the reason must be a string")
+        record = self.annotate(principal, target_id, "status", OMITTED, action=action)
+        if reason.strip():
+            self.annotate(
+                principal, target_id, "note", REASON_PREFIX + reason.strip(), action=action
+            )
+        return record
+
+    def revive_omitted(self, principal: Principal, target_id: str) -> Record:
+        target = self._of_kind(target_id, OMIT_KINDS)
+        if self.ctx.index.status(target_id) != OMITTED:
+            raise ValueError(f"{target.kind} {self.ctx.index.label(target_id)!r} is not omitted")
+        return self.annotate(
+            principal, target_id, "status", None, action=self._omit_action(principal, target)
+        )
 
     def add_note(self, principal: Principal, record_id: str, text: str) -> Record:
         """Edit the notes of a work version or publish version: a ``note`` annotation. Notes
@@ -565,10 +818,40 @@ def _check_tracker_value(field: str, value: Any) -> Any:
 
 
 def _validate_value(field: str, value: Any) -> Any:
+    if field == "scene_sha256":
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("scene_sha256 must be a sha256 hex digest")
+        return value
     if field == "deleted":
         if not isinstance(value, bool):
             raise ValueError("deleted must be true or false")
         return value
+    if field == "purged":
+        if not isinstance(value, dict) or not isinstance(value.get("files"), list):
+            raise ValueError("purged must be an object with the files removed")
+        return json.loads(json.dumps(value, allow_nan=False))
+    if field == "thumbnail":
+        if (
+            not isinstance(value, dict)
+            or not isinstance(value.get("path"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", str(value.get("sha256")))
+        ):
+            raise ValueError("thumbnail must be an object with the image's path and sha256")
+        return json.loads(json.dumps(value, allow_nan=False))
+    if field == "preview":
+        files = value.get("files") if isinstance(value, dict) else None
+        if (
+            not isinstance(files, list)
+            or not files
+            or not all(
+                isinstance(f, dict)
+                and isinstance(f.get("path"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256")))
+                for f in files
+            )
+        ):
+            raise ValueError("preview must be an object with the files it wrote, hashed")
+        return json.loads(json.dumps(value, allow_nan=False))
     if field == "tag":
         if isinstance(value, str):
             value = [value]

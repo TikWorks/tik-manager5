@@ -49,3 +49,4 @@ def _private_user_settings(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("user-settings") / "settings.json"
     monkeypatch.setenv("TIK_USER_SETTINGS", str(path))
     monkeypatch.delenv("TIK_STUDIO", raising=False)
+    monkeypatch.delenv("TIK_PLUGIN_PATH", raising=False)

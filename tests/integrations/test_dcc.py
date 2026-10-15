@@ -114,7 +114,8 @@ def test_detect_windows(tmp_path):
         ("blender", "4.2", "3.11", "files"),
     ]
     found = detect(host)
-    assert [i.supported for i in found] == [True, False, True, False, True]
+    # Python 3.9 and newer run the engine in process (TM5-156): Maya 2024 and Nuke 15 too.
+    assert [i.supported for i in found] == [True, True, True, True, True]
     assert found[0].label == "Maya 2025"
     assert found[2].pref_version == "20.5"
     assert all(i.source == "install folder" for i in found)
@@ -160,7 +161,7 @@ def test_detect_nothing(tmp_path):
     host = Host(system="linux", home=tmp_path, root=tmp_path / "empty")
     assert detect(host) == []
     with pytest.raises(ValueError):
-        detect(host, ["photoshop"])
+        detect(host, ["zbrush"])
 
 
 # Installing -------------------------------------------------------------------------
@@ -304,7 +305,7 @@ def test_cli_list_and_install(tmp_path, capsys):
         "Executable",
     ]
     assert out[1].startswith("Maya 2025") and "3.11" in out[1] and "yes" in out[1]
-    assert "3.10 (typical)" in out[2] and "no, needs 3.11+" in out[2]
+    assert "3.10 (typical)" in out[2] and "yes" in out[2]
 
     args = argparse.Namespace(names=[], all=True, uninstall=False, json=True)
     assert dcc_command.run_install(args, host) == 0
@@ -325,7 +326,7 @@ def test_cli_install_errors(tmp_path):
     host = Host(system="linux", home=tmp_path, root=tmp_path / "empty")
     with pytest.raises(dcc_command.CommandError):
         dcc_command.run_install(
-            argparse.Namespace(names=["photoshop"], all=False, uninstall=False, json=False), host
+            argparse.Namespace(names=["zbrush"], all=False, uninstall=False, json=False), host
         )
     with pytest.raises(dcc_command.CommandError):
         dcc_command.run_install(
@@ -359,3 +360,15 @@ def test_bridge_setup_runs_without_a_dcc(tmp_path):
     assert "addon_utils.enable('tik_manager5', default_set=True)" in Path(enabler).read_text()
     removed = blender_setup.uninstall(str(tmp_path / "addons"), str(tmp_path / "startup"))
     assert removed == [addon, enabler]
+
+
+def test_python_37_dccs_are_not_supported():
+    """TM5-156: the floor is Python 3.9 (Maya 2023, Houdini 19.5, Nuke 14)."""
+    from tik_manager5.integrations.detect import DccInstall
+
+    def install(python):
+        return DccInstall("maya", "2022", Path("/x/maya.exe"), Path("/x"), python=python)
+
+    assert install("3.7").supported is False
+    assert install("3.9").supported is True
+    assert install(None).supported is None

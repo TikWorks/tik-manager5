@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 5,
+  "id": "com.tikworks.tikmanager5",
+  "name": "Tik Manager 5",
+  "version": "5.0.0",
+  "main": "index.html",
+  "host": { "app": "PS", "minVersion": "24.4.0" },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "tikPanel",
+      "label": { "default": "Tik Manager 5" },
+      "minimumSize": { "width": 200, "height": 180 },
+      "maximumSize": { "width": 2000, "height": 2000 },
+      "preferredDockedSize": { "width": 260, "height": 300 },
+      "preferredFloatingSize": { "width": 260, "height": 300 }
+    }
+  ],
+  "requiredPermissions": {
+    "network": { "domains": ["ws://127.0.0.1", "ws://localhost"] },
+    "localFileSystem": "fullAccess",
+    "launchProcess": { "schemes": ["file"], "extensions": [".vbs", ".app"] }
+  }
+}

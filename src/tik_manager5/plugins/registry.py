@@ -53,6 +53,8 @@ class PluginInfo:
     source: str  # entry point spec, file path or dotted class path
     sha256: str | None  # of the plugin's source file
     plugin: type = field(compare=False, repr=False)
+    #: The plugin folder's scope (``studio``, ``project``, ``user``...), "" for others.
+    scope: str = ""
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -73,6 +75,7 @@ class PluginInfo:
             "origin": self.origin,
             "source": self.source,
             "sha256": self.sha256,
+            "scope": self.scope,
         }
 
 
@@ -93,7 +96,12 @@ class PluginRegistry:
     # -- loading -------------------------------------------------------------
 
     def register(
-        self, plugin: type, *, origin: str = "registered", source: str | None = None
+        self,
+        plugin: type,
+        *,
+        origin: str = "registered",
+        source: str | None = None,
+        scope: str = "",
     ) -> PluginInfo:
         """Add one plugin class. Raises ``ValueError`` if it is not a usable plugin."""
         _check_declaration(plugin)
@@ -109,6 +117,7 @@ class PluginRegistry:
             source=source or f"{plugin.__module__}.{plugin.__qualname__}",
             sha256=_sha256(src_path),
             plugin=plugin,
+            scope=scope,
         )
         previous = self._plugins.get(info.key)
         if previous is not None and previous.plugin is not plugin:
@@ -136,9 +145,10 @@ class PluginRegistry:
         return loaded
 
     def load_directory(
-        self, directory: Path | str, *, tm4_dcc: str | None = None
+        self, directory: Path | str, *, tm4_dcc: str | None = None, scope: str = ""
     ) -> list[PluginInfo]:
-        """Load every ``*.py`` in ``directory`` (not recursive), sorted by file name."""
+        """Load every ``*.py`` in ``directory`` (not recursive), sorted by file name.
+        ``scope`` is recorded on each plugin (where it came from, for people)."""
         directory = Path(directory)
         if not directory.is_dir():
             self.errors.append(
@@ -149,10 +159,12 @@ class PluginRegistry:
         for path in sorted(directory.glob("*.py")):
             if path.name.startswith("_"):
                 continue
-            loaded.extend(self.load_file(path, tm4_dcc=tm4_dcc))
+            loaded.extend(self.load_file(path, tm4_dcc=tm4_dcc, scope=scope))
         return loaded
 
-    def load_file(self, path: Path | str, *, tm4_dcc: str | None = None) -> list[PluginInfo]:
+    def load_file(
+        self, path: Path | str, *, tm4_dcc: str | None = None, scope: str = ""
+    ) -> list[PluginInfo]:
         """Import one plugin file and register the plugin classes defined in it."""
         path = Path(path).resolve()
         if tm4_dcc is not None:
@@ -171,7 +183,7 @@ class PluginRegistry:
             if issubclass(obj, Plugin):
                 if obj.is_abstract():
                     continue
-                loaded.extend(self._try_register(obj, "file", str(path)))
+                loaded.extend(self._try_register(obj, "file", str(path), scope))
             elif tm4_dcc is not None:
                 from tik_manager5.plugins import tm4_adapter
 
@@ -182,7 +194,7 @@ class PluginRegistry:
                 except Exception as exc:
                     self._error("file", f"{path}::{obj.__name__}", exc)
                     continue
-                loaded.extend(self._try_register(adapted, "file", str(path)))
+                loaded.extend(self._try_register(adapted, "file", str(path), scope))
         return loaded
 
     # -- queries -------------------------------------------------------------
@@ -212,9 +224,11 @@ class PluginRegistry:
 
     # -- internals -----------------------------------------------------------
 
-    def _try_register(self, cls: type, origin: str, source: str) -> list[PluginInfo]:
+    def _try_register(
+        self, cls: type, origin: str, source: str, scope: str = ""
+    ) -> list[PluginInfo]:
         try:
-            return [self.register(cls, origin=origin, source=source)]
+            return [self.register(cls, origin=origin, source=source, scope=scope)]
         except Exception as exc:
             self._error(origin, f"{source}::{getattr(cls, '__name__', cls)}", exc)
             return []

@@ -24,6 +24,8 @@ This module needs no index: names, declarations and value checks only.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -38,6 +40,7 @@ __all__ = [
     "SECTIONS",
     "CATEGORY_TYPES",
     "TM4_CATEGORIES",
+    "TM4_CATEGORY_PLUGINS",
     "InvalidSetting",
     "Section",
     "SettingDef",
@@ -76,6 +79,12 @@ TM4_CATEGORIES: dict[str, str] = {
 
 #: A category's type: what TM4's New Task offers it for. "" offers it everywhere.
 CATEGORY_TYPES = ("", "asset", "shot")
+#: A category's publish contract (decision 0012), as TM4's category definitions hold it:
+#: the validators a publish of the category must run and the extracts it writes, in order,
+#: by plugin name. A category without them runs every loaded plugin.
+CATEGORY_PLUGIN_LISTS = ("validations", "extracts")
+#: A category's display name (the key stays stable for existing tasks) and description.
+CATEGORY_TEXT = ("label", "description")
 
 _SECTION_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
@@ -96,6 +105,9 @@ class SettingDef:
     label: str
     help: str = ""
     choices: tuple[str, ...] = ()
+    #: The DCCs that use this key; empty: every DCC (TM5-152). The hub greys out a key the
+    #: attached DCC does not use, so no setting looks as if it did something it does not.
+    dccs: tuple[str, ...] = ()
 
     @property
     def value_type(self) -> str:
@@ -118,6 +130,8 @@ class SettingDef:
         }
         if self.choices:
             out["choices"] = list(self.choices)
+        if self.dccs:
+            out["dccs"] = list(self.dccs)
         return out
 
 
@@ -165,9 +179,18 @@ _GENERAL = _keys(
             "user_templates",
             "path",
             "",
-            "User templates folder",
-            "Where Save as Template writes your project templates. Empty uses the default "
-            "folder next to your settings.",
+            "Project templates folder",
+            "Where Save as Template writes your project structure templates. Empty uses the "
+            "default folder next to your settings.",
+        ),
+        (
+            "scene_templates",
+            "path",
+            "",
+            "Scene templates folder",
+            "Your own scene files to start works from (Work from Template): lighting rigs, "
+            "comp scripts. The project's .tik/templates/scenes and the studio's "
+            "templates/scenes come first. Empty uses scene_templates next to your settings.",
         ),
     ],
 )
@@ -201,13 +224,30 @@ _PREVIEW = _keys(
             "combo",
             "16:9",
             "Thumbnail display ratio",
-            "How the hub frames thumbnails.",
-            ("1:1", "16:9"),
+            "The frame the hub shows a version's thumbnail in. The whole image always shows "
+            '(letterboxed); "as captured" frames it at its own shape.',
+            ("16:9", "4:3", "1:1", "1.85:1", "2:1", "2.39:1", "as captured"),
         ),
         ("resolution", "vector2Int", [1920, 1080], "Resolution", "The playblast's size."),
         ("resolution_percentage", "integer", 100, "Resolution percentage"),
-        ("format", "combo", "video", "Format", "", ("video", "image")),
-        ("codec", "string", "png", "Codec", "The DCC's codec name for the playblast."),
+        (
+            "format",
+            "combo",
+            "video",
+            "Format",
+            "video: the playblast's images are converted to a video (when Convert after "
+            "playblast is on). image: only the images are kept.",
+            ("video", "image"),
+        ),
+        (
+            "codec",
+            "combo",
+            "h264",
+            "Video codec",
+            "The converted video's codec: h264 (.mp4, plays everywhere), h265 (.mp4, "
+            "smaller) or prores (.mov, for editorial).",
+            ("h264", "h265", "prores"),
+        ),
         ("quality", "integer", 100, "Quality"),
         (
             "crf_value",
@@ -217,6 +257,13 @@ _PREVIEW = _keys(
             "Compression of the converted video: lower is better and bigger (0-51).",
         ),
         ("post_conversion", "boolean", True, "Convert after playblast"),
+        (
+            "ffmpeg_path",
+            "string",
+            "",
+            "ffmpeg path",
+            "The ffmpeg that converts previews to mp4. Empty: TIK_FFMPEG, then PATH.",
+        ),
         ("percent", "integer", 100, "Viewport percent"),
         (
             "display_appearance",
@@ -262,6 +309,140 @@ _PREVIEW = _keys(
     ],
 )
 
+#: Preview keys only Maya's playblast reads (TM4's were Maya's too); the rest every DCC's
+#: preview extractor reads (``tik_bridge.plugins._preview``).
+_MAYA_ONLY_PREVIEW = {
+    "quality",
+    "percent",
+    "display_appearance",
+    "display_textures",
+    "polygon_only",
+    "wire_on_shaded",
+    "use_default_material",
+    "show_grid",
+    "clear_selection",
+    "show_frame_number",
+    "show_frame_range",
+    "show_fps",
+    "show_scene_name",
+    "show_category",
+    "display_field_chart",
+    "display_gate_mask",
+    "display_film_gate",
+    "display_film_origin",
+    "display_film_pivot",
+    "display_resolution",
+    "display_safe_action",
+    "display_safe_title",
+    "viewport_as_it_is",
+    "huds_as_it_is",
+}
+_PREVIEW = tuple(
+    dataclasses.replace(k, dccs=("maya",)) if k.key in _MAYA_ONLY_PREVIEW else k for k in _PREVIEW
+)
+
+_PUBLISH = _keys(
+    "publish",
+    [
+        (
+            "stable_paths",
+            "combo",
+            "none",
+            "Stable paths",
+            "Keep LIVE (and PROMOTED) folders next to the versioned publish folders, for "
+            "programs that only know file paths. Each holds links to the live version's "
+            "files (a USD stub for USD), rewritten whenever live or promoted moves.",
+            ("none", "live", "live_promoted"),
+        ),
+        (
+            "auto_live",
+            "combo",
+            "always",
+            "Move live on publish",
+            "always: every publish becomes live. clean: only a publish with no ignored "
+            "check becomes live; set one live by hand otherwise.",
+            ("always", "clean"),
+        ),
+        (
+            "omitted_closes",
+            "boolean",
+            False,
+            "Omitted items are closed",
+            "Refuse new works, work versions and publishes under an omitted task or work, or"
+            " on an omitted publish, with a sentence saying who omitted it. Off: omitting"
+            " only marks and hides it.",
+        ),
+        (
+            "tracker_statuses",
+            "string",
+            "",
+            "Statuses artists may set",
+            "The production tracker statuses a publish may move its task to, separated by ;"
+            " (Kitsu, Flow and ftrack names). Empty offers every status the tracker lets"
+            " artists set, except approval ones (approved, final, done, complete, closed),"
+            " which stay with supervisors.",
+        ),
+        (
+            "work_version_ingest",
+            "combo",
+            "warn",
+            "Bring in work versions",
+            "warn: Import and Reference of a work version are allowed after a warning, and "
+            "tracked as unprotected inputs. forbid: only publishes can be brought in.",
+            ("warn", "forbid"),
+        ),
+    ],
+)
+
+_CHECK_CHOICES = ("warn", "block", "off")
+_CHECKS = _keys(
+    "checks",
+    [
+        (
+            "fps",
+            "combo",
+            "warn",
+            "Frame rate",
+            "Before a save, increment, ingest or new work: warn when the scene's fps differs "
+            "from the metadata, block the save until it is fixed, or do not check.",
+            _CHECK_CHOICES,
+        ),
+        (
+            "frame_range",
+            "combo",
+            "warn",
+            "Frame range",
+            "The scene's frame range against the metadata's start and end frames, widened "
+            "by the handles (playback) and the rolls (animation).",
+            _CHECK_CHOICES,
+        ),
+        (
+            "dcc_version",
+            "combo",
+            "warn",
+            "Application version",
+            "The running application against the version the metadata pins (dcc_versions, "
+            "or TM4's <dcc>_version keys): 2025, 2025.* or >=20.5,<21.",
+            _CHECK_CHOICES,
+        ),
+    ],
+)
+
+_PATHS_HELP = (
+    "Where the projects root is on {os}: every path it is mounted at, separated by ;"
+    " (a drive letter, a UNC share, a mount). The first that exists on this machine is"
+    " used; scenes saved under any of them open here, and the open scene is recognised"
+    " wherever the project is mounted."
+)
+_PATHS = _keys(
+    "paths",
+    [
+        ("windows", "string", "", "Windows", _PATHS_HELP.format(os="Windows")),
+        ("linux", "string", "", "Linux", _PATHS_HELP.format(os="Linux")),
+        ("darwin", "string", "", "macOS", _PATHS_HELP.format(os="macOS")),
+    ],
+)
+
 #: Every section, in the order the hub's Settings window lists them.
 SECTIONS: dict[str, Section] = {
     s.name: s
@@ -281,12 +462,35 @@ SECTIONS: dict[str, Section] = {
             _VIEWERS,
         ),
         Section(
+            "paths",
+            "Path Roots",
+            ("user", "project", "studio"),
+            "The projects root as each OS sees it (decision 0014). The studio and the "
+            "project list the shared mounts; your own setting adds this machine's.",
+            _PATHS,
+        ),
+        Section(
             "preview",
             "Preview",
             ("project", "studio"),
             "Thumbnails and playblasts (TM4's preview settings). DCCs read them when they "
             "save a thumbnail or make a playblast.",
             _PREVIEW,
+        ),
+        Section(
+            "checks",
+            "Scene Checks",
+            ("project", "studio"),
+            "What is checked before a save, increment, ingest, new work or open (TM4's "
+            "metadata pre-checks): warn, block until fixed, or off.",
+            _CHECKS,
+        ),
+        Section(
+            "publish",
+            "Publishing",
+            ("project", "studio"),
+            "How publishes become live, and the stable LIVE and PROMOTED folders.",
+            _PUBLISH,
         ),
         Section(
             "categories",
@@ -302,6 +506,15 @@ SECTIONS: dict[str, Section] = {
             ("project", "studio"),
             "The metadata keys the project knows: each key's type, the value it starts "
             "with, and its choices.",
+            definitions=True,
+        ),
+        Section(
+            "plugins",
+            "Plugin Settings",
+            ("project", "studio"),
+            "Each validator's and extractor's settings for every publish here: the "
+            "studio's, then the project's on top. A category's own settings, metadata a "
+            "setting follows, and the artist's edit in the Publish window come after.",
             definitions=True,
         ),
     )
@@ -358,6 +571,8 @@ def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
         key = md.check_key(key)
         if section_name == "categories":
             return _check_category(key, value)
+        if section_name == "plugins":
+            return _check_plugin_settings(key, value)
         return _check_metadata_definition(key, value)
     definition = sec.key(key)
     if definition is None:
@@ -375,7 +590,8 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
         raise InvalidSetting(str(exc)) from None
     if not isinstance(value, Mapping):
         raise InvalidSetting(f"category {name}: give {{type, archived}}")
-    unknown = sorted(set(value) - {"type", "archived"})
+    known = {"type", "archived", "settings", *CATEGORY_PLUGIN_LISTS, *CATEGORY_TEXT}
+    unknown = sorted(set(value) - known)
     if unknown:
         raise InvalidSetting(f"category {name}: unknown fields {', '.join(unknown)}")
     kind = value.get("type", "")
@@ -384,7 +600,44 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
     archived = value.get("archived", False)
     if not isinstance(archived, bool):
         raise InvalidSetting(f"category {name}: archived must be true or false")
-    return {"type": kind, "archived": archived}
+    out: dict[str, Any] = {"type": kind, "archived": archived}
+    for field_name in CATEGORY_PLUGIN_LISTS:
+        if field_name not in value:
+            continue
+        names = value[field_name]
+        if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+            raise InvalidSetting(f"category {name}: {field_name} must be a list of plugin names")
+        out[field_name] = list(dict.fromkeys(names))
+    for field_name in CATEGORY_TEXT:
+        if field_name in value:
+            if not isinstance(value[field_name], str):
+                raise InvalidSetting(f"category {name}: {field_name} must be text")
+            if value[field_name].strip():
+                out[field_name] = value[field_name].strip()
+    if "settings" in value:
+        settings = value["settings"]
+        if not isinstance(settings, Mapping) or not all(
+            isinstance(k, str) and k and isinstance(v, Mapping) for k, v in settings.items()
+        ):
+            raise InvalidSetting(
+                f"category {name}: settings must be an object of plugin name: {{setting: value}}"
+            )
+        cleaned = {k: dict(v) for k, v in settings.items() if v}
+        if cleaned:
+            out["settings"] = cleaned
+    return out
+
+
+def _check_plugin_settings(name: str, value: Any) -> dict[str, Any]:
+    """One plugin's settings: ``{setting: value}``, groups as nested objects. Which keys
+    the plugin declares is checked when it runs (an unknown one is reported, not used),
+    since the plugin may not be installed where the setting is written."""
+    if not isinstance(value, Mapping) or not all(isinstance(k, str) and k for k in value):
+        raise InvalidSetting(f"plugin {name}: give an object of setting: value")
+    try:
+        return json.loads(json.dumps(dict(value)))
+    except (TypeError, ValueError):
+        raise InvalidSetting(f"plugin {name}: values must be JSON (text, numbers, lists)") from None
 
 
 def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
@@ -416,12 +669,50 @@ def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
 
 
 # Built-in definitions ----------------------------------------------------------------------
+#: TM4's ``validations`` and ``extracts`` per category (``category_definitions.json``):
+#: what a publish under the category runs, the same list in every DCC.
+TM4_CATEGORY_PLUGINS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "Model": (
+        (
+            "forbidden_nodes",
+            "locked_normals",
+            "ngons",
+            "overlapping_uvs",
+            "shape_names",
+            "turtle",
+            "unique_names",
+        ),
+        ("source", "alembic"),
+    ),
+    "Assembly": (
+        ("forbidden_nodes", "locked_normals", "ngons", "overlapping_uvs", "shape_names", "turtle"),
+        ("source",),
+    ),
+    "LookDev": (("forbidden_nodes", "turtle"), ("archive", "texture_bundle")),
+    "Rig": (("forbidden_nodes", "turtle"), ("source",)),
+    "Animation": (("forbidden_nodes", "turtle"), ("source", "alembic", "preview")),
+    "Layout": (("forbidden_nodes", "turtle"), ("source",)),
+    "Lighting": (("forbidden_nodes", "turtle"), ("source",)),
+    "Fx": (("forbidden_nodes", "turtle"), ("source", "alembic")),
+    "Comp": ((), ("source", "render")),
+    "Temp": ((), ("source",)),
+    "Garbage": ((), ("source",)),
+}
+
+
 def default_categories() -> dict[str, dict[str, Any]]:
-    """TM4's ``defaults/category_definitions.json``: its order, types, and ``Garbage``
-    archived."""
-    return {
-        name: {"type": kind, "archived": name == "Garbage"} for name, kind in TM4_CATEGORIES.items()
-    }
+    """TM4's ``defaults/category_definitions.json``: its order, types, validations and
+    extracts, and ``Garbage`` archived."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, kind in TM4_CATEGORIES.items():
+        validations, extracts = TM4_CATEGORY_PLUGINS.get(name, ((), ()))
+        out[name] = {
+            "type": kind,
+            "archived": name == "Garbage",
+            "validations": list(validations),
+            "extracts": list(extracts),
+        }
+    return out
 
 
 def default_metadata_definitions() -> dict[str, dict[str, Any]]:

@@ -123,6 +123,8 @@ DEFAULT_DEFINITIONS: dict[str, MetadataDefinition] = _definitions(
         "houdini_version": {"default": "", "type": "string"},
         "nuke_version": {"default": "", "type": "string"},
         "3dsmax_version": {"default": "", "type": "string"},
+        # TM5-153: one table of pinned versions, {"maya": "2025", "houdini": ">=20.5,<21"}.
+        "dcc_versions": {"default": {}, "type": "dict"},
     }
 )
 

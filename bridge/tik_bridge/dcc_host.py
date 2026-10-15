@@ -4,26 +4,30 @@ The DCC runs the same sidecar the hub otherwise launches for itself (``tik_manag
 background thread, with ``dcc.*`` methods added. The hub that the DCC's shelf starts
 attaches to it through a discovery file in this host's own runtime folder
 (``run_hub.py --runtime-dir <folder>``), finds ``dcc`` in ``engine.hello`` and shows the work
-buttons: Save New Work, Increment Version, Ingest Version, Publish, and Load / Import /
-Reference in this DCC.
+buttons: Save New Work, Export Selection as Work, Increment Version, Ingest Version,
+Publish, and Load / Import / Reference in this DCC.
 
 Scene calls run on the DCC's main thread through ``call_in_main`` (Maya:
 ``maya.utils.executeInMainThreadWithResult``). ``dcc.wait`` is a long poll the hub keeps
 open: it returns when the scene changes (``notify``) or when the shelf asks the hub to come
 to the front (``request_raise``).
 
-Needs the engine, so Python 3.10+ at run time; Python 3.9 syntax like the rest of the
+Needs the engine, so Python 3.9+ at run time (TM5-156); Python 3.9 syntax like the rest of the
 bridge (``tik_manager5.sidecar`` is imported when the host starts, not at import).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 from tik_bridge.session import ActionResult, Session
+
+LOG = logging.getLogger(__name__)
 
 __all__ = ["DccHost", "DCC_METHODS", "result_dict", "runtime_dir_for"]
 
@@ -31,17 +35,49 @@ __all__ = ["DccHost", "DCC_METHODS", "result_dict", "runtime_dir_for"]
 DCC_METHODS = (
     "dcc.state",
     "dcc.wait",
+    "dcc.raise_hub",
     "dcc.save_new_work",
+    "dcc.save_selection_as_work",
+    "dcc.capture_thumbnail",
+    "dcc.preview_options",
+    "dcc.create_preview",
+    "dcc.check",
+    "dcc.apply_project_settings",
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
+    "dcc.publish_start",
+    "dcc.publish_plan",
+    "dcc.publish_progress",
+    "dcc.validate",
+    "dcc.fix",
+    "dcc.select",
     "dcc.load",
+    "dcc.work_from_publish",
+    "dcc.open_read_only",
+    "dcc.ingest_work_version",
     "dcc.import",
     "dcc.reference",
+    "dcc.ingestors",
+    "dcc.inventory",
+    "dcc.update_input",
+    "dcc.select_input",
+    "dcc.remove_input",
 )
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
 MAX_WAIT_MS = 60000
+#: A hub that has not polled for this long is gone (it polls again at once).
+HUB_GONE_AFTER_S = 5.0
+
+
+def _has_preview(handler) -> bool:
+    """Whether Tik Manager ships a preview extractor for this DCC (Create Preview, TM5-152).
+    A studio's own preview plugin still runs through ``dcc.create_preview``."""
+    from tik_bridge.plugins import BUILTIN_FOLDER
+
+    name = str(getattr(handler, "name", "") or "").lower()
+    return bool(name) and (BUILTIN_FOLDER / name / "extract" / "preview.py").is_file()
 
 
 def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
@@ -65,6 +101,9 @@ def result_dict(result: ActionResult) -> Dict[str, Any]:
         "work_version_id": getattr(work_version, "id", None),
         "work_id": getattr(work_version, "parent_id", None),
         "publish_version_id": getattr(publish_version, "id", None),
+        "checks": [dict(c) for c in getattr(result, "checks", None) or []],
+        "scene_hash": getattr(result, "scene_hash", None),
+        "ingested": getattr(result, "ingested", None),
     }
 
 
@@ -94,9 +133,15 @@ class DccHost:
         #: hub stays in front of the DCC.
         self.window_handle = window_handle
         self._sessions: Dict[str, Session] = {}
+        #: The publish job per project handle (``dcc.publish_start``).
+        self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._job_seq = 0
         self._changed = threading.Condition()
         self._seq = 0
         self._raise_seq = 0
+        #: Hubs holding a ``dcc.wait`` now, and when the last one returned (TM5-155).
+        self._waiting = 0
+        self._last_wait = None
         self.api = None
         self.server = None
         self.discovery = None
@@ -183,10 +228,25 @@ class DccHost:
     def wait(self, since: int, timeout_ms: int) -> Dict[str, Any]:
         timeout = max(0, min(int(timeout_ms), MAX_WAIT_MS)) / 1000.0
         with self._changed:
-            if self._seq <= since and self.server is not None:
-                self._changed.wait(timeout)
-            seq, raised = self._seq, self._raise_seq > since
+            self._waiting += 1
+            try:
+                if self._seq <= since and self.server is not None:
+                    self._changed.wait(timeout)
+                seq, raised = self._seq, self._raise_seq > since
+            finally:
+                self._waiting -= 1
+                self._last_wait = time.monotonic()
         return {"seq": seq, "raise": raised}
+
+    def hub_attached(self) -> bool:
+        """A hub is following this DCC: it holds a ``dcc.wait``, or held one in the last
+        few seconds (between two polls). The Tik Manager button then raises that hub
+        instead of starting a second one (TM5-155)."""
+        with self._changed:
+            if self._waiting:
+                return True
+            last = self._last_wait
+        return last is not None and time.monotonic() - last < HUB_GONE_AFTER_S
 
     # -- state ---------------------------------------------------------------------------
 
@@ -203,14 +263,29 @@ class DccHost:
             version = handler.get_dcc_version()
         except Exception:  # the DCC may not answer from this thread; the name is enough
             version = ""
+        declared = getattr(handler, "capabilities", None)
+        try:
+            caps = set(declared()) if callable(declared) else set()
+        except Exception as exc:  # a broken declaration falls back to probing
+            LOG.debug("could not read the capabilities: %s", exc)
+            caps = set()
+        if _has_preview(handler):
+            caps.add("preview")
         return {
             "name": handler.name,
             "version": str(version or ""),
             "pid": os.getpid(),
             "formats": list(getattr(handler, "formats", []) or []),
-            "can_import": hasattr(handler, "import_scene"),
-            "can_reference": hasattr(handler, "reference_scene"),
+            #: What the DCC declares it does (TM5-155); the can_* keys repeat the ones the
+            #: hub already read.
+            "capabilities": sorted(caps),
+            "can_import": "import" in caps or hasattr(handler, "import_scene"),
+            "can_reference": "reference" in caps or hasattr(handler, "reference_scene"),
+            "can_save_selection": bool(getattr(handler, "can_save_selection", False)),
+            "can_capture_thumbnail": bool(getattr(handler, "thumbnails_enabled", False)),
+            "can_preview": "preview" in caps,
             "window_handle": self.window_handle,
+            "hub_attached": self.hub_attached(),
         }
 
     def state(self, handle: Optional[str]) -> Dict[str, Any]:
@@ -221,13 +296,30 @@ class DccHost:
             except Exception:
                 modified = False
             ctx = None
+            updates = 0
+            read_only = None
             if handle:
+                try:
+                    inputs = self.session(handle).inventory()
+                    updates = sum(1 for e in inputs if e["out_of_date"])
+                except Exception as exc:  # the badge is a hint; never break the state
+                    LOG.debug("could not read the scene inventory: %s", exc)
                 found = self.session(handle).context()
                 if found is not None:
                     ctx = dataclasses.asdict(found)
                     ctx["open_by"] = [o.text for o in found.open_by]
                     ctx["label"] = found.long_label
-            return {"scene": scene or "", "modified": modified, "context": ctx}
+                    ctx["is_latest"] = found.is_latest
+                    ctx["latest_text"] = found.latest_text
+                else:
+                    read_only = self.session(handle).read_only()
+            return {
+                "scene": scene or "",
+                "modified": modified,
+                "context": ctx,
+                "updates": updates,
+                "read_only": read_only,
+            }
 
         out = self._call_in_main(read)
         out.update({"dcc": self.info(), "seq": self._seq})
@@ -235,38 +327,125 @@ class DccHost:
 
     # -- actions -------------------------------------------------------------------------
 
-    def run(self, handle: str, action: Callable[[Session], ActionResult]) -> Dict[str, Any]:
-        """Run one scene action on the main thread, then wake the hub."""
+    def run(
+        self, handle: str, action: Callable[[Session], ActionResult], notify: bool = True
+    ) -> Dict[str, Any]:
+        """Run one scene action on the main thread, then wake the hub (unless the action
+        changes nothing the hub shows, like a check)."""
         session = self.session(handle)
         project = self.api.project(handle)
         with project.lock:
             result = self._call_in_main(lambda: action(session))
-        self.notify()
+        if notify:
+            self.notify()
         return result_dict(result)
 
-    def ingest(self, handle: str, path: str, mode: str, publish_version_id=None) -> Dict[str, Any]:
-        """Import or reference a file (an element of a publish version, usually)."""
+    def preview_options(self, handle: str) -> Dict[str, Any]:
+        """``Session.preview_options`` on the main thread, under the project lock."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return self._call_in_main(session.preview_options)
+
+    def check(self, handle: str, action: str, record_id: Optional[str]) -> Dict[str, Any]:
+        """``Session.check`` on the main thread, under the project lock (TM5-153)."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            found = self._call_in_main(lambda: session.check(action, record_id))
+        return {"findings": list(found)}
+
+    def plan(self, handle: str) -> Dict[str, Any]:
+        """``Session.publish_plan`` on the main thread, under the project lock."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return self._call_in_main(session.publish_plan)
+
+    def start_publish(
+        self, handle: str, action: Callable[[Session], ActionResult]
+    ) -> Dict[str, Any]:
+        """Run a publish on its own thread (which waits for the main thread), so the hub's
+        request answers at once. One publish at a time per project."""
+        session = self.session(handle)
+        job = self._jobs.get(handle)
+        if job is not None and job.get("running"):
+            return {"started": False, "job": job["id"]}
+        self._job_seq += 1
+        job = {"id": self._job_seq, "running": True, "result": None}
+        self._jobs[handle] = job
+        session.progress = []
+
+        def work():
+            try:
+                job["result"] = self.run(handle, action)
+            except Exception as exc:  # the hub reads the failure from the job
+                job["result"] = result_dict(ActionResult("publish", False, str(exc), error=exc))
+            finally:
+                job["running"] = False
+
+        threading.Thread(target=work, name="tik-publish", daemon=True).start()
+        return {"started": True, "job": job["id"]}
+
+    def progress(self, handle: str, since: int = 0) -> Dict[str, Any]:
+        """The publish's step events so far, and its result once done. Never waits for
+        the main thread: the publish holds it."""
+        events = list(self.session(handle).progress)
+        job = self._jobs.get(handle) or {}
+        return {
+            "events": events[max(0, int(since)) :],
+            "count": len(events),
+            "running": bool(job.get("running")),
+            "job": job.get("id"),
+            "result": None if job.get("running") else job.get("result"),
+        }
+
+    def ingest(
+        self,
+        handle: str,
+        path: Optional[str],
+        mode: str,
+        publish_version_id=None,
+        element: Optional[str] = None,
+        ingestor: Optional[str] = None,
+        namespace: str = "",
+        piece: Optional[str] = None,
+        follow: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Import or reference a publish version's element through an ingestor plugin
+        (``Session.ingest``), or, with no publish version, a plain file."""
         handler = self.handler
-        engine = self.api.project(handle).engine
+        session = self.session(handle)
 
         def act() -> ActionResult:
+            if publish_version_id:
+                return session.ingest(
+                    publish_version_id, mode, element, ingestor, namespace, piece, follow
+                )
             try:
-                if publish_version_id and hasattr(handler, "ingest"):
-                    number = int(engine.index.get(publish_version_id).body.get("number", 0))
-                    handler.ingest(path, publish_version_id, number, mode=mode)
-                elif mode == "reference":
+                if mode == "reference":
                     handler.reference_scene(path)
                 else:
                     handler.import_scene(path)
             except Exception as exc:  # the DCC's own error, shown in the hub
                 return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
             verb = "Referenced" if mode == "reference" else "Imported"
-            return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(path)))
+            return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(path or "")))
 
         with self.api.project(handle).lock:
             result = self._call_in_main(act)
         self.notify()
         return result_dict(result)
+
+    def inventory(self, handle: str) -> Dict[str, Any]:
+        """``Session.inventory`` on the main thread, with how many entries are out of date."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            entries = self._call_in_main(session.inventory)
+        return {"inputs": entries, "updates": sum(1 for e in entries if e["out_of_date"])}
+
+    def ingestors(self, handle: str) -> Dict[str, Any]:
+        """The ingestors loaded for this DCC in the project, for the hub's "Ingest with"."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return {"ingestors": self._call_in_main(session.ingestors)}
 
     # -- the methods -----------------------------------------------------------------------
 
@@ -311,6 +490,14 @@ class DccHost:
             "{seq, raise}",
         )
         add(
+            "dcc.raise_hub",
+            "Bring the hub already attached to this DCC to the front: a second hub started "
+            "for this DCC asks this, then closes (one hub per DCC, TM5-155).",
+            lambda api, p: host.request_raise() or {"ok": True},
+            (),
+            "{ok}",
+        )
+        add(
             "dcc.save_new_work",
             "TM4's Save New Work: save the open scene as v001 of a new work in a category.",
             lambda api, p: host.run(
@@ -320,6 +507,89 @@ class DccHost:
                 ),
             ),
             (handle, Param("category_id", "id"), Param("name", "string"), notes, file_format),
+        )
+        add(
+            "dcc.save_selection_as_work",
+            "TM4's Export Selection as Work: save what is selected as the next version of "
+            "work `name` in a category; the open scene stays as it was.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.save_selection_as_work(
+                    p["category_id"], p["name"], p["notes"], file_format=p["file_format"]
+                ),
+            ),
+            (handle, Param("category_id", "id"), Param("name", "string"), notes, file_format),
+        )
+        add(
+            "dcc.capture_thumbnail",
+            "TM4's Replace Thumbnail from the viewport: the DCC's current view becomes the "
+            "thumbnail of a work or publish version (the old one is kept).",
+            lambda api, p: host.run(p["handle"], lambda s: s.capture_thumbnail(p["record_id"])),
+            (handle, Param("record_id", "id")),
+        )
+        add(
+            "dcc.preview_options",
+            "What Create Preview offers for the open scene: its cameras, frame range, "
+            "resolution and label; ok false with a message when no preview can be made.",
+            lambda api, p: host.preview_options(p["handle"]),
+            (handle,),
+            "{ok, message, cameras, selected, start_frame, end_frame, resolution, label}",
+        )
+        add(
+            "dcc.create_preview",
+            "TM4's Create Preview: run the DCC's preview extractor on the open scene into a "
+            "new folder of its work version and record it there (every run is kept).",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.create_preview(
+                    cameras=p["cameras"],
+                    start_frame=p["start_frame"],
+                    end_frame=p["end_frame"],
+                    resolution=p["resolution"],
+                    label=p["label"],
+                ),
+            ),
+            (
+                handle,
+                Param("cameras", "array", required=False, nullable=True),
+                Param("start_frame", "number", required=False, nullable=True),
+                Param("end_frame", "number", required=False, nullable=True),
+                Param("resolution", "array", required=False, nullable=True),
+                Param("label", "string", required=False, default=""),
+            ),
+        )
+        add(
+            "dcc.check",
+            "The pre-flight before `action` (save, increment, ingest, new_work, open, "
+            "publish): what in the open scene differs from the project (fps, frame range, "
+            "DCC version), each finding fixable or blocking per the project's checks.",
+            lambda api, p: host.check(p["handle"], p["action"], p["record_id"]),
+            (
+                handle,
+                Param(
+                    "action",
+                    "string",
+                    required=False,
+                    default="save",
+                    enum=("save", "increment", "ingest", "new_work", "open", "publish"),
+                ),
+                Param("record_id", "id", required=False, nullable=True),
+            ),
+            "{findings: [{key, message, scene, expected, fixable, blocking}]}",
+        )
+        add(
+            "dcc.apply_project_settings",
+            "Set the open scene's fps, frame range and resolution (or only `keys`) from the "
+            "project's metadata for `record_id` (the open work by default).",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.apply_project_settings(p["record_id"], p["keys"]),
+            ),
+            (
+                handle,
+                Param("record_id", "id", required=False, nullable=True),
+                Param("keys", "array", required=False, nullable=True),
+            ),
         )
         add(
             "dcc.increment_version",
@@ -339,9 +609,88 @@ class DccHost:
         )
         add(
             "dcc.publish",
-            "TM4's Publish Scene: validate, extract and publish the open work version.",
-            lambda api, p: host.run(p["handle"], lambda s: s.publish(p["notes"])),
-            (handle, notes),
+            "TM4's Publish Scene: validate, extract and publish the open work version. "
+            "`ignore` is {validator: reason} for failed checks the artist chose to ignore; "
+            "every check's result is recorded on the publish version.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.publish(
+                    p["notes"],
+                    ignore=p["ignore"] or {},
+                    skip=p["skip"] or (),
+                    settings=p["settings"] or {},
+                    tracker=p["tracker"] or None,
+                ),
+            ),
+            (
+                handle,
+                notes,
+                Param("ignore", "object", required=False, nullable=True),
+                Param("skip", "array", required=False, nullable=True),
+                Param("settings", "object", required=False, nullable=True),
+                Param("tracker", "object", required=False, nullable=True),
+            ),
+        )
+        add(
+            "dcc.publish_start",
+            "dcc.publish without holding the request: starts the publish on the DCC's main "
+            "thread and answers at once; dcc.publish_progress reports its steps and, when "
+            "done, its DccResult. A publish may run for minutes (caches, playblasts).",
+            lambda api, p: host.start_publish(
+                p["handle"],
+                lambda s: s.publish(
+                    p["notes"],
+                    ignore=p["ignore"] or {},
+                    skip=p["skip"] or (),
+                    settings=p["settings"] or {},
+                    tracker=p["tracker"] or None,
+                ),
+            ),
+            (
+                handle,
+                notes,
+                Param("ignore", "object", required=False, nullable=True),
+                Param("skip", "array", required=False, nullable=True),
+                Param("settings", "object", required=False, nullable=True),
+                Param("tracker", "object", required=False, nullable=True),
+            ),
+            "{started, job}",
+        )
+        add(
+            "dcc.publish_plan",
+            "What a publish of the open work version will do: the work, about which publish "
+            "version it becomes, its checks and its extracts with their settings and files.",
+            lambda api, p: host.plan(p["handle"]),
+            (handle,),
+            "PublishPlan",
+        )
+        add(
+            "dcc.publish_progress",
+            "The running (or last) publish's step events, from `since` on, and its DccResult "
+            "once done: answered while the publish runs on the DCC's main thread.",
+            lambda api, p: host.progress(p["handle"], p["since"]),
+            (handle, Param("since", "integer", required=False, default=0)),
+            "{events, count, running, result}",
+        )
+        plugin = Param("plugin", "string")
+        add(
+            "dcc.validate",
+            "Run the open work version's scene validators (or just `plugin`) without "
+            "publishing; each result is in `checks`.",
+            lambda api, p: host.run(p["handle"], lambda s: s.validate(p["plugin"]), False),
+            (handle, Param("plugin", "string", required=False, nullable=True)),
+        )
+        add(
+            "dcc.fix",
+            "Run a validator's Fix on what it last found; `checks` holds its new result.",
+            lambda api, p: host.run(p["handle"], lambda s: s.fix(p["plugin"])),
+            (handle, plugin),
+        )
+        add(
+            "dcc.select",
+            "Select in the scene what a validator last found.",
+            lambda api, p: host.run(p["handle"], lambda s: s.select(p["plugin"]), False),
+            (handle, plugin),
         )
         add(
             "dcc.load",
@@ -355,18 +704,169 @@ class DccHost:
                 Param("force", "boolean", required=False, default=False),
             ),
         )
+        add(
+            "dcc.work_from_publish",
+            "TM4's Load on a publish: open a publish version's source scene and save it at "
+            "once as a new work version (of work_id, else work `name` in category_id, else "
+            "the publishing work), so nobody edits a published file.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.work_from_publish(
+                    p["publish_version_id"],
+                    work_id=p["work_id"],
+                    category_id=p["category_id"],
+                    name=p["name"],
+                    notes=p["notes"],
+                    force=p["force"],
+                ),
+            ),
+            (
+                handle,
+                Param("publish_version_id", "id"),
+                Param("work_id", "id", required=False, nullable=True),
+                Param("category_id", "id", required=False, nullable=True),
+                Param("name", "string", required=False, nullable=True),
+                Param("notes", "string", required=False, default=""),
+                Param("force", "boolean", required=False, default=False),
+            ),
+        )
+        add(
+            "dcc.ingest_work_version",
+            "TM4's Import and Reference of a work version: unprotected, so only with "
+            "accept_unsafe (the artist was warned), and never when the project's "
+            "publish.work_version_ingest is forbid. Stamped and tracked like a publish.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.ingest_work_version(
+                    p["work_version_id"],
+                    p["mode"],
+                    namespace=p["namespace"],
+                    ingestor=p["ingestor"],
+                    accept_unsafe=p["accept_unsafe"],
+                ),
+            ),
+            (
+                handle,
+                Param("work_version_id", "id"),
+                Param(
+                    "mode",
+                    "string",
+                    required=False,
+                    default="reference",
+                    enum=("import", "reference"),
+                ),
+                Param("namespace", "string", required=False, default=""),
+                Param("ingestor", "string", required=False, nullable=True),
+                Param("accept_unsafe", "boolean", required=False, default=False),
+            ),
+        )
+        add(
+            "dcc.open_read_only",
+            "TM4's Load on a non-source element: open a publish element read-only (a "
+            "read-only temporary copy), with no work version. Save and Increment Version "
+            "are refused while it is open.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.open_read_only(
+                    p["publish_version_id"], element=p["element"], force=p["force"]
+                ),
+            ),
+            (
+                handle,
+                Param("publish_version_id", "id"),
+                Param("element", "string", required=False, nullable=True),
+                Param("force", "boolean", required=False, default=False),
+            ),
+        )
         for mode in ("import", "reference"):
             add(
                 "dcc." + mode,
                 "TM4's %s: bring a file (a publish version's element) into the open scene."
                 % mode.title(),
                 lambda api, p, mode=mode: host.ingest(
-                    p["handle"], p["path"], mode, p["publish_version_id"]
+                    p["handle"],
+                    p["path"],
+                    mode,
+                    p["publish_version_id"],
+                    p["element"],
+                    p["ingestor"],
+                    p["namespace"],
+                    p["piece"],
+                    p["follow"],
                 ),
                 (
                     handle,
-                    Param("path", "string"),
+                    Param("path", "string", required=False, nullable=True),
                     Param("publish_version_id", "id", required=False, nullable=True),
+                    Param(
+                        "element",
+                        "string",
+                        required=False,
+                        nullable=True,
+                        description="The element's role or project-relative path "
+                        "(default: the entry element).",
+                    ),
+                    Param(
+                        "ingestor",
+                        "string",
+                        required=False,
+                        nullable=True,
+                        description="The ingestor plugin (default: the best match by role, "
+                        "then extension).",
+                    ),
+                    Param("namespace", "string", required=False, default=""),
+                    Param(
+                        "piece",
+                        "string",
+                        required=False,
+                        nullable=True,
+                        description="One piece of a bundle element (default: all of it).",
+                    ),
+                    Param(
+                        "follow",
+                        "string",
+                        required=False,
+                        nullable=True,
+                        description="live or promoted: bring it in from the publish's LIVE "
+                        "or PROMOTED folder so it follows that branch (default: pinned to "
+                        "the version).",
+                    ),
                 ),
             )
+        pv = Param("publish_version_id", "id")
+        add(
+            "dcc.inventory",
+            "What the open scene uses: one entry per stamped publish version, how it came "
+            "in, and whether it is out of date.",
+            lambda api, p: host.inventory(p["handle"]),
+            (handle,),
+        )
+        add(
+            "dcc.update_input",
+            "Move what a publish version brought in to another one (default: its live one).",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.update_input(p["publish_version_id"], p["to"])
+            ),
+            (handle, pv, Param("to", "id", required=False, nullable=True)),
+        )
+        add(
+            "dcc.select_input",
+            "Select in the scene what a publish version brought in.",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.select_input(p["publish_version_id"]), False
+            ),
+            (handle, pv),
+        )
+        add(
+            "dcc.remove_input",
+            "Take what a publish version brought in out of the scene.",
+            lambda api, p: host.run(p["handle"], lambda s: s.remove_input(p["publish_version_id"])),
+            (handle, pv),
+        )
+        add(
+            "dcc.ingestors",
+            "The ingestor plugins loaded for this DCC: name, label, roles, extensions, modes.",
+            lambda api, p: host.ingestors(p["handle"]),
+            (handle,),
+        )
         return registry

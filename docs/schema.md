@@ -46,10 +46,10 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `task` | subproject or project | `name` |
 | `category` | task | `name` (`Model`, `Rig`, `Animation`, ...; `create_task` makes the first ones, `create_category` adds more) |
 | `work` | category | `name` (TM4's constructed name `<task>_<category>_<name>`, or `<task>_<category>` when the typed name is empty), `dcc` |
-| `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation` |
+| `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
-| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
+| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
@@ -65,6 +65,23 @@ Names, statuses, notes, tags and deletion change over time, so they are
 annotation records, one per change. The latest change wins, judged by what
 each writer had seen (decision 0003). The rule lives in `tik_manager5.core.annotations`
 (`resolve_annotations`); `ProjectIndex` and `LocalCache` both call it.
+
+Omitting (TM4's soft hide, TM5-147) is a `status` annotation `"omitted"` on a task, work
+or publish; reviving writes `status` null. It is separate from `deleted`, so restoring
+never revives. The reason is a `note` "Omitted: <reason>" written right after it by the
+same person. The author of a work omits it (and its publish) with `write_work_versions`
+(action `omit_own`); a task, or anyone else's work, needs `review`. With the setting
+`publish.omitted_closes` the engine refuses new works, work versions and publishes under
+an omitted task or work, or on an omitted publish (`Omitted`, a `PermissionDenied`).
+
+Deleting (TM5-148) keeps its reason as a note "Deleted: <reason>". The structure needs
+`configure`; your own work or work version with nothing published from it needs
+`write_work_versions` (action `delete_own`); a publish version, published work and other
+people's work need `publish` (`delete_any`). A purge (`tik_manager5.engine.purge`, needs
+`configure`) removes the files of a record deleted on its own and everything under it,
+and writes `purged` `{at, by, files: [{path, sha256, size, folder}], missing}` on each
+work version and publish version it emptied and `{at, by, files: [], versions}` on the
+deleted record at the top. A record with `purged` on it or above it cannot be restored.
 
 1. **Actor.** An annotation's actor is the `actor` of the `record.created`
    event that names it. An annotation no event names yet (found only by a
@@ -163,7 +180,8 @@ right-click menus), with the same machinery:
 TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
 `start_frame`, `end_frame`, `mode`, `pixel_aspect`, `pre_roll`, `post_roll`,
 `pre_handle`, `post_handle`, `lens`, `camera`, `exposure`, `sub_steps`, `colorspace`,
-`<dcc>_version` (TM4's `defaults/metadata.json`, same names) and any key a studio adds.
+`<dcc>_version` (TM4's `defaults/metadata.json`, same names), `dcc_versions` (a
+`{dcc: version spec}` table, TM5-153) and any key a studio adds.
 
 - Setting a key on a record writes one annotation with `field` `metadata.<key>` and the
   value. Setting it again, or unsetting it (`value` null: "not set here, inherit"), is a
@@ -180,10 +198,24 @@ TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
   the imported commons `metadata.json` and the project's `project_metadata.json`. Other
   keys take any JSON value but null. People type values as text (`25`, `1920x1080`,
   `true`); `tik_manager5.core.metadata.parse_text` reads it by the key's type.
-- **DCCs.** Save New Work applies the resolved `fps`, `start_frame`/`end_frame` and
-  `resolution` to the scene before its first work version is saved; Save and Increment
-  Version leave the scene alone and report a mismatch, as TM4's metadata pre-checks do.
-  Publish plugins get the resolved values as `context.metadata`.
+- **DCCs.** Save New Work applies the resolved `fps`, frame range and `resolution` to the
+  scene before its first work version is saved. The playback range is
+  `start_frame - pre_handle` to `end_frame + post_handle`; the animation range widens it
+  by `pre_roll` and `post_roll`; a DCC with one range (Nuke, Blender, 3ds Max) takes the
+  range with handles. Publish plugins get the resolved values as `context.metadata`.
+- **Pre-flight (TM5-153).** Before Save, Increment Version, Ingest Version, Save New Work
+  and Export Selection as Work, the DCC compares its scene with the metadata
+  (`tik_manager5.engine.preflight`): `fps` (with a tolerance), all four frame range
+  values, and the running DCC against the version the project pins: `dcc_versions[dcc]`,
+  else TM4's `<dcc>_version`, read as a version spec (`2025` and `2025.*` match every
+  2025.x; `>=20.5,<21`; `!=2024`; numbers compare numerically, so 20.10 > 20.9). Before
+  Load only the version is checked; a work last saved in a newer major version warns.
+  The project's `checks` settings (`fps`, `frame_range`, `dcc_version`) say per check
+  `warn` (the default: the hub lists it with Fix, the action goes on), `block` (the DCC
+  refuses the action before a version number is claimed, until the scene is fixed) or
+  `off`. TM4 compared versions as exact strings and its farm and API paths skipped the
+  checks; here every caller of the bridge gets the same refusal. The hub also opens a
+  work's scene in an installed version the pin allows.
 - **TM4 import.** The values on TM4's project root and subprojects
   (`project_structure.json`) and a task's `metadata_overrides` become these annotations
   on the same records.
@@ -231,11 +263,31 @@ the built-in default.
   `setting.<section>.<key>` and the value; null unsets it there. The latest change wins as
   for every annotation above, and writing one needs `configure`.
 - `preview` holds fixed keys (TM4's preview settings: `thumbnail_resolution`, `format`,
-  `codec`, `crf_value`, the HUD and display options...), each checked against its declared
-  type. `categories` and `metadata` hold definitions, merged name by name across the scopes:
+  `codec`, `crf_value`, `ffmpeg_path`, the HUD and display options...), each checked
+  against its declared type. Preview extractors get them as `PluginContext.preview`
+  (TM5-105): Maya's Multi Preview takes its HUDs, viewport, gates and size from them (the
+  task's `resolution` metadata and a value set on the category win), and with
+  `post_conversion` writes one H.264 mp4 per camera as a `review` element when ffmpeg is
+  found (`ffmpeg_path`, then `TIK_FFMPEG`, then `PATH`; `tik_manager5.media`). The hub's
+  Play preview opens those videos, one per camera. `checks` (Scene Checks, project and
+  studio) holds `fps`, `frame_range` and `dcc_version`, each `warn`, `block` or `off`: the
+  pre-flight's policies (TM5-153, see Metadata). `categories` and `metadata` hold definitions, merged name by name across the scopes:
   a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
-  enum}` (TM4's types). The user's own file holds `general` (`studio_folder`,
-  `user_templates`) and `viewers`.
+  enum}` (TM4's types). `plugins` (Plugin Settings, project and studio, TM5-169) holds
+  one definition per plugin name, `{setting: value}` with groups as nested objects; the
+  project's entry goes on top of the studio's setting by setting, never replacing it whole.
+  The user's own file holds `general` (`studio_folder`, `user_templates`) and `viewers`.
+- A publish resolves each plugin's settings in this order, nearest last: the plugin's
+  default, the studio's `plugins` entry, the project's, the step's own (the category's
+  `settings`, or a workflow file's), the metadata a setting follows, then the artist's
+  value for this publish (the Publish window). Metadata reaches a setting only through a
+  declared binding, `Setting(None, from_metadata="start_frame")`: TM4 applied any metadata
+  key with a setting's name, so a `resolution` key could change a texture size by
+  accident. Each step of a publish version's `workflow` provenance lists the values that
+  were not the plugin's default under `settings`, each with its `source` (`studio`,
+  `project`, `category`, `workflow`, `metadata` with the metadata `key` and the record it
+  came `from`, or `artist`). A setting a plugin does not declare, or of the wrong type, is
+  not used and the publish says so.
 - The studio record lives in the studio folder's own store, `<studio folder>/.tik-studio`, and
   has a fixed id so concurrent first writers create one record.
 
@@ -526,13 +578,14 @@ layout:
 ```
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/<work>/<work>_v<NNN>.<ext>
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/thumbnails/<work>_v<NNN>_thumbnail.jpg
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/previews/<work>_v<NNN>/<run>/<files>
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/<files>
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/manifest.json
 ```
 
 `<work>` is the work's constructed name (`anim_Animation_main`), so a work
-version file reads `anim_Animation_main_v003.ma`. `publish` and `thumbnails`
-are reserved work folder names. Names go through the sanitizer (reserved
+version file reads `anim_Animation_main_v003.ma`. `publish`, `thumbnails` and
+`previews` are reserved work folder names. Names go through the sanitizer (reserved
 Windows names, case, NFC) before they reach the disk. Renaming a record never
 moves these files.
 
@@ -540,7 +593,11 @@ Where this differs from TM4:
 
 - Each publish version is its own `v<NNN>/` folder with a `manifest.json`
   (roles, sizes, SHA-256); TM4 writes publish files flat into
-  `publish/<work>/`, next to its `.tik` database.
+  `publish/<work>/`, next to its `.tik` database. The manifest also keeps each
+  folder element's per-file hash tree (`files: {<role>: {<relative path>:
+  [sha256, size]}}`), so `verify` names the file that changed, went missing or
+  was added. The publish's thumbnail is copied into the folder too
+  (`thumbnail.<ext>`), so the package carries everything that describes it.
 - Thumbnails live in the project tree next to the DCC folder; TM4 keeps them
   in its database folder.
 - TM4 keeps work and publish metadata in per-work JSON files; TM5 keeps

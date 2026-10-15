@@ -89,6 +89,25 @@ PRINCIPAL = Param(
 )
 
 
+def _tracker_source(spec: Any):
+    """``(port, tracker project, spec)`` for project.create's ``tracker``, or None."""
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or not all(
+        isinstance(spec.get(k), str) and spec.get(k) for k in ("tracker", "url", "project_id")
+    ):
+        raise InvalidParams("tracker must be {tracker, url, project_id}")
+    from tik_manager5.trackers import open_tracker
+
+    port = open_tracker(spec["tracker"], spec["url"])
+    port.connect()
+    wanted = spec["project_id"]
+    found = next((x for x in port.projects() if x.id == wanted), None)
+    if found is None:
+        found = port.project(wanted)
+    return port, found, spec
+
+
 # project.check_new / project.create ------------------------------------------------
 @method(
     "project.check_new",
@@ -154,9 +173,19 @@ def _project_templates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             "no structure (the project starts empty).",
         ),
         PRINCIPAL,
+        Param(
+            "tracker",
+            "object",
+            required=False,
+            nullable=True,
+            description="Make it from a tracker project (TM4's create from Kitsu/ShotGrid): "
+            "{tracker, url, project_id, push_on_publish?, publish_status?}. The project is "
+            "linked to it and synced once (tracker.sync), categories defined for its task "
+            "types. The tracker project is looked up before anything is written.",
+        ),
     ),
     result="{project_root, metadata_root, project: Record, metadata: Record[], "
-    "template: Template | null, structure: Record[]}",
+    "template: Template | null, structure: Record[], sync: SyncResult | null}",
 )
 def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     check = check_new_project(p["parent_folder"], p["name"])
@@ -170,6 +199,7 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     if p["template"] is not None and p["template"].strip():
         template = find_templates().get(p["template"])  # InvalidTemplate before any write
     principal = parse_principal(p["principal"]) or api.principal
+    source = _tracker_source(p["tracker"])  # refuses an unknown tracker project first
     root = Path(check.project_root or "")
     root.mkdir(exist_ok=True)
     actor = f"{principal.id}@{api.host}"
@@ -186,8 +216,22 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         structure = [r for r in structure if r not in written]
     else:
         written = [engine.set_metadata(project.id, key, value) for key, value in values.items()]
+    synced = None
+    if source is not None:
+        from tik_manager5.trackers.create import start_from_tracker
+
+        port, found, spec = source
+        synced = start_from_tracker(
+            engine,
+            port,
+            found,
+            push_on_publish=bool(spec.get("push_on_publish", True)),
+            publish_status=str(spec.get("publish_status") or ""),
+            drives_structure=bool(spec.get("drives_structure", False)),
+        ).to_dict()
     store_root = getattr(store, "root", None)
     return {
+        "sync": synced,
         "project_root": str(root),
         "metadata_root": None if store_root is None else str(store_root),
         "project": project.to_dict(),

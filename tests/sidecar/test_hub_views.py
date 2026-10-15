@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from tik_manager5.engine.errors import BatchRefused
 from tik_manager5.sidecar.api import Dispatcher
-from tik_manager5.sidecar.errors import InvalidParams
+from tik_manager5.sidecar.errors import InvalidParams, error_for
 
 from ..engine.conftest import FakeSceneHandler
 from .conftest import ARDA
@@ -45,8 +46,18 @@ def test_project_tree(api, opened):
         "deleted": False,
         "conflicts": [],
         "trackers": [],
+        "locked_by": "",
+        "omitted": None,
+        "deleted_info": None,
+        "created_by": by_id[opened["shot"]["id"]]["created_by"],
     }
+    assert by_id[opened["shot"]["id"]]["created_by"]
     assert by_id[opened["task"]["id"]]["type"] == ""
+    # TM5-157: task kind and assignees on tasks, version counts on works (no file reads).
+    assert by_id[opened["task"]["id"]]["task_kind"] == "shot"
+    assert by_id[opened["task"]["id"]]["assignees"] == []
+    work_node = by_id[opened["work"]["id"]]
+    assert (work_node["version_count"], work_node["latest_number"]) == (1, 1)
     assert by_id[opened["category"]["id"]]["name"] == "Animation"
     assert by_id[opened["work"]["id"]]["type"] == "maya"
     assert by_id[publish_id]["parent_id"] == opened["work"]["id"]
@@ -121,6 +132,7 @@ def test_publish_versions_details(api, opened, tmp_path):
         "publish_id": None,
         "live_id": None,
         "promoted_id": None,
+        "stable": {},
         "publish_versions": [],
     }
     pub1 = engine.publish(v1.id, extract, "cache")
@@ -146,7 +158,18 @@ def test_publish_versions_details(api, opened, tmp_path):
             "publish_label": "anim_Animation_main",
         }
     ]
-    assert first["thumbnail_path"] is None
+    # The work version's thumbnail is kept in the package (TM5-167).
+    assert first["thumbnail_path"].endswith("v001/thumbnail.jpg")
+    assert result["stable"] == {}
+
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    assert engine.publishing.refresh_stable_paths(pub1.parent_id) == []
+    stable = c("publish_versions.details", work_id=work_id)["stable"]
+    assert stable["live"]["publish_version_id"] == pub2.id and stable["live"]["number"] == 2
+    assert stable["promoted"]["number"] == 1
+    assert stable["live"]["path"].endswith("LIVE")
+    unchecked = c("publish_versions.details", work_id=work_id, check_files=False)
+    assert unchecked["stable"] == stable
 
 
 def test_publish_versions_details_wrong_kind(opened):
@@ -329,3 +352,135 @@ def test_cache_files_differ_per_project_and_actor(tmp_path):
     assert a != cache_file(tmp_path, "/mnt/b/show", "arda@ws1")
     assert a != cache_file(tmp_path, "/mnt/a/show", "anil@ws1")
     assert a.name.startswith("show-") and a.suffix == ".sqlite"
+
+
+def test_publish_versions_dependencies(api, opened):
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
+
+    def extract(directory):
+        (directory / "cache.abc").write_bytes(b"abc")
+        return [("cache", directory / "cache.abc")]
+
+    pub1 = engine.publish(v1.id, extract, "cache")
+    pub2 = engine.publish(v1.id, extract, "cache", inputs=[pub1.id])
+    up = c("publish_versions.dependencies", record_id=pub2.id)
+    (used,) = up["root"]["children"]
+    assert used["id"] == pub1.id and used["out_of_date"] and up["out_of_date"] == 1
+    down = c("publish_versions.dependencies", record_id=work_id, direction="down")
+    assert down["root"]["kind"] == "publish" and down["root"]["children"] == []
+
+
+def test_omit_and_revive(api, opened):
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    record = c("records.omit", record_id=work_id, reason="a duplicate")
+    assert record["body"]["value"] == "omitted"
+    node = next(n for n in c("project.tree")["nodes"] if n["id"] == work_id)
+    assert node["status"] == "omitted"
+    assert (node["omitted"]["by"], node["omitted"]["reason"]) == ("arda", "a duplicate")
+    engine = api.project(opened["handle"]).engine
+    engine.set_setting("publish", "omitted_closes", True)
+    with pytest.raises(Exception, match="revive it to save new work versions"):
+        engine.new_work_version(work_id, FakeSceneHandler())
+    c("records.revive", record_id=work_id)
+    node = next(n for n in c("project.tree")["nodes"] if n["id"] == work_id)
+    assert node["status"] is None and node["omitted"] is None
+    with pytest.raises(Exception, match="expected a task or work or publish"):
+        c("records.omit", record_id=opened["category"]["id"])
+
+
+def test_delete_impact_reason_restore_with_parents_and_purge(api, opened, tmp_path):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    assert c("records.delete_impact", record_id=opened["task"]["id"])["counts"] == {
+        "subproject": 0,
+        "task": 0,
+        "category": 1,
+        "work": 1,
+        "work_version": 1,
+        "publish_version": 0,
+    }
+    c("work_versions.delete", work_version_id=v1.id, reason="bad save")
+    c("structure.delete", record_id=opened["task"]["id"], reason="wrong task")
+    tree = c("project.tree", include_deleted=True)["nodes"]
+    task = next(n for n in tree if n["id"] == opened["task"]["id"])
+    assert (task["deleted_info"]["by"], task["deleted_info"]["reason"]) == ("arda", "wrong task")
+    c("work_versions.restore", work_version_id=v1.id, with_parents=True)
+    assert not engine.is_deleted(opened["task"]["id"])
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert detail["deleted_info"] is None
+
+    c("works.delete", work_id=opened["work"]["id"], reason="duplicate")
+    planned = c("purge.plan")
+    (item,) = planned["items"]
+    assert item["record_id"] == opened["work"]["id"] and item["reason"] == "duplicate"
+    assert planned["size"] == item["size"] > 0
+    done = c("purge.run", record_ids=[item["record_id"]])
+    assert done["purged"] == [opened["work"]["id"]] and done["freed"] > 0
+    assert not (tmp_path / v1.body["scene_path"]).exists()
+    assert c("purge.plan")["items"] == []
+
+
+def test_replace_a_thumbnail_and_read_the_history(api, opened, tmp_path):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    grab = tmp_path / "grab.png"
+    grab.write_bytes(b"\x89PNG")
+    done = c("records.replace_thumbnail", record_id=v1.id, source_path=str(grab), source="screen")
+    assert (
+        done["abs_path"].endswith(".png")
+        and done["path"] == done["annotation"]["body"]["value"]["path"]
+    )
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert detail["thumbnail_path"] == done["abs_path"]
+    history = c("records.thumbnails", record_id=v1.id)["thumbnails"]
+    assert [(h["source"], h["current"], h["exists"]) for h in history] == [
+        ("screen", True, True),
+        ("saved", False, True),
+    ]
+    with pytest.raises(Exception, match="source"):
+        c("records.replace_thumbnail", record_id=v1.id, source_path=str(grab), source="camera")
+
+
+def test_read_a_versions_previews(api, opened):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert (detail["previews"], detail["preview_media"]) == (0, None)
+    folder = engine.new_preview_folder(v1.id)
+    frames = folder / "frames"
+    frames.mkdir()
+    for frame in (1, 2):
+        (frames / f"cam.{frame:04d}.jpg").write_bytes(b"jpg")
+    engine.record_preview(v1.id, folder, [("preview", frames)], label="first")
+    (folder2 := engine.new_preview_folder(v1.id)).joinpath("cam.mp4").write_bytes(b"mp4")
+    engine.record_preview(v1.id, folder2, [("review", folder2 / "cam.mp4")])
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert detail["previews"] == 2 and detail["preview_media"].endswith("cam.mp4")
+    previews = c("records.previews", record_id=v1.id)["previews"]
+    assert [p["label"] for p in previews] == ["", "first"]
+    assert previews[0]["movies"][0]["exists"] and previews[0]["sequences"] == []
+    (sequence,) = previews[1]["sequences"]
+    assert (sequence["first"], sequence["last"], sequence["exists"]) == (1, 2, True)
+    assert sequence["abs_first_file"].endswith("cam.0001.jpg")
+
+
+def test_create_tasks_checks_every_parent_first(api, opened):
+    c = opened["call"]
+    project_id = opened["project"]["id"]
+    shot_id = opened["shot"]["id"]
+    with pytest.raises(BatchRefused) as refused:
+        c("create.tasks", parent_ids=[project_id, shot_id], name="anim")
+    data = error_for(refused.value)["data"]
+    assert data["type"] == "BatchRefused"
+    assert [p["record_id"] for p in data["problems"]] == [shot_id]
+    names = {n["name"] for n in c("project.tree")["nodes"] if n["kind"] == "task"}
+    assert names == {"anim"}  # nothing created at the root either
+    made = c("create.tasks", parent_ids=[project_id, shot_id], name="fx", categories=["FX"])
+    assert [t["parent_id"] for t in made["tasks"]] == [project_id, shot_id]

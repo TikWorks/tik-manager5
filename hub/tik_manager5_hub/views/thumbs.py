@@ -8,7 +8,10 @@ thread) when it lands, and views repaint. Loads are newest-first, so the rows on
 come in before ones scrolled past.
 
 A work version's thumbnail is written once when the version is saved, so a loaded image
-stays valid; ``clear()`` (Refresh) forgets everything.
+stays valid (a replacement is a new file, TM5-151); ``clear()`` (Refresh) forgets everything.
+
+``fit=True`` scales the image to fit inside the box, keeping all of it (the caller
+letterboxes it); the default fills the box and crops the middle.
 """
 
 from __future__ import annotations
@@ -19,13 +22,24 @@ from collections import OrderedDict
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QRect, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-__all__ = ["Thumbnails", "thumbnails"]
+__all__ = ["Thumbnails", "is_image", "thumbnails"]
 
 _MISSING = object()
+_FORMATS: set[str] = set()
 
 
-def _load(path: str, width: int, height: int) -> QImage | None:
-    """``path`` scaled to fill width x height and centre-cropped; None when unreadable."""
+def is_image(path: str | None) -> bool:
+    """True when Qt reads files with ``path``'s extension (a file work's image)."""
+    if not path:
+        return False
+    if not _FORMATS:
+        _FORMATS.update(bytes(f).decode().lower() for f in QImageReader.supportedImageFormats())
+    return path.rsplit(".", 1)[-1].lower() in _FORMATS if "." in path else False
+
+
+def _load(path: str, width: int, height: int, fit: bool = False) -> QImage | None:
+    """``path`` scaled to fill width x height and centre-cropped (``fit``: scaled to fit
+    inside it, uncropped); None when unreadable."""
     # Read the bytes in Python, which lets other threads run while the share answers.
     # Qt's own file reads hold the interpreter lock, so on a share every thumbnail
     # opened that way froze the window for the length of the network round trip.
@@ -41,6 +55,13 @@ def _load(path: str, width: int, height: int) -> QImage | None:
     size = reader.size()
     if size.isValid() and size.width() > 0 and size.height() > 0:
         # Decode straight at the target size: much less work for big frames.
+        if fit:
+            scale = min(width / size.width(), height / size.height(), 1.0)
+            reader.setScaledSize(
+                QSize(max(1, round(size.width() * scale)), max(1, round(size.height() * scale)))
+            )
+            image = reader.read()
+            return None if image.isNull() else image
         scale = max(width / size.width(), height / size.height())
         w = max(width, round(size.width() * scale))
         h = max(height, round(size.height() * scale))
@@ -48,6 +69,15 @@ def _load(path: str, width: int, height: int) -> QImage | None:
     image = reader.read()
     if image.isNull():
         return None
+    if fit:
+        if image.width() > width or image.height() > height:
+            image = image.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        return image
     if image.width() != width or image.height() != height:
         image = image.scaled(
             width,
@@ -79,10 +109,10 @@ class Thumbnails(QObject):
         for n in range(workers):
             threading.Thread(target=self._work, name=f"tik-thumbs-{n}", daemon=True).start()
 
-    def get(self, path: str | None, width: int, height: int) -> QPixmap | None:
+    def get(self, path: str | None, width: int, height: int, fit: bool = False) -> QPixmap | None:
         if not path:
             return None
-        key = (path, width, height)
+        key = (path, width, height, fit)
         found = self._cache.get(key)
         if found is not None:
             self._cache.move_to_end(key)
@@ -94,9 +124,9 @@ class Thumbnails(QObject):
                 self._cond.notify()
         return None
 
-    def missing(self, path: str | None, width: int, height: int) -> bool:
+    def missing(self, path: str | None, width: int, height: int, fit: bool = False) -> bool:
         """True once a load found no readable image at ``path``."""
-        return bool(path) and self._cache.get((path, width, height)) is _MISSING
+        return bool(path) and self._cache.get((path, width, height, fit)) is _MISSING
 
     def clear(self) -> None:
         with self._cond:

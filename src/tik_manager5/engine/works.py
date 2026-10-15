@@ -1,5 +1,5 @@
-"""New Work from File (TM4's ``create_work_from_path``): a file on disk becomes a work's
-next work version.
+"""New Work from File (TM4's ``create_work_from_path``): a file or a folder on disk becomes
+a work's next work version; Publish Snapshot and Direct Publish (TM5-107) publish it as is.
 
 The hub has no DCC, so the scene is not saved by one: the chosen file is copied, as is,
 to the path the engine generates in TM4's layout
@@ -7,38 +7,64 @@ to the path the engine generates in TM4's layout
 the file's extension unless the person picks one; a file no DCC opens makes a
 ``standalone`` work. The copy goes through the normal save flow (claim, write, record,
 ``latest`` pointer, event), so everything that reads work versions sees it.
+
+Better than TM4 (TM5-107): a folder becomes a real folder work version, not a zero-byte
+placeholder; every copy is verified against its source by sha256 and the work version
+records each file's hash and size, so ``tik verify`` can check it; where the file came
+from (path, vendor, when it was received) is recorded as write-once delivery provenance;
+an image is its own thumbnail. A snapshot publish is a normal publish (gates, inputs,
+thumbnail, hooks) whose element is the work version's file or folder, hashed again and
+compared with the work version before it is committed.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
+from tik_manager5.core import dccs
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.errors import NameCollision, ParentDeleted, SourceFileError
+from tik_manager5.engine.errors import (
+    NameCollision,
+    ParentDeleted,
+    PublishError,
+    SceneChanged,
+    SourceFileError,
+)
+from tik_manager5.engine.publishing import (
+    current_scene_sha256,
+    hash_file,
+    hash_tree,
+    recorded_scene_sha256,
+)
 
 __all__ = [
     "DCC_EXTENSIONS",
     "STANDALONE",
     "FileCopy",
+    "FolderCopy",
+    "SNAPSHOT_ROLE",
     "Works",
     "dcc_for_file",
 ]
 
-#: The scene extensions each DCC opens. Anything else is a standalone file.
-DCC_EXTENSIONS: dict[str, tuple[str, ...]] = {
-    "maya": (".ma", ".mb"),
-    "houdini": (".hip", ".hipnc", ".hiplc"),
-    "nuke": (".nk", ".nknc"),
-    "blender": (".blend",),
-}
+#: The scene extensions each DCC opens (``tik_manager5.core.dccs``, the one table).
+#: Anything else is a standalone file.
+DCC_EXTENSIONS: dict[str, tuple[str, ...]] = dccs.extensions()
 
 #: TM4's DCC name for a work that is just files (an image, a PDF, a reference video).
 STANDALONE = "standalone"
+#: The element a snapshot publish makes (TM4's standalone ``snapshot`` extract).
+SNAPSHOT_ROLE = "snapshot"
+#: Files that are their own thumbnail.
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
 
 
 def dcc_for_file(path: str | os.PathLike[str]) -> str:
@@ -51,28 +77,72 @@ def dcc_for_file(path: str | os.PathLike[str]) -> str:
 
 
 class FileCopy:
-    """A ``SceneHandler`` whose "scene" is a file already on disk: ``save_as`` copies it."""
+    """A ``SceneHandler`` whose "scene" is a file already on disk: ``save_as`` copies it
+    and checks the copy against the source by sha256 (``copied_sha256``)."""
+
+    folder = False
 
     def __init__(self, source: Path, dcc: str):
         self.source = source
         self.name = dcc
         self.formats = [source.suffix]
+        self.copied_sha256: str | None = None
+        self.copied_files: dict[str, list] | None = None
 
     def version(self) -> str:
         return ""
 
     def save_as(self, path: str | os.PathLike[str]) -> str:
+        expected = hash_file(self.source)[0]
         shutil.copyfile(self.source, path)
+        copied = hash_file(path)[0]
+        if copied != expected:
+            raise SourceFileError(
+                f"the copy of {self.source.name} does not match it (sha256); "
+                "the storage may be failing"
+            )
+        self.copied_sha256 = copied
         return str(path)
 
     def save(self, path: str | os.PathLike[str] | None = None) -> None:
         raise NotImplementedError("a copied file is never saved over")
 
     def thumbnail(self, path: str | os.PathLike[str], width: int, height: int) -> str | None:
-        return None
+        """An image is its own thumbnail; the hub scales it."""
+        image = _first_image(self.source)
+        if image is None:
+            return None
+        shutil.copyfile(image, path)
+        return str(path)
 
     def read_input_stamps(self) -> list[str]:
         return []
+
+
+class FolderCopy(FileCopy):
+    """A folder already on disk becomes a folder work version: ``save_as`` copies the tree
+    and checks every file against the source by sha256 (``copied_files``)."""
+
+    folder = True
+
+    def __init__(self, source: Path, dcc: str):
+        super().__init__(source, dcc)
+        self.formats = []
+
+    def save_as(self, path: str | os.PathLike[str]) -> str:
+        target = Path(path)
+        expected_sha, _size, expected = hash_tree(self.source)
+        if not expected:
+            raise SourceFileError(f"{self.source} has no files")
+        shutil.copytree(self.source, target)
+        copied_sha, _size, copied = hash_tree(target)
+        if copied_sha != expected_sha:
+            bad = sorted(r for r in set(expected) | set(copied) if expected.get(r) != copied.get(r))
+            raise SourceFileError(
+                f"the copy of {self.source.name} does not match it (sha256): " + ", ".join(bad[:5])
+            )
+        self.copied_sha256, self.copied_files = copied_sha, copied
+        return str(target)
 
 
 class Works:
@@ -89,13 +159,19 @@ class Works:
         file_path: str | os.PathLike[str],
         dcc: str | None = None,
         notes: str = "",
+        vendor: str = "",
+        template: Mapping[str, Any] | None = None,
     ) -> tuple[Record, Record, bool]:
-        """Copy ``file_path`` in as the next work version of the work ``name`` in a category.
+        """Copy ``file_path`` (a file, or a folder: TM5-107) in as the next work version of
+        the work ``name`` in a category. ``template`` (``{id, scope, label}``) says it was a
+        scene template (TM5-149).
 
         As in TM4, a live work of that name and DCC gets a new work version; otherwise a
         work is created first. Returns ``(work, work_version, created)``. ``dcc`` defaults
-        to the one the extension names (``standalone`` for other files). The file must
-        exist, be a file and have an extension; nothing is written when it does not.
+        to the one the extension names (``standalone`` for other files and folders). A
+        file must have an extension; a folder must hold files. Nothing is written when
+        the source is not usable. The work version records where it came from
+        (``delivery``: source path, ``vendor`` when given, when it was received).
         """
         self.ctx.authorize(principal, "create_work", category_id)
         category = self.ctx.get(category_id, "category")
@@ -105,7 +181,7 @@ class Works:
         name = name.strip()
         if name:
             naming.check_name(name, "work name")
-        dcc = (dcc or "").strip() or dcc_for_file(source)
+        dcc = (dcc or "").strip() or (STANDALONE if source.is_dir() else dcc_for_file(source))
         naming.sanitize_component(dcc)
         index = self.ctx.index
         for record_id in index.lineage(category.id):
@@ -130,10 +206,81 @@ class Works:
                     f"the deleted work {exc.existing!r} still owns that folder: restore it "
                     "(Show deleted), or pick another name",
                 ) from None
+        delivery = {
+            "source_path": str(source),
+            # When it came in, as data to read; never used to order anything.
+            "received": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        if isinstance(vendor, str) and vendor.strip():
+            delivery["vendor"] = vendor.strip()
+        if template:
+            delivery["template"] = {k: str(template.get(k) or "") for k in ("id", "scope", "label")}
+        if source.is_dir():
+            handler: FileCopy = FolderCopy(source, dcc)
+            file_format = None
+        else:
+            handler, file_format = FileCopy(source, dcc), source.suffix
         work_version = self.work_versions.new_work_version(
-            work.id, principal, FileCopy(source, dcc), notes, file_format=source.suffix
+            work.id, principal, handler, notes, file_format=file_format, delivery=delivery
         )
         return work, work_version, created
+
+    def publish_snapshot(
+        self,
+        principal: Principal,
+        publishing: Any,
+        work_version_id: str,
+        notes: str,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+        required: Iterable[str] = (),
+    ):
+        """TM4's Publish Snapshot: publish a work version's file or folder as it is. The
+        element (role ``snapshot``) is a copy, hashed and compared with the work version's
+        recorded hash before the commit; a folder records its sequences and pieces like
+        any bundle. Notes are required. Returns the publish version record."""
+        if not isinstance(notes, str) or not notes.strip():
+            raise ValueError("say what this snapshot is: a snapshot publish needs notes")
+        self.ctx.authorize(principal, "publish", work_version_id)
+        work_version = self.ctx.get(work_version_id, "work_version")
+        source = self.ctx.abs_path(work_version.body["scene_path"])
+        if not source.exists():
+            raise SourceFileError(f"the file of this work version is missing: {source}")
+        # The work version must still be what was saved (TM5-106): check before a number
+        # is claimed, then check the copy against it.
+        recorded = recorded_scene_sha256(self.ctx, work_version)
+        if recorded and current_scene_sha256(self.ctx, work_version) != recorded:
+            number = int(work_version.body.get("number", 0))
+            raise SceneChanged(
+                f"the file of work version v{number:03d} changed after it was saved; "
+                "copy it in again as a new work version to publish it"
+            )
+
+        def extract(directory: Path):
+            target = Path(directory) / source.name
+            if source.is_dir():
+                shutil.copytree(source, target)
+            else:
+                shutil.copyfile(source, target)
+            copied = hash_file(target)[0]
+            if recorded and copied != recorded:
+                raise PublishError(
+                    f"the copy of {source.name} does not match its work version (sha256)"
+                )
+            return [(SNAPSHOT_ROLE, target)]
+
+        snapshot = {"source": work_version.body["scene_path"]}
+        if work_version.body.get("delivery"):
+            snapshot["delivery"] = dict(work_version.body["delivery"])
+        return publishing.publish(
+            work_version_id,
+            principal,
+            extract,
+            SNAPSHOT_ROLE,
+            notes=notes.strip(),
+            validations=validations,
+            required=list(required),
+            snapshot=snapshot,
+        )
 
     def _existing(self, category_id: str, full_name: str, dcc: str) -> Record | None:
         """The live work with this constructed name and DCC (case-insensitive), if any."""
@@ -146,12 +293,26 @@ class Works:
         return None
 
 
+def _first_image(source: Path) -> Path | None:
+    """The file itself when it is an image; a folder's first image (by name)."""
+    if source.is_file():
+        return source if source.suffix.lower() in IMAGE_EXTENSIONS else None
+    for path in sorted(source.rglob("*")):
+        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+            return path
+    return None
+
+
 def _source(file_path: str | os.PathLike[str]) -> Path:
     if not isinstance(file_path, (str, os.PathLike)) or not str(file_path).strip():
-        raise SourceFileError("choose a file")
+        raise SourceFileError("choose a file or a folder")
     source = Path(os.path.abspath(file_path))
     if source.is_dir():
-        raise SourceFileError(f"{source} is a folder; New Work from File takes one file")
+        if not os.access(source, os.R_OK | os.X_OK):
+            raise SourceFileError(f"{source} cannot be read")
+        if not any(p.is_file() for p in source.rglob("*")):
+            raise SourceFileError(f"{source} has no files")
+        return source
     if not source.is_file():
         raise SourceFileError(f"there is no file at {source}")
     if not source.suffix or source.suffix == ".":
