@@ -110,6 +110,7 @@ class MaxHandler(DccHandler):
     name = "3dsmax"
     formats = list(MAX_FORMATS)
     thumbnails_enabled = True
+    single_range = True
 
     def get_dcc_version(self) -> str:
         return str(max_year())

@@ -926,7 +926,7 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
-            for name in ("preview", "publish", "categories", "metadata"):
+            for name in ("preview", "checks", "publish", "categories", "metadata"):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
                     continue

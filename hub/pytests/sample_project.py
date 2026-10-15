@@ -725,9 +725,25 @@ def maya(runtime_dir: Path) -> None:
             self.hue = 0.6
             self.stamps: dict[str, tuple[str, int]] = {}
             self.notes: dict[str, dict] = {}
+            self.fps = 24.0
+            self.ranges = (1.0, 1.0, 100.0, 100.0)
 
         def get_dcc_version(self) -> str:
             return "2025"
+
+        def get_fps(self):
+            return self.fps
+
+        def set_fps(self, fps) -> None:
+            self.fps = float(fps)
+
+        def get_ranges(self):
+            from tik_bridge.handlers.base import FrameRanges
+
+            return FrameRanges(*self.ranges)
+
+        def set_ranges(self, ranges) -> None:
+            self.ranges = tuple(float(v) for v in ranges)
 
         def _save_as(self, abs_path: str) -> str:
             Path(abs_path).write_text("maya scene\n")

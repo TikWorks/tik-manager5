@@ -504,3 +504,59 @@ def test_a_refused_scene_action_shows_why():
     )
     assert info.value.data["details"][0].startswith("no_todo")
     assert scene_details({"details": ["a", "b"]}) == "a\nb"
+
+
+def test_scene_checks_before_increment_fix_and_block(maya_window, dialogs, monkeypatch):
+    """TM5-153: Increment Version first lists what the scene gets wrong; Fix sets it from
+    the project; a blocking check keeps Continue off until it is fixed."""
+    from PySide6.QtWidgets import QDialog
+
+    from tik_manager5_hub.views.preflight_dialog import PreflightDialog
+
+    window, info, _runtime = maya_window
+    dialogs.answers = [{"notes": "Saved for the checks"}]
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.ingest_version()  # the stand-in Maya now has a work open (24 fps, 1-100)
+    window.settle()
+    api = window.api
+    api.call("metadata.set", record_id=info["project_id"], key="fps", value=25)
+    api.call("settings.set", scope="project", section="checks", key="fps", value="block")
+
+    seen = []
+
+    def drive(dialog):
+        seen.append(dialog)
+        keys = [f["key"] for f in dialog.findings]
+        assert keys == ["fps"]  # the sample project sets no frame range
+        assert not dialog.continue_button.isEnabled()  # blocked
+        assert "24 fps; the project says 25 fps" in dialog.findings[0]["message"]
+        dialog.findChild(QPushButton, "fix_fps").click()
+        return dialog.result()
+
+    monkeypatch.setattr(PreflightDialog, "exec", drive)
+    before = window.works_panel.selected_version()["number"]
+    dialogs.answers = [{"notes": "After the fix"}]
+    window.increment_version()
+    window.settle()
+    assert len(seen) == 1 and seen[0].result() == QDialog.DialogCode.Accepted  # all fixed
+    assert window.works_panel.selected_version()["number"] == before + 1
+    assert api.call("dcc.check")["findings"] == []
+
+    # Cancelling the checks saves nothing.
+    api.call("metadata.set", record_id=info["project_id"], key="fps", value=30)
+    monkeypatch.setattr(PreflightDialog, "exec", lambda d: QDialog.DialogCode.Rejected)
+    window.increment_version()
+    window.settle()
+    assert window.works_panel.selected_version()["number"] == before + 1
+
+    # Check Scene from the DCC bar shows the same, with Close and no Continue.
+    shown = []
+    monkeypatch.setattr(
+        PreflightDialog, "exec", lambda d: shown.append(d) or QDialog.DialogCode.Rejected
+    )
+    assert window.dcc_bar.check.isEnabled()
+    window.dcc_bar.check.click()
+    (dialog,) = shown
+    assert dialog.only_checking and not dialog.continue_button.isVisibleTo(dialog)
+    assert [f["key"] for f in dialog.findings] == ["fps"]

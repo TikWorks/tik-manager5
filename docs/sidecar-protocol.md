@@ -1699,6 +1699,21 @@ runs, on the open scene into a new folder of its work version and records it (se
 `records.previews`); the values given win over the category's, the studio's and the
 extractor's own. A failed run records nothing.
 
+#### `dcc.check`, `dcc.apply_project_settings`
+`dcc.check` `{handle, action?, record_id?}` → `{findings: [{key, message, scene, expected,
+fixable, blocking}]}`: the pre-flight before `action` (`save`, the default, `increment`,
+`ingest`, `new_work`, `open`, `publish`; TM5-153). `record_id` is the record whose
+metadata applies: the open work by default, the category for `new_work`, the target work
+for `ingest`. `key` is `fps`, `frame_range` (`scene` and `expected` are the four values:
+animation start, playback start, playback end, animation end), `dcc_version` (the
+project's pin) or `work_dcc_version` (the work was last saved in a newer major version).
+`blocking` is true when the project's `checks` setting for it is `block`; the DCC then
+refuses the action itself (`ok: false`, each finding in `details`) before any version
+number is claimed. A check that cannot run finds nothing. `dcc.apply_project_settings`
+`{handle, record_id?, keys?}` → `DccResult`: sets the open scene's fps, frame range and
+resolution, or only `keys` (`fps`, `frame_range`, `resolution`), from that metadata: a
+finding's Fix.
+
 #### `dcc.save_selection_as_work`
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Export Selection
 as Work (TM5-150): what is selected in the open scene is saved as the next version (v001

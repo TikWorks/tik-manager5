@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = [
     "DccHandler",
@@ -126,6 +126,9 @@ class DccHandler:
     formats: List[str] = []
     #: TM4's ``preview_enabled``: whether a thumbnail can be captured at all.
     thumbnails_enabled = False
+    #: The DCC has one frame range, not an animation range around a playback range
+    #: (Nuke, Blender, 3ds Max): a pre-flight compares the range with handles (TM5-153).
+    single_range = False
 
     def __init_subclass__(cls, **kwargs):
         """Accept the older class attribute spellings ``dcc_name``, ``file_formats``
@@ -289,19 +292,27 @@ class DccHandler:
 
     # -- metadata (TM4's fps, frame range and resolution) ---------------------------------
 
-    def apply_metadata(self, metadata: Mapping[str, Any]) -> List[str]:
+    def apply_metadata(
+        self, metadata: Mapping[str, Any], keys: Optional[Sequence[str]] = None
+    ) -> List[str]:
         """Set the open scene's fps, frame range and resolution from resolved metadata.
 
-        ``metadata`` is ``Engine.metadata(...).values``. Keys the DCC cannot set (no
-        timeline, no resolution) or values of the wrong shape are skipped; a failure on
-        one key never stops the others. Returns one line per change, for the panel.
+        ``metadata`` is ``Engine.metadata(...).values``; ``keys`` (``fps``,
+        ``frame_range``, ``resolution``) limits it to those, as a pre-flight's Fix does.
+        Keys the DCC cannot set (no timeline, no resolution) or values of the wrong shape
+        are skipped; a failure on one key never stops the others. Returns one line per
+        change, for the panel.
         """
         done: List[str] = []
         fps = _number(metadata.get("fps"))
+        if keys is not None and "fps" not in keys:
+            fps = None
         if fps is not None and fps > 0:
             self._try(done, "fps %s" % _frame(fps), lambda: self.set_fps(fps))
         start = _number(metadata.get("start_frame"))
         end = _number(metadata.get("end_frame"))
+        if keys is not None and "frame_range" not in keys:
+            start = end = None
         if start is not None or end is not None:
             current = self._query(self.get_ranges)
             if start is None:
@@ -309,10 +320,19 @@ class DccHandler:
             if end is None:
                 end = current.end if current is not None else None
             if start is not None and end is not None and start <= end:
-                ranges = FrameRanges(start, start, end, end)
-                text = "frame range %s-%s" % (_frame(start), _frame(end))
+                # The shot's range with handles plays; the rolls widen the animation range
+                # (TM5-153). A DCC with one range takes the range with handles.
+                from tik_manager5.engine.preflight import expected_ranges
+
+                full = dict(metadata, start_frame=start, end_frame=end)
+                ranges = FrameRanges(*expected_ranges(full, self.single_range))
+                text = "frame range %s-%s" % (_frame(ranges.min), _frame(ranges.max))
+                if (ranges.start, ranges.end) != (ranges.min, ranges.max):
+                    text += " (animation %s-%s)" % (_frame(ranges.start), _frame(ranges.end))
                 self._try(done, text, lambda: self.set_ranges(ranges))
         resolution = _resolution(metadata.get("resolution"))
+        if keys is not None and "resolution" not in keys:
+            resolution = None
         if resolution is not None:
             text = "resolution %dx%d" % resolution
             self._try(done, text, lambda: self.set_resolution(*resolution))
@@ -328,21 +348,12 @@ class DccHandler:
                 "The scene runs at %s fps; the project says %s fps."
                 % (_frame(round(float(current_fps), 3)), _frame(fps))
             )
-        start = _number(metadata.get("start_frame"))
-        end = _number(metadata.get("end_frame"))
         ranges = self._query(self.get_ranges)
-        if ranges is not None and (start is not None or end is not None):
-            if (start is not None and start != ranges.start) or (
-                end is not None and end != ranges.end
-            ):
-                want = "%s-%s" % (
-                    _frame(start) if start is not None else "?",
-                    _frame(end) if end is not None else "?",
-                )
-                out.append(
-                    "The scene's frame range is %s-%s; the project says %s."
-                    % (_frame(ranges.start), _frame(ranges.end), want)
-                )
+        if ranges is not None:
+            from tik_manager5.engine.preflight import preflight
+
+            found = preflight(metadata, dict(self.scene_facts(), fps=None, ranges=tuple(ranges)))
+            out += [f.message for f in found if f.key == "frame_range"]
         resolution = _resolution(metadata.get("resolution"))
         current = self._query(self.get_resolution)
         if resolution is not None and current is not None and tuple(current) != resolution:
@@ -351,6 +362,19 @@ class DccHandler:
                 % (tuple(current) + resolution)
             )
         return out
+
+    def scene_facts(self) -> Dict[str, Any]:
+        """What a pre-flight compares (TM5-153): ``dcc``, ``dcc_version``, ``fps``,
+        ``ranges`` (four numbers) and ``single_range``. A query that fails reads as None."""
+        ranges = self._query(self.get_ranges)
+        fps = self._query(self.get_fps)
+        return {
+            "dcc": self.name,
+            "dcc_version": str(self._query(self.get_dcc_version) or ""),
+            "fps": float(fps) if fps else None,
+            "ranges": [float(v) for v in ranges] if ranges is not None else None,
+            "single_range": bool(self.single_range),
+        }
 
     def _query(self, getter):
         try:

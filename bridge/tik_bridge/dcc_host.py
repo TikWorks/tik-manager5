@@ -39,6 +39,8 @@ DCC_METHODS = (
     "dcc.capture_thumbnail",
     "dcc.preview_options",
     "dcc.create_preview",
+    "dcc.check",
+    "dcc.apply_project_settings",
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
@@ -308,6 +310,13 @@ class DccHost:
         with self.api.project(handle).lock:
             return self._call_in_main(session.preview_options)
 
+    def check(self, handle: str, action: str, record_id: Optional[str]) -> Dict[str, Any]:
+        """``Session.check`` on the main thread, under the project lock (TM5-153)."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            found = self._call_in_main(lambda: session.check(action, record_id))
+        return {"findings": list(found)}
+
     def plan(self, handle: str) -> Dict[str, Any]:
         """``Session.publish_plan`` on the main thread, under the project lock."""
         session = self.session(handle)
@@ -503,6 +512,39 @@ class DccHost:
                 Param("end_frame", "number", required=False, nullable=True),
                 Param("resolution", "array", required=False, nullable=True),
                 Param("label", "string", required=False, default=""),
+            ),
+        )
+        add(
+            "dcc.check",
+            "The pre-flight before `action` (save, increment, ingest, new_work, open, "
+            "publish): what in the open scene differs from the project (fps, frame range, "
+            "DCC version), each finding fixable or blocking per the project's checks.",
+            lambda api, p: host.check(p["handle"], p["action"], p["record_id"]),
+            (
+                handle,
+                Param(
+                    "action",
+                    "string",
+                    required=False,
+                    default="save",
+                    enum=("save", "increment", "ingest", "new_work", "open", "publish"),
+                ),
+                Param("record_id", "id", required=False, nullable=True),
+            ),
+            "{findings: [{key, message, scene, expected, fixable, blocking}]}",
+        )
+        add(
+            "dcc.apply_project_settings",
+            "Set the open scene's fps, frame range and resolution (or only `keys`) from the "
+            "project's metadata for `record_id` (the open work by default).",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.apply_project_settings(p["record_id"], p["keys"]),
+            ),
+            (
+                handle,
+                Param("record_id", "id", required=False, nullable=True),
+                Param("keys", "array", required=False, nullable=True),
             ),
         )
         add(

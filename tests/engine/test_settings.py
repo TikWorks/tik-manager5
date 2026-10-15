@@ -253,7 +253,16 @@ def test_resolve_without_a_project(studio_dir):
     assert resolved.get("general", "studio_folder") == str(studio_dir)
     assert resolved.item("general", "studio_folder").source == "user"
     names = [s["name"] for s in resolved.to_dict()["sections"]]
-    assert names == ["general", "viewers", "paths", "preview", "publish", "categories", "metadata"]
+    assert names == [
+        "general",
+        "viewers",
+        "paths",
+        "preview",
+        "checks",
+        "publish",
+        "categories",
+        "metadata",
+    ]
 
 
 def test_engine_without_studio(backend, tmp_path, studio_dir):

@@ -27,6 +27,7 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
         "viewers",
         "paths",
         "preview",
+        "checks",
         "publish",
         "categories",
         "metadata",

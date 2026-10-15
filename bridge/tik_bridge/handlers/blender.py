@@ -159,6 +159,7 @@ class BlenderHandler(DccHandler):
     name = "blender"
     formats = [".blend"]
     thumbnails_enabled = True
+    single_range = True
 
     def get_dcc_version(self) -> str:
         return ".".join(str(v) for v in _bpy().app.version[:3])

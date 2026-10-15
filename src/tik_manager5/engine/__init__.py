@@ -650,6 +650,35 @@ class Engine:
         its task's. ``.values`` is the plain ``{key: value}`` a DCC applies."""
         return self._metadata.resolve(self.principal, record_id)
 
+    def preflight(
+        self, record_id: str, scene: Mapping[str, Any], action: str = "save"
+    ) -> list[Any]:
+        """TM4's metadata pre-checks, before ``action`` (TM5-153): what in the open scene
+        (``scene``: ``dcc``, ``dcc_version``, ``fps``, ``ranges``, ``single_range``)
+        differs from the metadata ``record_id`` sees, as
+        ``tik_manager5.engine.preflight.Finding``s. The project's ``checks`` settings say
+        which warn, block or are off. A work (or work version) also says when it was
+        last saved in a newer version of the DCC."""
+        from tik_manager5.engine.preflight import preflight
+
+        values = dict(self.metadata(record_id).values)
+        try:
+            policies = dict(self.settings().section("checks"))
+        except Exception:  # a broken settings read never stops a save
+            policies = {}
+        record = self.index.get(record_id)
+        work = None
+        if record.kind == "work":
+            work = record
+        elif record.kind == "work_version":
+            work = self.index.find(record.parent_id or "")
+        saved = ""
+        if work is not None:
+            found = self.index.work_versions(work.id)
+            if found:
+                saved = str(found[-1].body.get("dcc_version") or "")
+        return preflight(values, scene, policies=policies, work_dcc_version=saved, action=action)
+
     def set_metadata(self, record_id: str, key: str, value: Any) -> Record:
         """Set (override) ``key`` on a project, subproject or task: a ``metadata.<key>``
         annotation. Keys TM4 defines must match their type; custom keys take any JSON value."""

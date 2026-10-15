@@ -49,6 +49,7 @@ from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.display import local_time
 from tik_manager5_hub.views.inventory_dialog import InventoryDialog
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
+from tik_manager5_hub.views.preflight_dialog import PreflightDialog, run_preflight
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.publish_window import PublishWindow
 from tik_manager5_hub.views.thumbnail_tools import Lightbox, grab_region, prepare_image, save_jpeg
@@ -603,9 +604,12 @@ class VersionActions:
                 self.reveal_path(scene)
             return
         body = (version.get("record") or {}).get("body") or {}
-        exe = DccResolver(self.settings.dcc_executables).resolve(dcc, body.get("dcc_version"))
+        pinned = self._pinned_version(work["id"], dcc)
+        exe = DccResolver(self.settings.dcc_executables).resolve(
+            dcc, body.get("dcc_version"), pinned=pinned
+        )
         if exe is None:
-            wanted = f"{display_name(dcc)} {body.get('dcc_version') or ''}".strip()
+            wanted = f"{display_name(dcc)} {pinned or body.get('dcc_version') or ''}".strip()
             self.set_status(
                 f"{wanted} is not installed here. Set its path in Settings > DCC "
                 "Applications, or TIK_" + dcc.upper() + "_EXE.",
@@ -618,6 +622,16 @@ class VersionActions:
             self.fail(exc, f"Could not start {display_name(dcc)}")
             return
         self.set_status(f"Opening {work.get('label')} {version['number_text']} in {exe.path}")
+
+    def _pinned_version(self: MainWindow, record_id: str, dcc: str) -> str:
+        """The version of ``dcc`` the project pins for ``record_id`` (TM5-153), or ""."""
+        from tik_manager5.engine.preflight import pinned_version
+
+        try:
+            values = self.api.call("metadata.get", record_id=record_id)["values"]
+        except HubError:
+            return ""
+        return pinned_version(values or {}, dcc)
 
     def edit_notes(self: MainWindow, version: dict[str, Any]) -> None:
         dialog = FormDialog(
@@ -1241,6 +1255,7 @@ class DccActions:
         self.dcc_bar_holder.show()
         self.dcc_bar.increment_requested.connect(self.increment_version)
         self.dcc_bar.preview_requested.connect(self.create_preview)
+        self.dcc_bar.check_requested.connect(self.check_scene)
         self.dcc_bar.publish_requested.connect(self.publish_scene)
         self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
         self.dcc_bar.inventory_requested.connect(self.show_inventory)
@@ -1379,6 +1394,9 @@ class DccActions:
             return
         task = next((n for n in self.nodes if n["id"] == category["parent_id"]), {})
         title = "Export Selection as Work" if selection else "Save New Work"
+        # Save New Work sets the scene's fps and ranges itself; only the versions remain.
+        if not run_preflight(self, "new_work", category["id"], skip_fixable=not selection):
+            return
         dialog = self._scene_dialog(
             title,
             self.breadcrumb(category["id"]),
@@ -1417,6 +1435,8 @@ class DccActions:
         ctx = (self.dcc_state or {}).get("context")
         if not ctx:
             return
+        if not run_preflight(self, "increment"):
+            return
         dialog = self._scene_dialog("Increment Version", str(ctx.get("label", "")), "Save")
         _formats, default = self._formats()
         dialog.apply = lambda d: _ok(
@@ -1433,6 +1453,8 @@ class DccActions:
         work = self.works_panel.selected_work()
         if work is None or not self.api.dcc:
             return
+        if not run_preflight(self, "ingest", work["id"]):
+            return
         where = f"{self.breadcrumb(work['parent_id'])} / {work.get('label', '')}"
         dialog = self._scene_dialog("Ingest Version", where, "Save")
         _formats, default = self._formats()
@@ -1446,6 +1468,35 @@ class DccActions:
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._after_scene_action(dialog.result_value or {}, "Saved the scene into the work")
+
+    def check_scene(self: MainWindow) -> None:
+        """Scene Checks from the DCC bar (TM5-153): what in the open scene differs from
+        the project, with Fix and Apply Project Settings."""
+        if not (self.dcc_state or {}).get("context"):
+            return
+        try:
+            findings = self.api.call("dcc.check", action="save")["findings"]
+        except HubError as exc:
+            self.fail(exc, "Could not check the scene")
+            return
+
+        def fix(keys):
+            params = {} if keys is None else {"keys": keys}
+            return str(_ok(self.api.call("dcc.apply_project_settings", **params)).get("message"))
+
+        dialog = PreflightDialog(
+            self,
+            findings,
+            lambda: self.api.call("dcc.check", action="save")["findings"],
+            fix,
+            action="",
+            subtitle=""
+            if findings
+            else "Nothing differs. Apply Project Settings still sets the resolution too.",
+        )
+        dialog.fix_all.setEnabled(True)
+        dialog.exec()
+        self.refresh_dcc_state()
 
     def create_preview(self: MainWindow) -> bool:
         """TM4's Create Preview (TM5-152): playblast the open scene, with the cameras, frame

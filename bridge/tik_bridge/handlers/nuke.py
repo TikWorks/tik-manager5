@@ -98,6 +98,7 @@ def set_project_directory(project_root: Optional[str]) -> bool:
 class NukeHandler(DccHandler):
     name = "nuke"
     thumbnails_enabled = True
+    single_range = True
 
     @property
     def formats(self) -> List[str]:  # type: ignore[override]

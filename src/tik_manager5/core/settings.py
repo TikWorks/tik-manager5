@@ -393,6 +393,40 @@ _PUBLISH = _keys(
     ],
 )
 
+_CHECK_CHOICES = ("warn", "block", "off")
+_CHECKS = _keys(
+    "checks",
+    [
+        (
+            "fps",
+            "combo",
+            "warn",
+            "Frame rate",
+            "Before a save, increment, ingest or new work: warn when the scene's fps differs "
+            "from the metadata, block the save until it is fixed, or do not check.",
+            _CHECK_CHOICES,
+        ),
+        (
+            "frame_range",
+            "combo",
+            "warn",
+            "Frame range",
+            "The scene's frame range against the metadata's start and end frames, widened "
+            "by the handles (playback) and the rolls (animation).",
+            _CHECK_CHOICES,
+        ),
+        (
+            "dcc_version",
+            "combo",
+            "warn",
+            "Application version",
+            "The running application against the version the metadata pins (dcc_versions, "
+            "or TM4's <dcc>_version keys): 2025, 2025.* or >=20.5,<21.",
+            _CHECK_CHOICES,
+        ),
+    ],
+)
+
 _PATHS_HELP = (
     "Where the projects root is on {os}: every path it is mounted at, separated by ;"
     " (a drive letter, a UNC share, a mount). The first that exists on this machine is"
@@ -441,6 +475,14 @@ SECTIONS: dict[str, Section] = {
             "Thumbnails and playblasts (TM4's preview settings). DCCs read them when they "
             "save a thumbnail or make a playblast.",
             _PREVIEW,
+        ),
+        Section(
+            "checks",
+            "Scene Checks",
+            ("project", "studio"),
+            "What is checked before a save, increment, ingest, new work or open (TM4's "
+            "metadata pre-checks): warn, block until fixed, or off.",
+            _CHECKS,
         ),
         Section(
             "publish",

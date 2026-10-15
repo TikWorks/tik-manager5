@@ -180,7 +180,8 @@ right-click menus), with the same machinery:
 TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
 `start_frame`, `end_frame`, `mode`, `pixel_aspect`, `pre_roll`, `post_roll`,
 `pre_handle`, `post_handle`, `lens`, `camera`, `exposure`, `sub_steps`, `colorspace`,
-`<dcc>_version` (TM4's `defaults/metadata.json`, same names) and any key a studio adds.
+`<dcc>_version` (TM4's `defaults/metadata.json`, same names), `dcc_versions` (a
+`{dcc: version spec}` table, TM5-153) and any key a studio adds.
 
 - Setting a key on a record writes one annotation with `field` `metadata.<key>` and the
   value. Setting it again, or unsetting it (`value` null: "not set here, inherit"), is a
@@ -197,10 +198,24 @@ TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
   the imported commons `metadata.json` and the project's `project_metadata.json`. Other
   keys take any JSON value but null. People type values as text (`25`, `1920x1080`,
   `true`); `tik_manager5.core.metadata.parse_text` reads it by the key's type.
-- **DCCs.** Save New Work applies the resolved `fps`, `start_frame`/`end_frame` and
-  `resolution` to the scene before its first work version is saved; Save and Increment
-  Version leave the scene alone and report a mismatch, as TM4's metadata pre-checks do.
-  Publish plugins get the resolved values as `context.metadata`.
+- **DCCs.** Save New Work applies the resolved `fps`, frame range and `resolution` to the
+  scene before its first work version is saved. The playback range is
+  `start_frame - pre_handle` to `end_frame + post_handle`; the animation range widens it
+  by `pre_roll` and `post_roll`; a DCC with one range (Nuke, Blender, 3ds Max) takes the
+  range with handles. Publish plugins get the resolved values as `context.metadata`.
+- **Pre-flight (TM5-153).** Before Save, Increment Version, Ingest Version, Save New Work
+  and Export Selection as Work, the DCC compares its scene with the metadata
+  (`tik_manager5.engine.preflight`): `fps` (with a tolerance), all four frame range
+  values, and the running DCC against the version the project pins: `dcc_versions[dcc]`,
+  else TM4's `<dcc>_version`, read as a version spec (`2025` and `2025.*` match every
+  2025.x; `>=20.5,<21`; `!=2024`; numbers compare numerically, so 20.10 > 20.9). Before
+  Load only the version is checked; a work last saved in a newer major version warns.
+  The project's `checks` settings (`fps`, `frame_range`, `dcc_version`) say per check
+  `warn` (the default: the hub lists it with Fix, the action goes on), `block` (the DCC
+  refuses the action before a version number is claimed, until the scene is fixed) or
+  `off`. TM4 compared versions as exact strings and its farm and API paths skipped the
+  checks; here every caller of the bridge gets the same refusal. The hub also opens a
+  work's scene in an installed version the pin allows.
 - **TM4 import.** The values on TM4's project root and subprojects
   (`project_structure.json`) and a task's `metadata_overrides` become these annotations
   on the same records.
@@ -254,7 +269,9 @@ the built-in default.
   task's `resolution` metadata and a value set on the category win), and with
   `post_conversion` writes one H.264 mp4 per camera as a `review` element when ffmpeg is
   found (`ffmpeg_path`, then `TIK_FFMPEG`, then `PATH`; `tik_manager5.media`). The hub's
-  Play preview opens those videos, one per camera. `categories` and `metadata` hold definitions, merged name by name across the scopes:
+  Play preview opens those videos, one per camera. `checks` (Scene Checks, project and
+  studio) holds `fps`, `frame_range` and `dcc_version`, each `warn`, `block` or `off`: the
+  pre-flight's policies (TM5-153, see Metadata). `categories` and `metadata` hold definitions, merged name by name across the scopes:
   a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
   enum}` (TM4's types). The user's own file holds `general` (`studio_folder`,
   `user_templates`) and `viewers`.

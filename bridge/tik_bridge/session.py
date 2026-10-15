@@ -607,6 +607,9 @@ class Session:
                 False,
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
+        refused = self._preflight_refusal("save", ctx.work_id, "save")
+        if refused is not None:
+            return refused
         increment_version_required = _increment_version_required()
         project = self.set_project()
         try:
@@ -660,6 +663,9 @@ class Session:
     ) -> ActionResult:
         """TM4's Ingest Version: save the open scene, whatever it is, as the next work version
         of ``work_id``."""
+        refused = self._preflight_refusal("ingest_version", work_id, "ingest")
+        if refused is not None:
+            return refused
         ctx = self.context()
         project = self.set_project()
         try:
@@ -682,6 +688,73 @@ class Session:
             details=project + self._mismatches(work_id),
         )
 
+    # -- pre-flight (TM5-153) ------------------------------------------------------------
+
+    def check(self, action: str = "save", record_id: Optional[str] = None) -> List[dict]:
+        """What in the open scene differs from the project before ``action`` (``save``,
+        ``increment``, ``ingest``, ``new_work``, ``open``, ``publish``): one dict per
+        ``Finding`` (``key``, ``message``, ``scene``, ``expected``, ``fixable``,
+        ``blocking``). ``record_id`` defaults to the open work. Never raises: a check that
+        cannot run finds nothing."""
+        if record_id is None:
+            ctx = self.context()
+            if ctx is None:
+                return []
+            record_id = ctx.work_id
+        facts = getattr(self.handler, "scene_facts", None)
+        preflight = getattr(self.engine, "preflight", None)
+        if facts is None or preflight is None:
+            return []
+        try:
+            return [f.to_dict() for f in preflight(record_id, facts(), action)]
+        except Exception as exc:
+            LOG.debug("pre-flight of %s failed: %s", record_id, exc)
+            return []
+
+    def _preflight_refusal(self, action: str, record_id: str, check: str):
+        """An ActionResult refusing ``action`` when a pre-flight finding blocks it, else
+        None. Its ``details`` list every finding, so the panel can say what to fix."""
+        found = self.check(check, record_id)
+        blocking = [f for f in found if f.get("blocking")]
+        if not blocking:
+            return None
+        return ActionResult(
+            action,
+            False,
+            "The project blocks this until the scene matches: %s"
+            % " ".join(f["message"] for f in blocking),
+            details=[f["message"] for f in found],
+        )
+
+    def apply_project_settings(
+        self, record_id: Optional[str] = None, keys: Optional[List[str]] = None
+    ) -> ActionResult:
+        """Set the open scene's fps, frame range and resolution (or only ``keys``) from the
+        metadata of ``record_id``, the open work by default: a pre-flight's Fix, and the
+        DCC bar's Apply Project Settings."""
+        action = "apply_project_settings"
+        if record_id is None:
+            ctx = self.context()
+            if ctx is None:
+                return ActionResult(
+                    action, False, "Save this scene as a Tik Manager work version first."
+                )
+            record_id = ctx.work_id
+        values = self.metadata(record_id)
+        apply = getattr(self.handler, "apply_metadata", None)
+        if not values or apply is None:
+            return ActionResult(action, True, "The project sets nothing this DCC can apply.")
+        try:
+            if keys is None:
+                done = list(apply(values))
+            else:
+                done = list(apply(values, list(keys)))
+        except Exception as exc:
+            return _failed(action, exc)
+        if not done:
+            return ActionResult(action, True, "The scene already matches the project.")
+        return ActionResult(action, True, "; ".join(done) + ".", details=done)
+
     def metadata_mismatches(self, record_id: str) -> List[str]:
         """What in the open scene differs from ``record_id``'s metadata (TM4's pre-checks)."""
         return self._mismatches(record_id)
@@ -693,6 +766,10 @@ class Session:
         action: str = "increment_version",
         file_format: Optional[str] = None,
     ):
+        if action == "increment_version":
+            refused = self._preflight_refusal(action, ctx.work_id, "increment")
+            if refused is not None:
+                return refused
         project = self.set_project() if action == "increment_version" else []
         try:
             record = self.engine.new_work_version(
@@ -731,10 +808,17 @@ class Session:
         applied: List[str] = self.set_project()
         try:
             work = self._find_work(category_id, name)
-            if work is None:
-                work = self.engine.create_work(category_id, name, self.handler.name)
             if apply_metadata:
                 applied += self.apply_metadata(category_id)
+            # Checked before an empty work is created (TM5-153).
+            refused = self._preflight_refusal(
+                "new_work", work.id if work is not None else category_id, "new_work"
+            )
+            if refused is not None:
+                refused.details = applied + refused.details
+                return refused
+            if work is None:
+                work = self.engine.create_work(category_id, name, self.handler.name)
             ctx = self.context()
             record = self.engine.new_work_version(
                 work.id,
@@ -778,6 +862,11 @@ class Session:
                 )
             ctx = self.context()
             work = self._find_work(category_id, name)
+            refused = self._preflight_refusal(
+                action, work.id if work is not None else category_id, "new_work"
+            )
+            if refused is not None:
+                return refused
             if work is None:
                 work = self.engine.create_work(category_id, name, self.handler.name)
             record = self.engine.new_work_version(
@@ -1709,7 +1798,11 @@ class Session:
     # -- open ------------------------------------------------------------------------------------
 
     def open_work_version(self, work_version_id: str, force: bool = False) -> ActionResult:
-        """Open a work version's scene in the DCC (TM4's Load)."""
+        """Open a work version's scene in the DCC (TM4's Load). A project that pins
+        another version of the DCC with ``block`` refuses it (TM5-153)."""
+        refused = self._preflight_refusal("open", work_version_id, "open")
+        if refused is not None:
+            return refused
         try:
             opened = self.engine.open_work_version(work_version_id)
             project = self.set_project()

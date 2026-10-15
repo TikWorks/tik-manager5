@@ -139,6 +139,39 @@ def test_dcc_paths_per_version_win_for_their_version():
     assert split_executable_key("houdini@20.5") == ("houdini", "20.5")
 
 
+def test_a_pinned_version_decides_which_dcc_opens_a_scene():
+    """TM5-153: the project pins Maya 2025, so a scene saved in 2027 opens in 2025."""
+    from tik_manager5_hub.dccs import DccResolver
+
+    def resolver(configured, installed=()):
+        return DccResolver(
+            configured,
+            platform="linux",
+            exists=lambda p: True,
+            env=lambda k: None,
+            drives=[],
+            globber=lambda p: list(installed) if "maya" in p else [],
+        )
+
+    paths = resolver({"maya@2025": "/m25", "maya@2026": "/m26", "maya@2027": "/m27"})
+    assert paths.resolve("maya", "2027", pinned="2025").path == "/m25"
+    assert paths.resolve("maya", "2026.1", pinned=">=2025,<2027").path == "/m26"
+    assert paths.resolve("maya", "2027", pinned=">=2025,<2027").path == "/m26"  # newest allowed
+    assert paths.resolve("maya", "2027", pinned="nonsense").path == "/m27"  # unreadable pin
+    installed = [
+        "/usr/autodesk/maya2024/bin/maya",
+        "/usr/autodesk/maya2025/bin/maya",
+        "/usr/autodesk/maya2027/bin/maya",
+    ]
+    found = resolver({}, installed)
+    assert found.resolve("maya", "2027", pinned="2025").path.endswith("maya2025/bin/maya")
+    assert found.resolve("maya", None, pinned="2026") is None  # not installed here
+    assert resolver({"maya": "/opt/maya2027/bin/maya"}).resolve("maya", pinned="2025") is None
+    assert resolver({"maya": "/opt/custom/maya"}).resolve("maya", pinned="2025").path == (
+        "/opt/custom/maya"
+    )  # a path that names no version is trusted
+
+
 def test_versions_in_install_paths():
     from tik_manager5_hub.dccs import version_in_path
 

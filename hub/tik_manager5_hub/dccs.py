@@ -153,13 +153,23 @@ class DccResolver:
     def windows(self) -> bool:
         return self.platform == "win32"
 
-    def resolve(self, dcc: str, preferred_version: str | None = None) -> DccExecutable | None:
+    def resolve(
+        self, dcc: str, preferred_version: str | None = None, *, pinned: str | None = None
+    ) -> DccExecutable | None:
+        """The executable to open a scene with. ``pinned`` is the version spec the project
+        pins (``2025``, ``>=20.5,<21``; TM5-153): only versions it allows are picked, the
+        scene's own version first when allowed, else the newest allowed. A path whose
+        version cannot be read is allowed."""
         dcc = dcc.lower()
+        allowed = _pinned_filter(pinned)
+        if allowed is not None and preferred_version and not allowed(preferred_version):
+            preferred_version = None  # the project's pin wins over the scene's version
         versioned = {
             version: path
             for key, path in self.configured.items()
             for name, version in [split_executable_key(key)]
             if name == dcc and version and self._exists(path)
+            if allowed is None or allowed(version)
         }
         if versioned:
             wanted = (preferred_version or "").strip()
@@ -167,17 +177,24 @@ class DccResolver:
                 picked = pick_version(list(versioned), wanted)
                 if picked:
                     return DccExecutable(dcc, versioned[picked], "settings")
-            elif not self.configured.get(dcc):
+            elif not self.configured.get(dcc) or allowed is not None:
                 newest = pick_version(list(versioned), None)
                 if newest:
                     return DccExecutable(dcc, versioned[newest], "settings")
+
+        def fits(path: str) -> bool:
+            version = version_in_path(path)
+            return allowed is None or not version or allowed(version)
+
         configured = self.configured.get(dcc)
-        if configured and self._exists(configured):
+        if configured and self._exists(configured) and fits(configured):
             return DccExecutable(dcc, configured, "settings")
         from_env = self._env(f"TIK_{dcc.upper()}_EXE")
-        if from_env and self._exists(from_env):
+        if from_env and self._exists(from_env) and fits(from_env):
             return DccExecutable(dcc, from_env, "environment")
         installed = self.installed(dcc)
+        if allowed is not None:
+            installed = [p for p in installed if fits(p)]
         if installed:
             picked = pick_version(installed, preferred_version)
             return DccExecutable(dcc, picked, "install folder") if picked else None
@@ -304,6 +321,18 @@ def version_in_path(path: str) -> str:
         if match and part.lower().startswith(("maya", "houdini", "hfs", "nuke", "blender")):
             return match.group(1)
     return ""
+
+
+def _pinned_filter(pinned: str | None) -> Callable[[str], bool] | None:
+    """``matches(version)`` for a pinned version spec; None without a readable pin."""
+    from tik_manager5.engine.preflight import VersionSpec
+
+    if not (pinned or "").strip():
+        return None
+    try:
+        return VersionSpec.parse(str(pinned)).matches
+    except ValueError:
+        return None
 
 
 def _path_names(dcc: str) -> list[str]:

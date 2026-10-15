@@ -46,6 +46,7 @@ def scene_text(state: dict[str, Any] | None) -> tuple[str, str]:
 class DccBar(QFrame):
     increment_requested = Signal()
     preview_requested = Signal()
+    check_requested = Signal()
     publish_requested = Signal()
     show_scene_requested = Signal()
     inventory_requested = Signal()
@@ -74,6 +75,10 @@ class DccBar(QFrame):
         set_role(self.inventory, "ghost")
         self.inventory.clicked.connect(self.inventory_requested.emit)
         layout.addWidget(self.inventory)
+        self.check = QPushButton("Check Scene")
+        set_role(self.check, "ghost")
+        self.check.clicked.connect(self.check_requested.emit)
+        layout.addWidget(self.check)
         self.increment = QPushButton("Increment Version")
         self.increment.clicked.connect(self.increment_requested.emit)
         self.preview = QPushButton("Create Preview")
@@ -98,6 +103,7 @@ class DccBar(QFrame):
         self.detail.setText(detail)
         is_work = bool(state and state.get("context"))
         self.scene.setEnabled(is_work)
+        self.check.setEnabled(is_work and not busy)
         self.increment.setEnabled(is_work and not busy)
         self.preview.setEnabled(is_work and not busy)
         self.publish.setEnabled(is_work and not busy)
@@ -113,6 +119,9 @@ class DccBar(QFrame):
             else "What this scene uses, which version, and what is out of date"
         )
         tip = "" if is_work else "Open or save a work version first."
+        self.check.setToolTip(
+            tip or "Compare the scene's fps, frame range and DCC version with the project."
+        )
         self.increment.setToolTip(tip or "Save the open scene as the next work version.")
         self.publish.setToolTip(tip or "Validate, extract and publish the open work version.")
         self.preview.setToolTip(

@@ -101,7 +101,13 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     editor.changed.emit()
     assert dialog.apply()
     assert UserSettings.load().get("general", "studio_folder") == str(studio)
-    assert _nav(dialog)["Studio  ·  studio"] == ["Preview", "Publishing", "Categories", "Metadata"]
+    assert _nav(dialog)["Studio  ·  studio"] == [
+        "Preview",
+        "Scene Checks",
+        "Publishing",
+        "Categories",
+        "Metadata",
+    ]
 
     # A studio category for asset tasks, and the project archives Temp.
     categories = dialog.pages["studio/categories"]

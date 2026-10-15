@@ -429,7 +429,8 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
     assert result.ok, result.message
     assert result.details == [
         "The scene runs at 30 fps; the project says 24 fps.",
-        "The scene's frame range is 1001-1080; the project says 1001-1050.",
+        "The scene's frame range is 1001-1050 (animation 1001-1080); the project says "
+        "1001-1050 (animation 1001-1050).",
     ]
     assert mel.fps == 30.0  # nothing was changed behind the artist's back
 
