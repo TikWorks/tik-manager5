@@ -248,3 +248,45 @@ def test_apply_metadata_sets_fps_and_range_and_skips_resolution(hou):
     assert handler.metadata_mismatches({"fps": 24}) == [
         "The scene runs at 25 fps; the project says 24 fps."
     ]
+
+
+def test_export_selection_builds_a_hip_through_hython(hou, tmp_path, monkeypatch):
+    hou.selectedItems = lambda: tuple(n for n in hou.nodes.values() if n.selected)
+    saved = []
+    monkeypatch.setattr(
+        Node,
+        "saveItemsToFile",
+        lambda self, items, path: (
+            saved.append((self.path(), [i.path() for i in items], path))
+            or Path(path).write_text("cpio")
+        ),
+        raising=False,
+    )
+    hou.env["HFS"] = "/opt/hfs20.5"
+    handler = HoudiniHandler()
+    runs = []
+
+    def run(args):
+        spec = json.loads(Path(args[2]).read_text())
+        runs.append((args[0], Path(args[1]).read_text(), spec))
+        Path(spec["target"]).write_text("hip")
+
+    monkeypatch.setattr(handler, "_run_hython", run)
+    target = tmp_path / "fx" / "smoke_v001.hip"
+    with pytest.raises(RuntimeError, match="Nothing is selected"):
+        handler.save_selection(str(target))
+    geo = Node(hou, "/obj/geo1", "geo")
+    for name in ("scatter1", "null1"):
+        Node(hou, "/obj/geo1/" + name, "scatter").selected = True
+    open_scene = hou.hipFile.path()
+    assert handler.save_selection(str(target)) == str(target)
+    assert saved[0][:2] == ("/obj/geo1", ["/obj/geo1/scatter1", "/obj/geo1/null1"])
+    hython, script, spec = runs[0]
+    assert hython == "/opt/hfs20.5/bin/hython" and "loadItemsFromFile" in script
+    assert spec["chain"] == [["/obj/geo1", "geo"]] and spec["parent"] == "/obj/geo1"
+    assert spec["fps"] == 24.0 and spec["target"] == str(target).replace("\\", "/")
+    assert not Path(saved[0][2]).exists()  # the temporary items file is gone
+    assert hou.hipFile.path() == open_scene
+    geo.selected = True  # items from two networks cannot go in one file
+    with pytest.raises(RuntimeError, match="one network"):
+        handler.save_selection(str(target))

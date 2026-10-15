@@ -227,18 +227,20 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.save_new_work_button = self.works_panel.add_action(QPushButton("Save New Work"))
         set_role(self.save_new_work_button, "primary")
         self.ingest_button = self.works_panel.add_action(QPushButton("Ingest Version"))
-        self.work_from_file_button = self.works_panel.add_action(QPushButton("+ Work from File"))
-        self.save_new_work_button.clicked.connect(self.save_new_work)
+        # One button for the other ways a work starts: from a file, from a scene template,
+        # or from the DCC's selection (the same entries as the works list's menu).
+        self.new_work_button = self.works_panel.add_action(QPushButton("+ New Work \u25be"))
+        self.save_new_work_button.clicked.connect(lambda: self.save_new_work())
         self.ingest_button.clicked.connect(self.ingest_version)
-        self.work_from_file_button.setToolTip(
-            "Copy a file or folder in as a work (or drop files and folders on the works)"
+        self.new_work_button.setToolTip(
+            "Start a work from a file or folder, from a scene template, or from the "
+            "DCC's selection (or drop files and folders on the works)"
         )
-        self.work_from_file_button.clicked.connect(lambda: self.work_from_file())
-        self.work_from_template_button = self.works_panel.add_action(QPushButton("+ From Template"))
-        self.work_from_template_button.setToolTip(
-            "Start a work from a scene template: a lighting rig, a comp script..."
+        self.new_work_button.clicked.connect(
+            lambda: self.build_works_menu().exec(
+                self.new_work_button.mapToGlobal(self.new_work_button.rect().bottomLeft())
+            )
         )
-        self.work_from_template_button.clicked.connect(lambda: self.work_from_template())
         self.works_panel.blank_menu.connect(lambda pos: self.build_works_menu().exec(pos))
         self.works_panel.paths_dropped.connect(self.work_from_file)
 

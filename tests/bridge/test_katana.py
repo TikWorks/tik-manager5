@@ -75,7 +75,7 @@ def test_handler_basics(graph, tmp_path):
     assert handler.get_ranges().to_list() == [1001.0, 1010.0, 1090.0, 1100.0]
     assert handler.get_current_frame() == 12.0
 
-    with pytest.raises(RuntimeError, match="Select the nodes"):
+    with pytest.raises(RuntimeError, match="Nothing is selected"):
         handler.save_selection(str(tmp_path / "sel.katana"))
     graph.selected = [graph.nodes[0]]
     handler.save_selection(str(tmp_path / "sel.katana"))

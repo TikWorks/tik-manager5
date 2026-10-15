@@ -738,6 +738,13 @@ def maya(runtime_dir: Path) -> None:
             Path(abs_path).write_text("maya scene (saved)\n")
             self.modified = False
 
+        def selection_count(self) -> int:
+            return 2  # a lamp and a chair are always selected
+
+        def _save_selection(self, abs_path: str) -> str:
+            Path(abs_path).write_text("maya scene: lamp, chair\n")
+            return abs_path
+
         def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
             write_png(Path(abs_path), width, height, self.hue)
             self.hue = (self.hue + 0.05) % 1.0

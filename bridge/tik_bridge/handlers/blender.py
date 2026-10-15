@@ -172,6 +172,30 @@ class BlenderHandler(DccHandler):
     def _save(self, abs_path: str) -> None:
         _bpy().ops.wm.save_mainfile()
 
+    def selection_count(self) -> int:
+        return len(_selected_objects())
+
+    def _save_selection(self, abs_path: str) -> str:
+        """Write the selected objects (and what they use) to a .blend of their own, in a
+        scene with this scene's frame range, fps and resolution. The open file is untouched."""
+        bpy = _bpy()
+        current = bpy.context.scene
+        objects = _selected_objects()
+        scene = bpy.data.scenes.new(current.name)
+        try:
+            for obj in objects:
+                scene.collection.objects.link(obj)
+            for attr in ("frame_start", "frame_end"):
+                setattr(scene, attr, getattr(current, attr))
+            for attr in ("fps", "fps_base", "resolution_x", "resolution_y"):
+                setattr(scene.render, attr, getattr(current.render, attr))
+            if current.camera in objects:
+                scene.camera = current.camera
+            bpy.data.libraries.write(str(abs_path), {scene}, path_remap="RELATIVE_ALL")
+        finally:
+            bpy.data.scenes.remove(scene)
+        return abs_path
+
     def open(self, abs_path: str, force: bool = True) -> None:
         # Blender never prompts from Python, so "not force" means refuse.
         if not force and self.is_modified():
@@ -657,6 +681,17 @@ def _view_layer_objects() -> list:
     bpy = _bpy()
     layer = getattr(bpy.context, "view_layer", None)
     return list(layer.objects) if layer is not None else list(bpy.context.scene.objects)
+
+
+def _selected_objects() -> list:
+    found = []
+    for obj in _view_layer_objects():
+        try:
+            if obj.select_get():
+                found.append(obj)
+        except RuntimeError:  # not in the view layer
+            pass
+    return found
 
 
 def select_objects(objects) -> None:

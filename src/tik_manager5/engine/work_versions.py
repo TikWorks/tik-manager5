@@ -106,6 +106,7 @@ class WorkVersions:
         file_format: str | None = None,
         from_publish_version: str | None = None,
         delivery: Mapping[str, Any] | None = None,
+        selection: bool = False,
     ) -> Record:
         """Save the open scene as the next work version of ``work_id`` and return its record.
 
@@ -116,7 +117,11 @@ class WorkVersions:
         ``from_publish_version`` (work from publish, TM5-115): the open scene is that
         publish version's source. The record says so, lists it among its inputs, and
         derives from the work version it was published from unless ``derived_from`` says
-        otherwise."""
+        otherwise.
+
+        ``selection`` (Export Selection as Work, TM5-150): the handler saves only what is
+        selected (``handler.save_selection``) and the open scene keeps its own name. The
+        record says ``scope: selection``, and ``derived_from`` is the scene it came from."""
         self.ctx.authorize(principal, "new_work_version", work_id)
         work = self.ctx.get(work_id, "work")
         if isinstance(derived_from, OpenContext):
@@ -134,6 +139,9 @@ class WorkVersions:
         if naming.collision_key(handler.name) != naming.collision_key(work_dcc):
             raise DccMismatch(f"work {work.body.get('name')!r} is {work_dcc}, not {handler.name}")
         folder = bool(getattr(handler, "folder", False))
+        save = handler.save_as
+        if selection:
+            save = _selection_saver(handler)
         formats = list(handler.formats)
         ext: str | None = None
         if not folder:
@@ -155,7 +163,7 @@ class WorkVersions:
         target = self.ctx.abs_path(rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         # A failure here leaves the claim as is: it becomes abandoned, never reused.
-        written = handler.save_as(str(target))
+        written = save(str(target))
         try:
             scene_path = self.ctx.rel_path(written or target)
         except ValueError:
@@ -202,6 +210,8 @@ class WorkVersions:
             body["delivery"] = dict(delivery)
         if source is not None:
             body["from_publish_version"] = source.id
+        if selection:
+            body["scope"] = "selection"
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
         self.ctx.store.promote_claim(work_id, number, token, record.id)
         streams.advance_pointer(
@@ -363,3 +373,17 @@ def _scene_hashes(path: Path, handler: Any) -> tuple[str | None, dict[str, list]
     except OSError as exc:
         LOG.warning("could not hash %s: %s", path, exc)
         return None, None
+
+
+def _selection_saver(handler):
+    """``handler.save_selection``, checked before a number is claimed: a DCC that cannot
+    export its selection, or has nothing selected, burns no number."""
+    save = getattr(handler, "save_selection", None)
+    if save is None or not getattr(handler, "can_save_selection", True):
+        raise ValueError(f"{handler.name} cannot export the selection as a work")
+    if getattr(handler, "folder", False):
+        raise ValueError(f"{handler.name} saves folders; it cannot export the selection")
+    count = getattr(handler, "selection_count", None)
+    if count is not None and count() == 0:
+        raise ValueError("Nothing is selected. Select what to export first.")
+    return save

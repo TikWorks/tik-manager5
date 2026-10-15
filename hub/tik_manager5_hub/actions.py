@@ -854,6 +854,10 @@ class VersionActions:
         menu.addAction("New Work from Template...", lambda: self.work_from_template()).setEnabled(
             has_category
         )
+        if self.can_save_selection():
+            menu.addAction(
+                "Export Selection as Work...", lambda: self.export_selection_as_work()
+            ).setEnabled(has_category)
         return menu
 
     def work_from_template(self: MainWindow) -> dict[str, Any] | None:
@@ -1181,8 +1185,7 @@ class DccActions:
             if work
             else "Pick a work to add the open scene to."
         )
-        self.work_from_file_button.setEnabled(bool(category))
-        self.work_from_template_button.setEnabled(bool(category))
+        self.new_work_button.setEnabled(bool(category))
 
     def _formats(self: MainWindow) -> tuple[list[str], str]:
         formats = list((self.api.dcc or {}).get("formats") or [])
@@ -1225,14 +1228,34 @@ class DccActions:
         self.set_status(result.get("message") or status)
         self.status_text.setToolTip(scene_details(result))
 
-    def save_new_work(self: MainWindow) -> None:
+    def can_save_selection(self: MainWindow) -> bool:
+        """The attached DCC can export its selection (TM5-150): only then is it offered."""
+        return bool((self.api.dcc or {}).get("can_save_selection"))
+
+    def export_selection_as_work(self: MainWindow) -> None:
+        """TM4's Export Selection as Work: what is selected becomes a new work here."""
+        self.save_new_work(selection=True)
+
+    def save_new_work(self: MainWindow, selection: bool = False) -> None:
         category = self.selected_category()
         if category is None or not self.api.dcc:
             return
+        if selection and not self.can_save_selection():
+            return
         task = next((n for n in self.nodes if n["id"] == category["parent_id"]), {})
+        title = "Export Selection as Work" if selection else "Save New Work"
         dialog = self._scene_dialog(
-            "Save New Work", self.breadcrumb(category["id"]), "Save", with_name=True
+            title,
+            self.breadcrumb(category["id"]),
+            "Export" if selection else "Save",
+            with_name=True,
         )
+        if selection:
+            dialog.add_hint(
+                "about",
+                "Only what is selected is saved, as the work's next version. The open scene "
+                "keeps its name and any unsaved changes.",
+            )
         _formats, default = self._formats()
         prefix = f"{task.get('name', '')}_{category.get('name', '')}"
 
@@ -1244,7 +1267,7 @@ class DccActions:
         dialog.validate = validate
         dialog.apply = lambda d: _ok(
             self.api.call(
-                "dcc.save_new_work",
+                "dcc.save_selection_as_work" if selection else "dcc.save_new_work",
                 category_id=category["id"],
                 name=d.value("name").strip(),
                 notes=d.value("notes").strip(),
@@ -1252,7 +1275,8 @@ class DccActions:
             )
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._after_scene_action(dialog.result_value or {}, "Saved the new work")
+            done = "Exported the selection" if selection else "Saved the new work"
+            self._after_scene_action(dialog.result_value or {}, done)
 
     def increment_version(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")

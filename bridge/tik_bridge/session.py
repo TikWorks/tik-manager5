@@ -755,6 +755,49 @@ class Session:
             details=applied,
         )
 
+    def save_selection_as_work(
+        self,
+        category_id: str,
+        name: str,
+        notes: str = "",
+        file_format: Optional[str] = None,
+    ) -> ActionResult:
+        """TM4's Export Selection as Work: save what is selected as the next version of
+        work ``name`` in ``category_id`` (v001 of a new one). The open scene keeps its own
+        name and unsaved changes, so it stays the work it was and nothing is applied to it."""
+        action = "save_selection_as_work"
+        if not getattr(self.handler, "can_save_selection", False):
+            return ActionResult(
+                action, False, "%s cannot export the selection as a work." % self.handler.name
+            )
+        try:
+            count = getattr(self.handler, "selection_count", lambda: None)
+            if count() == 0:  # before an empty work is created
+                return ActionResult(
+                    action, False, "Nothing is selected. Select what to export first."
+                )
+            ctx = self.context()
+            work = self._find_work(category_id, name)
+            if work is None:
+                work = self.engine.create_work(category_id, name, self.handler.name)
+            record = self.engine.new_work_version(
+                work.id,
+                self.handler,
+                notes,
+                derived_from=ctx.work_version_id if ctx is not None else None,
+                file_format=file_format or self._file_format(None),
+                selection=True,
+            )
+        except Exception as exc:
+            return _failed(action, exc)
+        return ActionResult(
+            action,
+            True,
+            "Exported the selection as %s v%03d. The open scene stays as it was."
+            % (work.body.get("name", name), record.body["number"]),
+            work_version=record,
+        )
+
     # -- metadata -------------------------------------------------------------------------
 
     def metadata(self, record_id: str) -> dict:

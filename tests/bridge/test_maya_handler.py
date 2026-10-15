@@ -83,6 +83,9 @@ class FakeCmds:
             return [ns + ":geo"]
         if kwargs.get("loadReference") or kwargs.get("removeReference"):
             return None
+        if kwargs.get("exportSelected"):
+            Path(args[0]).write_text("//Maya selection")
+            return args[0]
         if kwargs.get("i"):
             self.add_node("|imported_grp")
             self.add_node("|imported_grp|child")
@@ -433,3 +436,23 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
     # Opting out leaves the scene as it is.
     result = session.new_work(project["category"].id, "keep", apply_metadata=False)
     assert result.ok and result.details == [] and mel.fps == 30.0
+
+
+def test_export_selection_keeps_the_open_scene(maya, tmp_path, monkeypatch):
+    cmds, _ = maya
+    cmds.scene = str(tmp_path / "open.ma")
+    picked: list[str] = []
+    monkeypatch.setattr(
+        cmds, "ls", lambda *a, **k: list(picked) if k.get("selection") else [], raising=False
+    )
+    handler = MayaHandler()
+    assert handler.can_save_selection
+    target = tmp_path / "props" / "props_v001.mb"
+    with pytest.raises(RuntimeError, match="Nothing is selected"):
+        handler.save_selection(str(target))
+    picked.append("|lamp")
+    assert handler.save_selection(str(target)) == str(target)
+    call = cmds.calls[-1]
+    assert call[1] == (str(target),) and call[2]["exportSelected"] is True
+    assert call[2]["type"] == "mayaBinary" and call[2]["preserveReferences"] is True
+    assert cmds.scene == str(tmp_path / "open.ma")  # not renamed

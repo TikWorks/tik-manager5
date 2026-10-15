@@ -87,6 +87,21 @@ class MayaHandler(DccHandler):
     def _save(self, abs_path: str) -> None:
         _cmds().file(save=True, type=file_type_for(abs_path))
 
+    def selection_count(self) -> int:
+        return len(_cmds().ls(selection=True) or [])
+
+    def _save_selection(self, abs_path: str) -> str:
+        # Export Selection keeps references as references, as Maya's own default.
+        _cmds().file(
+            abs_path,
+            force=True,
+            options="v=0;",
+            type=file_type_for(abs_path),
+            exportSelected=True,
+            preserveReferences=True,
+        )
+        return abs_path
+
     def open(self, path, force: bool = True) -> None:
         _cmds().file(os.fspath(path), open=True, force=force)
 

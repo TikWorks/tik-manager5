@@ -35,6 +35,7 @@ def test_new_work_from_a_scene_template(window, project, dialogs, tmp_path, monk
     (user / "comp.nk").write_text("comp")
     menu = _actions(window.build_works_menu())
     assert menu["New Work from Template..."].isEnabled()
+    assert "Export Selection as Work..." not in menu  # no DCC attached
     dialogs.answers = [{"template": "project:anim_rig.ma", "name": "rigged"}]
     result = window.work_from_template()
     asked = dialogs.seen[-1]

@@ -59,6 +59,45 @@ def test_new_work_reuses_existing_work(session, project):
     assert second.work_version.body["derived_from"] == first.work_version.id
 
 
+def test_export_selection_as_work_keeps_the_open_scene(session, project, handler):
+    first = start(session, project)
+    open_scene = handler.scene
+    handler.modified = True
+    refused = session.save_selection_as_work(project["category"].id, "props")
+    assert not refused.ok and "Nothing is selected" in refused.message
+    assert project["engine"].children(project["category"].id, "work")[-1].body["name"] == WORK
+    handler.picked = ["lamp", "chair"]
+    result = session.save_selection_as_work(project["category"].id, "props", "just the props")
+    assert result.ok, result.message
+    assert result.message == (
+        "Exported the selection as anim_Animation_props v001. The open scene stays as it was."
+    )
+    body = result.work_version.body
+    assert body["scope"] == "selection" and body["number"] == 1
+    assert body["derived_from"] == first.work_version.id
+    assert (project["root"] / body["scene_path"]).read_text() == "selection: lamp, chair"
+    # The open scene is still the first work, unsaved changes and all.
+    assert handler.scene == open_scene and handler.modified
+    assert session.context().work_version_id == first.work_version.id
+    again = session.save_selection_as_work(project["category"].id, "props")
+    assert again.work_version.body["number"] == 2
+
+
+def test_export_selection_is_refused_where_the_dcc_cannot(project):
+    from tik_bridge.handlers.base import DccHandler
+
+    class Plain(DccHandler):
+        name = "maya"
+        formats = [".ma"]
+
+    plain = Session(
+        project["engine"], Plain(), launcher=lambda args, env: None, hub_finder=lambda: None
+    )
+    assert not Plain().can_save_selection
+    result = plain.save_selection_as_work(project["category"].id, "props")
+    assert not result.ok and result.message == "maya cannot export the selection as a work."
+
+
 def test_save_overwrites_own_work_version(session, project, handler):
     start(session, project)
     handler.modified = True

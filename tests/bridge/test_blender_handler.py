@@ -269,3 +269,47 @@ def test_apply_metadata_sets_fps_range_and_resolution(bpy):
     assert (scene.frame_start, scene.frame_end) == (1001, 1200)
     # Values of the wrong shape are skipped.
     assert handler.apply_metadata({"fps": "fast", "resolution": [0, 1]}) == []
+
+
+def test_export_selection_writes_the_selected_objects(bpy, tmp_path):
+    from .fake_bpy import add_object
+
+    written = []
+    scenes = []
+
+    class Scene:  # hashable, as Blender's datablocks
+        def __init__(self, name):
+            self.name, self.camera = name + ".001", None
+            links = types.SimpleNamespace(link=lambda o: linked.append(o.name))
+            self.collection = types.SimpleNamespace(objects=links)
+            self.render = types.SimpleNamespace()
+
+    def new_scene(name):
+        scenes.append(Scene(name))
+        return scenes[-1]
+
+    linked: list[str] = []
+    bpy.data.scenes = types.SimpleNamespace(new=new_scene, remove=lambda s: scenes.remove(s))
+    current = bpy.context.scene
+    current.name, current.camera = "Scene", None
+    for attr, value in (("fps", 25), ("fps_base", 1.0), ("resolution_x", 1920)):
+        setattr(current.render, attr, value)
+    current.render.resolution_y = 1080
+
+    def write(path, blocks, path_remap="NONE"):
+        (scene,) = blocks
+        written.append((path, scene.name, path_remap, scene.render.fps, scene.frame_start))
+        Path(path).write_text("BLEND")
+
+    bpy.data.libraries.write = write
+    handler = BlenderHandler()
+    target = tmp_path / "props_v001.blend"
+    with pytest.raises(RuntimeError, match="Nothing is selected"):
+        handler.save_selection(str(target))
+    add_object(bpy, "lamp").select_set(True)
+    add_object(bpy, "floor")
+    assert handler.save_selection(str(target)) == str(target)
+    assert linked == ["lamp"]
+    assert written == [(str(target), "Scene.001", "RELATIVE_ALL", 25, current.frame_start)]
+    assert scenes == []  # the helper scene is gone from the open file
+    assert bpy.data.filepath == ""  # the open file was not renamed

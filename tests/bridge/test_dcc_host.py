@@ -44,6 +44,7 @@ def test_hello_says_which_dcc(host):
     hello = client.call("engine.hello")
     assert hello["dcc"]["name"] == "maya" and hello["dcc"]["formats"] == [".ma", ".mb"]
     assert hello["dcc"]["can_import"] and hello["dcc"]["can_reference"]
+    assert hello["dcc"]["can_save_selection"]
     assert "dcc.save_new_work" in hello["capabilities"]["methods"]
     assert "project.open" in hello["capabilities"]["methods"]  # the whole sidecar is there
     assert hello["dcc"]["window_handle"] is None  # no owner window: the hub floats free
@@ -94,6 +95,23 @@ def test_save_increment_publish_load_from_the_hub(host, project, handler):
     assert done["ok"] and handler.imported == [("import", "/tmp/x.ma")]
     done = client.call("dcc.reference", handle=handle, path="/tmp/y.ma")
     assert handler.imported[-1] == ("reference", "/tmp/y.ma")
+
+
+def test_export_selection_as_work_over_rpc(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    handler.picked = ["lamp"]
+    result = client.call(
+        "dcc.save_selection_as_work",
+        handle=handle,
+        category_id=project["category"].id,
+        name="props",
+        file_format=".mb",
+    )
+    assert result["ok"], result["message"]
+    assert handler.scene is None  # the open scene was not renamed
+    assert handler.saves[-1][0] == "save_selection"
+    assert handler.saves[-1][1].endswith("anim_Animation_props_v001.mb")
 
 
 def test_increment_outside_a_work_says_why(host, project):

@@ -13,6 +13,7 @@ writer.
 
 Subclasses set ``name`` and ``formats`` and override the hooks:
 ``get_dcc_version``, ``_save_as``, ``_save``, ``_capture_thumbnail``,
+``_save_selection`` and ``selection_count`` (Export Selection as Work),
 ``current_scene`` and the queries. Every DCC import happens inside those
 methods, so a handler module imports in any Python.
 
@@ -187,6 +188,38 @@ class DccHandler:
         else:
             self._save_as(target)
         self.post_save()
+
+    # -- Export Selection as Work (TM4's save_selection) -------------------------------
+
+    @property
+    def can_save_selection(self) -> bool:
+        """True when this DCC can save its selection as a scene of its own. The hub offers
+        Export Selection as Work only then (TM4 offered it everywhere and raised)."""
+        return type(self)._save_selection is not DccHandler._save_selection
+
+    def save_selection(self, path) -> str:
+        """Save what is selected in the open scene to ``path`` as a scene of its own and
+        return the path written. The open scene keeps its name and its unsaved changes."""
+        if not self.can_save_selection:
+            raise NotImplementedError("%s cannot export the selection" % self.name)
+        abs_path = os.fspath(path)
+        ext = os.path.splitext(abs_path)[1].lower()
+        formats = [f.lower() for f in self.formats]
+        if formats and ext not in formats:
+            raise ValueError("%s cannot save %r files; it saves %s" % (self.name, ext, formats))
+        if self.selection_count() == 0:
+            raise RuntimeError("Nothing is selected. Select what to export first.")
+        parent = os.path.dirname(abs_path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent)
+        self.pre_save()
+        written = self._save_selection(abs_path)
+        self.post_save()
+        return str(written or abs_path)
+
+    def selection_count(self) -> Optional[int]:
+        """How many things are selected, or None when the DCC cannot say."""
+        return None
 
     def thumbnail(self, path, width: int, height: int) -> Optional[str]:
         """Write a JPEG thumbnail of the viewport to ``path``; return it, or None."""
@@ -428,6 +461,9 @@ class DccHandler:
 
     def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
         return False
+
+    def _save_selection(self, abs_path: str) -> str:
+        raise NotImplementedError("%s cannot export the selection" % self.name)
 
     # -- older spellings, kept as cheap aliases --------------------------------------
 

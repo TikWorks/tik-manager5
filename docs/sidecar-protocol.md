@@ -260,6 +260,7 @@ Call first. Params: none. Result:
   dcc?: {                           // only from a sidecar running inside a DCC
     name: string, version: string, pid: number, formats: string[],
     can_import: boolean, can_reference: boolean,
+    can_save_selection: boolean,    // Export Selection as Work works here (TM5-150)
     window_handle: number | null    // the DCC's main window (Windows HWND): the hub's owner
   }
 }
@@ -1652,6 +1653,14 @@ to the front (`raise: true`), or on timeout.
 #### `dcc.save_new_work`
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Save New
 Work: the open scene becomes v001 of a new work.
+
+#### `dcc.save_selection_as_work`
+`{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Export Selection
+as Work (TM5-150): what is selected in the open scene is saved as the next version (v001
+for a new one) of work `name` in the category. The open scene keeps its own name and its
+unsaved changes. The work version says `scope: "selection"` and derives from the open
+work version. Offered only where `dcc.can_save_selection` is true; refused when nothing is
+selected.
 
 #### `dcc.increment_version`
 `{handle, notes?, file_format?}` → `DccResult`. Needs the open scene to be a work

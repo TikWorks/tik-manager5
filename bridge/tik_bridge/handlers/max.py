@@ -124,6 +124,15 @@ class MaxHandler(DccHandler):
     def _save(self, abs_path: str) -> None:
         self._save_as(abs_path)
 
+    def selection_count(self) -> int:
+        return len(list(_rt().selection))
+
+    def _save_selection(self, abs_path: str) -> str:
+        rt = _rt()
+        if rt.saveNodes(list(rt.selection), str(abs_path), quiet=True) is False:
+            raise RuntimeError("3ds Max could not save the selection to %s" % abs_path)
+        return abs_path
+
     def open(self, abs_path: str, force: bool = True) -> None:
         # From Python, 3ds Max never prompts: "not force" means refuse.
         if not force and self.is_modified():

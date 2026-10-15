@@ -28,6 +28,8 @@ class FakeHandler(DccHandler):
         self.repathed: list[tuple[str, str]] = []
         self.repathed_to: list[str] = []
         self.input_paths: list[str] = []
+        #: What is "selected" for Export Selection as Work.
+        self.picked: list[str] = []
 
     def get_dcc_version(self) -> str:
         return "2025"
@@ -43,6 +45,14 @@ class FakeHandler(DccHandler):
         Path(abs_path).write_text(self.content + " (saved)")
         self.modified = False
         self.saves.append(("save", abs_path))
+
+    def selection_count(self) -> int:
+        return len(self.picked)
+
+    def _save_selection(self, abs_path: str) -> str:
+        Path(abs_path).write_text("selection: " + ", ".join(self.picked))
+        self.saves.append(("save_selection", abs_path))
+        return abs_path
 
     def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
         Path(abs_path).write_bytes(b"\xff\xd8jpg")

@@ -538,3 +538,18 @@ def test_hub_knows_3dsmax_scenes():
     assert dccs.dcc_for_file("C:/shots/a.max") == "3dsmax"
     assert dccs.normalise_dcc("Max") == "3dsmax"
     assert dccs.version_in_path(r"C:\Program Files\Autodesk\3ds Max 2025\3dsmax.exe") == "2025"
+
+
+def test_export_selection_saves_the_selected_nodes(rt, tmp_path):
+    saved = []
+    rt.saveNodes = lambda nodes, path, quiet=False: saved.append((nodes, path, quiet)) or True
+    handler = MaxHandler()
+    target = tmp_path / "props_v001.max"
+    with pytest.raises(RuntimeError, match="Nothing is selected"):
+        handler.save_selection(str(target))
+    rt.selection.append("lamp")
+    assert handler.save_selection(str(target)) == str(target)
+    assert saved == [(["lamp"], str(target), True)]
+    rt.saveNodes = lambda nodes, path, quiet=False: False
+    with pytest.raises(RuntimeError, match="could not save the selection"):
+        handler.save_selection(str(target))

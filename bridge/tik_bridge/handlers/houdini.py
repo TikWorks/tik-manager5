@@ -24,6 +24,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
+import tempfile
 from typing import Any, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
@@ -74,6 +77,24 @@ def _hou():
     import hou
 
     return hou
+
+
+#: Run by ``hython`` for Export Selection as Work: Houdini holds one scene, so the selected
+#: items go through a file into a fresh ``hython`` that builds the new ``.hip``.
+SELECTION_SCRIPT = """
+import json, sys
+import hou
+spec = json.load(open(sys.argv[1]))
+for path, type_name in spec["chain"]:
+    if hou.node(path) is None:
+        parent, name = path.rsplit("/", 1)
+        hou.node(parent or "/").createNode(type_name, name)
+hou.node(spec["parent"]).loadItemsFromFile(spec["items"])
+hou.setFps(spec["fps"])
+hou.playbar.setFrameRange(*spec["frame_range"])
+hou.playbar.setPlaybackRange(*spec["playback_range"])
+hou.hipFile.save(file_name=spec["target"])
+"""
 
 
 def license_formats() -> List[str]:
@@ -157,6 +178,77 @@ class HoudiniHandler(DccHandler):
 
     def _save(self, abs_path: str) -> None:
         _hou().hipFile.save()
+
+    def selection_count(self) -> int:
+        return len(_hou().selectedItems())
+
+    def _save_selection(self, abs_path: str) -> str:
+        """Save the selected items (nodes, network boxes, sticky notes of one network) to
+        a ``.hip`` of their own through ``hython``; the open scene is untouched."""
+        hou = _hou()
+        items = list(hou.selectedItems())
+        parents = {item.parent().path() for item in items}
+        if len(parents) != 1:
+            raise RuntimeError("Select items in one network to export them as a work.")
+        parent = items[0].parent()
+        chain = []
+        node = parent
+        while node is not None and node.path() not in MERGE_ROOTS and node.path() != "/":
+            chain.append((node.path(), node.type().name()))
+            node = node.parent()
+        target = self.licensed_path(abs_path)
+        folder = tempfile.mkdtemp(prefix="tik_selection_")
+        items_file = os.path.join(folder, "items.cpio")
+        parent.saveItemsToFile(items, items_file)
+        spec = {
+            "chain": list(reversed(chain)),
+            "parent": parent.path(),
+            "items": items_file,
+            "fps": hou.fps(),
+            "frame_range": list(hou.playbar.frameRange()),
+            "playback_range": list(hou.playbar.playbackRange()),
+            "target": target.replace("\\", "/"),
+        }
+        spec_file = os.path.join(folder, "spec.json")
+        script = os.path.join(folder, "export_selection.py")
+        with open(spec_file, "w") as handle:
+            json.dump(spec, handle)
+        with open(script, "w") as handle:
+            handle.write(SELECTION_SCRIPT)
+        try:
+            self._run_hython([self.hython(), script, spec_file])
+        finally:
+            for name in ("items.cpio", "spec.json", "export_selection.py"):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+        if not os.path.isfile(target):
+            raise RuntimeError("hython did not write %s" % target)
+        return target
+
+    def hython(self) -> str:
+        """This Houdini's ``hython``."""
+        hfs = _hou().getenv("HFS") or os.environ.get("HFS", "")
+        exe = "hython.exe" if sys.platform == "win32" else "hython"
+        return os.path.join(hfs, "bin", exe)
+
+    def _run_hython(self, args: List[str]) -> None:
+        flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+        done = subprocess.run(
+            args,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            creationflags=flags,
+        )
+        if done.returncode != 0:
+            tail = (done.stderr or done.stdout or "").strip().splitlines()[-3:]
+            raise RuntimeError("hython could not save the selection: %s" % " ".join(tail))
 
     def open(self, abs_path: str, force: bool = True) -> None:
         _hou().hipFile.load(str(abs_path), suppress_save_prompt=force, ignore_load_warnings=False)

@@ -117,6 +117,25 @@ def test_save_new_work_then_increment_then_publish(maya_window, dialogs, qtbot, 
     assert any(t.startswith("Turtle Nodes: failed, ignored: Turtle is stripped") for t in shown)
 
 
+def test_export_selection_as_work(maya_window, dialogs):
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    assert window.new_work_button.isEnabled()
+    menu = {a.text(): a for a in window.build_works_menu().actions()}
+    assert menu["Export Selection as Work..."].isEnabled()
+
+    dialogs.answers = [{"name": "props", "notes": "Just the props"}]
+    window.export_selection_as_work()
+    window.settle()
+    asked = dialogs.seen[-1]
+    assert asked.windowTitle() == "Export Selection as Work"
+    assert window.works_panel.selected_work()["label"] == "anim_Animation_props"
+    assert window.works_panel.selected_version()["number"] == 1
+    assert window.dcc_bar.scene.text() == "Untitled scene"  # the open scene stays
+    assert window.status_text.text().startswith("Exported the selection as anim_Animation_props")
+
+
 def test_ingest_version_into_the_selected_work(maya_window, dialogs):
     window, info, _runtime = maya_window
     window.reveal(info["anim_category_id"], info["anim_work_id"])

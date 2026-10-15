@@ -4,8 +4,8 @@ The DCC runs the same sidecar the hub otherwise launches for itself (``tik_manag
 background thread, with ``dcc.*`` methods added. The hub that the DCC's shelf starts
 attaches to it through a discovery file in this host's own runtime folder
 (``run_hub.py --runtime-dir <folder>``), finds ``dcc`` in ``engine.hello`` and shows the work
-buttons: Save New Work, Increment Version, Ingest Version, Publish, and Load / Import /
-Reference in this DCC.
+buttons: Save New Work, Export Selection as Work, Increment Version, Ingest Version,
+Publish, and Load / Import / Reference in this DCC.
 
 Scene calls run on the DCC's main thread through ``call_in_main`` (Maya:
 ``maya.utils.executeInMainThreadWithResult``). ``dcc.wait`` is a long poll the hub keeps
@@ -35,6 +35,7 @@ DCC_METHODS = (
     "dcc.state",
     "dcc.wait",
     "dcc.save_new_work",
+    "dcc.save_selection_as_work",
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
@@ -233,6 +234,7 @@ class DccHost:
             "formats": list(getattr(handler, "formats", []) or []),
             "can_import": hasattr(handler, "import_scene"),
             "can_reference": hasattr(handler, "reference_scene"),
+            "can_save_selection": bool(getattr(handler, "can_save_selection", False)),
             "window_handle": self.window_handle,
         }
 
@@ -428,6 +430,18 @@ class DccHost:
             lambda api, p: host.run(
                 p["handle"],
                 lambda s: s.new_work(
+                    p["category_id"], p["name"], p["notes"], file_format=p["file_format"]
+                ),
+            ),
+            (handle, Param("category_id", "id"), Param("name", "string"), notes, file_format),
+        )
+        add(
+            "dcc.save_selection_as_work",
+            "TM4's Export Selection as Work: save what is selected as the next version of "
+            "work `name` in a category; the open scene stays as it was.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.save_selection_as_work(
                     p["category_id"], p["name"], p["notes"], file_format=p["file_format"]
                 ),
             ),

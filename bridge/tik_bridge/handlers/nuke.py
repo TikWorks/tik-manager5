@@ -125,6 +125,14 @@ class NukeHandler(DccHandler):
     def _save(self, abs_path: str) -> None:
         _nuke().scriptSave()
 
+    def selection_count(self) -> int:
+        return len(_nuke().selectedNodes())
+
+    def _save_selection(self, abs_path: str) -> str:
+        target = self.licensed_path(abs_path)
+        _nuke().nodeCopy(target.replace("\\", "/"))
+        return target
+
     def open(self, abs_path: str, force: bool = True) -> None:
         nuke = _nuke()
         nuke.scriptClose(ignoreUnsavedChanges=force)

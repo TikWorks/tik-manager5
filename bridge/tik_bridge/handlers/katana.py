@@ -110,19 +110,18 @@ class KatanaHandler(DccHandler):
     def _save(self, abs_path: str) -> None:
         _file().Save(abs_path)
 
+    def selection_count(self) -> int:
+        return len(_api().GetAllSelectedNodes())
+
+    def _save_selection(self, abs_path: str) -> str:
+        _file().Export(abs_path, _api().GetAllSelectedNodes())
+        return abs_path
+
     def save_copy(self, abs_path: str) -> str:
         """The Source extract: the node graph written to ``abs_path``; the open project
         keeps its name and its unsaved state."""
         api = _api()
         api.WriteKatanaFile(abs_path, api.BuildNodegraphXmlIO(opaqueParams={}))
-        return abs_path
-
-    def save_selection(self, abs_path: str) -> str:
-        """The selected nodes as their own ``.katana`` (TM4's save selection)."""
-        nodes = list(_api().GetAllSelectedNodes())
-        if not nodes:
-            raise RuntimeError("Select the nodes to save first.")
-        _file().Export(abs_path, nodes)
         return abs_path
 
     def open(self, path, force: bool = True) -> None:

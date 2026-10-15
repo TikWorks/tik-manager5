@@ -219,3 +219,15 @@ def test_apply_metadata_sets_fps_range_and_format(nuke):
     assert handler.get_resolution() == (2048, 858)
     handler.set_resolution(2048, 858)  # the format is added once
     assert [f.name() for f in nuke.format_list] == ["HD_1080", "tik_2048x858"]
+
+
+def test_export_selection_copies_the_selected_nodes(nuke, tmp_path):
+    copied = []
+    nuke.nodeCopy = lambda path: copied.append(path) or True
+    handler = NukeHandler()
+    target = tmp_path / "comp" / "plate_v001.nk"
+    with pytest.raises(RuntimeError, match="Nothing is selected"):
+        handler.save_selection(str(target))
+    Node(nuke, "Grade").selected = True
+    assert handler.save_selection(str(target)) == str(target)
+    assert copied == [str(target).replace("\\", "/")]
