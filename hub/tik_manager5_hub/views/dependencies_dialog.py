@@ -58,6 +58,11 @@ def node_texts(node: dict[str, Any], direction: str) -> list[str]:
     if direction == "up":
         version = _v(node.get("number"))
         state = "behind" if node.get("out_of_date") else "live"
+        if node.get("unsafe"):  # a work version brought in, not a publish (TM5-166)
+            version = f"work {version}"
+            state = ("behind its newest" if node.get("out_of_date") else "newest") + (
+                ", unprotected work version"
+            )
         if node.get("deleted"):
             state += ", deleted"
     else:
@@ -72,6 +77,8 @@ def node_texts(node: dict[str, Any], direction: str) -> list[str]:
         state = ("behind" if node.get("out_of_date") else "up to date") + (
             f" (in {', '.join(parts)})" if parts else ""
         )
+        if node.get("unsafe"):
+            state += ", uses a work version (unprotected)"
         if wv and not node.get("current"):
             state += f", newest is {_v(node.get('latest_work_version_number'))}"
     if node.get("repeated"):

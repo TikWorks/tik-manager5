@@ -140,7 +140,13 @@ class ExtractedElement:
 
 @dataclass(frozen=True)
 class IngestRequest:
-    """Bring one publish version element into the open scene."""
+    """Bring one publish version element into the open scene.
+
+    For a frame sequence ``sequential`` is true, ``path`` is its first frame (or the
+    piece's pattern) and ``frames`` says what the publish recorded:
+    ``{pattern, first_file, first, last, padding, count, missing, missing_count}``
+    (``missing`` as ``[[first, last], ...]``). ``colorspace`` is the element's, when the
+    extractor recorded one."""
 
     publish_version_id: str
     number: int
@@ -149,6 +155,8 @@ class IngestRequest:
     mode: str = "import"  # "import" or "reference"
     namespace: str = ""
     sequential: bool = False
+    frames: Mapping[str, Any] | None = None
+    colorspace: str = ""
 
 
 @dataclass(frozen=True)

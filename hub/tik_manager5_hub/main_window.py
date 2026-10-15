@@ -225,6 +225,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.set_live_requested.connect(self.set_live)
         self.details.dependencies_requested.connect(self.show_dependencies)
         self.details.work_from_publish_requested.connect(self.work_from_publish)
+        self.details.read_only_requested.connect(self.open_read_only)
+        self.details.work_version_ingest_requested.connect(self.ingest_work_version)
         self.details.view_requested.connect(self.view_file)
         self.connect_structure_signals()
         return body

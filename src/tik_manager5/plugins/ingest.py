@@ -36,14 +36,16 @@ def bundle_extensions(element: Mapping[str, Any]) -> list[str] | None:
     if not element.get("bundled"):
         return None
     pieces = element.get("pieces") or {}
-    return sorted(
-        {
-            str(p.get("extension") or _suffix(str(p.get("path", "")))).lower()
-            for p in pieces.values()
-            if isinstance(p, Mapping)
-        }
-        - {""}
-    )
+    found = {
+        str(p.get("extension") or _suffix(str(p.get("path", "")))).lower()
+        for p in pieces.values()
+        if isinstance(p, Mapping)
+    }
+    if not pieces:  # a folder of frame sequences (TM5-166): the sequences' extensions
+        sequences = [element["sequence"]] if element.get("sequence") else []
+        sequences += [s for s in element.get("sequences") or () if isinstance(s, Mapping)]
+        found |= {_suffix(str(s.get("pattern", ""))) for s in sequences}
+    return sorted(found - {""})
 
 
 def _suffix(path: str) -> str:

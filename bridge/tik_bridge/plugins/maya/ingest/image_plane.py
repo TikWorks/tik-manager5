@@ -12,7 +12,8 @@ Fixed from TM4:
 * a missing frame or file is a clear ``PluginFailure``;
 * ``camera`` (setting) attaches the plane to a camera; empty keeps TM4's free plane;
 * the plane is named in a unique namespace, carries the input stamp, and the selection
-  is kept.
+  is kept;
+* the colourspace the publish recorded (``request.colorspace``) is set on the plane.
 
 Python 3.9 syntax: this runs inside Maya.
 """
@@ -109,6 +110,8 @@ class ImagePlane(Ingestor):
             if request.sequential and not c.listConnections(shape + ".frameExtension"):
                 c.expression(string="%s.frameExtension = frame;" % shape)
             c.setAttr(shape + ".width", float(settings.get("width", 12.0)))
+            if request.colorspace:  # recorded at publish (TM5-166)
+                c.setAttr(shape + ".colorSpace", request.colorspace, type="string")
             made.append(transform)
 
         with _maya.keep_selection(), _maya.undo_chunk():

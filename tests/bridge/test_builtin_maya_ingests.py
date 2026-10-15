@@ -647,3 +647,11 @@ def test_image_plane_helpers(maya, tmp_path):
     assert image_plane.plane_name("/x/plate.####.exr") == "plate"
     assert image_plane.plane_name("/x/hero_v003.png") == "hero_v003"
     assert image_plane.plane_name("/x/9 lives.png") == "_9_lives"
+
+
+def test_image_plane_takes_the_recorded_colorspace(registry, maya, handler, tmp_path):
+    path = _file(tmp_path, "plate.1001.exr")
+    frames = {"first": 1001, "last": 1001, "padding": 4, "pattern": "plate.####.exr"}
+    request = _request(path, "render", sequential=True, frames=frames, colorspace="ACEScg")
+    _ingest(registry, "image_plane", request, handler)
+    assert _attrs(maya, "plate:plateShape")["colorSpace"] == "ACEScg"

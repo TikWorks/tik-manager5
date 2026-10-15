@@ -256,6 +256,50 @@ def test_work_from_publish_saves_a_new_work_version(maya_window, dialogs, qtbot)
     assert body["notes"] == "New cameras"
 
 
+def test_open_a_publish_read_only(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    _drop_deleted()
+    window.details.findChild(QPushButton, "open_read_only").click()
+    window.settle()
+    qtbot.waitUntil(lambda: "read-only" in window.dcc_bar.scene.text(), timeout=10000)
+    assert window.dcc_bar.scene.text() == "read-only anim_Layout_main publish v001"
+    assert "Saving is refused" in window.dcc_bar.detail.text()
+    assert not window.dcc_bar.increment.isEnabled()
+
+
+def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.open_version(_items(window.works_panel.versions)[-1])
+    window.settle()
+    qtbot.waitUntil(lambda: "v001" in window.dcc_bar.scene.text(), timeout=10000)
+
+    window.reveal(info["hero_model_category_id"], info["hero_model_work_id"])
+    window.settle()
+    _drop_deleted()
+    dialogs.answers = [None]  # the warning, declined: nothing comes in
+    window.details.findChild(QPushButton, "work_version_import").click()
+    window.settle()
+    assert dialogs.seen[-1].windowTitle() == "Import a Work Version"
+    assert (
+        not (runtime / "maya.log").exists() or "anything" not in (runtime / "maya.log").read_text()
+    )
+
+    dialogs.answers = [{}]
+    window.details.findChild(QPushButton, "work_version_import").click()
+    window.settle()
+    log = runtime / "maya.log"
+    qtbot.waitUntil(lambda: log.exists() and "anything import" in log.read_text(), timeout=10000)
+    assert "(unprotected)" in window.status_text.text()
+
+
 def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
     from PySide6.QtWidgets import QDialog, QPushButton
 

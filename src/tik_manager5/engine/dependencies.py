@@ -11,6 +11,9 @@ belong to, and keeps each work's newest consumer: an animation work that used mo
 in work version v003 and v002 in v007 reads as "uses v002". It then goes on from that
 work's own publish, so a model change can be followed through the rig to every shot.
 
+Work versions brought in unprotected (Import or Reference of a work version, TM5-166)
+show as ``unsafe`` inputs, behind when their work has a newer work version.
+
 Better than TM4: TM4 kept no record of what a scene used, so it had nothing to show.
 Here inputs are recorded on every work version and publish version (input stamps), so
 the tree costs index lookups only, and no file is read. Cycles and works reached twice
@@ -95,6 +98,10 @@ class _Walk:
         out = []
         for input_id in record.body.get("inputs") or ():
             found = self.index.find(str(input_id))
+            if found is not None and found.kind == "work_version":
+                if self.readable(found.id):
+                    out.append(self.unsafe(found))
+                continue
             if found is None or found.kind != "publish_version":
                 out.append(
                     {
@@ -130,31 +137,58 @@ class _Walk:
             out.append(node)
         return out
 
+    def unsafe(self, record: Record) -> dict[str, Any]:
+        """A work version brought in unprotected (TM5-166): behind when its work moved on."""
+        latest = self.index.latest_work_version(record.parent_id or "")
+        stale = latest is not None and latest.id != record.id
+        self.out_of_date += stale
+        return {
+            "id": record.id,
+            "kind": "work_version",
+            "known": True,
+            "unsafe": True,
+            "number": self.number(record),
+            "live_id": latest.id if latest is not None else None,
+            "live_number": self.number(latest),
+            "out_of_date": stale,
+            "deleted": self.index.is_deleted(record.id),
+            **self.place(self.work_of(record)),
+            "repeated": False,
+            "children": [],
+        }
+
     # -- downstream --------------------------------------------------------------------
 
-    def down(self, publish: Record, depth: int, seen: frozenset[str]) -> list[dict[str, Any]]:
-        live = self.live(publish.id)
-        own_work = self.work_of(publish)
+    def down(
+        self, work: Record, publish: Record | None, depth: int, seen: frozenset[str]
+    ) -> list[dict[str, Any]]:
+        live = self.live(publish.id) if publish is not None else None
+        sources = (
+            list(self.index.publish_versions(publish.id, include_deleted=True)) if publish else []
+        )
+        # Its work versions too: brought in unprotected, they are inputs as well (TM5-166).
+        sources += self.index.work_versions(work.id, include_deleted=True)
+        newest_work_version = self.index.latest_work_version(work.id)
         newest: dict[str, dict[str, tuple[Record, Record]]] = {}
-        for used in self.index.publish_versions(publish.id, include_deleted=True):
+        for used in sources:
             for consumer in self.index.consumers_of(used.id):
-                work = self.work_of(consumer)
-                if work is None or (own_work is not None and work.id == own_work.id):
+                consumer_work = self.work_of(consumer)
+                if consumer_work is None or consumer_work.id == work.id:
                     continue
                 if not self.readable(consumer.id):
                     continue
-                slot = newest.setdefault(work.id, {})
+                slot = newest.setdefault(consumer_work.id, {})
                 held = slot.get(consumer.kind)
                 if held is None or self.number(consumer) > self.number(held[0]):
                     slot[consumer.kind] = (consumer, used)
         out = []
         for work_id, slot in newest.items():
-            work = self.index.get(work_id)
             node = {
                 "id": work_id,
                 "kind": "work",
-                **self.place(work),
+                **self.place(self.index.get(work_id)),
                 "live_number": self.number(live),
+                "unsafe": False,
                 "repeated": work_id in seen,
                 "children": [],
             }
@@ -164,12 +198,18 @@ class _Walk:
                     node[kind] = None
                     continue
                 consumer, used = slot[kind]
-                behind = live is not None and live.id != used.id
+                if used.kind == "work_version":
+                    node["unsafe"] = True
+                    current = newest_work_version
+                else:
+                    current = live
+                behind = current is not None and current.id != used.id
                 stale = stale or behind
                 node[kind] = {
                     "id": consumer.id,
                     "number": self.number(consumer),
                     "uses_id": used.id,
+                    "uses_kind": used.kind,
                     "uses_number": self.number(used),
                     "out_of_date": behind,
                 }
@@ -186,8 +226,9 @@ class _Walk:
             self.out_of_date += stale
             if not node["repeated"] and depth < self.depth:
                 own = self.engine.publishing.publish_of(work_id)
-                if own is not None:
-                    node["children"] = self.down(own, depth + 1, seen | {work_id})
+                node["children"] = self.down(
+                    self.index.get(work_id), own, depth + 1, seen | {work_id}
+                )
             out.append(node)
         out.sort(key=lambda n: (n["path"], n["work_name"]))
         return out
@@ -233,8 +274,6 @@ def dependency_tree(
             **walk.place(work),
             "live_id": live.id if live is not None else None,
             "live_number": walk.number(live),
-            "children": (
-                walk.down(publish, 1, frozenset({work.id})) if publish is not None else []
-            ),
+            "children": walk.down(work, publish, 1, frozenset({work.id})),
         }
     return {"root": root, "hidden": walk.hidden, "out_of_date": walk.out_of_date}

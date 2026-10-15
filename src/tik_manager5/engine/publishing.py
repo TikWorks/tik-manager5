@@ -47,6 +47,7 @@ from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, WrongKind
 from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.sequences import describe_folder
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -130,6 +131,21 @@ def inputs_from_paths(ctx: EngineContext, paths: Iterable[str]) -> list[str]:
         if owner is not None:
             found.append(owner)
     return list(dict.fromkeys(found))
+
+
+def _piece_sequences(pieces: dict, entry: Mapping[str, Any]) -> dict:
+    """Each sequential piece of a bundle with the sequence it is (matched by name)."""
+    found = [entry["sequence"]] if entry.get("sequence") else list(entry.get("sequences") or ())
+    out = {}
+    for name, piece in pieces.items():
+        piece = dict(piece)
+        for sequence in found:
+            pattern = str(sequence["pattern"]).rsplit("/", 1)[-1]
+            if piece.get("sequential") and pattern.startswith((f"{name}.", f"{name}_")):
+                piece["sequence"] = sequence
+                break
+        out[name] = piece
+    return out
 
 
 def _pieces(meta: Any) -> dict[str, dict[str, Any]] | None:
@@ -455,10 +471,15 @@ class Publishing:
                 raise PublishError(f"element {role!r} file {full} does not exist")
             sha, size = hash_file(full)
             entry = {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
+            colorspace = meta.get("colorspace") if isinstance(meta, Mapping) else None
+            if isinstance(colorspace, str) and colorspace:
+                entry["colorspace"] = colorspace
             if full.is_dir():
                 entry["bundled"] = True
+                # Frame sequences, scanned once here for every ingest (TM5-166).
+                entry.update(describe_folder(full, meta if isinstance(meta, Mapping) else None))
                 if pieces:
-                    entry["pieces"] = pieces
+                    entry["pieces"] = _piece_sequences(pieces, entry)
             entries.append(entry)
         return entries
 
@@ -649,12 +670,21 @@ class Publishing:
         return out
 
     def out_of_date(self, record_id: str, principal: Principal) -> list[OutOfDate]:
-        """Inputs of ``record_id`` that are not their publish's current live publish version."""
+        """Inputs of ``record_id`` that are not their publish's current live publish version
+        (or, for a work version brought in unprotected, its work's newest)."""
         stale = []
         for used in self.inputs_of(record_id, principal):
             current = self.resolve(used.parent_id or "", principal)
             if current is None or current.id != used.id:
                 stale.append(OutOfDate(input=used, current=current))
+        # Work versions brought in unprotected (TM5-166): behind when their work moved on.
+        for input_id in self.ctx.get(record_id).body.get("inputs", []):
+            found = self.ctx.index.find(input_id)
+            if found is None or found.kind != "work_version":
+                continue
+            latest = self.ctx.index.latest_work_version(found.parent_id or "")
+            if latest is not None and latest.id != found.id:
+                stale.append(OutOfDate(input=found, current=latest))
         return stale
 
     def abandoned_claims(self, principal: Principal, publish_id: str | None = None, **kwargs):

@@ -291,6 +291,15 @@ _PUBLISH = _keys(
             "check becomes live; set one live by hand otherwise.",
             ("always", "clean"),
         ),
+        (
+            "work_version_ingest",
+            "combo",
+            "warn",
+            "Bring in work versions",
+            "warn: Import and Reference of a work version are allowed after a warning, and "
+            "tracked as unprotected inputs. forbid: only publishes can be brought in.",
+            ("warn", "forbid"),
+        ),
     ],
 )
 

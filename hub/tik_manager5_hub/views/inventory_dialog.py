@@ -38,6 +38,8 @@ COLUMNS = ["Publish", "How", "Version", "Live", "", "Switch to", ""]
 def how_text(entry: dict[str, Any]) -> str:
     """``"Reference, alembic"``: how an input came in, as far as the scene says."""
     mode = str(entry.get("mode") or "").title() or "Brought in"
+    if entry.get("unsafe"):  # a work version, not a publish (TM5-166)
+        return f"{mode}, work version (unprotected)"
     role = str(entry.get("role") or "")
     return f"{mode}, {role}" if role else mode
 

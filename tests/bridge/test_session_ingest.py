@@ -3,6 +3,7 @@ category and the stamp (TM5-111)."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from tik_manager5.plugins import (
 from tik_manager5.workflows import WorkflowRunner
 
 SEEN: list = []
+REQUESTS: list = []
 
 
 class Source(Extractor):
@@ -67,6 +69,7 @@ class ImagePlane(Ingestor):
 
     def ingest(self, request, context):
         SEEN.append((self.name, request.path.name, request.sequential))
+        REQUESTS.append(request)
         context.dcc.write_input_stamp(
             "plane_" + request.path.name.split(".")[0], request.publish_version_id, request.number
         )
@@ -117,6 +120,7 @@ class Broken(Ingestor):
 def published(project, handler):
     """Model publishes hero (source + alembic); a fresh animation scene is open."""
     SEEN.clear()
+    REQUESTS.clear()
     registry = PluginRegistry()
     for plugin in (Source, Alembic, Preview, IngestAlembic, ImagePlane, AnyFile, Broken):
         registry.register(plugin)
@@ -279,6 +283,8 @@ def test_a_bundle_piece_comes_in_with_its_own_ingestor(published, handler):
     result = session.ingest(pv.id, "import", element="preview", piece="front")
     assert result.ok, result.message
     assert SEEN == [("image_plane", "front.1001-1002#.jpg", True)]
+    frames = REQUESTS[0].frames  # recorded at publish, not scanned again (TM5-166)
+    assert (frames["first"], frames["last"], frames["padding"]) == (1001, 1002, 4)
     assert result.ingested["piece"] == "front"
     assert handler.ingest_notes["plane_front"]["piece"] == "front"
     missing = session.ingest(pv.id, "import", element="preview", piece="top")
@@ -382,3 +388,94 @@ def test_work_from_publish_needs_a_scene_this_dcc_opens(published):
     session.handler.formats = [".blend"]
     result = session.work_from_publish(pv.id)
     assert not result.ok and "no maya scene to work from" in result.message
+
+
+def test_a_sequence_folder_comes_in_as_its_first_frame_with_its_range(published, project):
+    from tik_manager5.plugins import ExtractedElement
+
+    session, _pv = published
+    engine = project["engine"]
+
+    def extract(directory):
+        plate = directory / "plate"
+        plate.mkdir()
+        for frame in (1, 2, 3):
+            (plate / f"plate.{frame:04d}.jpg").write_text("x")
+        return [ExtractedElement("plate", plate, {"colorspace": "sRGB"})]
+
+    pv = engine.publish(session.model_work_version.id, extract, "plate")
+    result = session.ingest(pv.id, "import", element="plate")
+    assert result.ok, result.message
+    assert SEEN == [("image_plane", "plate.0001.jpg", True)]
+    request = REQUESTS[0]
+    assert request.frames["pattern"] == "plate.####.jpg" and request.frames["last"] == 3
+    assert request.colorspace == "sRGB"
+
+
+def test_open_read_only_opens_a_locked_copy_and_refuses_saves(published, handler, project):
+    import stat
+
+    session, pv = published
+    result = session.open_read_only(pv.id)
+    assert result.ok, result.message
+    held = session.read_only()
+    assert held["label"] == "read-only model_Model_hero publish v001"
+    copy = Path(handler.scene)
+    assert copy == Path(held["path"]) and copy.name == "hero.ma"
+    assert project["root"] not in copy.parents  # never the published file itself
+    assert not os.stat(copy).st_mode & stat.S_IWUSR
+    assert session.context_label() == held["label"]
+    refused = session.save()
+    assert not refused.ok and "read-only model_Model_hero publish v001" in refused.message
+    assert not session.increment_version().ok
+
+    # Save New Work keeps a copy as a work version that says where it came from.
+    kept = session.new_work(project["category"].id, "fromread", "kept")
+    assert kept.ok, kept.message
+    assert kept.work_version.body["from_publish_version"] == pv.id
+    assert session.read_only() is None and not copy.exists()  # the copy is cleaned up
+
+
+def test_open_read_only_of_a_named_element(published, handler):
+    session, pv = published
+    result = session.open_read_only(pv.id, element="alembic")
+    assert result.ok and Path(handler.scene).name == "hero.abc"
+    whole = session.open_read_only(pv.id, element="preview")
+    assert not whole.ok and "bundle folder" in whole.message
+
+
+def test_a_work_version_comes_in_only_after_the_warning(published, handler, project):
+    session, _pv = published
+    model_wv = session.model_work_version
+    refused = session.ingest_work_version(model_wv.id, "reference")
+    assert not refused.ok and "not protected" in refused.message
+    result = session.ingest_work_version(model_wv.id, "reference", accept_unsafe=True)
+    assert result.ok, result.message
+    assert "(unprotected)" in result.message
+    assert handler.stamps["model_Model_hero_v001RN"] == (model_wv.id, 1)
+    assert handler.ingest_notes["model_Model_hero_v001RN"]["unsafe"] is True
+    (entry,) = session.inventory()
+    assert entry["kind"] == "work_version" and entry["unsafe"]
+    assert not entry["out_of_date"]
+    saved = session.increment_version("uses the model scene")
+    assert model_wv.id in saved.work_version.body["inputs"]
+
+    project["engine"].set_setting("publish", "work_version_ingest", "forbid")
+    forbidden = session.ingest_work_version(model_wv.id, "import", accept_unsafe=True)
+    assert not forbidden.ok and "does not allow" in forbidden.message
+
+
+def test_an_unsafe_input_updates_to_its_newest_work_version(published, handler):
+    session, _pv = published
+    model_wv = session.model_work_version
+    assert session.ingest_work_version(model_wv.id, "reference", accept_unsafe=True).ok
+    anim = session.context().work_version_id
+    assert session.open_work_version(model_wv.id).ok
+    newer = session.increment_version("more topo").work_version
+    assert session.open_work_version(anim).ok
+    (entry,) = session.inventory()
+    assert entry["out_of_date"] and entry["live_number"] == newer.body["number"]
+    result = session.update_input(model_wv.id)
+    assert result.ok, result.message
+    assert "work version v" in result.message
+    assert not session.inventory()[0]["out_of_date"]

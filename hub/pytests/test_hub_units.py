@@ -164,3 +164,39 @@ def test_viewer_for_file_types(tmp_path):
     for n in (1, 2):
         (frames / f"f.{n:04d}.exr").write_text("")
     assert viewer_for(str(frames)) == "sequence_viewer"
+
+
+def test_sequence_text_names_range_colorspace_and_holes():
+    from tik_manager5_hub.views.details_panel import sequence_text
+
+    element = {
+        "sequence": {
+            "pattern": "plate.####.exr",
+            "first": 1001,
+            "last": 1010,
+            "count": 8,
+            "missing": [[1004, 1004], [1007, 1008]],
+            "missing_count": 3,
+        },
+        "colorspace": "ACEScg",
+    }
+    assert sequence_text(element) == (
+        "plate.####.exr, frames 1001-1010 (8), ACEScg; 3 missing: 1004, 1007-1008"
+    )
+    assert sequence_text({"path": "hero.abc"}) == ""
+
+
+def test_unprotected_inputs_read_as_such():
+    from tik_manager5_hub.views.dependencies_dialog import node_texts
+    from tik_manager5_hub.views.inventory_dialog import how_text
+
+    assert how_text({"mode": "reference", "unsafe": True}) == (
+        "Reference, work version (unprotected)"
+    )
+    node = {"kind": "work_version", "unsafe": True, "number": 3, "live_number": 5}
+    node.update(work_name="rig_Rig_main", category="Rig", out_of_date=True)
+    assert node_texts(node, "up")[2:] == [
+        "work v003",
+        "v005",
+        "behind its newest, unprotected work version",
+    ]

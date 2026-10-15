@@ -422,6 +422,8 @@ class Session:
         #: The running (or last) publish's step events, for the publish window.
         self.progress: List[dict] = []
         self._publish_options: dict = {"skip": [], "settings": {}}
+        #: The publish element open read-only (``open_read_only``), while it is open.
+        self._read_only: Optional[dict] = None
 
     # -- context ------------------------------------------------------------------------
 
@@ -485,6 +487,9 @@ class Session:
         ctx = self.context()
         if ctx is not None:
             return ctx.label
+        read_only = self.read_only()
+        if read_only is not None:
+            return read_only["label"]
         if self.handler.get_scene_file():
             return "Not a Tik Manager work version"
         return "Untitled scene"
@@ -571,6 +576,8 @@ class Session:
     def save(self, notes: str = "") -> ActionResult:
         """Save over the open work version, or increment the version when the engine requires it."""
         ctx = self.context()
+        if ctx is None and self.read_only() is not None:
+            return self._refuse_read_only("save")
         if ctx is None:
             return ActionResult(
                 "save",
@@ -604,6 +611,8 @@ class Session:
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
         ctx = self.context()
+        if ctx is None and self.read_only() is not None:
+            return self._refuse_read_only("increment_version")
         if ctx is None:
             return ActionResult(
                 "increment_version",
@@ -611,6 +620,15 @@ class Session:
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
         return self._increment_version(ctx, notes, file_format=file_format)
+
+    def _refuse_read_only(self, action: str) -> ActionResult:
+        held = self._read_only or {}
+        return ActionResult(
+            action,
+            False,
+            "The scene is %s. Use Save New Work or Ingest Version to keep a copy as a "
+            "work version." % held.get("label", "read-only"),
+        )
 
     def ingest_version(
         self, work_id: str, notes: str = "", file_format: Optional[str] = None
@@ -625,6 +643,7 @@ class Session:
                 notes,
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
+                from_publish_version=self._read_only_source(),
             )
         except Exception as exc:
             return _failed("ingest_version", exc)
@@ -696,6 +715,7 @@ class Session:
                 notes,
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
+                from_publish_version=self._read_only_source(),
             )
         except Exception as exc:
             return _failed("new_work", exc)
@@ -1433,6 +1453,76 @@ class Session:
             work_version=saved,
         )
 
+    def open_read_only(
+        self, publish_version_id: str, element: Optional[str] = None, force: bool = False
+    ) -> ActionResult:
+        """TM4's Load on a non-source element: open a publish element the DCC reads
+        without making a work version (TM5-166). A copy in a temporary folder is opened,
+        made read-only on disk, so the published file can never be written; the scene
+        reads "read-only <work> publish v003", Save and Increment Version are refused, and
+        Save New Work or Ingest Version from it record the publish version it came from."""
+        action = "open_read_only"
+        try:
+            if element:
+                record, entry, abs_path, source = self._element(publish_version_id, element)
+                if entry.get("bundled"):
+                    raise LookupError("A bundle folder cannot be opened as a scene.")
+            else:
+                record, entry, abs_path, source = self._source_scene(publish_version_id)
+        except Exception as exc:
+            return _failed(action, exc)
+        if not os.path.isfile(abs_path):
+            return ActionResult(action, False, "%s is missing on disk." % abs_path)
+        number = int(record.body.get("number", 0))
+        folder = tempfile.mkdtemp(prefix="tik_read_only_")
+        copy = os.path.join(folder, os.path.basename(abs_path))
+        try:
+            shutil.copy2(abs_path, copy)
+            os.chmod(copy, 0o444)
+            self.handler.open(copy, force=force)
+        except Exception as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            return _failed(action, exc)
+        self._forget_read_only()
+        label = "read-only %s publish v%03d" % (source["work_name"], number)
+        self._read_only = {
+            "publish_version_id": record.id,
+            "number": number,
+            "role": str(entry.get("role") or ""),
+            "work_id": source["work_id"],
+            "label": label,
+            "path": copy,
+        }
+        return ActionResult(action, True, "Opened %s." % label)
+
+    def read_only(self) -> Optional[dict]:
+        """The publish element open read-only, while the DCC still has that copy open."""
+        held = self._read_only
+        if held is None:
+            return None
+        try:
+            scene = self.handler.get_scene_file()
+        except Exception:
+            scene = None
+        if not scene or os.path.normcase(os.path.abspath(scene)) != os.path.normcase(held["path"]):
+            self._forget_read_only()
+            return None
+        return dict(held)
+
+    def _read_only_source(self) -> Optional[str]:
+        held = self.read_only()
+        return held["publish_version_id"] if held is not None else None
+
+    def _forget_read_only(self) -> None:
+        held, self._read_only = self._read_only, None
+        if held is not None:
+            folder = os.path.dirname(held["path"])
+            try:
+                os.chmod(held["path"], 0o644)
+            except OSError:
+                pass
+            shutil.rmtree(folder, ignore_errors=True)
+
     def _source_scene(self, publish_version_id: str):
         """The element of a publish version this DCC can open as a scene: its ``source``
         element, else the entry or any element in one of the DCC's scene formats."""
@@ -1516,13 +1606,24 @@ class Session:
         if not os.path.exists(abs_path):
             return ActionResult(mode, False, "%s is missing on disk." % name)
         sequential = False
+        frames = None
+        colorspace = str(entry.get("colorspace") or "")
         if piece:
             pieces = entry.get("pieces") if isinstance(entry.get("pieces"), Mapping) else {}
             if piece not in pieces:
                 return ActionResult(mode, False, "%s has no piece %s." % (name, piece))
             sequential = bool(pieces[piece].get("sequential"))
+            frames = pieces[piece].get("sequence") or None
+            colorspace = str(pieces[piece].get("colorspace") or colorspace)
             abs_path = os.path.join(abs_path, *str(pieces[piece]["path"]).split("/"))
             name = "%s of %s" % (piece, name)
+        elif isinstance(entry.get("sequence"), Mapping):
+            # A folder that is one frame sequence: its ingestor gets the first frame and
+            # the range the publish recorded (TM5-166).
+            frames = entry["sequence"]
+            sequential = True
+            colorspace = str(frames.get("colorspace") or colorspace)
+            abs_path = os.path.join(abs_path, *str(frames["first_file"]).split("/"))
         runner = self._plugin_runner()
         registry = getattr(runner, "registry", None)
         loaded = self.ingestors() if registry is not None else []
@@ -1538,7 +1639,7 @@ class Session:
             run_ingest,
         )
 
-        folder = None if piece else bundle_extensions(entry)
+        folder = None if piece or frames else bundle_extensions(entry)
         ranked = rank_ingestors(loaded, role, abs_path, mode, folder=folder)
         if ingestor:
             ranked = [e for e in ranked if e["name"] == ingestor]
@@ -1569,6 +1670,8 @@ class Session:
             mode,
             namespace=namespace,
             sequential=sequential,
+            frames=dict(frames) if frames else None,
+            colorspace=colorspace,
         )
         plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
         before = set(self._stamped(publish_version_id))
@@ -1667,6 +1770,8 @@ class Session:
             "role": str(info.get("role") or ""),
             "ingestor": str(info.get("ingestor") or ""),
             "follows": str(info.get("follows") or "pinned"),
+            "kind": "publish_version",
+            "unsafe": False,
             "known": False,
             "out_of_date": False,
             "live_id": None,
@@ -1680,6 +1785,8 @@ class Session:
         record = index.find(pv_id)
         if record is None:  # another project's, or not synced here yet
             return entry
+        if record.kind == "work_version":
+            return self._work_version_entry(record, entry)
         ancestors = {r.kind: r for r in index.ancestors(record.id)}
         work, category = ancestors.get("work"), ancestors.get("category")
         live = self.engine.resolve(record.parent_id)
@@ -1700,6 +1807,135 @@ class Session:
         entry["label"] = "%s (%s)" % (entry["work_name"], entry["category"])
         return entry
 
+    def _work_version_entry(self, record, entry: dict) -> dict:
+        """An inventory entry for a work version brought in unprotected (TM5-166): it is
+        out of date when its work has a newer work version."""
+        index = self.engine.index
+        work = index.get(record.parent_id)
+        category = index.find(work.parent_id or "")
+        versions = [
+            {"id": v.id, "number": int(v.body.get("number", 0))}
+            for v in index.work_versions(work.id)
+        ]
+        latest = versions[-1] if versions else None
+        entry.update(
+            kind="work_version",
+            unsafe=True,
+            known=True,
+            work_name=index.label(work.id),
+            category=index.label(category.id) if category is not None else "",
+            live_id=latest["id"] if latest else None,
+            live_number=latest["number"] if latest else None,
+            latest_number=latest["number"] if latest else None,
+            versions=versions,
+            out_of_date=latest is not None and latest["id"] != record.id,
+        )
+        entry["label"] = "%s (%s) work version" % (entry["work_name"], entry["category"])
+        return entry
+
+    def ingest_work_version(
+        self,
+        work_version_id: str,
+        mode: str = "reference",
+        namespace: str = "",
+        ingestor: Optional[str] = None,
+        accept_unsafe: bool = False,
+    ) -> ActionResult:
+        """TM4's Import and Reference of a work version (TM5-166). A work version is not
+        protected the way a publish is: its file can be saved over or deleted. So it comes
+        in only when ``accept_unsafe`` says the artist was warned, and not at all when the
+        project's ``publish.work_version_ingest`` is ``forbid``. It is stamped with the
+        work version's id, so the next work version lists it among its inputs, the
+        dependency tree shows it as an unsafe input, and the inventory says when its work
+        has moved on."""
+        try:
+            policy = self.engine.ctx.shared_setting("publish", "work_version_ingest")
+        except Exception:
+            policy = "warn"
+        if policy == "forbid":
+            return ActionResult(
+                mode,
+                False,
+                "This project does not allow bringing in work versions (Settings > "
+                "Publishing). Publish it and bring the publish in.",
+            )
+        if not accept_unsafe:
+            return ActionResult(
+                mode,
+                False,
+                "A work version is not protected: it can be saved over or deleted. "
+                "Bring it in only after the artist accepts that.",
+            )
+        index = self.engine.index
+        self.engine.refresh()
+        record = index.find(work_version_id)
+        if record is None or record.kind != "work_version":
+            return ActionResult(mode, False, "There is no work version %s." % work_version_id)
+        number = int(record.body.get("number", 0))
+        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(record.body["scene_path"])))
+        if not os.path.isfile(abs_path):
+            return ActionResult(mode, False, "%s is missing on disk." % abs_path)
+        work = index.get(record.parent_id)
+        category = index.find(work.parent_id or "")
+        before = set(self._stamped(record.id))
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        loaded = self.ingestors() if registry is not None else []
+        info = {"role": "source", "mode": mode, "ingestor": "", "kind": "work_version"}
+        info["unsafe"] = True
+        ranked = []
+        if loaded:
+            from tik_manager5.plugins import rank_ingestors
+
+            ranked = rank_ingestors(loaded, "source", abs_path, mode)
+            if ingestor:
+                ranked = [e for e in ranked if e["name"] == ingestor]
+        if not ranked and not ingestor:
+            # No plugin takes it: the DCC handler brings its own scene in.
+            result = self._handler_ingest(abs_path, record.id, number, mode, namespace)
+        else:
+            from pathlib import Path
+
+            from tik_manager5.plugins import IngestRequest, PluginFailure, run_ingest
+
+            if not ranked:
+                return ActionResult(
+                    mode,
+                    False,
+                    "No %s ingestor can %s %s."
+                    % (self.handler.name.title(), mode, os.path.basename(abs_path)),
+                )
+            chosen = ranked[0]
+            ctx = self.context()
+            context = runner.context(
+                category=index.label(category.id) if category is not None else "",
+                name=index.label(work.id),
+                metadata=self.metadata(ctx.work_id) if ctx is not None else {},
+                source_metadata=self.metadata(work.id),
+            )
+            request = IngestRequest(
+                record.id, number, "source", Path(abs_path), mode, namespace=namespace
+            )
+            plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
+            try:
+                run_ingest(plugin, request, context)
+            except PluginFailure as exc:
+                details = [exc.detail] if exc.detail else []
+                return ActionResult(mode, False, exc.message, details=details)
+            info["ingestor"] = chosen["name"]
+            result = ActionResult(mode, True, "")
+        if result.ok:
+            for node in self._stamped(record.id):
+                if node not in before:
+                    self._note_ingest(node, info)
+            verb = "Referenced" if mode == "reference" else "Imported"
+            result.message = "%s %s work version v%03d (unprotected)." % (
+                verb,
+                index.label(work.id),
+                number,
+            )
+        return result
+
     def update_input(self, publish_version_id: str, to: Optional[str] = None) -> ActionResult:
         """Move everything stamped with ``publish_version_id`` to ``to`` (default: its
         publish's live publish version). A reference or cache is repathed in place so the
@@ -1710,6 +1946,8 @@ class Session:
             return ActionResult("update", False, "Nothing in the scene uses that version.")
         self.engine.refresh()
         record = self.engine.index.find(publish_version_id)
+        if record is not None and record.kind == "work_version":
+            return self._update_work_version_input(record, nodes, to)
         if to is None and record is not None:
             live = self.engine.resolve(record.parent_id)
             to = live.id if live is not None else None
@@ -1765,6 +2003,49 @@ class Session:
                 )
         return ActionResult(
             "update", True, "%s is now v%03d." % (source["work_name"] or "The input", number)
+        )
+
+    def _update_work_version_input(self, record, nodes, to: Optional[str]) -> ActionResult:
+        """Move an unprotected work version input to ``to`` (default: its work's newest)."""
+        index = self.engine.index
+        if to is None:
+            latest = index.latest_work_version(record.parent_id)
+            to = latest.id if latest is not None else None
+        if not to or to == record.id:
+            return ActionResult("update", True, "Already up to date.")
+        target = index.find(to)
+        if target is None or target.kind != "work_version":
+            return ActionResult("update", False, "There is no work version %s." % to)
+        info = self.handler.ingest_info(nodes[0]) or {}
+        mode = info.get("mode") or "reference"
+        number = int(target.body.get("number", 0))
+        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(target.body["scene_path"])))
+        rest = []
+        try:
+            for node in nodes:
+                if self.handler.replace_input(node, abs_path):
+                    self.handler.write_input_stamp(node, to, number)
+                else:
+                    rest.append(node)
+            for node in rest:
+                self.handler.remove_input(node)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult("update", False, str(exc) or type(exc).__name__, error=exc)
+        if rest:
+            again = self.ingest_work_version(
+                to, mode, ingestor=info.get("ingestor") or None, accept_unsafe=True
+            )
+            if not again.ok:
+                return ActionResult(
+                    "update",
+                    False,
+                    "Removed the old version but could not bring v%03d in: %s"
+                    % (number, again.message),
+                )
+        return ActionResult(
+            "update",
+            True,
+            "%s is now work version v%03d." % (index.label(record.parent_id), number),
         )
 
     def _branch_target(self, record, branch: str) -> Optional[str]:

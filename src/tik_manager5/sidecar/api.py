@@ -1627,6 +1627,12 @@ def _element_dict(
         "size": element.get("size"),
         "sha256": element.get("sha256"),
         "entry": element.get("role") == entry,
+        # Frame sequences recorded at publish (TM5-166).
+        "sequence": dict(element["sequence"])
+        if isinstance(element.get("sequence"), Mapping)
+        else None,
+        "sequences": [dict(s) for s in element.get("sequences") or () if isinstance(s, Mapping)],
+        "colorspace": str(element.get("colorspace") or ""),
     }
 
 

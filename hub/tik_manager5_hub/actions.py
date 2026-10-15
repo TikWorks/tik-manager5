@@ -608,6 +608,14 @@ class VersionActions:
             )
             action = menu.addAction(open_text, lambda: self.open_version(version))
             action.setEnabled(not deleted and bool(version.get("scene_exists")))
+            if self.api.dcc and normalise_dcc(work.get("dcc")) == normalise_dcc(
+                self.api.dcc.get("name")
+            ):
+                for mode in ("import", "reference"):
+                    menu.addAction(
+                        f"{mode.title()} (unprotected)...",
+                        lambda m=mode: self.ingest_work_version(version, m),
+                    ).setEnabled(not deleted)
             menu.addAction("Open folder", lambda: self.reveal_path(version.get("abs_path") or ""))
             menu.addAction(
                 "Copy path",
@@ -620,6 +628,7 @@ class VersionActions:
                 menu.addSeparator()
             if self.can_work_from_publish(version):
                 menu.addAction("Work from Publish...", lambda: self.work_from_publish(version))
+                menu.addAction("Open Read-only", lambda: self.open_read_only(version))
                 menu.addSeparator()
             live = menu.addAction("Set live", lambda: self.set_live(version))
             live.setEnabled(not version.get("is_live") and not deleted)
@@ -1006,6 +1015,74 @@ class DccActions:
         dialog.apply = apply
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._after_scene_action(dialog.result_value or {}, "Saved from the publish")
+
+    def open_read_only(self: MainWindow, version: dict[str, Any]) -> None:
+        """Open a publish version's scene element read-only in the attached DCC: a
+        locked temporary copy, no work version, saving refused (TM5-166)."""
+        if not self.can_work_from_publish(version):
+            return
+        work = self.works_panel.selected_work() or {}
+        what = f"{work.get('label', '')} publish {version['number_text']}"
+        self.refresh_dcc_state()
+        force = False
+        if (self.dcc_state or {}).get("modified"):
+            if not confirm(
+                self,
+                "Open Read-only",
+                f"Open {what} read-only?",
+                "The open scene has unsaved changes. They are lost. Save them first with "
+                "Increment Version to keep them.",
+                action="Discard and Open",
+                danger=True,
+            ):
+                return
+            force = True
+        self._dcc_action(
+            "dcc.open_read_only",
+            {"publish_version_id": version["id"], "force": force},
+            f"Opening {what} read-only...",
+            f"Could not open {what}",
+        )
+
+    def ingest_work_version(self: MainWindow, version: dict[str, Any], mode: str) -> None:
+        """TM4's Import / Reference of a work version, after an explicit warning: it is
+        tracked as an unprotected input (TM5-166)."""
+        if not self.api.dcc:
+            return
+        work = self.works_panel.selected_work() or {}
+        what = f"{work.get('label', '')} {version['number_text']}"
+        if not confirm(
+            self,
+            f"{mode.title()} a Work Version",
+            f"{mode.title()} {what}, unprotected?",
+            "A work version is not protected like a publish: it can be saved over or "
+            "deleted, and nothing checked it. The scene will list it as an unprotected "
+            "input. Publish it first to bring it in safely.",
+            action=f"{mode.title()} Anyway",
+            danger=True,
+        ):
+            return
+        self._dcc_action(
+            "dcc.ingest_work_version",
+            {"work_version_id": version["id"], "mode": mode, "accept_unsafe": True},
+            f"{mode.title()}ing {what}...",
+            f"Could not {mode} {what}",
+        )
+
+    def _dcc_action(self: MainWindow, method: str, params, busy: str, failure: str) -> None:
+        self.set_status(busy)
+        self.setCursor(Qt.CursorShape.BusyCursor)
+
+        def done(result):
+            self.unsetCursor()
+            self.refresh_dcc_state()
+            self.set_status(result.get("message") or "Done")
+
+        def failed(exc):
+            self.unsetCursor()
+            self.fail(exc, failure)
+
+        self.background.run(lambda: _ok(self.api.call(method, **params)), done, failed)
 
     def import_publish(self: MainWindow, version: dict[str, Any], reference: bool) -> None:
         """Import or Reference the publish version's entry element, with the ingestor last

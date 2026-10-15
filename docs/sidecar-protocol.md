@@ -594,9 +594,11 @@ DependencyNode = {
   // up, kind publish_version:
   number?: number, publish_id?: Id, live_id?: Id | null, live_number?: number | null,
   out_of_date?: boolean, deleted?: boolean, known?: boolean,  // known false: id not in project
+  unsafe?: boolean,                  // a work version brought in unprotected (TM5-166)
   // down, kind work:
-  work_version?: {id, number, uses_id, uses_number, out_of_date} | null,
-  publish_version?: {id, number, uses_id, uses_number, out_of_date} | null,
+  work_version?: {id, number, uses_id, uses_kind, uses_number, out_of_date} | null,
+  publish_version?: {id, number, uses_id, uses_kind, uses_number, out_of_date} | null,
+                                     // uses_kind "work_version": an unsafe input
   current?: boolean,                 // the work's newest work version is the consumer
   latest_work_version_number?: number | null
 }
@@ -920,6 +922,10 @@ PublishVersionDetail = {
              size: number | null, sha256: string | null, entry: boolean,
              bundled: boolean,      // a folder (a bundle), hashed as a whole
              pieces: {[name]: {path, ...}}  // its pieces, path relative to the folder
+                                            // (a sequential piece has its `sequence`)
+             sequence: Sequence | null,     // the folder is one frame sequence
+             sequences: Sequence[],         // the folder's sequences otherwise
+             colorspace: string             // as the extractor recorded it, or ""
             }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
@@ -927,6 +933,11 @@ PublishVersionDetail = {
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
   conflicts: string[]                    // as in WorkVersionDetail
 }
+
+// Recorded when the folder was published (TM5-166); paths relative to the folder.
+Sequence = {pattern: string, first_file: string, first: number, last: number,
+            padding: number, count: number, missing: [number, number][],
+            missing_count: number, colorspace?: string}
 ```
 
 #### `files.exist`
@@ -1439,7 +1450,9 @@ Check = {                               // one validator's result (dcc.validate,
 
 #### `dcc.state`
 `{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq,
-updates: integer}`. `context` is null when the open scene is not a work version; otherwise
+updates: integer, read_only}`. `read_only` is `{publish_version_id, number, role,
+work_id, label, path}` while a publish element opened with `dcc.open_read_only` is the
+open scene (`label` reads "read-only <work> publish v003"), else null. `context` is null when the open scene is not a work version; otherwise
 `{work_version_id, work_id, category_id, task_id, number, author, mine, frozen, path,
 category, work_name, scene_path, file_format, label}`. `updates` counts the scene's inputs
 that are not their publish's live publish version (the DCC bar's "2 updates").
@@ -1555,7 +1568,28 @@ mode, role, ingestor, follows, known, out_of_date, live_id, live_number, latest_
 versions: [{id, number}], work_name, category, label}`. `mode`, `role` and `ingestor`
 say how it came in (empty for stamps written before TM5 noted them); `follows` is
 `"live"` or `"promoted"` for an input brought in with `follow`, else `"pinned"`; `known` is false for a publish version
-this project does not have.
+this project does not have. `kind` is `"work_version"` with `unsafe: true` for a work
+version brought in with `dcc.ingest_work_version` (its `live_*`, `latest_number` and
+`versions` are its work's work versions), else `"publish_version"`.
+
+#### `dcc.open_read_only`
+`{handle, publish_version_id, element?: string | null, force?: boolean = false}` →
+`DccResult`. TM4's Load on a non-source element (TM5-166): opens a copy of the element
+(default: the one the DCC opens as a scene) from a temporary folder, read-only on disk,
+without making a work version. While it is open `dcc.state.read_only` names it, Save and
+Increment Version are refused, and Save New Work or Ingest Version from it record the
+publish version as `from_publish_version`. A bundle folder cannot be opened.
+
+#### `dcc.ingest_work_version`
+`{handle, work_version_id, mode?: "import" | "reference" = "reference", namespace?:
+string = "", ingestor?: string | null, accept_unsafe?: boolean = false}` → `DccResult`.
+TM4's Import and Reference of a work version. A work version is not protected (it can be
+saved over or deleted), so it is refused unless `accept_unsafe` says the artist was
+warned, and always when the project's `publish.work_version_ingest` is `forbid`. It goes
+through an ingestor that takes `source` for its file, else the DCC handler, and is
+stamped with the work version id: the next work version lists it among its `inputs`,
+`publish_versions.out_of_date` and the dependency tree show it (`unsafe`), behind when its
+work has a newer work version, and `dcc.update_input` moves it to the newest.
 
 #### `dcc.update_input`
 `{handle, publish_version_id, to?: Id | null}` → `DccResult`. Moves what

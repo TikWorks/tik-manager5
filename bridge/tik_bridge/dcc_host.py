@@ -46,6 +46,8 @@ DCC_METHODS = (
     "dcc.select",
     "dcc.load",
     "dcc.work_from_publish",
+    "dcc.open_read_only",
+    "dcc.ingest_work_version",
     "dcc.import",
     "dcc.reference",
     "dcc.ingestors",
@@ -243,6 +245,7 @@ class DccHost:
                 modified = False
             ctx = None
             updates = 0
+            read_only = None
             if handle:
                 try:
                     inputs = self.session(handle).inventory()
@@ -254,11 +257,14 @@ class DccHost:
                     ctx = dataclasses.asdict(found)
                     ctx["open_by"] = [o.text for o in found.open_by]
                     ctx["label"] = found.long_label
+                else:
+                    read_only = self.session(handle).read_only()
             return {
                 "scene": scene or "",
                 "modified": modified,
                 "context": ctx,
                 "updates": updates,
+                "read_only": read_only,
             }
 
         out = self._call_in_main(read)
@@ -559,6 +565,54 @@ class DccHost:
                 Param("category_id", "id", required=False, nullable=True),
                 Param("name", "string", required=False, nullable=True),
                 Param("notes", "string", required=False, default=""),
+                Param("force", "boolean", required=False, default=False),
+            ),
+        )
+        add(
+            "dcc.ingest_work_version",
+            "TM4's Import and Reference of a work version: unprotected, so only with "
+            "accept_unsafe (the artist was warned), and never when the project's "
+            "publish.work_version_ingest is forbid. Stamped and tracked like a publish.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.ingest_work_version(
+                    p["work_version_id"],
+                    p["mode"],
+                    namespace=p["namespace"],
+                    ingestor=p["ingestor"],
+                    accept_unsafe=p["accept_unsafe"],
+                ),
+            ),
+            (
+                handle,
+                Param("work_version_id", "id"),
+                Param(
+                    "mode",
+                    "string",
+                    required=False,
+                    default="reference",
+                    enum=("import", "reference"),
+                ),
+                Param("namespace", "string", required=False, default=""),
+                Param("ingestor", "string", required=False, nullable=True),
+                Param("accept_unsafe", "boolean", required=False, default=False),
+            ),
+        )
+        add(
+            "dcc.open_read_only",
+            "TM4's Load on a non-source element: open a publish element read-only (a "
+            "read-only temporary copy), with no work version. Save and Increment Version "
+            "are refused while it is open.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.open_read_only(
+                    p["publish_version_id"], element=p["element"], force=p["force"]
+                ),
+            ),
+            (
+                handle,
+                Param("publish_version_id", "id"),
+                Param("element", "string", required=False, nullable=True),
                 Param("force", "boolean", required=False, default=False),
             ),
         )

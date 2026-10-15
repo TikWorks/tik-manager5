@@ -29,6 +29,12 @@ def scene_text(state: dict[str, Any] | None) -> tuple[str, str]:
         if ctx.get("category"):
             path.append(str(ctx["category"]))
         return title + modified, " / ".join(path)
+    read_only = state.get("read_only")
+    if read_only:  # a publish element opened read-only (TM5-166)
+        return (
+            str(read_only.get("label") or "read-only publish") + modified,
+            "Saving is refused. Save New Work or Ingest Version keeps a copy as a work version.",
+        )
     scene = state.get("scene") or ""
     title = os.path.basename(scene) if scene else "Untitled scene"
     return (

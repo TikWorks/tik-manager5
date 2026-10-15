@@ -43,7 +43,12 @@ def test_a_folder_element_is_a_bundle_with_pieces(engine, ticket):
         "source",
     )
     preview = pv.body["elements"][1]
-    assert preview["bundled"] is True and preview["pieces"] == pieces
+    assert preview["bundled"] is True
+    # Each sequential piece also carries the frame sequence found on disk (TM5-166).
+    assert {
+        k: {f: v for f, v in p.items() if f != "sequence"} for k, p in preview["pieces"].items()
+    } == pieces
+    assert all(p["sequence"]["count"] >= 2 for p in preview["pieces"].values())
     assert preview["path"] == ticket.rel_dir + "/main_preview"
     assert (preview["sha256"], preview["size"]) == hash_path(folder) == hash_file(folder)
     assert engine.verify_publish_version(pv.id) == []

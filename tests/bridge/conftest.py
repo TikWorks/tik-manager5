@@ -58,6 +58,13 @@ class FakeHandler(DccHandler):
     def current_scene(self) -> str | None:
         return self.scene
 
+    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode="import"):
+        """The handler's own Import / Reference: one node, stamped."""
+        stem = Path(abs_path).stem
+        node = stem + ("RN" if mode == "reference" else "_import")
+        self.stamps[node] = (publish_version_id, int(number))
+        return [node]
+
     def iter_input_stamps(self):
         for node, (publish_version_id, number) in self.stamps.items():
             yield publish_version_id, number, node

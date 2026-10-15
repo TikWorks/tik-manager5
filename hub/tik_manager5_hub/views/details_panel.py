@@ -69,6 +69,10 @@ class DetailsPanel(QFrame):
     dependencies_requested = Signal(object)
     #: Open a publish version's source and save it as a new work version (TM5-115).
     work_from_publish_requested = Signal(object)
+    #: Open a publish version's scene element read-only (TM5-166).
+    read_only_requested = Signal(object)
+    #: Import or Reference a work version, unprotected: (work version, mode) (TM5-166).
+    work_version_ingest_requested = Signal(object, str)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
     view_requested = Signal(str)
 
@@ -281,6 +285,29 @@ class DetailsPanel(QFrame):
         buttons.addWidget(open_button, 2)
         buttons.addWidget(folder_button, 1)
         self.body.addLayout(buttons)
+        if (
+            self.dcc is not None
+            and dcc
+            and normalise_dcc(dcc) == normalise_dcc(self.dcc.get("name"))
+            and not version.get("deleted")
+        ):
+            # TM4's Import / Reference of a work version: allowed, but never quietly.
+            line = QHBoxLayout()
+            for mode in ("import", "reference"):
+                button = QPushButton(f"{mode.title()} (unprotected)")
+                button.setObjectName(f"work_version_{mode}")
+                set_role(button, "small")
+                button.setToolTip(
+                    f"{mode.title()} this work version into the open scene. A work version "
+                    "can be saved over or deleted: publish it to bring it in safely."
+                )
+                button.setEnabled(version.get("scene_exists") is not False)
+                button.clicked.connect(
+                    lambda _=False, m=mode: self.work_version_ingest_requested.emit(version, m)
+                )
+                line.addWidget(button)
+            line.addStretch(1)
+            self.body.addLayout(line)
 
         edit = QPushButton("Edit notes")
         edit.clicked.connect(lambda: self.edit_notes_requested.emit(version))
@@ -361,8 +388,17 @@ class DetailsPanel(QFrame):
             )
             again.setEnabled(not version.get("deleted"))
             again.clicked.connect(lambda: self.work_from_publish_requested.emit(version))
+            peek = QPushButton("Open Read-only")
+            peek.setObjectName("open_read_only")
+            peek.setToolTip(
+                f"Look at the published scene in {name} without a work version: a "
+                "read-only copy, and saving it is refused"
+            )
+            peek.setEnabled(not version.get("deleted"))
+            peek.clicked.connect(lambda: self.read_only_requested.emit(version))
             line = QHBoxLayout()
             line.addWidget(again)
+            line.addWidget(peek)
             line.addStretch(1)
             self.body.addLayout(line)
 
@@ -390,6 +426,9 @@ class DetailsPanel(QFrame):
             view.clicked.connect(lambda _=False, p=path: self.view_requested.emit(p))
             row.addWidget(view)
             self.body.addLayout(row)
+            frames = sequence_text(element)
+            if frames:
+                self.body.addWidget(_label(frames, "muted"))
             if not element.get("exists", True):
                 self.body.addWidget(_label("Missing on disk.", "danger"))
             elif self.dcc is not None and self.ingestors is not None:
@@ -426,6 +465,30 @@ class DetailsPanel(QFrame):
                 self.body.addWidget(_label(f"{text} v{number:03d}" if number else str(text)))
         else:
             self.body.addWidget(_label("Nothing recorded.", "muted"))
+
+
+def sequence_text(element: dict[str, Any]) -> str:
+    """``plate.####.exr, frames 1001-1100 (100), ACEScg; 2 missing: 1004, 1010``."""
+    sequences = [element["sequence"]] if element.get("sequence") else []
+    sequences += element.get("sequences") or []
+    lines = []
+    for seq in sequences[:4]:
+        text = (
+            f"{seq.get('pattern')}, frames {seq.get('first')}-{seq.get('last')} "
+            f"({seq.get('count')})"
+        )
+        colorspace = seq.get("colorspace") or element.get("colorspace")
+        if colorspace:
+            text += f", {colorspace}"
+        missing = int(seq.get("missing_count") or 0)
+        if missing:
+            spans = [f"{a}" if a == b else f"{a}-{b}" for a, b in seq.get("missing") or []]
+            text += f"; {missing} missing: {', '.join(spans[:5])}"
+            text += "..." if len(spans) > 5 else ""
+        lines.append(text)
+    if len(sequences) > 4:
+        lines.append(f"and {len(sequences) - 4} more sequences")
+    return "\n".join(lines)
 
 
 #: How a recorded validator result reads, and its theme role.

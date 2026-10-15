@@ -150,3 +150,19 @@ def test_records_the_user_cannot_read_are_left_out_and_counted(engine, chain, mo
     tree = engine.dependencies(chain["rig_v1"].id, "down")
     assert [n["work_id"] for n in tree["root"]["children"]] == [chain["anim_wv1"].parent_id]
     assert tree["hidden"] == 1
+
+
+def test_a_work_version_brought_in_is_an_unsafe_input(engine, chain, shot):
+    rig_wv = engine.index.work_versions(chain["rig"].id)[0]  # rig v1, not the newest
+    lighting = engine.new_work_version(shot["work"].id, FakeSceneHandler(stamps=[rig_wv.id]))
+    up = engine.dependencies(lighting.id, "up")
+    (node,) = up["root"]["children"]
+    assert node["kind"] == "work_version" and node["unsafe"] and node["out_of_date"]
+    assert (node["number"], node["live_number"]) == (1, 2)
+    stale = engine.out_of_date(lighting.id)
+    assert [s.input.id for s in stale] == [rig_wv.id]
+
+    down = engine.dependencies(chain["rig"].id, "down")
+    sh010 = next(n for n in down["root"]["children"] if n["work_id"] == shot["work"].id)
+    assert sh010["unsafe"] and sh010["work_version"]["uses_kind"] == "work_version"
+    assert sh010["work_version"]["id"] == lighting.id and sh010["out_of_date"]
