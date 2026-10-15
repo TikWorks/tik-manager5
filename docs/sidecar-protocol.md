@@ -922,14 +922,19 @@ PublishVersionDetail = {
              size: number | null, sha256: string | null, entry: boolean,
              bundled: boolean,      // a folder (a bundle), hashed as a whole
              pieces: {[name]: {path, ...}}  // its pieces, path relative to the folder
-                                            // (a sequential piece has its `sequence`)
+                                            // (a sequential piece has its `sequence`;
+                                            // each has extension, files, size, sha256)
              sequence: Sequence | null,     // the folder is one frame sequence
              sequences: Sequence[],         // the folder's sequences otherwise
-             colorspace: string             // as the extractor recorded it, or ""
+             colorspace: string,            // as the extractor recorded it, or ""
+             // What it is (TM5-167); empty, false or null before it was recorded:
+             extension: string, extractor: string, preview: boolean,
+             files: number | null,          // a folder's file count
+             pieces_from: string            // "engine" when the engine made the pieces
             }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
-  thumbnail_path: string | null,
+  thumbnail_path: string | null,         // the thumbnail kept in the package (TM5-167)
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
   conflicts: string[]                    // as in WorkVersionDetail
 }

@@ -177,15 +177,8 @@ def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
     hash of its files' relative paths and hashes, sorted, and their total size: the same
     as ``tik_manager5.workflows.runs.hash_path``."""
     if os.path.isdir(path):
-        folder = Path(path)
-        tree = hashlib.sha256()
-        total = 0
-        for child in sorted(p for p in folder.rglob("*") if p.is_file()):
-            sha, n = hash_file(child)
-            tree.update(child.relative_to(folder).as_posix().encode("utf-8") + b"\0")
-            tree.update(sha.encode("ascii") + b"\n")
-            total += n
-        return tree.hexdigest(), total
+        sha, size, _files = hash_tree(path)
+        return sha, size
     digest = hashlib.sha256()
     size = 0
     with open(path, "rb") as handle:
@@ -193,6 +186,90 @@ def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
             digest.update(chunk)
             size += len(chunk)
     return digest.hexdigest(), size
+
+
+def hash_tree(folder: str | os.PathLike[str]) -> tuple[str, int, dict[str, list]]:
+    """``(sha256, total size, {relative path: [sha256, size]})`` of a folder's files: the
+    folder's hash (as :func:`hash_file`) and the per-file hash tree the manifest keeps,
+    so a damaged package names the file that changed (TM5-167)."""
+    root = Path(folder)
+    files: dict[str, list] = {}
+    for child in sorted(p for p in root.rglob("*") if p.is_file()):
+        files[child.relative_to(root).as_posix()] = list(hash_file(child))
+    return _tree_digest(files), sum(n for _sha, n in files.values()), files
+
+
+def _tree_digest(files: Mapping[str, Sequence[Any]]) -> str:
+    tree = hashlib.sha256()
+    for rel in sorted(files):
+        tree.update(rel.encode("utf-8") + b"\0")
+        tree.update(str(files[rel][0]).encode("ascii") + b"\n")
+    return tree.hexdigest()
+
+
+#: Roles that are previews of a publish (a playblast, a turntable) unless the element's
+#: meta says otherwise.
+PREVIEW_ROLES = ("preview", "playblast", "turntable", "review")
+#: A folder element with more files and sequences than this gets no automatic pieces.
+MAX_AUTO_PIECES = 500
+
+
+def _sequence_regex(pattern: str):
+    import re
+
+    name = pattern.rsplit("/", 1)[-1]
+    folder = pattern[: -len(name)]
+    head, _sep, tail = re.split(r"(#+)", name, maxsplit=1) if "#" in name else (name, "", "")
+    return re.compile("^" + re.escape(folder + head) + r"-?\d+" + re.escape(tail) + "$")
+
+
+def _piece_files(piece: Mapping[str, Any], files: Mapping[str, Sequence[Any]]) -> list[str]:
+    """The files of a bundle piece: its exact path, else its sequence's frames."""
+    path = str(piece.get("path", ""))
+    if path in files:
+        return [path]
+    sequence = piece.get("sequence")
+    if isinstance(sequence, Mapping) and sequence.get("pattern"):
+        match = _sequence_regex(str(sequence["pattern"]))
+        return [rel for rel in files if match.match(rel)]
+    return []
+
+
+def _suffix_of(name: str) -> str:
+    return PurePosixPath(name).suffix.lower()
+
+
+def _complete_pieces(entry: dict, files: Mapping[str, Sequence[Any]]) -> None:
+    """Give each piece of a bundle its extension, file count, size and sha256 (the hash of
+    its files, as a folder's), and, when the extractor named none, make the pieces: one
+    per sequence and one per other file, keyed by relative path so files with the same
+    stem cannot collide."""
+    pieces = entry.get("pieces")
+    if not pieces:
+        sequences = [entry["sequence"]] if entry.get("sequence") else []
+        sequences += list(entry.get("sequences") or ())
+        in_sequence: set[str] = set()
+        made: dict[str, dict[str, Any]] = {}
+        for sequence in sequences:
+            piece = {"path": sequence["pattern"], "sequential": True, "sequence": sequence}
+            in_sequence.update(_piece_files(piece, files))
+            made[sequence["pattern"]] = piece
+        for rel in files:
+            if rel not in in_sequence:
+                made[rel] = {"path": rel, "sequential": False}
+        if len(made) < 2 or len(made) > MAX_AUTO_PIECES:
+            return
+        pieces = made
+        entry["pieces_from"] = "engine"
+    for piece in pieces.values():
+        mine = {rel: files[rel] for rel in _piece_files(piece, files)}
+        if not mine:
+            continue
+        piece.setdefault("extension", _suffix_of(next(iter(mine))))
+        piece["files"] = len(mine)
+        piece["size"] = sum(int(n) for _sha, n in mine.values())
+        piece["sha256"] = _tree_digest(mine) if len(mine) > 1 else str(next(iter(mine.values()))[0])
+    entry["pieces"] = pieces
 
 
 @dataclass(frozen=True)
@@ -296,8 +373,15 @@ class Publishing:
         submission: Mapping[str, Any] | None = None,
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
+        thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
         """Hash the package, write its manifest and publish version record, move ``live``.
+
+        Every element keeps what it is (TM5-167): ``extension``, the ``extractor`` that
+        made it (from its meta), ``preview`` for a playblast or turntable, and for a
+        folder its file count, sequences and pieces (each with its own sha256). The
+        manifest also keeps each folder's per-file hash tree. ``thumbnail`` (an image) is
+        copied into the package; without one the work version's thumbnail is.
 
         ``elements`` are ``(role, path)`` pairs (an extractor's ``ExtractedElement`` is
         one); a relative path is relative to the package directory, and every file must be
@@ -324,7 +408,7 @@ class Publishing:
         work_version = self.ctx.get(ticket.work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
 
-        entries = self._hash_elements(ticket, elements)
+        entries, trees = self._hash_elements(ticket, elements)
         roles = [e["role"] for e in entries]
         if entry_role not in roles:
             raise PublishError(f"entry role {entry_role!r} is not one of the elements {roles}")
@@ -351,6 +435,12 @@ class Publishing:
             body["validations"] = checked
         if provenance is not None:
             body["submission"] = provenance
+        previews = [e["role"] for e in entries if e.get("preview")]
+        if previews:
+            body["previews"] = previews
+        kept = self._package_thumbnail(ticket, work_version, thumbnail)
+        if kept is not None:
+            body["thumbnail"], body["thumbnail_sha256"] = kept
         manifest = {
             "schema_version": 1,
             "publish_version_id": publish_version_id,
@@ -358,6 +448,8 @@ class Publishing:
             "publish_name": publish.body.get("name", ""),
             **body,
         }
+        if trees:
+            manifest["files"] = trees
         (ticket.directory / MANIFEST_NAME).write_bytes(canonical.dumps(manifest))
 
         record = self.ctx.write(
@@ -391,6 +483,7 @@ class Publishing:
         submission: Mapping[str, Any] | None = None,
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
+        thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
         """``prepare_publish`` then ``commit_publish``; returns the publish version.
 
@@ -411,6 +504,7 @@ class Publishing:
                 submission=submission,
                 validations=validations,
                 required=required,
+                thumbnail=thumbnail,
             )
         except BaseException as exc:
             if not self._has_record(ticket):
@@ -441,11 +535,16 @@ class Publishing:
             for p in self.ctx.index.publish_versions(ticket.publish_id, include_deleted=True)
         )
 
-    def _hash_elements(self, ticket: PublishTicket, elements: ElementSpec) -> list[dict]:
+    def _hash_elements(
+        self, ticket: PublishTicket, elements: ElementSpec
+    ) -> tuple[list[dict], dict[str, dict[str, list]]]:
+        """The element entries of the record, and each folder element's hash tree for the
+        manifest (``{role: {relative path: [sha256, size]}}``)."""
         if not elements:
             raise PublishError("a publish version needs at least one element")
         root = Path(os.path.abspath(ticket.directory))
         entries = []
+        trees: dict[str, dict[str, list]] = {}
         seen: set[str] = set()
         for element in elements:
             role, path = element
@@ -469,19 +568,56 @@ class Publishing:
                 pieces = None
             else:
                 raise PublishError(f"element {role!r} file {full} does not exist")
-            sha, size = hash_file(full)
+            files = None
+            if full.is_dir():
+                sha, size, files = hash_tree(full)
+            else:
+                sha, size = hash_file(full)
             entry = {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
-            colorspace = meta.get("colorspace") if isinstance(meta, Mapping) else None
+            info = meta if isinstance(meta, Mapping) else {}
+            # What made it and what it is (TM4's .tpub element type and suffix, TM5-167).
+            if isinstance(info.get("extractor"), str) and info["extractor"]:
+                entry["extractor"] = info["extractor"]
+            if info.get("preview", role in PREVIEW_ROLES):
+                entry["preview"] = True
+            colorspace = info.get("colorspace")
             if isinstance(colorspace, str) and colorspace:
                 entry["colorspace"] = colorspace
-            if full.is_dir():
+            if files is None:
+                entry["extension"] = full.suffix.lower()
+            else:
                 entry["bundled"] = True
+                kinds = {_suffix_of(rel) for rel in files}
+                entry["extension"] = kinds.pop() if len(kinds) == 1 else ""
+                entry["files"] = len(files)
+                trees[role] = files
                 # Frame sequences, scanned once here for every ingest (TM5-166).
-                entry.update(describe_folder(full, meta if isinstance(meta, Mapping) else None))
+                entry.update(describe_folder(full, info or None))
                 if pieces:
                     entry["pieces"] = _piece_sequences(pieces, entry)
+                _complete_pieces(entry, files)
             entries.append(entry)
-        return entries
+        return entries, trees
+
+    def _package_thumbnail(self, ticket, work_version: Record, thumbnail) -> tuple[str, str] | None:
+        """Copy the publish's thumbnail into its package: ``(project path, sha256)``, or
+        None when there is none. A thumbnail never fails a publish."""
+        import shutil
+
+        source = Path(thumbnail) if thumbnail else None
+        if source is None and work_version.body.get("thumbnail"):
+            source = self.ctx.abs_path(work_version.body["thumbnail"])
+        if source is None or not source.is_file():
+            return None
+        target = Path(ticket.directory) / ("thumbnail" + (source.suffix.lower() or ".jpg"))
+        try:
+            if source.resolve() != target.resolve():
+                shutil.copyfile(source, target)
+            sha, _size = hash_file(target)
+        except OSError as exc:
+            LOG.warning("could not keep the publish thumbnail: %s", exc)
+            return None
+        return self.ctx.rel_path(target), sha
 
     def _number_of(self, record_id: str) -> int | None:
         record = self.ctx.index.find(record_id)
@@ -507,8 +643,29 @@ class Publishing:
         try:
             manifest = canonical.loads(manifest_path.read_bytes())
         except (OSError, ValueError):
+            manifest = None
             problems.append(f"{MANIFEST_NAME} is missing or unreadable")
-        else:
+        # A folder that changed: the manifest's hash tree names the files (TM5-167).
+        trees = (manifest or {}).get("files") or {}
+        for element in record.body.get("elements", []):
+            tree = trees.get(element["role"])
+            path = self.ctx.abs_path(element["path"])
+            if not tree or not path.is_dir() or hash_file(path)[0] == element["sha256"]:
+                continue
+            _sha, _size, now = hash_tree(path)
+            for rel in sorted(set(tree) | set(now)):
+                if rel not in now:
+                    problems.append(f"{element['role']}: {rel} is missing")
+                elif rel not in tree:
+                    problems.append(f"{element['role']}: {rel} was added")
+                elif list(now[rel]) != list(tree[rel]):
+                    problems.append(f"{element['role']}: {rel} does not match its hash")
+        thumb = record.body.get("thumbnail")
+        if thumb and record.body.get("thumbnail_sha256"):
+            path = self.ctx.abs_path(thumb)
+            if not path.is_file() or hash_file(path)[0] != record.body["thumbnail_sha256"]:
+                problems.append(f"thumbnail: {thumb} is missing or changed")
+        if manifest is not None:
             if manifest.get("publish_version_id") != record.id or manifest.get(
                 "elements"
             ) != record.body.get("elements"):

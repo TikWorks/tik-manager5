@@ -426,6 +426,9 @@ class DetailsPanel(QFrame):
             view.clicked.connect(lambda _=False, p=path: self.view_requested.emit(p))
             row.addWidget(view)
             self.body.addLayout(row)
+            made = element_text(element)
+            if made:
+                self.body.addWidget(_label(made, "muted"))
             frames = sequence_text(element)
             if frames:
                 self.body.addWidget(_label(frames, "muted"))
@@ -465,6 +468,21 @@ class DetailsPanel(QFrame):
                 self.body.addWidget(_label(f"{text} v{number:03d}" if number else str(text)))
         else:
             self.body.addWidget(_label("Nothing recorded.", "muted"))
+
+
+def element_text(element: dict[str, Any]) -> str:
+    """``Preview by playblast, 3 files``: what an element is (TM5-167); empty for
+    elements published before it was recorded."""
+    parts = []
+    extractor = element.get("extractor")
+    if element.get("preview"):
+        parts.append(f"Preview by {extractor}" if extractor else "Preview")
+    elif extractor:
+        parts.append(f"Made by {extractor}")
+    files = element.get("files")
+    if element.get("bundled") and files:
+        parts.append(f"{files} file{'s' if files != 1 else ''}")
+    return ", ".join(parts)
 
 
 def sequence_text(element: dict[str, Any]) -> str:

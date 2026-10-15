@@ -1633,6 +1633,12 @@ def _element_dict(
         else None,
         "sequences": [dict(s) for s in element.get("sequences") or () if isinstance(s, Mapping)],
         "colorspace": str(element.get("colorspace") or ""),
+        # What the element is (TM5-167); empty for publish versions made before it.
+        "extension": str(element.get("extension") or ""),
+        "extractor": str(element.get("extractor") or ""),
+        "preview": bool(element.get("preview")),
+        "files": element.get("files"),
+        "pieces_from": str(element.get("pieces_from") or ""),
     }
 
 

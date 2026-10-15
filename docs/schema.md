@@ -48,7 +48,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work` | category | `name` (TM4's constructed name `<task>_<category>_<name>`, or `<task>_<category>` when the typed name is empty), `dcc` |
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
-| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
+| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
 | `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
@@ -540,7 +540,11 @@ Where this differs from TM4:
 
 - Each publish version is its own `v<NNN>/` folder with a `manifest.json`
   (roles, sizes, SHA-256); TM4 writes publish files flat into
-  `publish/<work>/`, next to its `.tik` database.
+  `publish/<work>/`, next to its `.tik` database. The manifest also keeps each
+  folder element's per-file hash tree (`files: {<role>: {<relative path>:
+  [sha256, size]}}`), so `verify` names the file that changed, went missing or
+  was added. The publish's thumbnail is copied into the folder too
+  (`thumbnail.<ext>`), so the package carries everything that describes it.
 - Thumbnails live in the project tree next to the DCC folder; TM4 keeps them
   in its database folder.
 - TM4 keeps work and publish metadata in per-work JSON files; TM5 keeps

@@ -1116,7 +1116,7 @@ class Session:
                 % (failure, ticket.number, ctx.work_name),
             )
         # The extractors' own elements, so a bundle keeps its pieces (meta).
-        elements = _as_elements(e for step in result.steps for e in step.elements)
+        elements = _as_elements((e, step.plugin) for step in result.steps for e in step.elements)
         roles = [role for role, _path in elements]
         entry = _entry_role(roles)
         validations = _workflow_validations(
@@ -1333,7 +1333,9 @@ class Session:
         for x in outcomes:
             if x.state != "ok":
                 out.append("%s %s: %s" % (x.plugin, x.state, x.message))
-        elements = _as_elements(e for x in outcomes if x.state == "ok" for e in x.elements)
+        elements = _as_elements(
+            (e, x.plugin) for x in outcomes if x.state == "ok" for e in x.elements
+        )
         if failed or not elements:
             return "Extraction failed", elements
         package = runner.validate(
@@ -2198,14 +2200,27 @@ def _tailored(workflow, runner, options, out):
 
 def _as_elements(items) -> list:
     """Extractor outputs as ``(role, path)`` pairs the engine commits, keeping an element's
-    ``meta`` (a bundle's pieces) when it has one."""
+    ``meta`` (a bundle's pieces). ``items`` may pair each output with the extractor that
+    made it: the name goes in the meta (the element's type, TM5-167), and a role two
+    extractors both made is qualified by the later one's name (``usd.preview``) so
+    neither is lost."""
     out = []
+    seen = set()
     for item in items:
+        extractor = None
+        if isinstance(item, tuple) and len(item) == 2 and hasattr(item[0], "role"):
+            item, extractor = item
         role = getattr(item, "role", None)
         if role is None:
             out.append(tuple(item))
+            seen.add(out[-1][0])
             continue
         meta = dict(getattr(item, "meta", None) or {})
+        if extractor:
+            meta.setdefault("extractor", str(extractor))
+            if role in seen:
+                role = "%s.%s" % (extractor, role)
+        seen.add(role)
         if meta:
             from tik_manager5.plugins import ExtractedElement
 

@@ -173,7 +173,10 @@ def build(root: Path) -> dict:
     def extract(directory: Path):
         (directory / "hero.abc").write_bytes(b"alembic" * 2000)
         (directory / "hero_preview.mov").write_bytes(b"mov" * 5000)
-        return [("cache", directory / "hero.abc"), ("preview", directory / "hero_preview.mov")]
+        return [
+            ExtractedElement("cache", directory / "hero.abc", {"extractor": "alembic"}),
+            ExtractedElement("preview", directory / "hero_preview.mov", {"extractor": "playblast"}),
+        ]
 
     geo1 = engine.publish(hero_versions[2].id, extract, "cache", notes="First")
     geo2 = engine.publish(hero_versions[3].id, extract, "cache", notes="Topo")
@@ -201,7 +204,7 @@ def build(root: Path) -> dict:
             }
         return [
             ("source", directory / "layout.ma"),
-            ExtractedElement("preview", folder, {"bundle_info": pieces}),
+            ExtractedElement("preview", folder, {"bundle_info": pieces, "extractor": "playblast"}),
         ]
 
     # The layout was blocked with the first model publish and never updated (TM5-30).

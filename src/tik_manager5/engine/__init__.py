@@ -545,8 +545,10 @@ class Engine:
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
         validations: Iterable[Mapping[str, Any]] | None = None,
+        thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
-        """Commit a prepared publish. ``workflow`` is the publish workflow's provenance
+        """Commit a prepared publish. ``thumbnail`` (an image) is kept in the package,
+        else the work version's thumbnail is. ``workflow`` is the publish workflow's provenance
         (``tik_manager5.workflows.WorkflowRunResult.provenance()``), recorded on the publish
         version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``);
         ``validations`` the validators' results, checked against the category's required
@@ -562,6 +564,7 @@ class Engine:
             submission=submission,
             validations=validations,
             required=self._required(validations, ticket.work_version_id),
+            thumbnail=thumbnail,
         )
         self._after_publish(record)
         return record
@@ -576,9 +579,10 @@ class Engine:
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
         validations: Iterable[Mapping[str, Any]] | None = None,
+        thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
         """Publish a work version into its work's publish; returns the publish version.
-        ``validations`` as for :meth:`commit_publish`."""
+        ``validations`` and ``thumbnail`` as for :meth:`commit_publish`."""
         record = self.publishing.publish(
             work_version_id,
             self.principal,
@@ -590,6 +594,7 @@ class Engine:
             submission=submission,
             validations=validations,
             required=self._required(validations, work_version_id),
+            thumbnail=thumbnail,
         )
         self._after_publish(record)
         return record

@@ -200,3 +200,12 @@ def test_unprotected_inputs_read_as_such():
         "v005",
         "behind its newest, unprotected work version",
     ]
+
+
+def test_element_text_says_what_made_it():
+    from tik_manager5_hub.views.details_panel import element_text
+
+    assert element_text({"extractor": "alembic"}) == "Made by alembic"
+    assert element_text({"preview": True, "extractor": "playblast"}) == "Preview by playblast"
+    assert element_text({"bundled": True, "files": 3, "extractor": "usd"}) == "Made by usd, 3 files"
+    assert element_text({"role": "model"}) == ""

@@ -788,3 +788,14 @@ def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
     assert "older run" not in str(raised.value)
     result = session.launch_hub(hub_command="", hub_finder=lambda: [sys.executable, "-c", script])
     assert not result.ok and "did not start" in result.message
+
+
+def test_extracted_elements_name_their_extractor_and_keep_colliding_roles(tmp_path):
+    from tik_manager5.plugins import ExtractedElement
+
+    a = ExtractedElement("preview", tmp_path / "a.mp4")
+    b = ExtractedElement("preview", tmp_path / "b.usd", {"bundled": False})
+    out = session_mod._as_elements([(a, "playblast"), (b, "usd"), ("scene", tmp_path / "s.ma")])
+    assert [role for role, _path in out] == ["preview", "usd.preview", "scene"]
+    assert out[0].meta == {"extractor": "playblast"}
+    assert out[1].meta == {"bundled": False, "extractor": "usd"}

@@ -147,7 +147,8 @@ def test_publish_versions_details(api, opened, tmp_path):
             "publish_label": "anim_Animation_main",
         }
     ]
-    assert first["thumbnail_path"] is None
+    # The work version's thumbnail is kept in the package (TM5-167).
+    assert first["thumbnail_path"].endswith("v001/thumbnail.jpg")
     assert result["stable"] == {}
 
     engine.set_setting("publish", "stable_paths", "live_promoted")
