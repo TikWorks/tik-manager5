@@ -90,6 +90,50 @@ def test_a_missing_drive_keeps_the_project(window, settings, project, tmp_path):
     assert gone in settings.recent_projects and root in settings.recent_projects
 
 
+def test_a_moved_project_is_located(window, settings, project, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    root = str(project[0])
+    assert window.open_project(root)
+    window.settle()
+    settings.add_bookmark(root)
+    window.close_project()
+    moved = tmp_path / "moved" / "demo"
+    moved.parent.mkdir()
+    shutil.move(root, moved)
+    assert not window.open_project(root)
+    assert window.start_page.locate_button.isVisibleTo(window.start_page)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(moved))
+    window.start_page.locate_button.click()
+    window.settle()
+    assert window.project_label.text() == "Demo Show"
+    assert settings.recent_projects[0] == str(moved)
+    assert root not in settings.recent_projects
+    assert os.path.normpath(str(moved)) in settings.bookmarks
+    assert not window.start_page.locate_button.isVisibleTo(window.start_page)
+
+
+def test_a_project_under_another_mount_opens_through_the_path_roots(
+    window, settings, project, tmp_path
+):
+    import sys
+
+    from tik_manager5.engine.settings import UserSettings
+
+    root = project[0]
+    here = {"darwin": "darwin", "win32": "windows"}.get(sys.platform, "linux")
+    other, mount = ("linux", "/mnt/projects") if here == "windows" else ("windows", "P:/Projects")
+    UserSettings.load().set("paths", other, mount)
+    UserSettings.load().set("paths", here, str(root.parent))
+    elsewhere = f"{mount}/{root.name}"
+    settings.remember_project(elsewhere)
+    assert window.open_project(elsewhere)
+    window.settle()
+    assert window.project_label.text() == "Demo Show"
+    assert settings.recent_projects[0] == os.path.normpath(str(root))
+    assert elsewhere not in settings.recent_projects
+
+
 def test_reopening_restores_the_selection(qtbot, settings, project):
     from tik_manager5_hub.api import local_api
     from tik_manager5_hub.main_window import MainWindow

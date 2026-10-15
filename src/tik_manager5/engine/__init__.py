@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.cache.local import LocalCache
+from tik_manager5.core.paths import RootMap
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import (
     AllowAllPolicy,
@@ -565,8 +566,22 @@ class Engine:
         return self.work_versions.open_work_version(work_version_id, self.principal)
 
     def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
-        """The work version whose scene file is ``abs_path``, or None. An indexed lookup."""
-        return self.work_versions.context_for_path(abs_path, self.principal)
+        """The work version whose scene file is ``abs_path``, or None. An indexed lookup.
+        A path outside the project root as given is tried through links and the path
+        roots (``root_map``), so a remounted or other-OS project is still recognised."""
+        found = self.work_versions.context_for_path(abs_path, self.principal)
+        if found is not None:
+            return found
+        return self.work_versions.context_for_path(
+            abs_path, self.principal, root_map=self.root_map()
+        )
+
+    def root_map(self) -> RootMap:
+        """The projects root on each OS (the ``paths`` settings), for this machine."""
+        try:
+            return self.settings().root_map()
+        except Exception:  # noqa: BLE001 - unreadable settings: no aliases, not a failure
+            return RootMap()
 
     def is_frozen(self, work_version_id: str) -> bool:
         """True once the work version was published: ``save`` over it is refused."""

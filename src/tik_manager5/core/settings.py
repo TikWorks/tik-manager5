@@ -310,6 +310,21 @@ _PUBLISH = _keys(
     ],
 )
 
+_PATHS_HELP = (
+    "Where the projects root is on {os}: every path it is mounted at, separated by ;"
+    " (a drive letter, a UNC share, a mount). The first that exists on this machine is"
+    " used; scenes saved under any of them open here, and the open scene is recognised"
+    " wherever the project is mounted."
+)
+_PATHS = _keys(
+    "paths",
+    [
+        ("windows", "string", "", "Windows", _PATHS_HELP.format(os="Windows")),
+        ("linux", "string", "", "Linux", _PATHS_HELP.format(os="Linux")),
+        ("darwin", "string", "", "macOS", _PATHS_HELP.format(os="macOS")),
+    ],
+)
+
 #: Every section, in the order the hub's Settings window lists them.
 SECTIONS: dict[str, Section] = {
     s.name: s
@@ -327,6 +342,14 @@ SECTIONS: dict[str, Section] = {
             ("user",),
             "Programs that open published files from the hub, by file type.",
             _VIEWERS,
+        ),
+        Section(
+            "paths",
+            "Path Roots",
+            ("user", "project", "studio"),
+            "The projects root as each OS sees it (decision 0014). The studio and the "
+            "project list the shared mounts; your own setting adds this machine's.",
+            _PATHS,
         ),
         Section(
             "preview",

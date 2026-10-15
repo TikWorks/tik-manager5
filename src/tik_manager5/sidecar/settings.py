@@ -7,6 +7,7 @@ scope is left out. See ``tik_manager5.engine.settings`` and decision 0011.
 
 from __future__ import annotations
 
+import os
 import threading
 from typing import Any
 
@@ -137,3 +138,20 @@ def _apply_one(api: SidecarApi, p: dict[str, Any], scope, section, key, value) -
                 "there is no studio folder: pick one under General (studio_folder) first"
             )
         studio.set(section, key, value)
+
+
+@method(
+    "settings.localize_path",
+    "A path written under any mount of the projects root (the paths settings: user and "
+    "studio, plus the open project's with a handle), as this machine reaches it; the path "
+    "unchanged when no alias matches. ``exists`` says whether the result is a folder or "
+    "file here.",
+    (OPTIONAL_HANDLE, Param("path", "string", description="The path to localize.")),
+    result="{path: string, exists: boolean, local_root: string | null}",
+)
+def _settings_localize_path(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    engine = api.project(p["handle"]).engine if p.get("handle") else None
+    resolved = resolve(user=UserSettings.load(), project=engine, studio=_studio(api, p))
+    roots = resolved.root_map()
+    path = roots.localize(p["path"])
+    return {"path": path, "exists": os.path.exists(path), "local_root": roots.local}

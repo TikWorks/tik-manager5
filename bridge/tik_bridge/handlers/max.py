@@ -193,6 +193,14 @@ class MaxHandler(DccHandler):
     def get_current_frame(self) -> Optional[float]:
         return _frame(_rt().sliderTime)
 
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """TM4's set project: the project folder."""
+        config = _rt().pathConfig
+        current = str(config.getCurrentProjectFolder() or "")
+        if current.replace("\\", "/").rstrip("/").lower() != root.rstrip("/").lower():
+            config.setCurrentProjectFolder(root)
+            done.append("Set the 3ds Max project to %s" % root)
+
     def main_window(self):
         try:
             import qtmax

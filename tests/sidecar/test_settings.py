@@ -25,6 +25,7 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
     assert [s["name"] for s in got["sections"]] == [
         "general",
         "viewers",
+        "paths",
         "preview",
         "publish",
         "categories",
@@ -158,3 +159,21 @@ def test_a_category_carries_its_publish(opened):
         "source",
         "alembic",
     ]
+
+
+def test_localize_path_through_the_path_roots(rpc, tmp_path):
+    rpc.call(
+        "settings.set",
+        {"scope": "user", "section": "paths", "key": "windows", "value": "P:/Projects"},
+    )
+    for system in ("linux", "darwin"):
+        rpc.call(
+            "settings.set",
+            {"scope": "user", "section": "paths", "key": system, "value": str(tmp_path)},
+        )
+    (tmp_path / "show").mkdir()
+    got = rpc.call("settings.localize_path", {"path": "p:\\projects\\show"})
+    if got["local_root"] == str(tmp_path):  # this machine is Linux or macOS
+        assert got == {"path": f"{tmp_path}/show", "exists": True, "local_root": str(tmp_path)}
+    unknown = rpc.call("settings.localize_path", {"path": "/elsewhere/show"})
+    assert unknown["path"] == "/elsewhere/show" and not unknown["exists"]

@@ -220,6 +220,22 @@ class HoudiniHandler(DccHandler):
     def get_current_frame(self) -> Optional[float]:
         return float(_hou().frame())
 
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """TM4's set project: ``$JOB``. Other mounts of the projects root go into
+        ``HOUDINI_PATHMAP``, which Houdini applies to the paths it opens."""
+        hou = _hou()
+        if str(hou.getenv("JOB") or "").replace("\\", "/").rstrip("/") != root:
+            hou.putenv("JOB", root)
+            done.append("Set $JOB to %s" % root)
+        if remap:
+            try:
+                pathmap = json.loads(hou.getenv("HOUDINI_PATHMAP") or "{}")
+            except ValueError:
+                pathmap = {}
+            merged = dict(pathmap if isinstance(pathmap, dict) else {}, **remap)
+            if merged != pathmap:
+                hou.putenv("HOUDINI_PATHMAP", json.dumps(merged, sort_keys=True))
+
     def main_window(self):
         return _hou().qt.mainWindow()
 

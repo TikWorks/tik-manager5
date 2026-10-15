@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
 from tik_manager5.core.errors import RecordExists
+from tik_manager5.core.paths import RootMap, split_aliases
 from tik_manager5.core.records import Record
 
 if TYPE_CHECKING:
@@ -330,6 +331,19 @@ class ResolvedSettings:
     def section(self, name: str) -> dict[str, Any]:
         """``{key: value}`` of one section (a definitions section: every definition)."""
         return {i.key: i.value for i in self.items if i.section == name}
+
+    def root_map(self, system: str | None = None) -> RootMap:
+        """The ``paths`` section as a :class:`RootMap`: each OS's aliases from every
+        scope, nearest first, so this machine's own mount is tried before the studio's."""
+        roots: dict[str, list[str]] = {}
+        for item in self.items:
+            if item.section != "paths":
+                continue
+            aliases: list[str] = []
+            for scope in st.SCOPES:
+                aliases += [a for a in split_aliases(item.scopes.get(scope)) if a not in aliases]
+            roots[item.key] = aliases
+        return RootMap(roots, system=system)
 
     def categories(self, kind: str | None = None) -> list[str]:
         """Live category names, in order (``kind``: those for asset or shot tasks)."""

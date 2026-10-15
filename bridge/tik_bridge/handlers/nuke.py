@@ -22,9 +22,9 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from tik_bridge.handlers.base import DccHandler, FrameRanges
+from tik_bridge.handlers.base import DccHandler, FrameRanges, remap_path
 
 __all__ = [
     "NukeHandler",
@@ -51,6 +51,15 @@ GEO_EXTENSIONS = (".abc", ".fbx", ".obj", ".usd", ".usda", ".usdc", ".usdz")
 
 #: Name of the temporary Write node the thumbnail renders through (TM4's).
 THUMBNAIL_WRITE = "tik_tempWrite"
+
+
+#: Other mounts of the projects root -> this machine's, read by the filename filter.
+_REMAP: Dict[str, str] = {}
+_REMAP_FILTER: List[Any] = []
+
+
+def _remap_filter(filename):
+    return remap_path(filename, _REMAP) if _REMAP and filename else filename
 
 
 def _nuke():
@@ -211,6 +220,20 @@ class NukeHandler(DccHandler):
 
     def get_current_frame(self) -> Optional[float]:
         return float(_nuke().frame())
+
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """TM4's set project: the script's project directory. Other mounts of the projects
+        root are mapped by a filename filter, so Read nodes saved on another OS read."""
+        nuke = _nuke()
+        knob = nuke.root()["project_directory"]
+        if str(knob.value() or "").rstrip("/") != root:
+            knob.setValue(root)
+            done.append("Set the project directory to %s" % root)
+        _REMAP.clear()
+        _REMAP.update(remap)
+        if remap and not _REMAP_FILTER:
+            nuke.addFilenameFilter(_remap_filter)
+            _REMAP_FILTER.append(_remap_filter)
 
     def main_window(self):
         """Nuke's ``DockMainWindow`` (TM4), else the application's active window."""

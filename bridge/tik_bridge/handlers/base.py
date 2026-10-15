@@ -40,6 +40,8 @@ __all__ = [
     "DccHandler",
     "FrameRanges",
     "METADATA_SCENE_KEYS",
+    "PROJECT_ENV",
+    "remap_path",
     "STAMP_ID_ATTR",
     "STAMP_NUMBER_ATTR",
     "STAMP_INGEST_ATTR",
@@ -52,6 +54,8 @@ STAMP_ID_ATTR = "tikPublishVersionId"
 STAMP_NUMBER_ATTR = "tikPublishVersionNumber"
 #: How the stamped node came in, as JSON: ``{"role", "mode", "ingestor"}``.
 STAMP_INGEST_ATTR = "tikIngest"
+#: The open project's root, set whenever the bridge points a DCC at a project.
+PROJECT_ENV = "TIK_PROJECT"
 
 
 class FrameRanges(NamedTuple):
@@ -92,6 +96,20 @@ def _resolution(value: Any) -> Optional[Tuple[int, int]]:
 
 def _frame(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def remap_path(path, remap: Mapping[str, str]) -> str:
+    """``path`` with the longest ``remap`` root it starts with replaced by its target;
+    unchanged when none matches. Drive letters and UNC shares match in any case."""
+    text = str(path).replace("\\", "/")
+    for alias in sorted(remap, key=len, reverse=True):
+        root = alias.replace("\\", "/").rstrip("/")
+        head = text[: len(root)]
+        windows = root[1:2] == ":" or root.startswith("//")
+        same = head.lower() == root.lower() if windows else head == root
+        if root and same and (len(text) == len(root) or text[len(root)] == "/"):
+            return remap[alias].replace("\\", "/").rstrip("/") + text[len(root) :]
+    return str(path)
 
 
 def _norm(path) -> str:
@@ -322,6 +340,35 @@ class DccHandler:
     def main_window(self):
         """The DCC's main Qt window to parent the panel to, or None."""
         return None
+
+    # -- project context (decision 0014, item 9) -------------------------------------
+
+    def set_project_context(
+        self, project_root: str, remap: Optional[Mapping[str, str]] = None
+    ) -> List[str]:
+        """Point the DCC at the project (TM4's set project), run on open, Save New Work and
+        save. ``remap`` maps every other mount of the projects root (another OS's drive,
+        an old share) to this machine's, so a scene saved elsewhere finds its files.
+
+        ``TIK_PROJECT`` is always set, for paths and expressions that use it. Returns
+        what changed, for the panel; empty when the DCC already pointed there.
+        DCCs override :meth:`_set_project_context`."""
+        root = os.path.normpath(str(project_root)).replace("\\", "/")
+        os.environ[PROJECT_ENV] = root
+        done: List[str] = []
+        try:
+            self._set_project_context(root, dict(remap or {}), done)
+        except NotImplementedError:
+            pass
+        except Exception as exc:  # setting the project never breaks an open or a save
+            LOG.warning("%s could not set the project: %s", self.name, exc)
+            done.append("Could not set the %s project: %s" % (self.name, exc))
+        return done
+
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """Set the DCC's project to ``root`` and map ``remap``'s roots; append what changed
+        to ``done``."""
+        raise NotImplementedError
 
     # -- input stamps (ingest) -------------------------------------------------------
 

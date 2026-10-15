@@ -40,6 +40,19 @@ class FakeCmds:
     def _log(self, name, args, kwargs):
         self.calls.append((name, args, kwargs))
 
+    # -- project -------------------------------------------------------------
+    workspace_root = ""
+
+    def workspace(self, *args, **kwargs):
+        self._log("workspace", args, kwargs)
+        if kwargs.get("query"):
+            return self.workspace_root
+        self.workspace_root = args[0] + "/"
+        return None
+
+    def dirmap(self, **kwargs):
+        self._log("dirmap", (), kwargs)
+
     def add_node(self, name, node_type="transform", referenced=False):
         self.nodes[name] = {"type": node_type, "referenced": referenced, "attrs": {}}
 
@@ -387,7 +400,13 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
 
     result = session.new_work(project["category"].id, "main", "from maya")
     assert result.ok, result.message
-    assert result.details == ["Set fps 24", "Set frame range 1001-1050", "Set resolution 2048x858"]
+    assert result.details == [
+        "Set the Maya project to " + str(engine.project_root).replace("\\", "/"),
+        "Set fps 24",
+        "Set frame range 1001-1050",
+        "Set resolution 2048x858",
+    ]
+    assert cmds.workspace_root.rstrip("/") == str(engine.project_root).replace("\\", "/")
     assert mel.fps == 24.0 and "currentUnit -time 24fps;" in mel.evals
     assert cmds.ranges == {
         "animationStartTime": 1001.0,

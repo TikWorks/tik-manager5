@@ -572,6 +572,28 @@ class Session:
         except Exception as exc:
             LOG.debug("could not clear presence of %s: %s", work_id, exc)
 
+    def set_project(self) -> List[str]:
+        """Point the DCC at this project (``handler.set_project_context``), with every other
+        mount of the projects root mapped to this machine's (the ``paths`` settings).
+        Returns what changed; a DCC that cannot set it is not an error."""
+        setter = getattr(self.handler, "set_project_context", None)
+        if setter is None:
+            return []
+        remap = {}
+        root_map = getattr(self.engine, "root_map", None)
+        if callable(root_map):
+            try:
+                roots = root_map()
+                local = roots.local
+                if local:
+                    remap = {alias: local for alias in roots.aliases if alias != local}
+            except Exception as exc:  # unreadable settings: no remap
+                LOG.debug("path roots unavailable: %s", exc)
+        try:
+            return list(setter(str(self.engine.project_root), remap) or [])
+        except Exception as exc:
+            return ["Could not set the project: %s" % exc]
+
     # -- actions ------------------------------------------------------------------------------
 
     def save(self, notes: str = "") -> ActionResult:
@@ -586,12 +608,14 @@ class Session:
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
         increment_version_required = _increment_version_required()
+        project = self.set_project()
         try:
             record = self.engine.save(ctx.work_version_id, self.handler)
         except increment_version_required as exc:
             reason = getattr(exc, "reason", str(exc))
             result = self._increment_version(ctx, notes, action="save")
             if result.ok:
+                result.details = project + result.details
                 result.increment_reason = reason
                 result.message = "Save became Increment Version: %s. Saved v%03d." % (
                     reason,
@@ -606,7 +630,7 @@ class Session:
             True,
             "Saved v%03d." % ctx.number,
             work_version=record,
-            details=self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id),
         )
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
@@ -637,6 +661,7 @@ class Session:
         """TM4's Ingest Version: save the open scene, whatever it is, as the next work version
         of ``work_id``."""
         ctx = self.context()
+        project = self.set_project()
         try:
             record = self.engine.new_work_version(
                 work_id,
@@ -654,7 +679,7 @@ class Session:
             True,
             "Saved v%03d." % record.body["number"],
             work_version=record,
-            details=self._mismatches(work_id),
+            details=project + self._mismatches(work_id),
         )
 
     def metadata_mismatches(self, record_id: str) -> List[str]:
@@ -668,6 +693,7 @@ class Session:
         action: str = "increment_version",
         file_format: Optional[str] = None,
     ):
+        project = self.set_project() if action == "increment_version" else []
         try:
             record = self.engine.new_work_version(
                 ctx.work_id,
@@ -684,7 +710,7 @@ class Session:
             True,
             "Saved v%03d." % record.body["number"],
             work_version=record,
-            details=self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id),
         )
 
     def new_work(
@@ -702,13 +728,13 @@ class Session:
         ``apply_metadata`` is false, the scene first takes the fps, frame range and
         resolution the category's task inherits (``details`` says what was set).
         """
-        applied: List[str] = []
+        applied: List[str] = self.set_project()
         try:
             work = self._find_work(category_id, name)
             if work is None:
                 work = self.engine.create_work(category_id, name, self.handler.name)
             if apply_metadata:
-                applied = self.apply_metadata(category_id)
+                applied += self.apply_metadata(category_id)
             ctx = self.context()
             record = self.engine.new_work_version(
                 work.id,
@@ -1447,11 +1473,12 @@ class Session:
         """Open a work version's scene in the DCC (TM4's Load)."""
         try:
             opened = self.engine.open_work_version(work_version_id)
+            project = self.set_project()
             self.handler.open(str(opened.abs_path), force=force)
         except Exception as exc:
             return _failed("open", exc)
         self._track(opened.work_id, opened.work_version_id)
-        return ActionResult("open", True, "Opened v%03d." % opened.number)
+        return ActionResult("open", True, "Opened v%03d." % opened.number, details=project)
 
     def work_from_publish(
         self,

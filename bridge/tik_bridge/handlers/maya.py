@@ -178,6 +178,19 @@ class MayaHandler(DccHandler):
     def get_current_frame(self) -> Optional[float]:
         return float(_cmds().currentTime(query=True))
 
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """TM4's set project: the workspace, plus a ``dirmap`` from every other mount of
+        the projects root, so references saved on another OS load here."""
+        cmds = _cmds()
+        current = str(cmds.workspace(query=True, rootDirectory=True) or "")
+        if current.replace("\\", "/").rstrip("/").lower() != root.rstrip("/").lower():
+            cmds.workspace(root, openWorkspace=True)
+            done.append("Set the Maya project to %s" % root)
+        if remap:
+            cmds.dirmap(enable=True)
+            for alias, local in sorted(remap.items()):
+                cmds.dirmap(mapDirectory=(alias, local))
+
     def main_window(self):
         from maya import OpenMayaUI as omui
 

@@ -26,6 +26,7 @@ from typing import Any
 from tik_manager5.core.dcc import SceneHandler
 from tik_manager5.core.errors import IncrementVersionRequired, TikError
 from tik_manager5.core.ids import new_id
+from tik_manager5.core.paths import RootMap
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
@@ -276,14 +277,26 @@ class WorkVersions:
         )
 
     def context_for_path(
-        self, abs_path: str | os.PathLike[str], principal: Principal
+        self,
+        abs_path: str | os.PathLike[str],
+        principal: Principal,
+        root_map: RootMap | None = None,
     ) -> OpenContext | None:
         """The work version whose scene is ``abs_path``, or None (outside the project,
-        unknown, or deleted). An indexed lookup; the index catches up once on a miss."""
-        try:
-            rel = self.ctx.rel_path(abs_path)
-        except ValueError:
-            return None
+        unknown, or deleted). An indexed lookup; the index catches up once on a miss.
+
+        With ``root_map`` the path is found under the project root wherever either is
+        mounted (links resolved, aliases matched) instead of only as given."""
+        if root_map is None:
+            try:
+                rel = self.ctx.rel_path(abs_path)
+            except ValueError:
+                return None
+        else:
+            found = root_map.relative(abs_path, self.ctx.project_root)
+            if found is None:
+                return None
+            rel = found
         work_version = self.ctx.index.work_version_by_scene_path(rel)
         if work_version is None:
             self.ctx.index.refresh()  # another machine may have just saved it

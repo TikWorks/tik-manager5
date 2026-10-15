@@ -39,9 +39,9 @@ import contextlib
 import json
 import os
 import sys
-from typing import Any, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from tik_bridge.handlers.base import DccHandler, FrameRanges
+from tik_bridge.handlers.base import DccHandler, FrameRanges, remap_path
 
 __all__ = [
     "BlenderHandler",
@@ -66,6 +66,38 @@ THUMBNAIL_SUPERSAMPLE = 4
 _IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
 #: Preview format -> Blender's image file format.
 _PREVIEW_FORMATS = {"jpg": "JPEG", "png": "PNG", "exr": "OPEN_EXR"}
+
+
+#: Other mounts of the projects root -> this machine's, applied after each load.
+_REMAP: Dict[str, str] = {}
+#: The data blocks whose ``filepath`` a remap rewrites.
+_REMAP_BLOCKS = ("images", "libraries", "cache_files", "movieclips", "sounds", "volumes")
+
+
+def _persistent(fn):
+    """``bpy.app.handlers.persistent``: the handler survives loading another file."""
+    try:
+        from bpy.app.handlers import persistent
+    except ImportError:
+        return fn
+    return persistent(fn)
+
+
+@_persistent
+def _remap_blend(*_args) -> int:
+    """Rewrite file paths under another mount of the projects root; how many changed."""
+    if not _REMAP:
+        return 0
+    data = _bpy().data
+    changed = 0
+    for kind in _REMAP_BLOCKS:
+        for block in getattr(data, kind, None) or []:
+            path = getattr(block, "filepath", "")
+            mapped = remap_path(path, _REMAP) if path else path
+            if mapped != path:
+                block.filepath = mapped
+                changed += 1
+    return changed
 
 
 def _bpy():
@@ -295,6 +327,22 @@ class BlenderHandler(DccHandler):
 
     def get_current_frame(self) -> Optional[float]:
         return float(_bpy().context.scene.frame_current)
+
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """Blender has no project; other mounts of the projects root are remapped in the
+        file's images, libraries and caches after each load (and now)."""
+        _REMAP.clear()
+        _REMAP.update(remap)
+        if not remap:
+            return
+        bpy = _bpy()
+        handlers = getattr(bpy.app, "handlers", None)
+        if handlers is not None and _remap_blend not in handlers.load_post:
+            handlers.load_post.append(_remap_blend)
+        changed = _remap_blend()
+        if changed:
+            plural = "" if changed == 1 else "s"
+            done.append("Remapped %d file path%s to this machine" % (changed, plural))
 
     def main_window(self):
         """Blender has no Qt window; on Windows its own main window, so the hub stays in

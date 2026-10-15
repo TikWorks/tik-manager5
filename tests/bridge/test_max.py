@@ -5,6 +5,7 @@ scripted fake ``pymxs`` in ``fake_pymxs``."""
 from __future__ import annotations
 
 import ast
+import os
 import sys
 from pathlib import Path
 
@@ -461,7 +462,10 @@ def test_requests_cross_to_the_main_thread_through_qt(rt, monkeypatch):
 
     if not qt.available():
         pytest.skip("no working PySide here")
-    app = qt.QtCore.QCoreApplication.instance() or qt.QtCore.QCoreApplication([])
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # A QApplication, not a QCoreApplication: it outlives the test, and later tests make
+    # widgets.
+    app = qt.QtCore.QCoreApplication.instance() or qt.QtWidgets.QApplication([])
     monkeypatch.setitem(launch._STATE, "invoker", launch._make_invoker())
     results = []
     worker = threading.Thread(target=lambda: results.append(launch.call_in_main(lambda: 6 * 7)))

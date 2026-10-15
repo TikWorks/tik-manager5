@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from tik_manager5_hub.dccs import DccResolver, normalise_dcc, pick_version
 from tik_manager5_hub.settings import HubSettings
@@ -241,3 +242,19 @@ def test_delivery_text():
     assert delivery_text(body) == "Delivered by ACME: SH010_plate, 1 file"
     assert delivery_text({"delivery": {"source_path": "/in/x.pdf"}}) == "Copied in from x.pdf"
     assert delivery_text({}) == ""
+
+
+def test_a_project_found_at_a_new_root_replaces_its_old_entry(tmp_path):
+    settings = HubSettings.load(tmp_path / "hub.json")
+    settings.remember_project("D:/jobs/a", "project-a")
+    settings.remember_project("D:/jobs/b", "project-b")
+    settings.add_bookmark("D:/jobs/a")
+    settings.remember_selection("D:/jobs/a", {"node_id": "n1"})
+    assert settings.remember_project("E:/archive/a", "project-a") == [
+        os.path.normcase(os.path.normpath("D:/jobs/a"))
+    ]
+    assert settings.recent_projects == ["E:/archive/a", "D:/jobs/b"]
+    assert settings.bookmarks == [os.path.normpath("E:/archive/a")]
+    assert settings.selection_for("E:/archive/a") == {"node_id": "n1"}
+    settings.save()
+    assert HubSettings.load(tmp_path / "hub.json").project_ids == settings.project_ids

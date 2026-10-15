@@ -1073,6 +1073,13 @@ project scope with no `handle`, or the studio scope with no studio folder.
 as the Settings window's Apply sends them. A failing change stops the rest; the earlier ones
 stay.
 
+#### `settings.localize_path`
+`{handle?, path}` → `{path, exists, local_root}`. `path` written under any mount of the
+projects root that the `paths` settings list (user and studio, plus the open project's with a
+`handle`), rewritten under this machine's root (`local_root`: the first alias of this OS that
+exists). Unchanged when no alias matches. The hub uses it to reopen a recent project saved
+from another OS or an old mount.
+
 ### plugins (publish plugins)
 
 A publish loads its validators, extractors and ingestors from installed packages' entry

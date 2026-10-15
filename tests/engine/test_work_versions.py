@@ -338,3 +338,18 @@ def test_a_work_version_from_a_publish_version_records_it(engine, shot):
     assert "from_publish_version" not in plain.body
     with pytest.raises(WrongKind):
         engine.new_work_version(shot["work"].id, FakeSceneHandler(), from_publish_version=v1.id)
+
+
+def test_context_for_path_through_path_roots(engine, shot, tmp_path):
+    """A scene opened from another mount or another OS's path is still the project's."""
+    v1 = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+    scene = v1.body["scene_path"]
+    elsewhere = f"/mnt/elsewhere/{tmp_path.name}/{scene}"
+    on_windows = f"P:\\Projects\\{tmp_path.name}\\{scene}".replace("/", "\\")
+    assert engine.context_for_path(elsewhere) is None
+    engine.set_setting("paths", "linux", f"{tmp_path.parent};/mnt/elsewhere")
+    engine.set_setting("paths", "windows", "P:/Projects")
+    assert engine.root_map().local == str(tmp_path.parent).replace("\\", "/")
+    assert engine.context_for_path(elsewhere).work_version_id == v1.id
+    assert engine.context_for_path(on_windows).work_version_id == v1.id
+    assert engine.context_for_path("/mnt/elsewhere/other/a.ma") is None

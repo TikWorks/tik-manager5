@@ -15,6 +15,7 @@ from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -68,6 +69,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self._open_token = 0
         self._tree_token = 0
         self.last_problem = ""
+        #: Where the project being opened was before (``locate_project``, path roots).
+        self._moved_from = ""
         self._presence_token = 0
         #: The attached DCC's ingestors for the open project (None: not asked yet).
         self.ingestors: list[dict[str, Any]] | None = None
@@ -112,6 +115,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
 
         self.start_page.open_folder_requested.connect(self.choose_project)
         self.start_page.open_recent_requested.connect(self.open_project)
+        self.start_page.locate_requested.connect(self.locate_project)
         self.start_page.new_project_requested.connect(self.new_project)
         self.start_page.import_tm4_requested.connect(self.import_tm4_project)
         self.start_page.set_recent(settings.recent_projects)
@@ -340,15 +344,21 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         reading shows on the start page. The project stays in the recent list either way,
         since a share that is slow to connect after login is not a deleted project."""
         self.remember_selection()
+        if not os.path.isdir(root):
+            local = self._localized(root)
+            if local is not None:
+                self._moved_from = root
+                root = local
         if not os.path.isdir(os.path.join(root, ".tik")):
+            reachable = os.path.isdir(root)
             problem = (
                 f"{root} is not a Tik Manager project: it has no .tik folder."
-                if os.path.isdir(root)
+                if reachable
                 else f"Cannot reach {root}. If it is on a network drive, check that the "
-                "drive is connected, then pick it again."
+                "drive is connected and open it again. If the project moved, locate it."
             )
             self.last_problem = problem
-            self.start_page.set_problem(problem)
+            self.start_page.set_problem(problem, missing="" if reachable else root)
             self.set_status(problem, error=True)
             return False
         # Opening reads the project's new events (all of them the first time on this
@@ -380,6 +390,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         def failed(exc):
             if token != self._open_token:
                 return
+            self._moved_from = ""
             self.start_page.set_opening("")
             message = exc.message if isinstance(exc, HubError) else str(exc)
             self.last_problem = message
@@ -389,13 +400,40 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.background.run(work, done, failed)
         return True
 
+    def _localized(self, root: str) -> str | None:
+        """``root`` through the path roots (another OS's drive, an old mount), when that
+        reaches a project here."""
+        try:
+            found = self.api.raw("settings.localize_path", path=root)
+        except Exception:  # noqa: BLE001 - no path roots: nothing to try
+            return None
+        local = str((found or {}).get("path") or "")
+        if local and local != root and os.path.isdir(os.path.join(local, ".tik")):
+            return os.path.normpath(local)
+        return None
+
+    def locate_project(self, missing: str) -> None:
+        """ "Moved? Locate it": open the folder the user picks in place of ``missing``."""
+        start = self.settings.projects_root or os.path.dirname(os.path.normpath(missing))
+        chosen = QFileDialog.getExistingDirectory(
+            self, f"Where is {os.path.basename(os.path.normpath(missing))} now?", start
+        )
+        if not chosen:
+            return
+        self._moved_from = missing
+        self.open_project(chosen)
+
     def _show_opened(
         self, root: str, focus: str | None, opened: dict[str, Any], nodes: list[dict]
     ) -> None:
-        self.settings.remember_project(root)
+        projects = opened.get("projects") or []
+        project_id = projects[0].get("id") if projects else None
+        moved_from, self._moved_from = self._moved_from, ""
+        self.settings.remember_project(root, project_id)
+        if moved_from and os.path.normcase(moved_from) != os.path.normcase(root):
+            self.settings.forget_project(moved_from)
         self.settings.save()
         self.start_page.set_recent(self.settings.recent_projects)
-        projects = opened.get("projects") or []
         name = (projects[0].get("body") or {}).get("name") if projects else None
         self._project_name = name or os.path.basename(os.path.normpath(root))
         self.tree_panel.nodes = {}
