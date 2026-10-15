@@ -40,7 +40,7 @@ __all__ = [
     "viewer_for",
 ]
 
-KNOWN_DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax")
+KNOWN_DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "photoshop")
 #: Other names works carry for a DCC (TM4 wrote "Max" for 3ds Max).
 _ALIASES = {"max": "3dsmax", "3ds max": "3dsmax", "3ds_max": "3dsmax"}
 
@@ -65,6 +65,8 @@ _EXTENSIONS = {
     ".nknc": "nuke",
     ".blend": "blender",
     ".max": "3dsmax",
+    ".psd": "photoshop",
+    ".psb": "photoshop",
 }
 
 
@@ -178,6 +180,7 @@ class DccResolver:
                     r"{r}\Blender*\blender.exe",
                 ],
                 "3dsmax": [r"{r}\Autodesk\3ds Max *\3dsmax.exe"],
+                "photoshop": [r"{r}\Adobe\Adobe Photoshop *\Photoshop.exe"],
             }.get(dcc, [])
             return [p.format(r=root) for root in roots for p in per_root]
         if self.platform == "darwin":
@@ -191,6 +194,10 @@ class DccResolver:
                 ],
                 "nuke": ["/Applications/Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
                 "blender": ["/Applications/Blender*.app/Contents/MacOS/Blender"],
+                "photoshop": [
+                    "/Applications/Adobe Photoshop */Adobe Photoshop *.app/Contents/MacOS/"
+                    "Adobe Photoshop *"
+                ],
             }.get(dcc, [])
         return {
             "maya": ["/usr/autodesk/maya*/bin/maya"],
@@ -241,11 +248,12 @@ def split_executable_key(key: str) -> tuple[str, str]:
 
 def version_in_path(path: str) -> str:
     """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
-    20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025.
+    20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025,
+    ``Adobe Photoshop 2025`` -> 2025.
     "" when it names none."""
     parts = re.split(r"[\\/]", path)
     for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
-        year = re.match(r"3ds\s?max\s?(\d{4})", part, re.IGNORECASE)
+        year = re.match(r"(?:3ds\s?max|adobe photoshop)\s?(\d{4})", part, re.IGNORECASE)
         if year:
             return year.group(1)
         match = re.search(r"(\d+(?:\.\d+)*(?:v\d+)?)", part)

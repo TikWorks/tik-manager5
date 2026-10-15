@@ -1,9 +1,9 @@
 """``tik dcc list`` and ``tik dcc install``: find the DCCs on this computer and install the
 Tik Manager integration into them.
 
-``tik dcc list [--json]`` shows each Maya, Houdini, Nuke and Blender found, its version, the
-Python it embeds, whether that Python is new enough, where it was found and whether the
-integration is installed.
+``tik dcc list [--json]`` shows each Maya, Houdini, Nuke, Blender, 3ds Max and Photoshop
+found, its version, the Python it embeds, whether that Python is new enough, where it was
+found and whether the integration is installed.
 
 ``tik dcc install --all`` installs into every DCC found; ``tik dcc install maya nuke`` into
 the ones named (even when they were not found, for Maya and Nuke whose user folders do not
@@ -71,16 +71,19 @@ def run_list(args: argparse.Namespace, host: Host | None = None) -> int:
         print(json.dumps({"system": host.system, "dccs": rows}, indent=2))
         return 0
     if not found:
-        print("No Maya, Houdini, Nuke or Blender found.")
+        print("No Maya, Houdini, Nuke, Blender, 3ds Max or Photoshop found.")
         print("Set TIK_MAYA_EXE (and so on) to an executable if one is installed elsewhere.")
         return 0
     rows = [("DCC", "Python", "Runs Tik", "Integration", "Found in", "Executable")]
     for item in found:
-        if item.python:
+        if item.dcc == "photoshop":
+            python = "none (panel)"
+        elif item.python:
             python = item.python + ("" if item.python_from == "files" else " (typical)")
         else:
             python = "?"
-        runs = {True: "yes", False: "no, needs 3.11+", None: "?"}[item.supported]
+        too_old = "no, needs 2023+" if item.dcc == "photoshop" else "no, needs 3.11+"
+        runs = {True: "yes", False: too_old, None: "?"}[item.supported]
         installed = "installed" if is_installed(host, item) else "-"
         rows.append((item.label, python, runs, installed, item.source, str(item.executable)))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]) - 1)]
@@ -116,7 +119,7 @@ def run_install(args: argparse.Namespace, host: Host | None = None) -> int:
     if args.json:
         print(json.dumps({"actions": [a.to_json() for a in actions]}, indent=2))
     elif not actions:
-        print("No Maya, Houdini, Nuke or Blender found; nothing to do.")
+        print("No Maya, Houdini, Nuke, Blender, 3ds Max or Photoshop found; nothing to do.")
     else:
         for action in actions:
             detail = ", ".join(action.paths) if action.paths else action.note

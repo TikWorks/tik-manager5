@@ -13,6 +13,10 @@ running:
 - 3ds Max (Windows): ``scripts/startup/tik_manager5.ms`` and the
   ``scripts/tik_manager5_startup.py`` it runs, in each version's user folder
   (``%LOCALAPPDATA%\\Autodesk\\3dsMax\\2025 - 64bit\\ENU``).
+- Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
+  talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
+  the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
+  Cloud has it (every Photoshop version shares the one panel).
 
 Running it again rewrites the same files. Removing takes out only what it wrote.
 """
@@ -48,6 +52,8 @@ _HOUDINI_PREF = re.compile(r"^houdini(\d+\.\d+)$")
 _MAX_PREF = re.compile(r"^(\d{4}) - 64bit$")
 #: The bridge module of each DCC's setup (``3dsmax`` is not a Python name).
 _SETUP_MODULES = {"3dsmax": "max_setup"}
+#: Whether a Photoshop install also runs Adobe's plugin installer (tests turn it off).
+PHOTOSHOP_REGISTER: dict = {"enabled": True}
 
 
 @dataclass
@@ -199,6 +205,17 @@ def max_scripts_dirs(host: Host, version: str) -> list[Path]:
     return [p / "scripts" for p in languages] or [folder / "ENU" / "scripts"]
 
 
+def photoshop_dir(host: Host) -> Path:
+    """Tik Manager's Photoshop folder: the panel, its ``.ccx`` and the host launcher."""
+    if host.system == "windows":
+        local = host.env.get("LOCALAPPDATA")
+        base = Path(local) if local else host.home / "AppData" / "Local"
+        return base / "Tik" / "photoshop"
+    if host.system == "macos":
+        return host.home / "Library" / "Application Support" / "Tik" / "photoshop"
+    return host.home / ".local" / "share" / "tik" / "photoshop"
+
+
 def _dirs(base: Path) -> list[Path]:
     try:
         return sorted(p for p in base.iterdir() if p.is_dir())
@@ -215,6 +232,9 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
         return [Target(dcc, name, maya_app_dir(host) / "modules")]
     if dcc == "nuke":
         return [Target(dcc, name, nuke_dir(host))]
+    if dcc == "photoshop":
+        folder = photoshop_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
     if dcc == "3dsmax":
         if host.system != "windows":
             return []
@@ -283,6 +303,11 @@ def _install_one(target: Target, bridge: Path, engine_path: str) -> Action:
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "3dsmax":
             paths = list(setup.install(folder, str(bridge), engine_path))
+        elif target.dcc == "photoshop":
+            paths = list(setup.install(folder, str(bridge), engine_path))
+            if PHOTOSHOP_REGISTER.get("enabled"):
+                note = setup.register(paths[1])
+                return Action(target.dcc, target.label, "installed", paths, note=note)
         else:
             paths = [
                 setup.install_addon(str(target.folder / "addons"), str(bridge), engine_path),
@@ -332,6 +357,23 @@ def _uninstall_one(target: Target, bridge: Path | None) -> Action:
                 if path.is_file():
                     path.unlink()
                     removed.append(str(path))
+        elif target.dcc == "photoshop":
+            removed = []
+            for name in ("plugin", "tik_manager5.ccx", "tik_photoshop.vbs"):
+                path = folder / name
+                if path.is_dir():
+                    _remove_tree(path)
+                    removed.append(str(path))
+                elif path.is_file():
+                    path.unlink()
+                    removed.append(str(path))
+            app = folder / "Tik Manager Photoshop.app"
+            if app.is_dir():
+                _remove_tree(app)
+                removed.append(str(app))
+            if removed and bridge is not None and PHOTOSHOP_REGISTER.get("enabled"):
+                note = _setup_module(bridge, "photoshop").unregister()
+                return Action(target.dcc, target.label, "removed", removed, note=note)
         elif target.dcc == "nuke":
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
@@ -350,6 +392,12 @@ def _uninstall_one(target: Target, bridge: Path | None) -> Action:
     return Action(target.dcc, target.label, "removed" if removed else "not installed", removed)
 
 
+def _remove_tree(path: Path) -> None:
+    import shutil
+
+    shutil.rmtree(path)
+
+
 def _check(dcc: str) -> None:
     if dcc not in DCCS:
         raise ValueError(f"unknown DCC {dcc!r}; expected one of {', '.join(DCCS)}")
@@ -362,6 +410,8 @@ def is_installed(host: Host, install: DccInstall) -> bool:
     if install.dcc == "nuke":
         init = nuke_dir(host) / "init.py"
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
+    if install.dcc == "photoshop":
+        return (photoshop_dir(host) / "plugin" / "tik.json").is_file()
     if not install.pref_version:
         return False
     if install.dcc == "3dsmax":

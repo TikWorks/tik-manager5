@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; }
+      sp-button { width: 100%; margin-bottom: 6px; }
+      sp-textarea { width: 100%; margin-bottom: 8px; }
+      #status { min-height: 32px; white-space: pre-wrap; color: var(--uxp-host-text-color-secondary); }
+      #status.error { color: #e8564b; }
+    </style>
+  </head>
+  <body>
+    <sp-button id="hub" variant="cta">Tik Manager</sp-button>
+    <sp-textarea id="notes" placeholder="Notes for New Version or Publish"></sp-textarea>
+    <sp-button id="new_version" variant="secondary">New Version</sp-button>
+    <sp-button id="publish" variant="secondary">Publish Scene</sp-button>
+    <div id="status">Not connected.</div>
+    <script src="index.js"></script>
+  </body>
+</html>

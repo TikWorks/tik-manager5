@@ -1,4 +1,4 @@
-"""Find Maya, Houdini, Nuke, Blender and 3ds Max on this computer.
+"""Find Maya, Houdini, Nuke, Blender, 3ds Max and Photoshop on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -6,11 +6,12 @@ Where it looks, in order (duplicates of one executable are reported once):
 2. the usual install folders:
 
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
-     ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``, plus the
-     install folders the registry lists (Autodesk and SideFX keys, and the uninstall
-     entries); 3ds Max runs on Windows only;
+     ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
+     ``Adobe\\Adobe Photoshop *``, plus the install folders the registry lists (Autodesk,
+     SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
-     ``/Applications/Nuke*``, ``/Applications/Blender*.app`` (and ``~/Applications``);
+     ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
+     ``/Applications/Adobe Photoshop *`` (and ``~/Applications``);
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
      ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap;
 
@@ -19,6 +20,8 @@ Where it looks, in order (duplicates of one executable are reported once):
 The Python each DCC embeds is read from its files (``python311.dll``,
 ``libpython3.11.so``, ``python3.11/``, ``Python.framework/Versions/3.11``) and, when the
 files do not say, taken from the vendor's published version for that release.
+Photoshop embeds no Python: its Tik Manager panel (UXP) talks to Tik Manager's own
+Python, so what matters is that the release runs the panel (Photoshop 2023 or newer).
 """
 
 from __future__ import annotations
@@ -32,16 +35,19 @@ from pathlib import Path, PurePosixPath
 
 __all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
 
-DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax")
+DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "photoshop")
 DISPLAY = {
     "maya": "Maya",
     "houdini": "Houdini",
     "nuke": "Nuke",
     "blender": "Blender",
     "3dsmax": "3ds Max",
+    "photoshop": "Photoshop",
 }
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
 MIN_PYTHON = (3, 11)
+#: The oldest Photoshop that runs the Tik Manager panel (UXP manifest v5, 24.4).
+MIN_PHOTOSHOP = 2023
 
 # Ancestor folder names that carry the DCC version.
 _VERSION_DIR = {
@@ -50,6 +56,7 @@ _VERSION_DIR = {
     "nuke": re.compile(r"^nuke(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
     "blender": re.compile(r"^blender[- ]?(\d+\.\d+)", re.IGNORECASE),
     "3dsmax": re.compile(r"^3ds\s?max\s?(\d{4})", re.IGNORECASE),
+    "photoshop": re.compile(r"^adobe photoshop (?:cc )?(\d{4})", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -155,7 +162,10 @@ class DccInstall:
 
     @property
     def supported(self) -> bool | None:
-        """Whether its Python runs the bridge; None when unknown."""
+        """Whether its Python runs the bridge (Photoshop: whether it runs the panel); None
+        when unknown."""
+        if self.dcc == "photoshop":
+            return int(self.version) >= MIN_PHOTOSHOP if self.version.isdigit() else None
         if not self.python:
             return None
         major, _, minor = self.python.partition(".")
@@ -258,6 +268,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "nuke": ["Nuke*/Nuke*.exe"],
             "blender": ["Blender Foundation/Blender*/blender.exe"],
             "3dsmax": ["Autodesk/3ds Max */3dsmax.exe"],
+            "photoshop": ["Adobe/Adobe Photoshop */Photoshop.exe"],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -273,6 +284,9 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "nuke": ["Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
             "blender": ["Blender*.app/Contents/MacOS/Blender"],
             "3dsmax": [],
+            "photoshop": [
+                "Adobe Photoshop */Adobe Photoshop *.app/Contents/MacOS/Adobe Photoshop *"
+            ],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -284,6 +298,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "nuke": ["/usr/local/Nuke*/Nuke*", "/opt/Nuke*/Nuke*"],
             "blender": ["/opt/blender*/blender", "/snap/blender/current/blender"],
             "3dsmax": [],
+            "photoshop": [],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -300,6 +315,7 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "nuke": [],
         "blender": ["blender.exe"],
         "3dsmax": ["3dsmax.exe"],
+        "photoshop": ["Photoshop.exe"],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -314,6 +330,7 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "nuke": ["Nuke", "nuke"],
         "blender": ["blender"],
         "3dsmax": ["3dsmax"] if host.system == "windows" else [],
+        "photoshop": [],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -396,6 +413,8 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [exe.parent, exe.parent / "lib", exe.parent.parent / framework]
     if dcc == "3dsmax":
         return [install_dir, install_dir / "Python"]
+    if dcc == "photoshop":
+        return []
     data = [
         exe.parent / version,
         exe.parent.parent / "Resources" / version,
@@ -421,6 +440,7 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "nuke": (_NUKE_PYTHON, version.split(".")[0]),
         "blender": (_BLENDER_PYTHON, ".".join(version.split(".")[:2])),
         "3dsmax": (_MAX_PYTHON, version),
+        "photoshop": ({}, version),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -434,6 +454,7 @@ _UNINSTALL_NAMES = {
     "nuke": re.compile(r"^Nuke\s?\d", re.IGNORECASE),
     "blender": re.compile(r"^Blender", re.IGNORECASE),
     "3dsmax": re.compile(r"^Autodesk 3ds Max \d{4}", re.IGNORECASE),
+    "photoshop": re.compile(r"^Adobe Photoshop (?:CC )?\d{4}", re.IGNORECASE),
 }
 
 
@@ -475,6 +496,11 @@ def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows onl
     elif dcc == "3dsmax":
         for sub in subkeys(hklm, r"SOFTWARE\Autodesk\3dsMax"):
             found = value(hklm, rf"SOFTWARE\Autodesk\3dsMax\{sub}", "Installdir")
+            if found:
+                folders.append(Path(found))
+    elif dcc == "photoshop":
+        for sub in subkeys(hklm, r"SOFTWARE\Adobe\Photoshop"):
+            found = value(hklm, rf"SOFTWARE\Adobe\Photoshop\{sub}", "ApplicationPath")
             if found:
                 folders.append(Path(found))
     elif dcc == "houdini":

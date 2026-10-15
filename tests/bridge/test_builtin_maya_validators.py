@@ -122,7 +122,7 @@ def _run(registry, name, **context):
 def test_builtin_folders_load_only_inside_maya(monkeypatch):
     monkeypatch.setitem(sys.modules, "maya", None)  # import maya raises ImportError
     assert builtin_folders("maya") == []
-    assert builtin_folders("photoshop") == []
+    assert builtin_folders("zbrush") == []  # ships no plugins
 
 
 def test_every_tm4_validator_is_there_with_its_flags(registry):

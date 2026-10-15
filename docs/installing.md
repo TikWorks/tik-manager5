@@ -25,7 +25,8 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender and 3ds Max on the computer;
+     Houdini, Nuke, Blender and 3ds Max on the computer, and the Tik Manager 5 panel to
+     Photoshop;
    - **Open Tik Manager Hub** starts the hub.
 
 Start Maya (or another DCC), choose **Tik Manager > Panel** and click **Save New Work**:
@@ -73,7 +74,8 @@ It installs to `~/.local/share/tik-manager5`, adds `tik` and `tik-hub` to `~/.lo
 
 `tik dcc list` shows what was found: each DCC's version, the Python it embeds and whether that
 Python can run Tik Manager (3.11 or newer: Maya 2025+, Houdini 20.5+, Nuke 16+, Blender 4.1+,
-3ds Max 2025+),
+3ds Max 2025+;
+Photoshop needs no Python: 2023 or newer runs the panel),
 and whether the integration is installed.
 
 ```
@@ -86,7 +88,7 @@ tik dcc install --all --uninstall
 It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
-`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE` or `TIK_3DSMAX_EXE` (the hub reads the same variables).
+`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE` or `TIK_PHOTOSHOP_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -96,6 +98,7 @@ What it writes, all in your own user folders:
 | Nuke | a marked block in `~/.nuke/init.py` and `menu.py`; the rest of those files is left alone |
 | Blender | the `tik_manager5` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it |
 | 3ds Max | `scripts/startup/tik_manager5.ms` and `tik_manager5_startup.py` in each version's user folder (`%LOCALAPPDATA%\Autodesk\3dsMax\2025 - 64bit\ENU\scripts`) |
+| Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
 
@@ -162,6 +165,30 @@ object), and a viewport preview per camera. Ingest merges or XRefs `.max` files 
 imports Alembic, FBX, USD and STL into a layer named after the file; XRef scenes and
 Alembic caches update in place from the scene inventory. Tik Manager in 3ds Max needs
 3ds Max 2024 or newer.
+
+### Photoshop
+
+Photoshop has no Python, so Tik Manager does not run inside it. **Plugins > Tik Manager 5**
+opens a small panel (a UXP plugin) with the same three tools and a notes box: type the
+notes, then click **New Version** or **Publish Scene**. The first click starts Tik
+Manager's Photoshop host in the background (Photoshop asks once whether the panel may
+start it); the panel and the host talk over a connection only this computer can open,
+with a key that changes every time the host starts. **Tik Manager** opens the hub
+attached to Photoshop, in front of its window on Windows. The host stops by itself when
+Photoshop and the hub have been closed for ten minutes; its log is `host.log` beside its
+link file (`%LOCALAPPDATA%\Tik\run\photoshop`).
+
+If the installer could not add the panel (Creative Cloud is not installed, or Adobe's
+installer refused it), double-click `tik_manager5.ccx` in Tik Manager's Photoshop folder.
+Nothing goes in the registry: unlike Tik Manager 4's panel there is no debug mode to
+unlock and no file to edit by hand.
+
+Publishing writes the document as a `.psd` (a `.psb` stays a `.psb`) and an image (png,
+jpg, tif or tga, set per category); Missing Links stops a publish whose linked smart
+objects lost their files. Ingest places a published image or document as a smart
+object: Reference links it, so the scene inventory updates it in place to a new version
+(its transform, masks and effects stay), Import embeds it. Tik Manager in Photoshop
+needs Photoshop 2023 (24.4) or newer, on Windows or macOS.
 
 ## Running a relay
 

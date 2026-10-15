@@ -160,7 +160,7 @@ def test_detect_nothing(tmp_path):
     host = Host(system="linux", home=tmp_path, root=tmp_path / "empty")
     assert detect(host) == []
     with pytest.raises(ValueError):
-        detect(host, ["photoshop"])
+        detect(host, ["zbrush"])
 
 
 # Installing -------------------------------------------------------------------------
@@ -325,7 +325,7 @@ def test_cli_install_errors(tmp_path):
     host = Host(system="linux", home=tmp_path, root=tmp_path / "empty")
     with pytest.raises(dcc_command.CommandError):
         dcc_command.run_install(
-            argparse.Namespace(names=["photoshop"], all=False, uninstall=False, json=False), host
+            argparse.Namespace(names=["zbrush"], all=False, uninstall=False, json=False), host
         )
     with pytest.raises(dcc_command.CommandError):
         dcc_command.run_install(

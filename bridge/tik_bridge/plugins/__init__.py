@@ -34,6 +34,8 @@ DCC_MODULES = {
     "nuke": "nuke",
     "blender": "bpy",
     "3dsmax": "pymxs",
+    # Photoshop runs no Python: its plugins run in Tik Manager's Photoshop host.
+    "photoshop": "tik_bridge.photoshop_link",
 }
 
 
