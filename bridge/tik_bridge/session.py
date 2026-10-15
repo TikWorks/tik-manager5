@@ -1830,13 +1830,17 @@ class Session:
         self.engine.refresh()
         return [self._inventory_entry(pv_id, group) for pv_id, group in groups.items()]
 
+    def _node_label(self, node) -> str:
+        label = getattr(self.handler, "node_label", None)
+        return str(label(node)) if label is not None else str(node)
+
     def _inventory_entry(self, pv_id: str, group: dict) -> dict:
         index = self.engine.index
         info = group["info"]
         entry = {
             "publish_version_id": pv_id,
             "number": int(group["number"] or 0),
-            "nodes": [str(n) for n in group["nodes"]],
+            "nodes": [self._node_label(n) for n in group["nodes"]],
             "mode": str(info.get("mode") or ""),
             "role": str(info.get("role") or ""),
             "ingestor": str(info.get("ingestor") or ""),

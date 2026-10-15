@@ -404,7 +404,7 @@ def test_main_thread_carries_calls_to_the_invoker(monkeypatch):
                 box["error"] = exc
             done.set()
 
-    monkeypatch.setattr(main_thread, "_make_invoker", Invoker)
+    monkeypatch.setattr(main_thread, "_make_invoker", lambda binding: Invoker())
     main = QtMainThread()
     main.install()
     results = []

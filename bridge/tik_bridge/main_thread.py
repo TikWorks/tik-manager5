@@ -5,15 +5,18 @@ only be used on the main thread. In a DCC that runs Qt (Substance Painter, Mari,
 Gaffer), a queued signal carries each request to an object living on the main thread,
 and the server thread waits for the answer. 3ds Max's launcher keeps its own copy.
 
+Most of them run PySide; Katana runs PyQt, so ``QtMainThread(("pyqt", "pyside"))`` tries
+PyQt first.
+
 Python 3.9 syntax.
 """
 
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
-__all__ = ["QtMainThread"]
+__all__ = ["QtMainThread", "pyqt_core"]
 
 
 class QtMainThread:
@@ -22,16 +25,19 @@ class QtMainThread:
     Before ``install()``, or when there is no Qt, ``call`` runs ``fn`` where it is.
     """
 
-    def __init__(self):
+    def __init__(self, bindings: Tuple[str, ...] = ("pyside", "pyqt")):
+        self.bindings = bindings
         self.invoker: Optional[Any] = None
 
     def install(self) -> None:
         if self.invoker is not None:
             return
-        try:
-            self.invoker = _make_invoker()
-        except ImportError:
-            pass  # no Qt: requests then run where they arrive
+        for binding in self.bindings:
+            try:
+                self.invoker = _make_invoker(binding)
+                return
+            except ImportError:
+                continue  # no Qt: requests then run where they arrive
 
     def call(self, fn: Callable[[], Any]) -> Any:
         if threading.current_thread() is threading.main_thread() or self.invoker is None:
@@ -45,17 +51,33 @@ class QtMainThread:
         return box.get("value")
 
 
-def _make_invoker():
-    from tik_bridge import qt
+def pyqt_core():
+    """PyQt's ``QtCore``: PyQt6, else PyQt5."""
+    try:
+        from PyQt6 import QtCore
+    except ImportError:
+        from PyQt5 import QtCore
+    return QtCore
 
-    qt.require()
 
-    class Invoker(qt.QtCore.QObject):
-        request = qt.Signal(object)
+def _make_invoker(binding: str = "pyside"):
+    if binding == "pyqt":
+        core = pyqt_core()
+        signal = core.pyqtSignal
+        queued = getattr(core.Qt, "ConnectionType", core.Qt).QueuedConnection
+    else:
+        from tik_bridge import qt
+
+        qt.require()
+        core, signal = qt.QtCore, qt.Signal
+        queued = qt.qt_enum("ConnectionType", "QueuedConnection")
+
+    class Invoker(core.QObject):
+        request = signal(object)
 
         def __init__(self):
             super().__init__()
-            self.request.connect(self._run, qt.qt_enum("ConnectionType", "QueuedConnection"))
+            self.request.connect(self._run, queued)
 
         def _run(self, job) -> None:
             fn, box, done = job

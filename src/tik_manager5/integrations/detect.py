@@ -1,5 +1,5 @@
-"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop, Substance 3D Painter
-and Mari on this computer.
+"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop, Substance 3D Painter,
+Mari and Katana on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -8,9 +8,9 @@ Where it looks, in order (duplicates of one executable are reported once):
 
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
      ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
-     ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``, ``Mari*``,
-     plus the install folders the registry lists (Autodesk, SideFX and Adobe keys, and
-     the uninstall entries); 3ds Max runs on Windows only;
+     ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
+     ``Mari*``, ``Katana*``, plus the install folders the registry lists (Autodesk,
+     SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
      ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
      ``/Applications/Adobe Photoshop *``, ``/Applications/krita.app``,
@@ -18,7 +18,7 @@ Where it looks, in order (duplicates of one executable are reported once):
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
      ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap,
      ``/opt/krita*``, ``/opt/Adobe/Adobe_Substance_3D_Painter*``, ``/opt/Mari*``,
-     ``/usr/local/Mari*``;
+     ``/usr/local/Mari*``, ``/opt/Katana*``;
 
 3. ``PATH``.
 
@@ -40,7 +40,18 @@ from pathlib import Path, PurePosixPath
 
 __all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
 
-DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "krita", "photoshop", "substance", "mari")
+DCCS = (
+    "maya",
+    "houdini",
+    "nuke",
+    "blender",
+    "3dsmax",
+    "krita",
+    "photoshop",
+    "substance",
+    "mari",
+    "katana",
+)
 DISPLAY = {
     "maya": "Maya",
     "houdini": "Houdini",
@@ -51,6 +62,7 @@ DISPLAY = {
     "photoshop": "Photoshop",
     "substance": "Substance 3D Painter",
     "mari": "Mari",
+    "katana": "Katana",
 }
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
 MIN_PYTHON = (3, 11)
@@ -68,6 +80,7 @@ _VERSION_DIR = {
     "krita": re.compile(r"^krita[- ]?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
     "substance": re.compile(r"^adobe substance 3d painter[- ]?(\d+(?:\.\d+)*)", re.IGNORECASE),
     "mari": re.compile(r"^mari\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
+    "katana": re.compile(r"^katana\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -78,6 +91,7 @@ _HOUDINI_PYTHON = {"19.0": "3.7", "19.5": "3.9", "20.0": "3.10", "20.5": "3.11",
 _NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
 _KRITA_PYTHON = {"5.1": "3.8", "5.2": "3.10"}
 _MARI_PYTHON = {"5.0": "3.7", "6.0": "3.9", "7.0": "3.10"}
+_KATANA_PYTHON = {"5.0": "3.7", "6.0": "3.9", "6.5": "3.9", "7.0": "3.10", "8.0": "3.11"}
 _MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
     "2.93": "3.9",
@@ -285,6 +299,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "krita": ["Krita*/bin/krita.exe"],
             "substance": ["Adobe/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.exe"],
             "mari": ["Mari*/Bundle/bin/Mari*.exe"],
+            "katana": ["Katana*/bin/katanaBin.exe"],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -309,6 +324,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
                 "/Contents/MacOS/Adobe Substance 3D Painter"
             ],
             "mari": ["Mari*/Mari*.app/Contents/MacOS/Mari*"],
+            "katana": [],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -324,6 +340,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "krita": ["/opt/krita*/bin/krita"],
             "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
             "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
+            "katana": ["/opt/Katana*/katana", "/usr/local/Katana*/katana"],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -344,6 +361,7 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "krita": ["bin/krita.exe"],
         "substance": ["Adobe Substance 3D Painter.exe"],
         "mari": [],
+        "katana": ["bin/katanaBin.exe"],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -362,6 +380,7 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "krita": ["krita"],
         "substance": [],
         "mari": ["mari"],
+        "katana": ["katana"],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -446,6 +465,8 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [install_dir, install_dir / "Python"]
     if dcc == "photoshop":
         return []
+    if dcc == "katana":
+        return [install_dir / "bin", install_dir / "bin" / "python", install_dir / "lib"]
     if dcc == "mari":
         return [install_dir / "Bundle" / "bin", install_dir / "Bundle" / "lib", exe.parent]
     if dcc == "substance":
@@ -485,6 +506,7 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "krita": (_KRITA_PYTHON, ".".join(version.split(".")[:2])),
         "substance": ({}, version),
         "mari": (_MARI_PYTHON, version.split("v")[0]),
+        "katana": (_KATANA_PYTHON, version.split("v")[0]),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -502,6 +524,7 @@ _UNINSTALL_NAMES = {
     "krita": re.compile(r"^Krita", re.IGNORECASE),
     "substance": re.compile(r"^Adobe Substance 3D Painter", re.IGNORECASE),
     "mari": re.compile(r"^Mari\s?\d", re.IGNORECASE),
+    "katana": re.compile(r"^Katana\s?\d", re.IGNORECASE),
 }
 
 

@@ -25,7 +25,8 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter and Mari on the computer,
+     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari and Katana on the
+     computer,
      and the Tik Manager 5 panel to Photoshop;
    - **Open Tik Manager Hub** starts the hub.
 
@@ -89,7 +90,7 @@ It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
 `TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE`,
-`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE` or `TIK_MARI_EXE` (the hub reads the same variables).
+`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE` or `TIK_KATANA_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -102,6 +103,7 @@ What it writes, all in your own user folders:
 | Krita | the `tik_manager5` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc` |
 | Substance 3D Painter | `tik_manager5.py` in `Documents\Adobe\Adobe Substance 3D Painter\python\startup` (`~/Documents/...` on macOS and Linux), or in the first folder of `SUBSTANCE_PAINTER_PLUGINS_PATH` when it is set |
 | Mari | `tik_manager5.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux) |
+| Katana | a marked block in `~/.katana/init.py` (the rest of the file is left alone) and the `Shelves/tik_manager5` shelf |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -223,6 +225,20 @@ did); with a project open it is added as another object. The scene inventory upd
 mesh to a newer publish as a new **geometry version** of the same object, so the paint
 stays. Published images go into the Image Manager. Missing Meshes stops a publish whose
 meshes lost their files. Tik Manager in Mari needs Mari 7 or newer.
+
+### Katana
+
+The **tik_manager5** shelf (the Shelf Actions button) has the same three tools; **New
+Version** and **Publish** ask for notes in a Katana dialog. Tik Manager 4's setup had you
+edit `init.py`, copy a shelf and fix icon paths by hand; the installer does it, and
+leaves anything else in `init.py` (Tik Manager 4's block included) as it was.
+
+Publishing writes the source `.katana` (a copy: the open project keeps its name and its
+unsaved state). Ingest brings published Alembic in through an Importomatic (one group
+per asset, as Tik Manager 4 did), USD through a `UsdIn` node and a `.katana` into a group
+of its own. Each node is stamped, so the scene inventory lists it and points an Alembic
+or USD reader at a newer publish in place. Missing Files stops a publish whose readers
+lost their files. Tik Manager in Katana needs Katana 7 or newer (Python 3.10).
 
 ### Photoshop
 

@@ -346,6 +346,10 @@ class DccHandler:
         """What :meth:`write_ingest_info` noted on ``node``; empty when nothing was."""
         return {}
 
+    def node_label(self, node) -> str:
+        """How the scene inventory names a stamped ``node`` (its name in the DCC)."""
+        return str(node)
+
     def select_nodes(self, nodes: List[Any]) -> None:
         """Select ``nodes`` in the scene (the inventory's Select)."""
         raise NotImplementedError("%s cannot select scene nodes" % self.name)

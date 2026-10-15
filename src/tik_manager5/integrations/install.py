@@ -21,6 +21,8 @@ running:
   ``SUBSTANCE_PAINTER_PLUGINS_PATH``), which adds the Tik Manager menu.
 - Mari: ``tik_manager5.py`` in its Scripts folder (``Documents\\Mari\\Scripts``,
   ``~/Mari/Scripts``), which adds the Tik Manager menu.
+- Katana: a marked block in ``~/.katana/init.py`` and the ``Shelves/tik_manager5`` shelf;
+  the rest of ``init.py`` (TM4's block included) is left alone.
 - Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
   talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
   the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
@@ -252,6 +254,11 @@ def mari_scripts_dir(host: Host) -> Path:
     return host.home / "Mari" / "Scripts"
 
 
+def katana_dir(host: Host) -> Path:
+    """Katana's user folder (``~/.katana``), which holds ``init.py`` and ``Shelves``."""
+    return host.home / ".katana"
+
+
 def photoshop_dir(host: Host) -> Path:
     """Tik Manager's Photoshop folder: the panel, its ``.ccx`` and the host launcher."""
     if host.system == "windows":
@@ -284,6 +291,9 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
         return [Target(dcc, name, folder / "pykrita")] if mine or folder.is_dir() else []
     if dcc == "photoshop":
         folder = photoshop_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
+    if dcc == "katana":
+        folder = katana_dir(host)
         return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
     if dcc == "mari":
         folder = mari_scripts_dir(host)
@@ -361,7 +371,7 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "krita":
             paths = setup.install(folder, str(bridge), engine_path, str(kritarc_path(host)))
-        elif target.dcc in ("substance", "mari"):
+        elif target.dcc in ("substance", "mari", "katana"):
             paths = setup.install(folder, str(bridge), engine_path)
         elif target.dcc == "photoshop":
             paths = list(setup.install(folder, str(bridge), engine_path))
@@ -456,6 +466,10 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
             if removed and bridge is not None and PHOTOSHOP_REGISTER.get("enabled"):
                 note = _setup_module(bridge, "photoshop").unregister()
                 return Action(target.dcc, target.label, "removed", removed, note=note)
+        elif target.dcc == "katana":
+            if bridge is None:
+                return Action(target.dcc, target.label, "skipped", note="no bridge to read")
+            removed = list(_setup_module(bridge, "katana").uninstall(str(folder)))
         elif target.dcc == "nuke":
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
@@ -494,6 +508,8 @@ def is_installed(host: Host, install: DccInstall) -> bool:
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
     if install.dcc == "photoshop":
         return (photoshop_dir(host) / "plugin" / "tik.json").is_file()
+    if install.dcc == "katana":
+        return (katana_dir(host) / "Shelves" / "tik_manager5").is_dir()
     if install.dcc == "mari":
         return (mari_scripts_dir(host) / "tik_manager5.py").is_file()
     if install.dcc == "substance":

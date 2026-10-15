@@ -305,6 +305,9 @@ class KritaHandler(DccHandler):
         """The files the document's file layers read."""
         return [os.path.normpath(n.path()) for n in self.nodes() if n.type() == "filelayer"]
 
+    def node_label(self, node) -> str:
+        return str(node.name())
+
     def select_nodes(self, nodes) -> None:
         if nodes:
             self._document().setActiveNode(nodes[-1])

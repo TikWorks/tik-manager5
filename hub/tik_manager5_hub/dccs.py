@@ -50,6 +50,7 @@ KNOWN_DCCS = (
     "photoshop",
     "substance",
     "mari",
+    "katana",
 )
 #: Other names works carry for a DCC (TM4 wrote "Max" for 3ds Max).
 _ALIASES = {
@@ -88,6 +89,7 @@ _EXTENSIONS = {
     ".spp": "substance",
     ".mri": "mari",
     ".mra": "mari",
+    ".katana": "katana",
 }
 
 
@@ -207,6 +209,7 @@ class DccResolver:
                     r"{r}\Adobe\Adobe Substance 3D Painter*\Adobe Substance 3D Painter.exe"
                 ],
                 "mari": [r"{r}\Mari*\Bundle\bin\Mari*.exe"],
+                "katana": [r"{r}\Katana*\bin\katanaBin.exe"],
             }.get(dcc, [])
             return [p.format(r=root) for root in roots for p in per_root]
         if self.platform == "darwin":
@@ -239,6 +242,7 @@ class DccResolver:
             "krita": ["/usr/bin/krita", "/opt/krita*/bin/krita"],
             "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
             "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
+            "katana": ["/opt/Katana*/katana", "/usr/local/Katana*/katana"],
         }.get(dcc, [])
 
     def installed(self, dcc: str) -> list[str]:
