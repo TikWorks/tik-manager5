@@ -231,8 +231,13 @@ the built-in default.
   `setting.<section>.<key>` and the value; null unsets it there. The latest change wins as
   for every annotation above, and writing one needs `configure`.
 - `preview` holds fixed keys (TM4's preview settings: `thumbnail_resolution`, `format`,
-  `codec`, `crf_value`, the HUD and display options...), each checked against its declared
-  type. `categories` and `metadata` hold definitions, merged name by name across the scopes:
+  `codec`, `crf_value`, `ffmpeg_path`, the HUD and display options...), each checked
+  against its declared type. Preview extractors get them as `PluginContext.preview`
+  (TM5-105): Maya's Multi Preview takes its HUDs, viewport, gates and size from them (the
+  task's `resolution` metadata and a value set on the category win), and with
+  `post_conversion` writes one H.264 mp4 per camera as a `review` element when ffmpeg is
+  found (`ffmpeg_path`, then `TIK_FFMPEG`, then `PATH`; `tik_manager5.media`). The hub's
+  Play preview opens those videos, one per camera. `categories` and `metadata` hold definitions, merged name by name across the scopes:
   a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
   enum}` (TM4's types). The user's own file holds `general` (`studio_folder`,
   `user_templates`) and `viewers`.

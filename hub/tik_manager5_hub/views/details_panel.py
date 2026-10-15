@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.media import VIDEO_EXTENSIONS
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.dccs import display_name, has_scene_for, normalise_dcc
 from tik_manager5_hub.theme import set_role
@@ -374,6 +376,7 @@ class DetailsPanel(QFrame):
         reveal.clicked.connect(lambda: self.reveal_requested.emit(folder))
         buttons.addWidget(reveal, 1)
         self.body.addLayout(buttons)
+        self._play_row(version)
         if (
             self.dcc is not None
             and normalise_dcc(work.get("dcc")) == normalise_dcc(self.dcc.get("name"))
@@ -452,6 +455,30 @@ class DetailsPanel(QFrame):
         self._inputs(version)
         self.body.addStretch(1)
 
+    def _play_row(self, version: dict[str, Any]) -> None:
+        """Play preview (TM5-105): the publish's video, or a menu when there are several
+        (one per camera). A preview without video plays its first image."""
+        targets = preview_targets(version)
+        if not targets:
+            return
+        play = QPushButton("Play preview" + ("..." if len(targets) > 1 else ""))
+        play.setObjectName("play_preview")
+        set_role(play, "primary" if self.dcc is None else "")
+        play.setToolTip("Play it in the viewer set for its type in Settings > Viewers")
+        if len(targets) == 1:
+            path = targets[0][1]
+            play.clicked.connect(lambda: self.view_requested.emit(path))
+        else:
+            menu = QMenu(play)
+            for label, path in targets:
+                action = menu.addAction(label)
+                action.triggered.connect(lambda _=False, p=path: self.view_requested.emit(p))
+            play.setMenu(menu)
+        line = QHBoxLayout()
+        line.addWidget(play)
+        line.addStretch(1)
+        self.body.addLayout(line)
+
     def _inputs(self, version: dict[str, Any]) -> None:
         """The publish versions this version used (its scene's input stamps)."""
         inputs = version.get("inputs") or []
@@ -470,13 +497,47 @@ class DetailsPanel(QFrame):
             self.body.addWidget(_label("Nothing recorded.", "muted"))
 
 
+#: Roles that are previews when the element does not say (published before TM5-167).
+PREVIEW_ROLES = ("preview", "playblast", "turntable", "review")
+
+
+def preview_targets(version: dict[str, Any]) -> list[tuple[str, str]]:
+    """``[(label, absolute path)]`` a person can play from a publish version's previews:
+    videos first (``review``: one per camera), then the first image of each sequence.
+    Elements missing on disk are left out."""
+    videos: list[tuple[str, str]] = []
+    images: list[tuple[str, str]] = []
+    for element in version.get("elements") or []:
+        root = str(element.get("abs_path") or "")
+        previewed = element.get("preview") or element.get("role") in PREVIEW_ROLES
+        if not previewed or not root or element.get("exists") is False:
+            continue
+        role = str(element.get("role", ""))
+        if not element.get("bundled"):
+            if os.path.splitext(root)[1].lower() in VIDEO_EXTENSIONS:
+                videos.append((f"{role}: {os.path.basename(root)}", root))
+            continue
+        for name, piece in (element.get("pieces") or {}).items():
+            path = str(piece.get("path", ""))
+            if os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS:
+                videos.append((f"{name} ({role})", os.path.join(root, path)))
+        sequences = [element["sequence"]] if element.get("sequence") else []
+        sequences += element.get("sequences") or []
+        for seq in sequences:
+            first = str(seq.get("first_file") or "")
+            if first:
+                images.append((f"{seq.get('pattern')} ({role}, images)", os.path.join(root, first)))
+    return videos + images
+
+
 def element_text(element: dict[str, Any]) -> str:
     """``Preview by playblast, 3 files``: what an element is (TM5-167); empty for
     elements published before it was recorded."""
     parts = []
     extractor = element.get("extractor")
     if element.get("preview"):
-        parts.append(f"Preview by {extractor}" if extractor else "Preview")
+        named = extractor and extractor not in (element.get("role"), "preview")
+        parts.append(f"Preview by {extractor}" if named else "Preview")
     elif extractor:
         parts.append(f"Made by {extractor}")
     files = element.get("files")

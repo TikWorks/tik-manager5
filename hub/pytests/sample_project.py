@@ -202,9 +202,17 @@ def build(root: Path) -> dict:
                 "extension": ".jpg",
                 "sequential": True,
             }
+        # One mp4 per camera for review (TM5-105).
+        review = directory / "layout_review"
+        review.mkdir()
+        videos = {}
+        for camera in ("persp", "shotCam"):
+            (review / f"{camera}.mp4").write_bytes(b"mp4" * 300)
+            videos[camera] = {"path": f"{camera}.mp4", "extension": ".mp4", "sequential": False}
         return [
             ("source", directory / "layout.ma"),
-            ExtractedElement("preview", folder, {"bundle_info": pieces, "extractor": "playblast"}),
+            ExtractedElement("preview", folder, {"bundle_info": pieces, "extractor": "preview"}),
+            ExtractedElement("review", review, {"bundle_info": videos, "extractor": "preview"}),
         ]
 
     # The layout was blocked with the first model publish and never updated (TM5-30).

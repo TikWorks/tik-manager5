@@ -209,3 +209,6 @@ def test_element_text_says_what_made_it():
     assert element_text({"preview": True, "extractor": "playblast"}) == "Preview by playblast"
     assert element_text({"bundled": True, "files": 3, "extractor": "usd"}) == "Made by usd, 3 files"
     assert element_text({"role": "model"}) == ""
+    assert element_text({"preview": True, "extractor": "preview", "bundled": True, "files": 2}) == (
+        "Preview, 2 files"
+    )

@@ -161,6 +161,7 @@ class _Ctx:
     output_dir: object = None
     elements: tuple = ()
     metadata: dict = dataclasses.field(default_factory=dict)
+    preview: dict = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
@@ -588,11 +589,14 @@ def test_publish_hands_the_resolved_metadata_to_the_plugins(project, handler):
     engine = project["engine"]
     engine.set_metadata(engine.index.records("project")[0].id, "fps", 25)
     engine.set_metadata(project["task"].id, "look", "night")
+    engine.set_setting("preview", "crf_value", 18)
     runner = FakeRunner()
     session = Session(engine, handler, runner=runner)
     start(session, project)
     assert session.publish("abc").ok
     assert all(call[2].metadata == {"fps": 25, "look": "night"} for call in runner.calls)
+    # And the project's preview settings, for preview extractors (TM5-105).
+    assert all(call[2].preview["crf_value"] == 18 for call in runner.calls)
 
 
 def test_metadata_never_blocks_an_action(project, handler):

@@ -739,6 +739,15 @@ class Session:
             LOG.debug("could not read the metadata of %s: %s", record_id, exc)
             return {}
 
+    def preview_settings(self) -> dict:
+        """The project's preview settings (resolution, HUDs, ffmpeg...). Empty when they
+        cannot be read: previews then use their own defaults."""
+        try:
+            return dict(self.engine.settings().section("preview"))
+        except Exception as exc:
+            LOG.debug("could not read the preview settings: %s", exc)
+            return {}
+
     def apply_metadata(self, record_id: str) -> List[str]:
         """Set the open scene's fps, frame range and resolution from ``record_id``'s
         metadata. Returns what was set, one line each. Never raises."""
@@ -922,7 +931,10 @@ class Session:
         context = None
         if runner is not None:
             context = runner.context(
-                category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+                category=ctx.category,
+                name=ctx.work_name,
+                metadata=self.metadata(ctx.work_id),
+                preview=self.preview_settings(),
             )
         overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
         checks = [
@@ -1062,7 +1074,10 @@ class Session:
         from tik_manager5.workflows import RunDir
 
         context = runner.context(
-            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            preview=self.preview_settings(),
         )
         workflow = self._workflow_for(runner, ctx, context, out)
         workflow = _tailored(workflow, runner, self._publish_options, out)
@@ -1192,7 +1207,10 @@ class Session:
                 details=list(self.plugin_errors),
             )
         context = runner.context(
-            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            preview=self.preview_settings(),
         )
         workflow = self._workflow_for(runner, ctx, context, out)
         registry = runner.registry
@@ -1263,7 +1281,10 @@ class Session:
     def _publish_with_runner(self, runner, ctx, notes, reasons, out):
         ignore = list(reasons)
         context = runner.context(
-            category=ctx.category, name=ctx.work_name, metadata=self.metadata(ctx.work_id)
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            preview=self.preview_settings(),
         )
         # Validate before claiming, so a failed check does not burn a publish version number.
         report = runner.validate(context, ignore=ignore)

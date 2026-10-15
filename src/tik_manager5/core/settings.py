@@ -224,6 +224,13 @@ _PREVIEW = _keys(
             "Compression of the converted video: lower is better and bigger (0-51).",
         ),
         ("post_conversion", "boolean", True, "Convert after playblast"),
+        (
+            "ffmpeg_path",
+            "string",
+            "",
+            "ffmpeg path",
+            "The ffmpeg that converts previews to mp4. Empty: TIK_FFMPEG, then PATH.",
+        ),
         ("percent", "integer", 100, "Viewport percent"),
         (
             "display_appearance",

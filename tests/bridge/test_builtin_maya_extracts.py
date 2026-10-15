@@ -39,7 +39,15 @@ EXPECTED = {
     "preview": (
         "preview",
         (".jpg", ".png", ".iff", ".tga"),
-        {"cameras", "start_frame", "end_frame", "resolution", "file_format", "display_huds"},
+        {
+            "cameras",
+            "start_frame",
+            "end_frame",
+            "resolution",
+            "file_format",
+            "display_huds",
+            "convert",
+        },
     ),
 }
 
@@ -61,6 +69,8 @@ class FakeCmds:
         self.available_plugins = {"AbcExport", "fbxmaya", "mayaUsdPlugin", "stlTranslator"}
         self.loaded_plugins: set[str] = set()
         self.selection: list[str] = ["|keep_me"]
+        self.attrs: dict[str, object] = {"|shot|renderCam.displayResolution": True}
+        self.huds = {"HUDCurrentFrame": False, "HUDFrameRate": True}
         # shape -> (parent transform, intermediate)
         self.meshes = {
             "|geo|bodyShape": ("|geo|body", False),
@@ -171,8 +181,21 @@ class FakeCmds:
 
     def getAttr(self, plug):  # noqa: N802
         node, attr = plug.split(".")
-        assert attr == "intermediateObject"
-        return self.meshes[node][1]
+        if attr == "intermediateObject":
+            return self.meshes[node][1]
+        return self.attrs.get(plug, False)
+
+    def setAttr(self, plug, value):  # noqa: N802
+        self._log("setAttr", (plug, value))
+        self.attrs[plug] = value
+
+    def headsUpDisplay(self, name, exists=False, query=False, edit=False, visible=None):  # noqa: N802
+        if exists:
+            return name in self.huds
+        if query:
+            return self.huds[name]
+        self._log("headsUpDisplay", (name,), {"visible": visible})
+        self.huds[name] = visible
 
     def objExists(self, node):  # noqa: N802
         return node in {t for t, _ in self.cameras.values()} or node in self.selection
@@ -267,8 +290,10 @@ def registry(maya):
 
 
 def make(registry, name, tmp_path, **fields):
-    """``(plugin, context, output_dir)`` with the plugin's default settings, as the runner."""
+    """``(plugin, context, output_dir)`` with the plugin's default settings, as the runner.
+    Previews are not converted to mp4 unless the test asks (``preview=...``)."""
     plugin = registry.get("extractor", name, "maya").plugin()
+    fields.setdefault("preview", {"post_conversion": False})
     settings = fields.pop("settings", None)
     fields.setdefault("name", "hero")
     context = PluginContext(**fields).with_settings(settings or plugin.default_settings())
@@ -668,6 +693,88 @@ def test_preview_playblasts_every_camera(registry, maya, tmp_path):
     assert cmds.selection == ["|keep_me"]
     assert cmds.time == 1042.0
     assert cmds.modified is True
+
+
+def test_preview_follows_the_project_preview_settings(registry, maya, tmp_path):
+    cmds, _ = maya
+    project = {
+        "resolution": [1280, 720],
+        "resolution_percentage": 50,
+        "show_frame_number": True,
+        "show_fps": False,
+        "display_safe_action": True,
+        "display_appearance": "wireframe",
+        "show_grid": True,
+        "post_conversion": False,
+    }
+    plugin, context, out = make(registry, "preview", tmp_path, preview=project)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    (call,) = cmds.named("playblast")
+    assert call[2]["widthHeight"] == (640, 360)  # the project's size at 50%
+    editor = cmds.named("modelEditor")[0][2]
+    assert editor["displayAppearance"] == "wireframe" and editor["grid"] is True
+    assert editor["headsUpDisplay"] is True  # a HUD is on in the project settings
+    # HUDs and gates were switched for the playblast and are back as the artist had them.
+    shown = {c[1][0]: c[2]["visible"] for c in cmds.named("headsUpDisplay")}
+    assert shown["HUDCurrentFrame"] is False and shown["HUDFrameRate"] is True
+    assert cmds.huds == {"HUDCurrentFrame": False, "HUDFrameRate": True}
+    plugs = [c[1] for c in cmds.named("setAttr")]
+    assert ("|shot|renderCam.displaySafeAction", True) in plugs
+    assert ("|shot|renderCam.displayResolution", False) in plugs
+    assert cmds.attrs["|shot|renderCam.displaySafeAction"] is False
+    assert cmds.attrs["|shot|renderCam.displayResolution"] is True
+
+
+def test_preview_metadata_resolution_wins_over_the_project(registry, maya, tmp_path):
+    cmds, _ = maya
+    plugin, context, out = make(
+        registry,
+        "preview",
+        tmp_path,
+        preview={"resolution": [1280, 720], "post_conversion": False},
+        metadata={"resolution": [2048, 858]},
+    )
+    assert extract_with(plugin, out, context).state == "ok"
+    assert cmds.named("playblast")[0][2]["widthHeight"] == (2048, 858)
+
+
+def test_preview_converts_each_camera_to_mp4(registry, maya, tmp_path, monkeypatch):
+    from tik_manager5 import media
+
+    cmds, _ = maya
+    cmds.cameras["|shot|closeShape"] = ("|shot|close", False)
+    converted = []
+
+    def fake_convert(sequence, folder, output, **kwargs):
+        converted.append((sequence["pattern"], kwargs["fps"], kwargs["crf"]))
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"mp4")
+        return Path(output)
+
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: "/bin/ffmpeg")
+    monkeypatch.setattr(media, "sequence_to_mp4", fake_convert)
+    plugin, context, out = make(
+        registry, "preview", tmp_path, preview={"crf_value": 18}, metadata={"fps": 25}
+    )
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    images, review = outcome.elements
+    assert (images.role, review.role) == ("preview", "review")
+    assert review.path == out / "hero_review" and review.meta["preview"] is True
+    assert sorted(review.meta["bundle_info"]) == ["close", "renderCam"]
+    assert sorted(p.name for p in review.path.iterdir()) == ["close.mp4", "renderCam.mp4"]
+    assert sorted(converted) == [("close.####.jpg", 25.0, 18), ("renderCam.####.jpg", 25.0, 18)]
+
+
+def test_preview_without_ffmpeg_keeps_the_images(registry, maya, tmp_path, monkeypatch):
+    from tik_manager5 import media
+
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: None)
+    plugin, context, out = make(registry, "preview", tmp_path, preview={})
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok"
+    assert [e.role for e in outcome.elements] == ["preview"]
 
 
 def test_preview_cleans_up_when_the_playblast_fails(registry, maya, tmp_path):

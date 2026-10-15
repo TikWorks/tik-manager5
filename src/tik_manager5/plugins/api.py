@@ -192,6 +192,9 @@ class PluginContext:
     #: On an ingest: the resolved metadata of the work that published the element.
     #: ``category`` is then that work's category and ``metadata`` the receiving task's.
     source_metadata: Mapping[str, Any] = field(default_factory=dict)
+    #: The project's preview settings (``preview`` section of ``tik_manager5.core.settings``:
+    #: resolution, HUDs, viewport, conversion), for extractors that make previews.
+    preview: Mapping[str, Any] = field(default_factory=dict)
 
     def with_settings(self, settings: Mapping[str, Any]) -> PluginContext:
         return replace(self, settings=dict(settings))

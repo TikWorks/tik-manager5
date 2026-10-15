@@ -325,3 +325,35 @@ def test_dependencies_show_who_is_behind(window, project, qtbot):
     dialog._activated(layout)
     window.settle()
     assert window.works_panel.selected_work()["id"] == info["layout_work_id"]
+
+
+def test_play_preview_offers_each_camera_video_first(window, project):
+    from PySide6.QtWidgets import QPushButton
+
+    root, info = project
+    assert window.open_project(str(root))
+    window.settle()
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    play = window.details.findChild(QPushButton, "play_preview")
+    assert play.text() == "Play preview..."
+    labels = [a.text() for a in play.menu().actions()]
+    assert labels == [
+        "persp (review)",
+        "shotCam (review)",
+        "persp.####.jpg (preview, images)",
+        "shotCam.####.jpg (preview, images)",
+    ]
+    played = []
+    window.details.view_requested.connect(played.append)
+    play.menu().actions()[1].trigger()
+    assert played[0].replace("\\", "/").endswith("layout_review/shotCam.mp4")
+
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    play = window.details.findChild(QPushButton, "play_preview")
+    assert play.text() == "Play preview" and play.menu() is None
+    play.click()
+    assert played[-1].endswith("hero_preview.mov")
