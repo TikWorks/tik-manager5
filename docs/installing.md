@@ -25,8 +25,8 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender and 3ds Max on the computer, and the Tik Manager 5 panel to
-     Photoshop;
+     Houdini, Nuke, Blender, 3ds Max and Krita on the computer, and the Tik Manager 5
+     panel to Photoshop;
    - **Open Tik Manager Hub** starts the hub.
 
 Start Maya (or another DCC), choose **Tik Manager > Panel** and click **Save New Work**:
@@ -88,7 +88,7 @@ tik dcc install --all --uninstall
 It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
-`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE` or `TIK_PHOTOSHOP_EXE` (the hub reads the same variables).
+`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE` or `TIK_PHOTOSHOP_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -98,6 +98,7 @@ What it writes, all in your own user folders:
 | Nuke | a marked block in `~/.nuke/init.py` and `menu.py`; the rest of those files is left alone |
 | Blender | the `tik_manager5` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it |
 | 3ds Max | `scripts/startup/tik_manager5.ms` and `tik_manager5_startup.py` in each version's user folder (`%LOCALAPPDATA%\Autodesk\3dsMax\2025 - 64bit\ENU\scripts`) |
+| Krita | the `tik_manager5` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc` |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -165,6 +166,22 @@ object), and a viewport preview per camera. Ingest merges or XRefs `.max` files 
 imports Alembic, FBX, USD and STL into a layer named after the file; XRef scenes and
 Alembic caches update in place from the scene inventory. Tik Manager in 3ds Max needs
 3ds Max 2024 or newer.
+
+### Krita
+
+The **Tik Manager** menu in Krita's menu bar (also under **Tools > Scripts**, where
+shortcuts can be set) has the same three tools; **New Version** and **Publish Scene** ask
+for notes in a Krita dialog. The plugin is switched on by the installer, so there is
+nothing to tick in the Python Plugin Manager. No Tik Manager window runs inside Krita:
+the hub is its own program, in front of Krita's window.
+
+Publishing writes the source `.kra` (a copy: the open document keeps its name), an image
+(png, jpg, tga, tif or webp, with Tik Manager 4's options), a layered PSD and an SVG of
+the visible vector layers (skipped when there are none). Ingest brings a published
+image, `.kra` or `.psd` in as a layer: Reference adds a file layer that the scene
+inventory updates in place, Import copies the pixels into a paint layer in the
+document's color space. Missing Files stops a publish whose file layers lost their
+files. Tik Manager in Krita needs Krita 5.2 or newer.
 
 ### Photoshop
 

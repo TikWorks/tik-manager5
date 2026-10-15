@@ -1,4 +1,4 @@
-"""Find Maya, Houdini, Nuke, Blender, 3ds Max and Photoshop on this computer.
+"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita and Photoshop on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -7,11 +7,13 @@ Where it looks, in order (duplicates of one executable are reported once):
 
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
      ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
-     ``Adobe\\Adobe Photoshop *``, plus the install folders the registry lists (Autodesk,
-     SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on Windows only;
+     ``Adobe\\Adobe Photoshop *``, ``Krita*``, plus the install folders the registry
+     lists (Autodesk, SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on
+     Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
      ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
-     ``/Applications/Adobe Photoshop *`` (and ``~/Applications``);
+     ``/Applications/Adobe Photoshop *``, ``/Applications/krita.app`` (and
+     ``~/Applications``);
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
      ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap;
 
@@ -35,13 +37,14 @@ from pathlib import Path, PurePosixPath
 
 __all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
 
-DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "photoshop")
+DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "krita", "photoshop")
 DISPLAY = {
     "maya": "Maya",
     "houdini": "Houdini",
     "nuke": "Nuke",
     "blender": "Blender",
     "3dsmax": "3ds Max",
+    "krita": "Krita",
     "photoshop": "Photoshop",
 }
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
@@ -57,6 +60,7 @@ _VERSION_DIR = {
     "blender": re.compile(r"^blender[- ]?(\d+\.\d+)", re.IGNORECASE),
     "3dsmax": re.compile(r"^3ds\s?max\s?(\d{4})", re.IGNORECASE),
     "photoshop": re.compile(r"^adobe photoshop (?:cc )?(\d{4})", re.IGNORECASE),
+    "krita": re.compile(r"^krita[- ]?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -65,6 +69,7 @@ _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
 _MAYA_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _HOUDINI_PYTHON = {"19.0": "3.7", "19.5": "3.9", "20.0": "3.10", "20.5": "3.11", "21.0": "3.11"}
 _NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
+_KRITA_PYTHON = {"5.1": "3.8", "5.2": "3.10"}
 _MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
     "2.93": "3.9",
@@ -269,6 +274,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "blender": ["Blender Foundation/Blender*/blender.exe"],
             "3dsmax": ["Autodesk/3ds Max */3dsmax.exe"],
             "photoshop": ["Adobe/Adobe Photoshop */Photoshop.exe"],
+            "krita": ["Krita*/bin/krita.exe"],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -287,6 +293,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "photoshop": [
                 "Adobe Photoshop */Adobe Photoshop *.app/Contents/MacOS/Adobe Photoshop *"
             ],
+            "krita": ["krita.app/Contents/MacOS/krita"],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -299,6 +306,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "blender": ["/opt/blender*/blender", "/snap/blender/current/blender"],
             "3dsmax": [],
             "photoshop": [],
+            "krita": ["/opt/krita*/bin/krita"],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -316,6 +324,7 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "blender": ["blender.exe"],
         "3dsmax": ["3dsmax.exe"],
         "photoshop": ["Photoshop.exe"],
+        "krita": ["bin/krita.exe"],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -331,6 +340,7 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "blender": ["blender"],
         "3dsmax": ["3dsmax"] if host.system == "windows" else [],
         "photoshop": [],
+        "krita": ["krita"],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -415,6 +425,8 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [install_dir, install_dir / "Python"]
     if dcc == "photoshop":
         return []
+    if dcc == "krita":
+        return [install_dir / "bin", install_dir / "lib", exe.parent.parent / framework]
     data = [
         exe.parent / version,
         exe.parent.parent / "Resources" / version,
@@ -441,6 +453,7 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "blender": (_BLENDER_PYTHON, ".".join(version.split(".")[:2])),
         "3dsmax": (_MAX_PYTHON, version),
         "photoshop": ({}, version),
+        "krita": (_KRITA_PYTHON, ".".join(version.split(".")[:2])),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -455,6 +468,7 @@ _UNINSTALL_NAMES = {
     "blender": re.compile(r"^Blender", re.IGNORECASE),
     "3dsmax": re.compile(r"^Autodesk 3ds Max \d{4}", re.IGNORECASE),
     "photoshop": re.compile(r"^Adobe Photoshop (?:CC )?\d{4}", re.IGNORECASE),
+    "krita": re.compile(r"^Krita", re.IGNORECASE),
 }
 
 
