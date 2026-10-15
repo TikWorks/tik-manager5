@@ -897,11 +897,27 @@ class Preview(Extractor):
     dcc = "maya"
     optional = True
     extensions = (".jpg",)
+    settings = {
+        "cameras": Setting([], type="list"),
+        "start_frame": Setting(None, type="float"),
+        "end_frame": Setting(None, type="float"),
+        "resolution": Setting([1920, 1080], type="vector2Int"),
+    }
+
+    def default_settings(self):
+        values = super().default_settings()
+        values["cameras"] = ["|shotCam", "|witnessCam"]
+        return values
 
     def extract(self, output_dir, context):
         path = Path(output_dir) / (context.name + ".jpg")
         path.write_bytes(b"jpg")
-        return [self.element(path)]
+        elements = [self.element(path)]
+        if context.settings.get("start_frame") is not None:  # Create Preview (TM5-152)
+            movie = Path(output_dir) / (context.name + "_review.mp4")
+            movie.write_text(repr(sorted(context.settings.items())))
+            elements.append(self.element(movie, role="review", preview=True))
+        return elements
 
 
 class IngestAlembic(Ingestor):

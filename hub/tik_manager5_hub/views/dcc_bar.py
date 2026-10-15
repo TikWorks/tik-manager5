@@ -1,5 +1,5 @@
 """The bar that shows when the hub was opened from a DCC: the DCC, its open scene, and
-TM4's scene buttons that run inside it (Increment Version, Publish Scene)."""
+TM4's scene buttons that run inside it (Increment Version, Create Preview, Publish Scene)."""
 
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ def scene_text(state: dict[str, Any] | None) -> tuple[str, str]:
 
 class DccBar(QFrame):
     increment_requested = Signal()
+    preview_requested = Signal()
     publish_requested = Signal()
     show_scene_requested = Signal()
     inventory_requested = Signal()
@@ -75,15 +76,20 @@ class DccBar(QFrame):
         layout.addWidget(self.inventory)
         self.increment = QPushButton("Increment Version")
         self.increment.clicked.connect(self.increment_requested.emit)
+        self.preview = QPushButton("Create Preview")
+        self.preview.clicked.connect(self.preview_requested.emit)
+        self.preview.hide()  # shown when the DCC has a preview extractor
         self.publish = QPushButton("Publish Scene")
         set_role(self.publish, "primary")
         self.publish.clicked.connect(self.publish_requested.emit)
         layout.addWidget(self.increment)
+        layout.addWidget(self.preview)
         layout.addWidget(self.publish)
         self.state: dict[str, Any] | None = None
 
     def set_dcc(self, dcc: dict[str, Any]) -> None:
         self.name.setText(f"{display_name(dcc.get('name'))} {dcc.get('version') or ''}".strip())
+        self.preview.setVisible(bool(dcc.get("can_preview")))
 
     def set_state(self, state: dict[str, Any] | None, *, busy: bool = False) -> None:
         self.state = state
@@ -93,6 +99,7 @@ class DccBar(QFrame):
         is_work = bool(state and state.get("context"))
         self.scene.setEnabled(is_work)
         self.increment.setEnabled(is_work and not busy)
+        self.preview.setEnabled(is_work and not busy)
         self.publish.setEnabled(is_work and not busy)
         updates = int((state or {}).get("updates") or 0)
         self.inventory.setText(
@@ -108,3 +115,6 @@ class DccBar(QFrame):
         tip = "" if is_work else "Open or save a work version first."
         self.increment.setToolTip(tip or "Save the open scene as the next work version.")
         self.publish.setToolTip(tip or "Validate, extract and publish the open work version.")
+        self.preview.setToolTip(
+            tip or "Playblast the open scene into a preview of its work version (all are kept)."
+        )

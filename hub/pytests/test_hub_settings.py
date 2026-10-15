@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox
+from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel
 
 from tik_manager5.engine.settings import UserSettings
 from tik_manager5_hub.views.settings_dialog import SettingsDialog
@@ -54,8 +54,7 @@ def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
     editor, badge, reset, _item_ = page.rows["codec"]
     assert badge.text() == "Default" and not reset.isVisible()
 
-    editor.widgets[0].setText("h264")
-    editor.widgets[0].textEdited.emit("h264")
+    editor.widgets[0].setCurrentIndex(editor.widgets[0].findData("prores"))
     assert badge.text() == "Changed"
     assert dialog.apply_button.isEnabled()
     assert dialog.summary.text() == "1 unsaved change"
@@ -67,6 +66,20 @@ def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
     reset.click()
     assert dialog.apply()
     assert _item(opened, "preview", "codec")["source"] == "default"
+
+
+def test_preview_keys_say_which_dcc_uses_them(qtbot, opened, monkeypatch):
+    page = _dialog(qtbot, opened, "project/preview").pages["project/preview"]
+    labels = {
+        w.text() for w in page.findChildren(QLabel) if w.text().startswith(("Film gate", "CRF"))
+    }
+    assert labels == {"Film gate  ·  Maya only", "CRF value"}
+    monkeypatch.setattr(opened.api, "dcc", {"name": "houdini"})
+    page = _dialog(qtbot, opened, "project/preview").pages["project/preview"]
+    gate = next(w for w in page.findChildren(QLabel) if w.text().startswith("Film gate"))
+    assert gate.property("role") == "muted"
+    assert gate.toolTip().startswith("Houdini does not use this; only Maya does.")
+    assert page.rows["display_film_gate"][0].isEnabled()  # still set for Maya users
 
 
 def test_cancel_writes_nothing(qtbot, opened):

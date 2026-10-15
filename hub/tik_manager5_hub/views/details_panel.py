@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QMovie, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
@@ -59,8 +59,17 @@ class ThumbPreview(QLabel):
         self.image = None
         self.movie: QMovie | None = None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setFixedHeight(PREVIEW_H)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if ratio:
+            # Its height follows its width through heightForWidth. Setting a fixed height
+            # from resizeEvent re-entered the layout pass and could crash Qt.
+            policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            policy.setHeightForWidth(True)
+            self.setSizePolicy(policy)
+            self.setMinimumHeight(90)
+            self.setMaximumHeight(420)
+        else:
+            self.setFixedHeight(PREVIEW_H)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(1)  # the image scales down with a narrow panel
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click or press Space for the full view")
@@ -72,10 +81,17 @@ class ThumbPreview(QLabel):
             self.setText("")
             self.update()
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        if self.ratio:
-            self.setFixedHeight(max(90, min(420, round(self.width() / self.ratio))))
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return bool(self.ratio)
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        if not self.ratio:
+            return PREVIEW_H
+        return max(90, min(420, round(width / self.ratio)))
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        width = max(PREVIEW_W, 1)
+        return QSize(width, self.heightForWidth(width))
 
     def paintEvent(self, event) -> None:  # noqa: N802
         frame = self.movie.currentPixmap() if self.movie is not None else self.image
@@ -377,6 +393,18 @@ class DetailsPanel(QFrame):
         snapshot.clicked.connect(lambda: self.snapshot_requested.emit(version))
         line = QHBoxLayout()
         line.addWidget(snapshot)
+        media = version.get("preview_media")
+        if media:  # Create Preview's newest run (TM5-152)
+            count = int(version.get("previews") or 1)
+            play = QPushButton("Play preview")
+            play.setObjectName("play_work_preview")
+            set_role(play, "small")
+            play.setToolTip(
+                "Play the newest preview in the viewer set for its type in Settings > Viewers"
+                + (f" ({count} kept: right-click the version for the others)" if count > 1 else "")
+            )
+            play.clicked.connect(lambda: self.view_requested.emit(media))
+            line.addWidget(play)
         line.addStretch(1)
         self.body.addLayout(line)
         delivered = delivery_text(body)

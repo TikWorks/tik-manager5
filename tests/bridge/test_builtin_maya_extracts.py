@@ -753,7 +753,7 @@ def test_preview_converts_each_camera_to_mp4(registry, maya, tmp_path, monkeypat
         return Path(output)
 
     monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: "/bin/ffmpeg")
-    monkeypatch.setattr(media, "sequence_to_mp4", fake_convert)
+    monkeypatch.setattr(media, "sequence_to_video", fake_convert)
     plugin, context, out = make(
         registry, "preview", tmp_path, preview={"crf_value": 18}, metadata={"fps": 25}
     )
@@ -834,3 +834,32 @@ def test_runner_extracts_all_formats_into_one_folder(registry, maya, tmp_path):
     ]
     (abc_call,) = maya[0].named("AbcExport")
     assert "-step 0.5 " in abc_call[2]["j"]
+
+
+def test_preview_follows_the_codec_format_and_huds_settings(registry, maya, tmp_path, monkeypatch):
+    from tik_manager5 import media
+
+    cmds, _ = maya
+    made = []
+
+    def fake_convert(sequence, folder, output, **kwargs):
+        made.append((Path(output).name, kwargs["codec"]))
+        Path(output).write_bytes(b"mov")
+        return Path(output)
+
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: "/bin/ffmpeg")
+    monkeypatch.setattr(media, "sequence_to_video", fake_convert)
+    preview = {"codec": "prores", "huds_as_it_is": True, "show_fps": False}
+    plugin, context, out = make(registry, "preview", tmp_path, preview=preview)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    assert made == [("hero_review.mov", "prores")]
+    assert outcome.elements[1].path == out / "hero_review.mov"
+    assert not cmds.named("headsUpDisplay")  # the artist's HUDs, untouched
+    assert cmds.named("modelEditor")[0][2]["headsUpDisplay"] is True
+
+    made.clear()
+    (tmp_path / "b").mkdir()
+    plugin, context, out = make(registry, "preview", tmp_path / "b", preview={"format": "image"})
+    assert [e.role for e in extract_with(plugin, out, context).elements] == ["preview"]
+    assert made == []

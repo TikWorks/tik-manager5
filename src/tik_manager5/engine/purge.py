@@ -135,6 +135,7 @@ def _version_files(engine, record) -> list[PurgeFile]:
         if body.get("thumbnail"):
             files.append(PurgeFile(body["thumbnail"], _stat_size(engine, body["thumbnail"]), None))
         files += _replaced_thumbnails(engine, record)
+        files += _previews(engine, record)
     else:
         for element in body.get("elements") or []:
             if element.get("path"):
@@ -159,6 +160,7 @@ def _version_files(engine, record) -> list[PurgeFile]:
                 )
             )
         files += _replaced_thumbnails(engine, record)
+        files += _previews(engine, record)
     return files
 
 
@@ -169,6 +171,16 @@ def _replaced_thumbnails(engine, record) -> list[PurgeFile]:
     return [
         PurgeFile(f["path"], f.get("size"), f.get("sha256"))
         for f in thumbnail_files(engine.index, record)
+    ]
+
+
+def _previews(engine, record) -> list[PurgeFile]:
+    """The version's previews (TM5-152) go with it."""
+    from tik_manager5.engine.previews import preview_files
+
+    return [
+        PurgeFile(f["path"], f.get("size"), f.get("sha256"))
+        for f in preview_files(engine.index, record)
     ]
 
 

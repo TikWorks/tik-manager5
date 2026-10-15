@@ -410,13 +410,13 @@ def test_preview_takes_the_project_size_and_converts(registry, hou, tmp_path, mo
     Node(hou, "/obj/cam1", "cam")
     made = []
 
-    def fake_convert(sequence, folder, output, fps, crf, ffmpeg):
+    def fake_convert(sequence, folder, output, fps, crf, ffmpeg, codec="h264"):
         made.append((Path(output).name, fps, crf))
         Path(output).write_bytes(b"mp4")
         return Path(output)
 
     monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: "/bin/ffmpeg")
-    monkeypatch.setattr(media, "sequence_to_mp4", fake_convert)
+    monkeypatch.setattr(media, "sequence_to_video", fake_convert)
     project = {"resolution": [2048, 858], "resolution_percentage": 50, "crf_value": 18}
     plugin, context, out = preview(registry, tmp_path, preview=project)
     images, review = plugin.extract(out, context)

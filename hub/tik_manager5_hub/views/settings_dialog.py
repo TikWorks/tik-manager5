@@ -52,6 +52,7 @@ from tik_manager5_hub.dccs import (
     DccResolver,
     display_name,
     executable_key,
+    normalise_dcc,
     split_executable_key,
     version_in_path,
 )
@@ -240,6 +241,15 @@ class _Page(QScrollArea):
         self.layout_.addStretch(1)
 
 
+def _unused_here(definition: dict[str, Any], dcc: str | None) -> str:
+    """Why the attached DCC ignores this key, or "" when it uses it (or none is attached)."""
+    users = [str(d) for d in definition.get("dccs") or []]
+    if not dcc or not users or normalise_dcc(dcc) in {normalise_dcc(u) for u in users}:
+        return ""
+    names = ", ".join(display_name(u) for u in users)
+    return f"{display_name(dcc)} does not use this; only {names} does."
+
+
 class _KeysPage(_Page):
     """A section's fixed keys at one scope (Preview, General, Viewers)."""
 
@@ -262,6 +272,16 @@ class _KeysPage(_Page):
                 label.setToolTip(definition["help"])
             editor = _Editor(definition)
             editor.setToolTip(definition.get("help", ""))
+            unused = _unused_here(definition, dialog.attached_dcc())
+            if definition.get("dccs"):
+                users = ", ".join(display_name(d) for d in definition["dccs"])
+                label.setText(f"{definition['label']}  ·  {users} only")
+            if unused:
+                # A key the attached DCC does not use (TM5-152): greyed, still editable
+                # for the DCCs that do.
+                set_role(label, "muted")
+                editor.setProperty("unused", True)
+                label.setToolTip(f"{unused} {definition.get('help', '')}".strip())
             badge = _Badge()
             reset = QPushButton("Reset")
             set_role(reset, "small")
@@ -783,6 +803,10 @@ class SettingsDialog(QDialog):
         self.reload(page)
 
     # -- data ----------------------------------------------------------------------------
+
+    def attached_dcc(self) -> str | None:
+        """The DCC the hub was opened from, if any: its preview keys are the ones shown."""
+        return (getattr(self.api, "dcc", None) or {}).get("name") or None
 
     def reload(self, page: str = "") -> None:
         """Read every setting again and rebuild the pages (pending changes are kept)."""

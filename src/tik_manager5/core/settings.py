@@ -24,6 +24,7 @@ This module needs no index: names, declarations and value checks only.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -103,6 +104,9 @@ class SettingDef:
     label: str
     help: str = ""
     choices: tuple[str, ...] = ()
+    #: The DCCs that use this key; empty: every DCC (TM5-152). The hub greys out a key the
+    #: attached DCC does not use, so no setting looks as if it did something it does not.
+    dccs: tuple[str, ...] = ()
 
     @property
     def value_type(self) -> str:
@@ -125,6 +129,8 @@ class SettingDef:
         }
         if self.choices:
             out["choices"] = list(self.choices)
+        if self.dccs:
+            out["dccs"] = list(self.dccs)
         return out
 
 
@@ -223,8 +229,24 @@ _PREVIEW = _keys(
         ),
         ("resolution", "vector2Int", [1920, 1080], "Resolution", "The playblast's size."),
         ("resolution_percentage", "integer", 100, "Resolution percentage"),
-        ("format", "combo", "video", "Format", "", ("video", "image")),
-        ("codec", "string", "png", "Codec", "The DCC's codec name for the playblast."),
+        (
+            "format",
+            "combo",
+            "video",
+            "Format",
+            "video: the playblast's images are converted to a video (when Convert after "
+            "playblast is on). image: only the images are kept.",
+            ("video", "image"),
+        ),
+        (
+            "codec",
+            "combo",
+            "h264",
+            "Video codec",
+            "The converted video's codec: h264 (.mp4, plays everywhere), h265 (.mp4, "
+            "smaller) or prores (.mov, for editorial).",
+            ("h264", "h265", "prores"),
+        ),
         ("quality", "integer", 100, "Quality"),
         (
             "crf_value",
@@ -284,6 +306,38 @@ _PREVIEW = _keys(
             "Keep the artist's HUDs instead of the options above.",
         ),
     ],
+)
+
+#: Preview keys only Maya's playblast reads (TM4's were Maya's too); the rest every DCC's
+#: preview extractor reads (``tik_bridge.plugins._preview``).
+_MAYA_ONLY_PREVIEW = {
+    "quality",
+    "percent",
+    "display_appearance",
+    "display_textures",
+    "polygon_only",
+    "wire_on_shaded",
+    "use_default_material",
+    "show_grid",
+    "clear_selection",
+    "show_frame_number",
+    "show_frame_range",
+    "show_fps",
+    "show_scene_name",
+    "show_category",
+    "display_field_chart",
+    "display_gate_mask",
+    "display_film_gate",
+    "display_film_origin",
+    "display_film_pivot",
+    "display_resolution",
+    "display_safe_action",
+    "display_safe_title",
+    "viewport_as_it_is",
+    "huds_as_it_is",
+}
+_PREVIEW = tuple(
+    dataclasses.replace(k, dccs=("maya",)) if k.key in _MAYA_ONLY_PREVIEW else k for k in _PREVIEW
 )
 
 _PUBLISH = _keys(

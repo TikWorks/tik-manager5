@@ -34,7 +34,8 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
 
     with pytest.raises(InvalidParams, match="no studio folder"):
         rpc.call(
-            "settings.set", {"scope": "studio", "section": "preview", "key": "codec", "value": "x"}
+            "settings.set",
+            {"scope": "studio", "section": "preview", "key": "codec", "value": "h265"},
         )
     got = rpc.call(
         "settings.set",

@@ -821,6 +821,153 @@ class Session:
             shutil.rmtree(folder, ignore_errors=True)
         return ActionResult(action, True, "Replaced the thumbnail with the current view.")
 
+    # -- previews (TM5-152) ---------------------------------------------------------------
+
+    def _preview_extractor(self):
+        """``(runner, plugin)`` of this DCC's ``preview`` extractor; ``plugin`` is None when
+        there is none here."""
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        if registry is None:
+            return runner, None
+        try:
+            return runner, registry.get("extractor", "preview", runner.dcc).plugin()
+        except KeyError:
+            return runner, None
+
+    def _preview_values(self, runner, plugin, ctx, context) -> dict:
+        """The preview extractor's values: its defaults, the studio's, then the category's."""
+        configure = getattr(runner, "_configure", None)
+        values = dict(configure(plugin, context, None).settings if configure else {})
+        if not values:
+            values = dict(plugin.default_settings())
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        values.update(overrides.get("preview") or {})
+        return values
+
+    def preview_options(self) -> dict:
+        """What Create Preview offers for the open scene: ``cameras`` (every camera the
+        extractor sees), ``selected`` (the ones it would use), ``start_frame``,
+        ``end_frame``, ``resolution`` and ``label`` (the work and version). ``ok`` is False,
+        with a ``message``, when no preview can be made here."""
+        ctx = self.context()
+        if ctx is None:
+            return {"ok": False, "message": "Save this scene as a Tik Manager work version first."}
+        runner, plugin = self._preview_extractor()
+        if plugin is None:
+            return {"ok": False, "message": "%s makes no previews here." % self.handler.name}
+        context = runner.context(
+            category=ctx.category,
+            name=ctx.work_name,
+            metadata=self.metadata(ctx.work_id),
+            preview=self.preview_settings(),
+        )
+        try:
+            values = self._preview_values(runner, plugin, ctx, context)
+            cameras = [str(c) for c in plugin.default_settings().get("cameras") or []]
+        except Exception as exc:
+            return {"ok": False, "message": "%s: %s" % (type(exc).__name__, exc)}
+        metadata = context.metadata or {}
+        project = dict(context.preview or {})
+        resolution = list(values.get("resolution") or [1920, 1080])
+        if "resolution" in metadata:
+            resolution = list(metadata["resolution"])
+        elif resolution == [1920, 1080] and project.get("resolution"):
+            resolution = list(project["resolution"])
+        ranges = None
+        try:
+            ranges = self.handler.get_ranges()
+        except Exception:
+            ranges = None
+
+        def frame(key, attribute):
+            if metadata.get(key) is not None:
+                return metadata[key]
+            if values.get(key) is not None:
+                return values[key]
+            return getattr(ranges, attribute, None)
+
+        return {
+            "ok": True,
+            "message": "",
+            "work_version_id": ctx.work_version_id,
+            "label": "%s v%03d" % (ctx.work_name, int(ctx.number)),
+            "cameras": cameras,
+            "selected": [str(c) for c in values.get("cameras") or cameras],
+            "start_frame": frame("start_frame", "start"),
+            "end_frame": frame("end_frame", "end"),
+            "resolution": [int(v) for v in resolution[:2]],
+            "modified": bool(self.handler.is_modified()),
+        }
+
+    def create_preview(
+        self,
+        cameras: Optional[List[str]] = None,
+        start_frame: Optional[float] = None,
+        end_frame: Optional[float] = None,
+        resolution: Optional[List[int]] = None,
+        label: str = "",
+    ) -> ActionResult:
+        """TM4's Create Preview: run this DCC's preview extractor (the one a publish runs)
+        on the open scene into a new folder of its work version, and record it there. The
+        values given win over the category's, the studio's and the extractor's own."""
+        action = "create_preview"
+        ctx = self.context()
+        if ctx is None:
+            return ActionResult(
+                action, False, "Save this scene as a Tik Manager work version first."
+            )
+        runner, plugin = self._preview_extractor()
+        if plugin is None:
+            return ActionResult(action, False, "%s makes no previews here." % self.handler.name)
+        try:
+            from tik_manager5.plugins.runner import extract_with
+
+            context = runner.context(
+                category=ctx.category,
+                name=ctx.work_name,
+                metadata=self.metadata(ctx.work_id),
+                preview=self.preview_settings(),
+            )
+            values = self._preview_values(runner, plugin, ctx, context)
+            given = {
+                "cameras": list(cameras) if cameras else None,
+                "start_frame": start_frame,
+                "end_frame": end_frame,
+                "resolution": list(resolution) if resolution else None,
+            }
+            values.update({k: v for k, v in given.items() if v is not None})
+            modified = bool(self.handler.is_modified())
+            folder = self.engine.new_preview_folder(ctx.work_version_id)
+            outcome = extract_with(plugin, folder, context.with_settings(values))
+            if outcome.state != "ok" or not outcome.elements:
+                _remove_empty(folder)
+                message = outcome.message or "The preview wrote nothing."
+                return ActionResult(action, False, message, details=[outcome.detail or ""])
+            elements = [(e.role, e.path) for e in outcome.elements]
+            settings = {k: values.get(k) for k in ("cameras", "start_frame", "end_frame")}
+            settings["resolution"] = values.get("resolution")
+            self.engine.record_preview(
+                ctx.work_version_id,
+                folder,
+                elements,
+                label=label,
+                settings=settings,
+                modified=modified,
+            )
+        except Exception as exc:
+            return _failed(action, exc)
+        movies = [p for _r, p in elements if str(p).lower().endswith(_VIDEO)]
+        made = "a movie" if movies else "the images"
+        message = "Made a preview of %s v%03d (%s)." % (
+            ctx.work_name,
+            int(ctx.number),
+            made,
+        )
+        if modified:
+            message += " The scene has unsaved changes: the preview shows them."
+        return ActionResult(action, True, message)
+
     # -- metadata -------------------------------------------------------------------------
 
     def metadata(self, record_id: str) -> dict:
@@ -2653,6 +2800,22 @@ def _log_tail(path: str, start: int, lines: int = 4) -> str:
 
 def _spawn(args: List[str], env: dict) -> None:
     spawn_hub(args, env)
+
+
+_VIDEO = (".mp4", ".mov", ".avi", ".mkv", ".webm")
+
+
+def _remove_empty(folder) -> None:
+    """Remove a preview folder a failed run left empty (and nothing else)."""
+    from pathlib import Path
+
+    try:
+        for path in sorted(Path(folder).rglob("*"), reverse=True):
+            if path.is_dir():
+                path.rmdir()
+        Path(folder).rmdir()
+    except OSError:
+        pass
 
 
 def _failed(action: str, exc: BaseException) -> ActionResult:

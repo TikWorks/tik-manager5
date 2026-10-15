@@ -595,6 +595,36 @@ class Engine:
         self.authorize("read", version_id)
         return thumbnail_history(self.index, self.index.get(version_id))
 
+    def new_preview_folder(self, version_id: str) -> Path:
+        """A new, empty folder for one preview run of a version (TM5-152)."""
+        from tik_manager5.engine.previews import new_preview_folder
+
+        return new_preview_folder(self, version_id)
+
+    def record_preview(
+        self,
+        version_id: str,
+        folder: str | os.PathLike[str],
+        elements: Iterable[tuple[str, str | os.PathLike[str]]],
+        *,
+        label: str = "",
+        settings: Mapping[str, Any] | None = None,
+        modified: bool = False,
+    ) -> Record:
+        """Hash what a preview run wrote into ``folder`` and record it on the version."""
+        from tik_manager5.engine.previews import record_preview
+
+        return record_preview(
+            self, version_id, folder, elements, label=label, settings=settings, modified=modified
+        )
+
+    def previews_of(self, version_id: str) -> list[dict[str, Any]]:
+        """The version's previews, newest first (see ``engine.previews.previews_of``)."""
+        from tik_manager5.engine.previews import previews_of
+
+        self.authorize("read", version_id)
+        return previews_of(self.index, self.index.get(version_id))
+
     def notes_of(self, record_id: str) -> list[dict[str, Any]]:
         return self.projects.notes_of(self.principal, record_id)
 

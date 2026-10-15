@@ -63,3 +63,23 @@ def test_a_failed_conversion_leaves_no_file(tmp_path):
             {"pattern": "cam.####.jpg", "first": 1001}, tmp_path, tmp_path / "x.mp4"
         )
     assert not (tmp_path / "x.mp4").exists()
+
+
+def test_codecs_from_the_settings():
+    assert media.codec_of("png") == "h264"  # TM4's playblast codec name
+    assert media.codec_of("H.265") == "h265" and media.codec_of("ProRes") == "prores"
+    assert media.video_extension("prores") == ".mov" and media.video_extension("h265") == ".mp4"
+
+
+def test_a_bundled_ffmpeg_is_found(tmp_path, monkeypatch):
+    import sys
+
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text("")
+    bundled = tmp_path / "ffmpeg" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+    bundled.parent.mkdir()
+    bundled.write_text("")
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.delenv("TIK_FFMPEG", raising=False)
+    assert media.find_ffmpeg() == str(bundled)

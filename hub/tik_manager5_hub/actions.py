@@ -49,6 +49,7 @@ from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.display import local_time
 from tik_manager5_hub.views.inventory_dialog import InventoryDialog
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
+from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.publish_window import PublishWindow
 from tik_manager5_hub.views.thumbnail_tools import Lightbox, grab_region, prepare_image, save_jpeg
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
@@ -86,6 +87,19 @@ def impact_text(counts: dict[str, int] | None) -> str:
         return "Nothing else is under it."
     listed = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
     return f"Hides {listed}."
+
+
+def _number(text: str) -> float | None:
+    try:
+        return float(str(text).strip())
+    except ValueError:
+        return None
+
+
+def _resolution(text: str) -> tuple[int, int] | None:
+    """``(1920, 1080)`` from ``1920x1080`` (or ``1920 1080``, ``1920*1080``); None if not."""
+    found = re.fullmatch(r"\s*(\d{2,5})\s*[xX*, ]\s*(\d{2,5})\s*", str(text))
+    return (int(found.group(1)), int(found.group(2))) if found else None
 
 
 def _ok(result: Any) -> Any:
@@ -947,6 +961,8 @@ class VersionActions:
         menu.addAction("Edit notes...", lambda: self.edit_notes(version))
         menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
         self.add_thumbnail_menu(menu, version)
+        if version["kind"] == "work_version":
+            self.add_previews_menu(menu, version)
         menu.addSeparator()
         self._add_omit(menu, self.works_panel.selected_work() or {})
         chosen = self.works_panel.selected_versions()
@@ -1224,6 +1240,7 @@ class DccActions:
         self.dcc_bar.show()
         self.dcc_bar_holder.show()
         self.dcc_bar.increment_requested.connect(self.increment_version)
+        self.dcc_bar.preview_requested.connect(self.create_preview)
         self.dcc_bar.publish_requested.connect(self.publish_scene)
         self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
         self.dcc_bar.inventory_requested.connect(self.show_inventory)
@@ -1429,6 +1446,122 @@ class DccActions:
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._after_scene_action(dialog.result_value or {}, "Saved the scene into the work")
+
+    def create_preview(self: MainWindow) -> bool:
+        """TM4's Create Preview (TM5-152): playblast the open scene, with the cameras, frame
+        range and resolution picked here, into a new preview of its work version."""
+        ctx = (self.dcc_state or {}).get("context")
+        if not ctx:
+            return False
+        try:
+            options = self.api.call("dcc.preview_options")
+        except HubError as exc:
+            self.fail(exc, "Could not read the preview options")
+            return False
+        if not options.get("ok"):
+            self.set_status(options.get("message") or "No preview can be made here.", error=True)
+            return False
+        name = display_name((self.api.dcc or {}).get("name"))
+        dialog = FormDialog(self, "Create Preview", str(ctx.get("label", "")), action="Create")
+        dialog.background = self.background
+        dialog.busy_text = f"{name} is making the preview..."
+        if options.get("modified"):
+            dialog.add_hint(
+                "unsaved",
+                "The scene has unsaved changes. The preview shows them; it is kept with "
+                f"{options.get('label', 'the open version')} as it was saved.",
+            )
+        cameras = PreviewCameras(options.get("cameras") or [], options.get("selected") or [])
+        dialog.add_widget(cameras)
+        cameras.changed.connect(dialog.recheck)
+
+        def frame(value):
+            return "" if value is None else f"{float(value):g}"
+
+        dialog.add_text("start", "Start frame", frame(options.get("start_frame")))
+        dialog.add_text("end", "End frame", frame(options.get("end_frame")))
+        width, height = (list(options.get("resolution") or []) + [1920, 1080])[:2]
+        dialog.add_text("resolution", "Resolution", f"{width}x{height}", "1920x1080")
+        dialog.add_text("label", "Label", "", "blocking, for review, camera test...")
+
+        def read(d):
+            start = _number(d.value("start"))
+            end = _number(d.value("end"))
+            size = _resolution(d.value("resolution"))
+            return start, end, size
+
+        def validate(d):
+            if cameras.listed and not cameras.chosen():
+                return "Pick at least one camera."
+            start, end, size = read(d)
+            if start is None or end is None:
+                return "Type the first and last frame."
+            if start > end:
+                return "The start frame is after the end frame."
+            if size is None:
+                return "Type the resolution as width x height, like 1920x1080."
+            return ""
+
+        dialog.validate = validate
+
+        def apply(d):
+            start, end, size = read(d)
+            return _ok(
+                self.api.call(
+                    "dcc.create_preview",
+                    cameras=cameras.chosen() or None,
+                    start_frame=start,
+                    end_frame=end,
+                    resolution=list(size) if size else None,
+                    label=d.value("label").strip(),
+                )
+            )
+
+        dialog.apply = apply
+        dialog.recheck()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        self._after_scene_action(
+            dict(dialog.result_value or {}, work_id=ctx.get("work_id")), "Made a preview"
+        )
+        return True
+
+    def add_previews_menu(self: MainWindow, menu: QMenu, version: dict[str, Any]) -> None:
+        """A work version's previews (TM5-152), the newest first: each one plays, or opens
+        its folder."""
+        if not version.get("previews"):
+            return
+        try:
+            found = self.api.call("records.previews", record_id=version["id"])["previews"]
+        except HubError:
+            return
+        sub = menu.addMenu(f"Previews ({len(found)})")
+        for preview in found:
+            title = preview.get("label") or f"Preview {local_time(preview.get('at'))}"
+            if preview.get("label"):
+                title += f"  ({local_time(preview.get('at'))})"
+            # Parented explicitly: a menu addMenu(str) returns is freed with its wrapper, and
+            # ``entry`` is rebound on the next run.
+            entry = QMenu(title, sub)
+            sub.addMenu(entry)
+            for movie in preview.get("movies") or []:
+                path = movie.get("abs_path") or ""
+                entry.addAction(
+                    f"Play {os.path.basename(path)}", lambda p=path: self.view_file(p)
+                ).setEnabled(bool(movie.get("exists")))
+            for seq in preview.get("sequences") or []:
+                path = seq.get("abs_first_file") or ""
+                frames = f" ({seq.get('count')} frames)" if (seq.get("count") or 0) > 1 else ""
+                entry.addAction(
+                    f"View {os.path.basename(str(seq.get('pattern') or seq.get('name')))}{frames}",
+                    lambda p=path: self.view_file(p),
+                ).setEnabled(bool(seq.get("exists")))
+            entry.addSeparator()
+            folder = preview.get("folder") or ""
+            entry.addAction("Open folder", lambda f=folder: self.reveal_path(f))
+            if preview.get("modified"):
+                note = entry.addAction("Made with unsaved changes in the scene")
+                note.setEnabled(False)
 
     def publish_scene(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")

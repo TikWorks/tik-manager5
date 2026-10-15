@@ -3,9 +3,12 @@ shows the DCC bar and runs the scene actions in that Maya."""
 
 from __future__ import annotations
 
-import pytest
-from PySide6.QtWidgets import QLabel
+from pathlib import Path
 
+import pytest
+from PySide6.QtWidgets import QLabel, QPushButton
+
+from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
 
 
@@ -152,6 +155,57 @@ def test_replace_a_thumbnail_from_the_maya_view(maya_window, dialogs):
     assert window.thumbnail_caption(window.works_panel.selected_version()).startswith(
         "from the view, by "
     )
+
+
+def test_create_a_preview_and_play_it(maya_window, dialogs, monkeypatch):
+    window, info, _runtime = maya_window
+    assert window.dcc_bar.preview.isVisible()
+    dialogs.answers = [{"notes": "Saved for a preview"}]
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.ingest_version()
+    window.settle()
+
+    def untick_the_witness(dialog):
+        cameras = next(w for w in dialog.findChildren(PreviewCameras))
+        assert cameras.listed == ["|shotCam", "|witnessCam"]
+        cameras.set_checked("|witnessCam", False)
+
+    dialogs.answers = [
+        {
+            "start": "1001",
+            "end": "1010",
+            "resolution": "1280x720",
+            "label": "blocking",
+            "_before": untick_the_witness,
+        }
+    ]
+    assert window.create_preview()
+    window.settle()
+    version = window.works_panel.selected_version()
+    assert version["previews"] == 1 and version["preview_media"].endswith("_review.mp4")
+    settings = Path(version["preview_media"]).read_text()
+    assert "('cameras', ['|shotCam'])" in settings and "('resolution', [1280, 720])" in settings
+    played = []
+    monkeypatch.setattr(window, "view_file", played.append)
+    menu = {a.text(): a for a in window.build_version_menu(version).actions() if a.text()}
+    runs = menu["Previews (1)"].menu().actions()
+    assert runs[0].text().startswith("blocking")
+    entries = [a for a in runs[0].menu().actions() if a.text()]
+    assert entries[0].text().startswith("Play ") and entries[0].isEnabled()
+    entries[0].trigger()
+    assert played == [version["preview_media"]]
+    window.details.findChild(QPushButton, "play_work_preview").click()
+    assert played[-1] == version["preview_media"]
+
+    # A second run: both runs' menus stay usable (each is parented to the Previews menu).
+    dialogs.answers = [{"start": "1", "end": "2"}]
+    assert window.create_preview()
+    window.settle()
+    version = window.works_panel.selected_version()
+    menu = {a.text(): a for a in window.build_version_menu(version).actions() if a.text()}
+    runs = [a.menu() for a in menu["Previews (2)"].menu().actions()]
+    assert [len(r.actions()) for r in runs] == [len(runs[0].actions())] * 2
 
 
 def test_ingest_version_into_the_selected_work(maya_window, dialogs):

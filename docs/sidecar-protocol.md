@@ -262,6 +262,7 @@ Call first. Params: none. Result:
     can_import: boolean, can_reference: boolean,
     can_save_selection: boolean,    // Export Selection as Work works here (TM5-150)
     can_capture_thumbnail: boolean, // dcc.capture_thumbnail works here (TM5-151)
+    can_preview: boolean, // Tik Manager ships a preview extractor for this DCC (TM5-152)
     window_handle: number | null    // the DCC's main window (Windows HWND): the hub's owner
   }
 }
@@ -559,6 +560,18 @@ it. The version's author replaces it with `write_work_versions`, anyone else nee
 exists, by, at, source, current}[]}`: every thumbnail it had, the current one first and
 the one it was saved with (`source` `saved` or `published`) last. `thumbnail_path` in
 `work_versions.details` and `publish_versions.details` is the current one.
+
+#### `records.previews`
+`{handle, record_id}` → `{previews: {label, by, at, modified, settings, folder, movies:
+{path, abs_path, exists}[], sequences: {folder, name, pattern, first_file, first, last,
+count, abs_folder, abs_first_file, exists}[]}[]}`: a work or publish version's previews
+(TM5-152), the newest first. Each Create Preview writes a new folder
+(`<category>/<dcc>/previews/<work>_v<NNN>/<run>/`, `<work>_v<NNN>_publish/` for a publish
+version) and a reserved `preview` annotation `{label, folder, files: {path, role, sha256,
+size}[], settings, modified}` records it; nothing is written over. `modified` says the
+scene had unsaved changes when it was made. `work_versions.details` adds `previews` (how
+many) and `preview_media` (what Play Preview opens: the newest run's first movie, else its
+first image).
 
 #### `records.omit`, `records.revive`
 `{handle, record_id, reason?: string = ""}` → the `status` annotation `Record`
@@ -1672,6 +1685,19 @@ Work: the open scene becomes v001 of a new work.
 the DCC's current view, at the project's thumbnail resolution, becomes the thumbnail of
 the work or publish version `record_id`, as `records.replace_thumbnail` with
 `source: "viewport"`.
+
+#### `dcc.preview_options`, `dcc.create_preview`
+`dcc.preview_options` `{handle}` → `{ok, message, work_version_id, label, cameras,
+selected, start_frame, end_frame, resolution, modified}`: what Create Preview offers for
+the open scene (TM5-152). `cameras` are every camera the DCC's `preview` extractor sees,
+`selected` the ones it would use; the frame range and resolution come from the task's
+metadata, then the category's extractor settings, then the timeline and the project's
+preview size. `ok` is false, with a message, outside a work version or when no `preview`
+extractor runs in this DCC. `dcc.create_preview` `{handle, cameras?, start_frame?,
+end_frame?, resolution?, label?}` → `DccResult`: runs that extractor, the one a publish
+runs, on the open scene into a new folder of its work version and records it (see
+`records.previews`); the values given win over the category's, the studio's and the
+extractor's own. A failed run records nothing.
 
 #### `dcc.save_selection_as_work`
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Export Selection

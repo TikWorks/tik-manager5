@@ -437,3 +437,27 @@ def test_replace_a_thumbnail_and_read_the_history(api, opened, tmp_path):
     ]
     with pytest.raises(Exception, match="source"):
         c("records.replace_thumbnail", record_id=v1.id, source_path=str(grab), source="camera")
+
+
+def test_read_a_versions_previews(api, opened):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert (detail["previews"], detail["preview_media"]) == (0, None)
+    folder = engine.new_preview_folder(v1.id)
+    frames = folder / "frames"
+    frames.mkdir()
+    for frame in (1, 2):
+        (frames / f"cam.{frame:04d}.jpg").write_bytes(b"jpg")
+    engine.record_preview(v1.id, folder, [("preview", frames)], label="first")
+    (folder2 := engine.new_preview_folder(v1.id)).joinpath("cam.mp4").write_bytes(b"mp4")
+    engine.record_preview(v1.id, folder2, [("review", folder2 / "cam.mp4")])
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert detail["previews"] == 2 and detail["preview_media"].endswith("cam.mp4")
+    previews = c("records.previews", record_id=v1.id)["previews"]
+    assert [p["label"] for p in previews] == ["", "first"]
+    assert previews[0]["movies"][0]["exists"] and previews[0]["sequences"] == []
+    (sequence,) = previews[1]["sequences"]
+    assert (sequence["first"], sequence["last"], sequence["exists"]) == (1, 2, True)
+    assert sequence["abs_first_file"].endswith("cam.0001.jpg")

@@ -101,21 +101,30 @@ def test_studio_folder_falls_back_to_the_environment(monkeypatch, tmp_path):
 # Project -----------------------------------------------------------------------------------
 def test_a_project_setting_is_an_annotation_and_unsetting_inherits(engine, shot):
     item = engine.settings().item("preview", "codec")
-    assert (item.value, item.source) == ("png", "default")
+    assert (item.value, item.source) == ("h264", "default")
 
-    ann = engine.set_setting("preview", "codec", "h264")
+    ann = engine.set_setting("preview", "codec", "prores")
     assert (ann.kind, ann.parent_id, ann.body["field"]) == (
         "annotation",
         shot["project"].id,
         "setting.preview.codec",
     )
     item = engine.settings().item("preview", "codec")
-    assert (item.value, item.source, item.scopes) == ("h264", "project", {"project": "h264"})
+    assert (item.value, item.source, item.scopes) == ("prores", "project", {"project": "prores"})
 
     engine.set_setting("preview", "codec", None)
     assert engine.settings().item("preview", "codec").source == "default"
     with pytest.raises(st.InvalidSetting):
         engine.set_setting("preview", "crf_value", "high")
+    with pytest.raises(st.InvalidSetting):
+        engine.set_setting("preview", "codec", "png")  # TM4's value did nothing
+
+
+def test_preview_keys_say_which_dccs_use_them():
+    keys = {k.key: k for k in st.section("preview").keys}
+    assert keys["display_film_gate"].dccs == ("maya",)
+    assert keys["display_film_gate"].to_dict()["dccs"] == ["maya"]
+    assert keys["codec"].dccs == () and "dccs" not in keys["crf_value"].to_dict()
 
 
 def test_settings_live_on_the_project_or_the_studio_only(engine, shot):
@@ -230,7 +239,7 @@ def test_metadata_definitions_type_metadata(studio_dir, engine, shot):
 
 def test_an_unreachable_studio_never_breaks_the_project(engine, shot, tmp_path):
     engine._studio_auto, engine._studio = False, Studio(tmp_path / "offline" / "share", ARDA)
-    assert engine.ctx.shared_setting("preview", "codec") == "png"
+    assert engine.ctx.shared_setting("preview", "codec") == "h264"
     engine.set_metadata(shot["task"].id, "fps", 25)
     assert engine.settings().item("preview", "codec").source == "default"
 

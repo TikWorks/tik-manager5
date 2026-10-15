@@ -97,6 +97,8 @@ ACTIONS: dict[str, str] = {
     # Replacing a thumbnail (TM5-151): the version's author, or a reviewer.
     "thumbnail_own": "write_work_versions",
     "annotate.thumbnail": "review",
+    "preview_own": "write_work_versions",
+    "annotate.preview": "review",
 }
 
 

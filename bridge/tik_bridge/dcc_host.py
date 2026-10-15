@@ -37,6 +37,8 @@ DCC_METHODS = (
     "dcc.save_new_work",
     "dcc.save_selection_as_work",
     "dcc.capture_thumbnail",
+    "dcc.preview_options",
+    "dcc.create_preview",
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
@@ -61,6 +63,15 @@ DCC_METHODS = (
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
 MAX_WAIT_MS = 60000
+
+
+def _has_preview(handler) -> bool:
+    """Whether Tik Manager ships a preview extractor for this DCC (Create Preview, TM5-152).
+    A studio's own preview plugin still runs through ``dcc.create_preview``."""
+    from tik_bridge.plugins import BUILTIN_FOLDER
+
+    name = str(getattr(handler, "name", "") or "").lower()
+    return bool(name) and (BUILTIN_FOLDER / name / "extract" / "preview.py").is_file()
 
 
 def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
@@ -237,6 +248,7 @@ class DccHost:
             "can_reference": hasattr(handler, "reference_scene"),
             "can_save_selection": bool(getattr(handler, "can_save_selection", False)),
             "can_capture_thumbnail": bool(getattr(handler, "thumbnails_enabled", False)),
+            "can_preview": _has_preview(handler),
             "window_handle": self.window_handle,
         }
 
@@ -289,6 +301,12 @@ class DccHost:
         if notify:
             self.notify()
         return result_dict(result)
+
+    def preview_options(self, handle: str) -> Dict[str, Any]:
+        """``Session.preview_options`` on the main thread, under the project lock."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return self._call_in_main(session.preview_options)
 
     def plan(self, handle: str) -> Dict[str, Any]:
         """``Session.publish_plan`` on the main thread, under the project lock."""
@@ -455,6 +473,37 @@ class DccHost:
             "thumbnail of a work or publish version (the old one is kept).",
             lambda api, p: host.run(p["handle"], lambda s: s.capture_thumbnail(p["record_id"])),
             (handle, Param("record_id", "id")),
+        )
+        add(
+            "dcc.preview_options",
+            "What Create Preview offers for the open scene: its cameras, frame range, "
+            "resolution and label; ok false with a message when no preview can be made.",
+            lambda api, p: host.preview_options(p["handle"]),
+            (handle,),
+            "{ok, message, cameras, selected, start_frame, end_frame, resolution, label}",
+        )
+        add(
+            "dcc.create_preview",
+            "TM4's Create Preview: run the DCC's preview extractor on the open scene into a "
+            "new folder of its work version and record it there (every run is kept).",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.create_preview(
+                    cameras=p["cameras"],
+                    start_frame=p["start_frame"],
+                    end_frame=p["end_frame"],
+                    resolution=p["resolution"],
+                    label=p["label"],
+                ),
+            ),
+            (
+                handle,
+                Param("cameras", "array", required=False, nullable=True),
+                Param("start_frame", "number", required=False, nullable=True),
+                Param("end_frame", "number", required=False, nullable=True),
+                Param("resolution", "array", required=False, nullable=True),
+                Param("label", "string", required=False, default=""),
+            ),
         )
         add(
             "dcc.increment_version",

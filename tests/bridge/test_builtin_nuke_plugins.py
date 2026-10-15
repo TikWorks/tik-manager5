@@ -29,7 +29,7 @@ from .fake_nuke import Node, make_nuke, write_node
 
 EXPECTED = {
     "validator": {"fps", "frame_range", "write_paths"},
-    "extractor": {"source", "render"},
+    "extractor": {"source", "render", "preview"},
     "ingestor": {"source", "sequence", "geometry"},
 }
 
@@ -161,7 +161,10 @@ def test_runner_publishes_source_and_render(registry, nuke, tmp_path):
         tmp_path / "v002", runner.context(category="Comp", name="comp", publish_version=2)
     )
     states = {o.plugin: o.state for o in outcomes}
-    assert states == {"source": "ok", "render": "ok"}, [o.message for o in outcomes]
+    # No Viewer is open in this script, so its (optional) preview skips.
+    assert states == {"source": "ok", "render": "ok", "preview": "skipped"}, [
+        o.message for o in outcomes
+    ]
     assert sorted(p.name for p in (tmp_path / "v002").iterdir()) == ["comp.nk", "comp_render"]
 
 
@@ -337,3 +340,52 @@ def test_new_version_from_the_menu(nuke, monkeypatch, project):
     assert launch.run_action("publish") == "hub"
     assert "not a Tik Manager work version" in nuke.messages[-1]
     assert launch._call_in_main(lambda: 7) == 7 and ("main",) in nuke.calls
+
+
+# -- preview (TM5-152) ------------------------------------------------------------------
+
+
+def test_preview_renders_what_the_viewer_shows(registry, nuke, tmp_path, monkeypatch):
+    from tik_manager5 import media
+
+    from .fake_nuke import Viewer
+
+    nuke.root_node["first_frame"]._value = 1001
+    nuke.root_node["last_frame"]._value = 1003
+    grade = Node(nuke, "Grade", "Grade1")
+    nuke.viewer = Viewer(grade)
+    made = []
+
+    def fake_convert(sequence, folder, output, **kwargs):
+        made.append((sequence["pattern"], kwargs["fps"], kwargs["codec"]))
+        Path(output).write_bytes(b"mp4")
+        return Path(output)
+
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: "/bin/ffmpeg")
+    monkeypatch.setattr(media, "sequence_to_video", fake_convert)
+    plugin, context, out = make(
+        registry, "extractor", "preview", tmp_path, preview={"resolution": [1280, 720]}
+    )
+    assert plugin.default_settings()["cameras"] == ["Grade1"]
+    images, review = plugin.extract(out, context)
+    assert images.meta["bundle_info"]["Grade1"]["path"] == "Grade1.1001-1003#.jpg"
+    assert review.path == out / "comp_review.mp4" and review.role == "review"
+    assert made == [("Grade1.####.jpg", 24.0, "h264")]
+    reformat = next(c for c in nuke.calls if c[:2] == ("create", "Reformat"))
+    assert reformat
+    assert [c[1] for c in nuke.calls if c[0] == "delete"] == ["Write", "Reformat"]
+    assert [n.node_class for n in nuke.all_nodes] == ["Grade"] and not nuke.modified()
+
+
+def test_preview_without_a_viewer_skips_and_a_failure_cleans_up(registry, nuke, tmp_path):
+    from .fake_nuke import Viewer
+
+    plugin, context, out = make(registry, "extractor", "preview", tmp_path)
+    with pytest.raises(PluginSkipped, match="Open a Viewer"):
+        plugin.extract(out, context.with_settings(dict(context.settings, cameras=[])))
+    nuke.viewer = Viewer(Node(nuke, "Read", "Read1"))
+    nuke.fail_execute = "out of memory"
+    settings = dict(context.settings, cameras=["Read1"], start_frame=1, end_frame=2)
+    with pytest.raises(PluginFailure, match="Preview of Read1 failed: out of memory"):
+        plugin.extract(out, context.with_settings(settings))
+    assert [n.node_class for n in nuke.all_nodes] == ["Read"]

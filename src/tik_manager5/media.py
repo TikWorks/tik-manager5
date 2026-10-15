@@ -1,10 +1,13 @@
-"""Video conversion for previews (TM5-105): image sequences to H.264 mp4 with ffmpeg.
+"""Video conversion for previews (TM5-105, TM5-152): image sequences to video with ffmpeg.
 
-TM4 converted playblasts with ffmpeg through its own ``ffmpeg_wrapper`` and opened a
-console window on Windows while doing it. Here ffmpeg is found once (the
-``preview.ffmpeg_path`` setting, then ``TIK_FFMPEG``, then ``PATH``), runs without a
-window, and a missing ffmpeg is not an error: the preview keeps its images and says why
-there is no video. Standard library only, so the bridge can call it inside a DCC.
+TM4 converted playblasts with ffmpeg through its own ``ffmpeg_wrapper``, hard-coded
+``-crf 23`` whatever its CRF setting said, ignored its Codec setting and opened a console
+window on Windows. Here ffmpeg is found once (the ``preview.ffmpeg_path`` setting, then
+``TIK_FFMPEG``, then an ``ffmpeg`` folder beside the running Python, where an install can
+bundle one, then ``PATH``), runs without a window, the codec (``h264``, ``h265`` or
+``prores``) and CRF come from the preview settings, and a missing ffmpeg is not an error:
+the preview keeps its images and says why there is no video. Standard library only, so
+the bridge can call it inside a DCC.
 """
 
 from __future__ import annotations
@@ -17,10 +20,52 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-__all__ = ["MediaError", "VIDEO_EXTENSIONS", "find_ffmpeg", "sequence_to_mp4"]
+__all__ = [
+    "CODECS",
+    "FFMPEG_MISSING",
+    "MediaError",
+    "VIDEO_EXTENSIONS",
+    "codec_of",
+    "find_ffmpeg",
+    "sequence_to_mp4",
+    "sequence_to_video",
+    "video_extension",
+]
 
 #: Files a viewer plays as video (the hub's Play preview picks these first).
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm")
+
+
+#: The codecs a preview converts to: ffmpeg's arguments (``{crf}`` filled in) and the file
+#: extension. H.264 plays everywhere; H.265 is smaller; ProRes is for editorial.
+CODECS: dict[str, tuple[tuple[str, ...], str]] = {
+    "h264": (("-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "{crf}"), ".mp4"),
+    "h265": (
+        ("-c:v", "libx265", "-pix_fmt", "yuv420p", "-crf", "{crf}", "-tag:v", "hvc1"),
+        ".mp4",
+    ),
+    "prores": (("-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le"), ".mov"),
+}
+FFMPEG_MISSING = (
+    "ffmpeg was not found: set Settings > Preview > ffmpeg path, or TIK_FFMPEG, or put "
+    "ffmpeg on PATH. The preview keeps its images."
+)
+
+
+def codec_of(value: Any) -> str:
+    """A known codec name for the ``preview.codec`` setting; TM4's values (``png``,
+    ``H.264``...) and anything unknown become ``h264``."""
+    name = str(value or "").lower().replace(".", "").replace("-", "")
+    if name in ("hevc", "x265"):
+        name = "h265"
+    if name == "x264":
+        name = "h264"
+    return name if name in CODECS else "h264"
+
+
+def video_extension(codec: Any) -> str:
+    """``.mp4`` or ``.mov`` for a codec."""
+    return CODECS[codec_of(codec)][1]
 
 
 class MediaError(RuntimeError):
@@ -29,9 +74,15 @@ class MediaError(RuntimeError):
 
 def find_ffmpeg(configured: str | None = None) -> str | None:
     """The ffmpeg to use: ``configured`` (a file or a folder holding it), then the
-    ``TIK_FFMPEG`` environment variable, then ``PATH``. None when there is none."""
+    ``TIK_FFMPEG`` environment variable, then a bundled one (an ``ffmpeg`` folder beside
+    the running Python, or beside its ``bin`` folder), then ``PATH``. None when there is
+    none."""
     name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
-    for candidate in (configured, os.environ.get("TIK_FFMPEG")):
+    here = Path(sys.executable).resolve().parent
+    # Only an ``ffmpeg`` folder counts as bundled: an ffmpeg file beside a system Python
+    # (``/usr/bin``) is the system's, found through PATH like any other.
+    bundled = [str(f) for f in (here / "ffmpeg", here.parent / "ffmpeg") if f.is_dir()]
+    for candidate in (configured, os.environ.get("TIK_FFMPEG"), *bundled):
         if not candidate:
             continue
         path = Path(os.path.expandvars(os.path.expanduser(str(candidate))))
@@ -52,17 +103,36 @@ def sequence_to_mp4(
     ffmpeg: str | None = None,
     timeout: float = 600.0,
 ) -> Path:
+    """:func:`sequence_to_video` in H.264."""
+    return sequence_to_video(
+        sequence, folder, output, fps=fps, crf=crf, ffmpeg=ffmpeg, timeout=timeout
+    )
+
+
+def sequence_to_video(
+    sequence: Mapping[str, Any],
+    folder: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    *,
+    fps: float = 24.0,
+    crf: int = 23,
+    codec: str = "h264",
+    ffmpeg: str | None = None,
+    timeout: float = 600.0,
+) -> Path:
     """Convert one recorded sequence (``tik_manager5.engine.sequences``: ``pattern``,
-    ``first``, ``padding``) found in ``folder`` to an H.264 mp4 at ``output``. Odd sizes
-    are padded to even ones (H.264 needs them) and the pixel format is yuv420p, so
-    every player opens it. Raises :class:`MediaError`."""
+    ``first``, ``padding``) found in ``folder`` to a video at ``output`` in ``codec``
+    (:data:`CODECS`). Odd sizes are padded to even ones (H.264 and H.265 need them) and
+    the pixel format is one every player opens. Raises :class:`MediaError`."""
     ffmpeg = ffmpeg or find_ffmpeg()
     if not ffmpeg:
-        raise MediaError("ffmpeg was not found (set Settings > Preview > ffmpeg path).")
+        raise MediaError(FFMPEG_MISSING)
+    arguments = [
+        a.replace("{crf}", str(min(51, max(0, int(crf))))) for a in CODECS[codec_of(codec)][0]
+    ]
     pattern = str(sequence["pattern"])
     padding = int(sequence.get("padding") or pattern.count("#") or 4)
     numbered = pattern.replace("#" * padding, "%0" + str(padding) + "d", 1)
-    crf = min(51, max(0, int(crf)))
     target = Path(output)
     target.parent.mkdir(parents=True, exist_ok=True)
     command = [
@@ -77,12 +147,7 @@ def sequence_to_mp4(
         str(int(sequence.get("first", 0))),
         "-i",
         str(Path(folder) / numbered),
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        str(crf),
+        *arguments,
         "-vf",
         "pad=ceil(iw/2)*2:ceil(ih/2)*2",
         "-movflags",

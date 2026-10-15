@@ -200,3 +200,15 @@ def test_capture_the_view_as_a_thumbnail(host, project, handler):
     assert done["ok"], done["message"]
     history = client.call("records.thumbnails", handle=handle, record_id=saved["work_version_id"])
     assert [h["source"] for h in history["thumbnails"]] == ["viewport", "saved"]
+
+
+def test_create_preview_needs_a_preview_extractor(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call("engine.hello")["dcc"]["can_preview"]  # Maya ships one
+    assert not client.call("dcc.preview_options", handle=handle)["ok"]  # untitled
+    client.call("dcc.save_new_work", handle=handle, category_id=project["category"].id, name="m")
+    options = client.call("dcc.preview_options", handle=handle)
+    assert not options["ok"] and "makes no previews here" in options["message"]  # no Maya
+    done = client.call("dcc.create_preview", handle=handle, label="x")
+    assert not done["ok"]

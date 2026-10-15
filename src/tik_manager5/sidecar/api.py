@@ -44,6 +44,7 @@ from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
 from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
 from tik_manager5.engine.presence import OpenBy
+from tik_manager5.engine.previews import previews_of
 from tik_manager5.engine.publishing import RESOLVE_VIA
 from tik_manager5.engine.thumbnails import SOURCES, current_thumbnail
 from tik_manager5.sidecar.errors import (
@@ -1306,6 +1307,49 @@ def _records_thumbnails(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 @method(
+    "records.previews",
+    "A work or publish version's previews (TM5-152), the newest first: each run's label, "
+    "who made it and when, whether the scene had unsaved changes, its settings, the movies "
+    "to play and its image sequences.",
+    (HANDLE, Param("record_id", "id")),
+    result="{previews: {label, by, at, modified, settings, folder, movies, sequences}[]}",
+)
+def _records_previews(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return {"previews": [_preview_dict(engine, e) for e in engine.previews_of(p["record_id"])]}
+
+
+def _preview_dict(engine: Engine, entry: dict[str, Any]) -> dict[str, Any]:
+    def where(rel: Any) -> str | None:
+        found = _project_file(engine, rel, False)
+        return found["abs_path"] if found else None
+
+    return {
+        "label": entry["label"],
+        "by": entry["by"],
+        "at": entry["at"],
+        "modified": entry["modified"],
+        "settings": entry["settings"],
+        "folder": where(entry["folder"]),
+        "movies": [
+            {"path": m, "abs_path": where(m), "exists": bool(_existing(engine, m))}
+            for m in entry["movies"]
+        ],
+        "sequences": [
+            {
+                **s,
+                "abs_folder": where(s["folder"]),
+                "abs_first_file": where(s["first_file"]),
+                "exists": bool(_existing(engine, s["first_file"])),
+            }
+            for s in entry["sequences"]
+        ],
+    }
+
+
+@method(
     "records.delete_impact",
     "What deleting a record hides, before anyone confirms it: the live subprojects, "
     "tasks, categories, works, work versions and publish versions under it.",
@@ -1940,9 +1984,24 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
+                    **_latest_preview(engine, previews_of(index, work_version)),
                 }
             )
     return {"work_versions": out}
+
+
+def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str, Any]:
+    """``previews`` (how many runs) and ``preview_media``: what Play Preview opens, the
+    newest run's first movie, else its first image (absolute, unchecked)."""
+    media = None
+    if previews:
+        latest = previews[0]
+        rel = latest["movies"][0] if latest["movies"] else None
+        if rel is None and latest["sequences"]:
+            rel = latest["sequences"][0]["first_file"]
+        found = _project_file(engine, rel, False) if rel else None
+        media = found["abs_path"] if found else None
+    return {"previews": len(previews), "preview_media": media}
 
 
 def _input_dict(index, input_id: Any) -> dict[str, Any]:

@@ -42,26 +42,32 @@ def size(values: Mapping[str, Any], context) -> Tuple[int, int]:
 
 
 def converts(values: Mapping[str, Any], context) -> bool:
-    """Whether to make the mp4s: the category's ``convert``, else the project's Convert
-    after playblast."""
+    """Whether to make the videos: the category's ``convert``, else the project's: its
+    Format (``image`` keeps the images only) and Convert after playblast."""
     found = values.get("convert")
     if found is None:
-        found = bool(dict(context.preview or {}).get("post_conversion", True))
+        project = dict(context.preview or {})
+        found = project.get("format", "video") != "image" and bool(
+            project.get("post_conversion", True)
+        )
     return bool(found)
 
 
 def convert(
     folder, bundle, output_dir, extractor, context, options: Mapping[str, Any], fps: float
 ) -> Optional[ExtractedElement]:
-    """The ``review`` element: one mp4 per camera (a file for one camera, a folder for
-    several). None, with a log line, when ffmpeg is missing or fails: the images stay."""
+    """The ``review`` element: one video per camera (a file for one camera, a folder for
+    several), in the project's codec (Settings > Preview > Codec) at its CRF. None, with a
+    log line, when ffmpeg is missing or fails: the images stay."""
     from tik_manager5 import media
     from tik_manager5.engine.sequences import find_sequences
 
     ffmpeg = media.find_ffmpeg(options["ffmpeg_path"])
     if ffmpeg is None:
-        LOG.warning("No mp4 preview: ffmpeg was not found (Settings > Preview > ffmpeg path).")
+        LOG.warning("No video preview: %s", media.FFMPEG_MISSING)
         return None
+    codec = media.codec_of(dict(context.preview or {}).get("codec"))
+    extension = media.video_extension(codec)
     sequences, _rest = find_sequences(p.name for p in Path(folder).iterdir() if p.is_file())
     by_stem = {s.name: s for s in sequences}
     base = _frames.base_name(extractor, context)
@@ -72,26 +78,27 @@ def convert(
         sequence = by_stem.get(stem)
         if sequence is None:
             continue
-        out = target.with_suffix(".mp4") if single else target / ("%s.mp4" % stem)
+        out = target.with_suffix(extension) if single else target / (stem + extension)
         try:
-            media.sequence_to_mp4(
+            media.sequence_to_video(
                 sequence.to_dict(),
                 folder,
                 out,
                 fps=float(fps),
                 crf=options["crf"],
+                codec=codec,
                 ffmpeg=ffmpeg,
             )
         except media.MediaError as exc:
-            LOG.warning("No mp4 preview of %s: %s", stem, exc)
+            LOG.warning("No video preview of %s: %s", stem, exc)
             continue
-        pieces[stem] = {"extension": ".mp4", "path": out.name, "sequential": False}
+        pieces[stem] = {"extension": extension, "path": out.name, "sequential": False}
     if not pieces:
         if not single and target.is_dir() and not any(target.iterdir()):
             target.rmdir()
         return None
     if single:
-        return extractor.element(target.with_suffix(".mp4"), role="review", preview=True)
+        return extractor.element(target.with_suffix(extension), role="review", preview=True)
     return extractor.element(target, role="review", bundled=True, bundle_info=pieces, preview=True)
 
 

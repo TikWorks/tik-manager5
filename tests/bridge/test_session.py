@@ -897,3 +897,92 @@ def test_a_validator_fix_is_saved_before_extracting(wf_session, project):
     root = Path(project["engine"].project_root)
     (scene,) = [e for e in result.publish_version.body["elements"] if e["role"] == "scene"]
     assert (root / scene["path"]).read_text() == "triangulated"
+
+
+def _preview_registry(seen):
+    from tik_manager5 import plugins
+    from tik_manager5.plugins.settings import Setting
+
+    class Preview(plugins.Extractor):
+        name = "preview"
+        dcc = "maya"
+        role = "preview"
+        uses_publish_version = False
+        settings = {
+            "cameras": Setting([], type="list"),
+            "start_frame": Setting(None, type="float"),
+            "end_frame": Setting(None, type="float"),
+            "resolution": Setting([1920, 1080], type="vector2Int"),
+        }
+
+        def default_settings(self):
+            values = super().default_settings()
+            values["cameras"] = ["shotCam", "witness"]
+            return values
+
+        def extract(self, output_dir, context):
+            seen.append(dict(context.settings))
+            if context.settings.get("fail"):
+                raise plugins.PluginFailure("Playblast failed.")
+            frames = Path(output_dir) / "main_preview"
+            frames.mkdir()
+            for frame in (1001, 1002):
+                (frames / f"shotCam.{frame}.jpg").write_text("jpg")
+            movie = Path(output_dir) / "main_review.mp4"
+            movie.write_text("mp4")
+            return [
+                self.element(frames, bundled=True),
+                self.element(movie, role="review", preview=True),
+            ]
+
+    registry = plugins.PluginRegistry()
+    registry.register(Preview)
+    return registry
+
+
+def test_create_a_preview_of_the_open_work_version(project, handler):
+    from tik_manager5 import plugins
+
+    seen = []
+    runner = plugins.PublishRunner(_preview_registry(seen), "maya", dcc_handler=handler)
+    session = Session(project["engine"], handler, runner=runner)
+    assert not session.preview_options()["ok"]  # untitled
+    version = start(session, project).work_version
+    options = session.preview_options()
+    assert options["ok"], options["message"]
+    assert options["cameras"] == ["shotCam", "witness"]
+    assert options["selected"] == options["cameras"]
+    assert options["label"] == "anim_Animation_main v001" and options["resolution"] == [1920, 1080]
+
+    handler.modified = True
+    result = session.create_preview(
+        cameras=["shotCam"], start_frame=1001, end_frame=1002, label="blocking"
+    )
+    assert result.ok, (result.message, result.details)
+    assert "Made a preview of anim_Animation_main v001 (a movie)" in result.message
+    assert "unsaved changes" in result.message
+    assert seen[-1]["cameras"] == ["shotCam"] and seen[-1]["start_frame"] == 1001
+    (preview,) = project["engine"].previews_of(version.id)
+    assert preview["label"] == "blocking" and preview["modified"] is True
+    assert preview["movies"][0].endswith("/main_review.mp4")
+    assert preview["sequences"][0]["name"] == "shotCam"
+    assert preview["settings"]["cameras"] == ["shotCam"]
+
+
+def test_a_failed_preview_records_nothing(project, handler):
+    from tik_manager5 import plugins
+
+    runner = plugins.PublishRunner(_preview_registry([]), "maya", dcc_handler=handler)
+    session = Session(project["engine"], handler, runner=runner)
+    version = start(session, project).work_version
+    session._preview_values = lambda *a: {"fail": True}
+    result = session.create_preview()
+    assert not result.ok and "Playblast failed" in result.message
+    assert project["engine"].previews_of(version.id) == []
+
+
+def test_no_preview_without_a_preview_extractor(session, project):
+    start(session, project)
+    options = session.preview_options()
+    assert not options["ok"]
+    assert not session.create_preview().ok
