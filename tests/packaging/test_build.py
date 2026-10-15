@@ -169,6 +169,68 @@ def test_stage_layout(staged):
     assert "run_hub.py" in (staged / "bin" / "tik-hub").read_text()
 
 
+@pytest.fixture(scope="module")
+def server(tmp_path_factory, wheel):
+    if sys.platform == "win32":
+        pytest.skip("the local stand-in Python is a POSIX venv")
+    out = tmp_path_factory.mktemp("server") / "home"
+    return build.stage_server("linux-x64", out, wheel, python_venv=True)
+
+
+def test_server_package_layout(server):
+    for rel in (
+        "python/bin/python3",
+        "src/tik_manager5/__init__.py",
+        "relay/tik_relay/__main__.py",
+        "gateway/tik_gateway/__main__.py",
+        "bin/tik-relay",
+        "bin/tik-gateway",
+        "bin/tik",
+        "README.txt",
+        "licenses/COPYING",
+        "licenses/relay-LICENSE",
+        "licenses/gateway-LICENSE",
+        "VERSION",
+    ):
+        assert (server / rel).exists(), rel
+    # The artist's install stays out of it: no hub, bridge or Qt.
+    for folder in ("hub", "bridge", "wheels"):
+        assert not (server / folder).exists(), folder
+    assert "proprietary" in (server / "licenses" / "relay-LICENSE").read_text()
+
+
+@pytest.mark.parametrize(("name", "command"), [("relay", "serve"), ("gateway", "invite")])
+def test_server_commands_run_from_their_own_python(server, tmp_path, name, command):
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        [str(server / "bin" / f"tik-{name}"), command, "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--db" in result.stdout
+    version = subprocess.run(
+        [str(server / "bin" / "tik"), "--version"], capture_output=True, text=True, env=env
+    )
+    assert version.stdout.strip() == f"tik {tik_manager5.__version__}"
+
+
+def test_server_archive(server, tmp_path):
+    path = build.server_archive(server, "linux-x64", tmp_path / "out")
+    name = f"tik-manager5-server-{tik_manager5.__version__}-linux-x64"
+    assert path.name == f"{name}.tar.gz"
+    with tarfile.open(path) as tar:
+        names = tar.getnames()
+    assert f"{name}/bin/tik-relay" in names and f"{name}/relay/tik_relay/cli.py" in names
+    windows = build.server_archive(server, "win-x64", tmp_path / "win")
+    assert windows.suffix == ".zip"
+    with zipfile.ZipFile(windows) as archive:
+        assert f"{name.replace('linux-x64', 'win-x64')}/README.txt" in archive.namelist()
+    with pytest.raises(SystemExit, match="not a staged server"):
+        build.server_archive(tmp_path, "linux-x64", tmp_path / "x")
+
+
 def test_staged_tik_runs_from_its_own_python(staged, tmp_path):
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     version = subprocess.run(

@@ -287,13 +287,16 @@ another sync folder. On a sync folder, two people can save at the same moment an
 place. It never sees or stores your files, only numbers.
 
 **1. Start it** on a computer that stays on and that everyone can reach (a NAS, a small
-server, or one always-on workstation). The relay is a separate program in the `relay`
-folder of the Tik Manager 5 source code; it needs Tik Manager 5 installed on that computer
-too. From the source folder:
+server, or one always-on workstation). The relay comes in the **Tik Manager 5 Server**
+package (`tik-manager5-server-<version>-win-x64.zip`, or `-linux-x64.tar.gz`), a separate
+download from the artist's installer: it carries its own Python, the engine, the relay and
+the gateway, so the computer needs nothing else. Unpack it anywhere, then from that folder:
 
 ```
-python relay\run_relay.py serve --db D:\relay\relay.sqlite3 --host 0.0.0.0 --port 8765
+bin\tik-relay serve --db D:\relay\relay.sqlite3 --host 0.0.0.0 --port 8765
 ```
+
+(From the source code it is `python relay\run_relay.py ...` with the same arguments.)
 
 Leave it running. Without `--host` it only answers on that computer itself, which is
 handy for trying it out. Keep the `.sqlite3` file: it remembers the numbers. If the relay
@@ -303,7 +306,7 @@ is reachable over the internet, put it behind HTTPS (any reverse proxy can do th
 `tik info`):
 
 ```
-python relay\run_relay.py add-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
+bin\tik-relay add-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
 ```
 
 It prints the project's **secret**, a long password. Send it to your team privately (not
@@ -372,8 +375,10 @@ the published files those tasks use), and what they publish waits in your **inbo
 someone in the studio checks and accepts it. When the job ends you revoke the seat and it
 stops working at once.
 
-The gateway is a separate program in the `gateway` folder of the Tik Manager 5 source code.
-Run it on a studio machine that can reach the project folder, with Tik Manager 5 installed.
+The gateway comes in the **Tik Manager 5 Server** package (see Running a relay above). Run it
+on a studio machine that can reach the project folder, from the unpacked package's folder.
+The commands below use `python gateway\run_gateway.py`, the source-code form; with the
+package, `bin\tik-gateway` takes the same arguments.
 
 **1. Add the project** (once). `--url` is the address freelancers will reach the gateway at:
 

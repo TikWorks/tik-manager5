@@ -4,6 +4,8 @@ name: Package
 #   Windows: Inno Setup installer (per-user, no admin), Python + PySide6 + engine + bridge + hub
 #   macOS:   .dmg per architecture with "TikManager.app" (the same, in one app bundle)
 #   Linux:   tar.gz with install.sh
+#   Server:  the relay and gateway as their own archive (Windows .zip, Linux .tar.gz), never
+#            inside the artist's installers (decision 0001)
 # Downloads happen only here, at build time (the pinned Python and PySide6, Inno Setup).
 # The packages themselves make no network calls.
 #
@@ -128,6 +130,27 @@ jobs:
         with:
           name: tik-manager5-windows-installer
           path: build/installers/
+          if-no-files-found: error
+
+      # The server package (relay and gateway) is its own archive, never in the installer.
+      - name: Server package
+        shell: pwsh
+        run: |
+          $wheel = (Get-Item build\dist\*.whl).FullName
+          python packaging/build.py stage-server win-x64 --out build/server-win-x64 --wheel $wheel --python-archive build/python-win-x64.tar.gz
+          python packaging/build.py server-archive win-x64 --stage build/server-win-x64 --out build/server
+          & build\server-win-x64\bin\tik-relay.cmd serve --help
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & build\server-win-x64\bin\tik-gateway.cmd serve --help
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $zip = Get-Item build\server\*.zip
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($zip.Name)" | Out-File -Encoding ascii "$($zip.FullName).sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tik-manager5-server-win-x64
+          path: build/server/
           if-no-files-found: error
 
       # Smoke test: install the way a user would (silently here), with two fake DCCs that
@@ -384,6 +407,21 @@ jobs:
         with:
           name: tik-manager5-linux-x64
           path: build/installers/
+          if-no-files-found: error
+
+      # The server package (relay and gateway) is its own archive, never in the tarball.
+      - name: Server package
+        run: |
+          python packaging/build.py stage-server linux-x64 --out build/server-stage --wheel build/dist/*.whl --python-archive build/python-linux-x64.tar.gz
+          python packaging/build.py server-archive linux-x64 --stage build/server-stage --out build/server
+          build/server-stage/bin/tik-relay serve --help
+          build/server-stage/bin/tik-gateway serve --help
+          cd build/server && sha256sum *.tar.gz > "tik-manager5-server-${TIK_VERSION}-linux-x64.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tik-manager5-server-linux-x64
+          path: build/server/
           if-no-files-found: error
 
       - name: Install with install.sh (fake Maya and Blender to find)

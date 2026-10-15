@@ -7,6 +7,9 @@ The CI workflow ``.github/workflows/package.yml`` runs these steps; each also ru
     python packaging/build.py fetch-qt TARGET --out DIR
     python packaging/build.py stage TARGET --out DIR --wheel WHEEL [--qt-wheels DIR]
         (--python-archive FILE | --python-venv)
+    python packaging/build.py stage-server TARGET --out DIR --wheel WHEEL
+        (--python-archive FILE | --python-venv)
+    python packaging/build.py server-archive TARGET --stage DIR --out DIR
     python packaging/build.py linux-tarball --stage DIR --out DIR
     python packaging/build.py macos-app --stage DIR --out DIR
 
@@ -27,6 +30,11 @@ The private Python gets a ``tik_manager5.pth`` pointing at ``../src`` so
 ``python -m tik_manager5.cli`` works with no environment variables, and PySide6 (the
 PySide6-Essentials and shiboken6 wheels pinned in python-pins.json) in its site-packages.
 Downloads happen only here, at build time; the packages make no network calls.
+
+The server package (``stage-server``, ``server-archive``) is separate: the same private
+Python and engine with the relay and gateway (``relay/``, ``gateway/``, proprietary) and
+``bin/tik-relay``, ``bin/tik-gateway`` and ``bin/tik``; no hub, bridge or Qt. The artist's
+install never carries the services (decision 0001).
 """
 
 from __future__ import annotations
@@ -262,16 +270,11 @@ exec "$HOME_DIR/python/bin/python3" -E -s "$HOME_DIR/hub/run_hub.py" "$@"
 """
 
 
-def stage(
-    target: str,
-    out: Path,
-    wheel: Path,
-    python_archive: Path | None = None,
-    python_venv: bool = False,
-    qt_wheels: Path | None = None,
+def _stage_base(
+    target: str, out: Path, wheel: Path, python_archive: Path | None, python_venv: bool
 ) -> Path:
-    """Lay out the install folder. Without ``qt_wheels`` the bundled Python gets no PySide6
-    (local tests of the layout); every package build passes them."""
+    """The part every package shares: the private Python, the engine from its wheel (found
+    through a ``tik_manager5.pth``), COPYING and VERSION. Returns site-packages."""
     if target not in TARGETS:
         raise SystemExit(f"unknown target {target!r}; expected one of {', '.join(TARGETS)}")
     if out.exists():
@@ -291,14 +294,10 @@ def stage(
         archive.extractall(src)
     if not (src / "tik_manager5" / "__init__.py").is_file():
         raise SystemExit(f"{wheel} has no tik package")
-    _copy_tree(REPO / "bridge" / "tik_bridge", out / "bridge" / "tik_bridge")
-    (out / "wheels").mkdir()
-    shutil.copy2(wheel, out / "wheels" / wheel.name)
     licenses = out / "licenses"
     licenses.mkdir()
     for name in ("COPYING", "COPYING.LESSER"):
         shutil.copy2(REPO / name, licenses / name)
-    shutil.copy2(REPO / "hub" / "LICENSE", licenses / "hub-LICENSE")
     _write(out / "VERSION", pep440_version() + "\n")
 
     # The private Python finds the engine through a .pth file (paths relative to it).
@@ -306,10 +305,28 @@ def stage(
     sp.mkdir(parents=True, exist_ok=True)
     rel = os.path.relpath(src, sp).replace("\\", "/")
     _write(sp / "tik_manager5.pth", rel + "\n")
+    return sp
+
+
+def stage(
+    target: str,
+    out: Path,
+    wheel: Path,
+    python_archive: Path | None = None,
+    python_venv: bool = False,
+    qt_wheels: Path | None = None,
+) -> Path:
+    """Lay out the install folder. Without ``qt_wheels`` the bundled Python gets no PySide6
+    (local tests of the layout); every package build passes them."""
+    sp = _stage_base(target, out, wheel, python_archive, python_venv)
+    _copy_tree(REPO / "bridge" / "tik_bridge", out / "bridge" / "tik_bridge")
+    (out / "wheels").mkdir()
+    shutil.copy2(wheel, out / "wheels" / wheel.name)
+    shutil.copy2(REPO / "hub" / "LICENSE", out / "licenses" / "hub-LICENSE")
     if qt_wheels is not None:
         for qt_wheel in verify_qt(target, qt_wheels):
             _install_wheel(qt_wheel, sp)
-        _write(licenses / "PySide6-NOTICE.txt", PYSIDE6_NOTICE.format(**pins()["pyside6"]))
+        _write(out / "licenses" / "PySide6-NOTICE.txt", PYSIDE6_NOTICE.format(**pins()["pyside6"]))
 
     # The hub runs from source on the bundled Python; run_hub.py finds ../src itself.
     (out / "hub").mkdir()
@@ -338,8 +355,12 @@ def stage(
     return out
 
 
+#: The source folders a staged home may hold, byte-compiled when its Python runs here.
+PACKAGE_FOLDERS = ("src", "bridge", "hub", "relay", "gateway")
+
+
 def _precompile(home: Path, target: str) -> None:
-    """Byte-compile the engine and bridge with the bundled Python when it runs here."""
+    """Byte-compile the staged sources with the bundled Python when it runs here."""
     exe = python_exe(home, target)
     try:
         subprocess.run(
@@ -350,9 +371,7 @@ def _precompile(home: Path, target: str) -> None:
                 "-m",
                 "compileall",
                 "-q",
-                str(home / "src"),
-                str(home / "bridge"),
-                str(home / "hub"),
+                *(str(home / name) for name in PACKAGE_FOLDERS if (home / name).is_dir()),
             ],
             check=True,
             capture_output=True,
@@ -362,12 +381,107 @@ def _precompile(home: Path, target: str) -> None:
         print(f"note: {exe} does not run on this machine; skipped byte-compiling")
 
 
+# The server package ---------------------------------------------------------------------
+
+#: The services the server package carries: folder -> its Python package.
+SERVICES = {"relay": "tik_relay", "gateway": "tik_gateway"}
+
+SERVICE_CMD = """@echo off
+rem Tik Manager 5 {name}. Uses the Python shipped with it.
+setlocal
+"%~dp0..\\python\\python.exe" -E -s -m {package} %*
+exit /b %ERRORLEVEL%
+"""
+
+SERVICE_SH = """#!/bin/sh
+# Tik Manager 5 {name}. Uses the Python shipped with it.
+HOME_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
+exec "$HOME_DIR/python/bin/python3" -E -s -m {package} "$@"
+"""
+
+SERVER_README = """Tik Manager 5 Server {version}
+
+The relay and the gateway, with their own Python and the Tik Manager engine, for the
+machine that runs them (a small server or an always-on workstation). Artists do not need
+this package: the Tik Manager installer has everything they use.
+
+  bin/tik-relay      hands out version numbers for sync-folder teams (Dropbox, Drive...)
+  bin/tik-gateway    lets external seats (freelancers) work on chosen tasks over HTTPS
+  bin/tik            the Tik Manager command line, for "tik relay use" and the like
+
+Unpack it anywhere and run, for example:
+
+  bin/tik-relay serve --db relay.sqlite3 --host 0.0.0.0 --port 8765
+  bin/tik-gateway serve --db gateway.sqlite3 --host 0.0.0.0 --port 8770 \\
+      --tls-cert cert.pem --tls-key key.pem
+
+Each command's --help lists the rest. docs/installing.md (Running a relay, Running a
+gateway) walks through setting them up. Nothing here makes a network call on its own.
+
+The relay and gateway are proprietary (licenses/relay-LICENSE, licenses/gateway-LICENSE);
+the engine and the Python they run on are under their own licenses in licenses/.
+"""
+
+
+def stage_server(
+    target: str,
+    out: Path,
+    wheel: Path,
+    python_archive: Path | None = None,
+    python_venv: bool = False,
+) -> Path:
+    """Lay out the server package: the relay and gateway beside the engine, on their own
+    Python, and nothing of the artist's install (no hub, bridge or Qt). A package of its own
+    because the services are proprietary and the artist's install is the LGPL distribution
+    (decision 0001): the two never ship in one archive."""
+    sp = _stage_base(target, out, wheel, python_archive, python_venv)
+    lines = []
+    for folder, package in SERVICES.items():
+        _copy_tree(REPO / folder / package, out / folder / package)
+        shutil.copy2(REPO / folder / "LICENSE", out / "licenses" / f"{folder}-LICENSE")
+        lines.append(os.path.relpath(out / folder, sp).replace("\\", "/"))
+        if target.startswith("win"):
+            text = SERVICE_CMD.format(name=folder, package=package)
+            _write(out / "bin" / f"tik-{folder}.cmd", text, newline="\r\n")
+        else:
+            text = SERVICE_SH.format(name=folder, package=package)
+            _write(out / "bin" / f"tik-{folder}", text, executable=True)
+    _write(sp / "tik_services.pth", "\n".join(lines) + "\n")
+    if target.startswith("win"):
+        _write(out / "bin" / "tik.cmd", TIK_CMD, newline="\r\n")
+    else:
+        _write(out / "bin" / "tik", TIK_SH, executable=True)
+    _write(out / "README.txt", SERVER_README.format(version=pep440_version()))
+    _precompile(out, target)
+    print(f"staged the {target} server in {out}")
+    return out
+
+
+def server_archive(stage_dir: Path, target: str, out: Path) -> Path:
+    """``tik-manager5-server-<version>-<target>``: a .zip for Windows, else a .tar.gz."""
+    if not all((stage_dir / folder).is_dir() for folder in SERVICES):
+        raise SystemExit(f"{stage_dir} is not a staged server (run stage-server first)")
+    name = f"tik-manager5-server-{pep440_version()}-{target}"
+    if not target.startswith("win"):
+        return _tarball(stage_dir, out, name)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{name}.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for item in sorted(stage_dir.rglob("*")):
+            if item.is_file():
+                archive.write(item, f"{name}/{item.relative_to(stage_dir).as_posix()}")
+    print(path)
+    return path
+
+
 # Archives -----------------------------------------------------------------------------
 
 
 def linux_tarball(stage_dir: Path, out: Path) -> Path:
-    version = pep440_version()
-    name = f"tik-manager5-{version}-linux-x64"
+    return _tarball(stage_dir, out, f"tik-manager5-{pep440_version()}-linux-x64")
+
+
+def _tarball(stage_dir: Path, out: Path, name: str) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{name}.tar.gz"
 
@@ -467,6 +581,21 @@ def main(argv: list[str] | None = None) -> int:
         "--python-venv", action="store_true", help="use a venv of this Python (local tests)"
     )
 
+    p = sub.add_parser("stage-server", help="lay out the server package (relay, gateway)")
+    p.add_argument("target", choices=TARGETS)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--wheel", type=Path, required=True)
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--python-archive", type=Path)
+    group.add_argument(
+        "--python-venv", action="store_true", help="use a venv of this Python (local tests)"
+    )
+
+    p = sub.add_parser("server-archive", help="zip or tar.gz a staged server package")
+    p.add_argument("target", choices=TARGETS)
+    p.add_argument("--stage", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+
     p = sub.add_parser("linux-tarball", help="tar.gz a staged linux-x64 folder")
     p.add_argument("--stage", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -491,6 +620,10 @@ def main(argv: list[str] | None = None) -> int:
             args.python_venv,
             args.qt_wheels,
         )
+    elif args.command == "stage-server":
+        stage_server(args.target, args.out, args.wheel, args.python_archive, args.python_venv)
+    elif args.command == "server-archive":
+        server_archive(args.stage, args.target, args.out)
     elif args.command == "linux-tarball":
         linux_tarball(args.stage, args.out)
     elif args.command == "macos-app":
