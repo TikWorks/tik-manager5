@@ -19,6 +19,8 @@ running:
 - Substance 3D Painter: ``tik_manager5.py`` in its ``python/startup`` folder
   (``Documents/Adobe/Adobe Substance 3D Painter``, or the first folder of
   ``SUBSTANCE_PAINTER_PLUGINS_PATH``), which adds the Tik Manager menu.
+- Mari: ``tik_manager5.py`` in its Scripts folder (``Documents\\Mari\\Scripts``,
+  ``~/Mari/Scripts``), which adds the Tik Manager menu.
 - Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
   talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
   the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
@@ -243,6 +245,13 @@ def substance_dir(host: Host) -> Path:
     return documents / "Adobe" / "Adobe Substance 3D Painter" / "python"
 
 
+def mari_scripts_dir(host: Host) -> Path:
+    """Mari's user Scripts folder, which Mari runs on start."""
+    if host.system == "windows":
+        return host.windows_documents / "Mari" / "Scripts"
+    return host.home / "Mari" / "Scripts"
+
+
 def photoshop_dir(host: Host) -> Path:
     """Tik Manager's Photoshop folder: the panel, its ``.ccx`` and the host launcher."""
     if host.system == "windows":
@@ -276,6 +285,9 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
     if dcc == "photoshop":
         folder = photoshop_dir(host)
         return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
+    if dcc == "mari":
+        folder = mari_scripts_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.parent.is_dir() else []
     if dcc == "substance":
         folder = substance_dir(host)
         return [Target(dcc, name, folder / "startup")] if mine or folder.is_dir() else []
@@ -349,7 +361,7 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "krita":
             paths = setup.install(folder, str(bridge), engine_path, str(kritarc_path(host)))
-        elif target.dcc == "substance":
+        elif target.dcc in ("substance", "mari"):
             paths = setup.install(folder, str(bridge), engine_path)
         elif target.dcc == "photoshop":
             paths = list(setup.install(folder, str(bridge), engine_path))
@@ -419,11 +431,11 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
                 lines = kritarc.read_text(encoding="utf-8").splitlines()
                 kept = [line for line in lines if not line.startswith("enable_tik_manager5=")]
                 kritarc.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        elif target.dcc == "substance":
+        elif target.dcc in ("substance", "mari"):
             removed = []
             path = folder / "tik_manager5.py"
             if path.is_file() and path.read_text(errors="replace").startswith(
-                "# Tik Manager 5 for Substance 3D Painter"
+                "# Tik Manager 5 for "
             ):
                 path.unlink()
                 removed.append(str(path))
@@ -482,6 +494,8 @@ def is_installed(host: Host, install: DccInstall) -> bool:
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
     if install.dcc == "photoshop":
         return (photoshop_dir(host) / "plugin" / "tik.json").is_file()
+    if install.dcc == "mari":
+        return (mari_scripts_dir(host) / "tik_manager5.py").is_file()
     if install.dcc == "substance":
         return (substance_dir(host) / "startup" / "tik_manager5.py").is_file()
     if install.dcc == "krita":

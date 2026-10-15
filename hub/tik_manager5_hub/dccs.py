@@ -49,6 +49,7 @@ KNOWN_DCCS = (
     "krita",
     "photoshop",
     "substance",
+    "mari",
 )
 #: Other names works carry for a DCC (TM4 wrote "Max" for 3ds Max).
 _ALIASES = {
@@ -68,6 +69,7 @@ DISPLAY_NAMES = {
     "katana": "Katana",
     "photoshop": "Photoshop",
     "substance": "Substance 3D Painter",
+    "mari": "Mari",
 }
 
 _EXTENSIONS = {
@@ -84,6 +86,8 @@ _EXTENSIONS = {
     ".psd": "photoshop",
     ".psb": "photoshop",
     ".spp": "substance",
+    ".mri": "mari",
+    ".mra": "mari",
 }
 
 
@@ -202,6 +206,7 @@ class DccResolver:
                 "substance": [
                     r"{r}\Adobe\Adobe Substance 3D Painter*\Adobe Substance 3D Painter.exe"
                 ],
+                "mari": [r"{r}\Mari*\Bundle\bin\Mari*.exe"],
             }.get(dcc, [])
             return [p.format(r=root) for root in roots for p in per_root]
         if self.platform == "darwin":
@@ -224,6 +229,7 @@ class DccResolver:
                     "/Applications/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.app/"
                     "Contents/MacOS/Adobe Substance 3D Painter"
                 ],
+                "mari": ["/Applications/Mari*/Mari*.app/Contents/MacOS/Mari*"],
             }.get(dcc, [])
         return {
             "maya": ["/usr/autodesk/maya*/bin/maya"],
@@ -232,6 +238,7 @@ class DccResolver:
             "blender": ["/opt/blender*/blender", "/usr/bin/blender", "/snap/bin/blender"],
             "krita": ["/usr/bin/krita", "/opt/krita*/bin/krita"],
             "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
+            "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
         }.get(dcc, [])
 
     def installed(self, dcc: str) -> list[str]:

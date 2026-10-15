@@ -25,7 +25,7 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender, 3ds Max, Krita and Substance 3D Painter on the computer,
+     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter and Mari on the computer,
      and the Tik Manager 5 panel to Photoshop;
    - **Open Tik Manager Hub** starts the hub.
 
@@ -89,7 +89,7 @@ It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
 `TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE`,
-`TIK_PHOTOSHOP_EXE` or `TIK_SUBSTANCE_EXE` (the hub reads the same variables).
+`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE` or `TIK_MARI_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -101,6 +101,7 @@ What it writes, all in your own user folders:
 | 3ds Max | `scripts/startup/tik_manager5.ms` and `tik_manager5_startup.py` in each version's user folder (`%LOCALAPPDATA%\Autodesk\3dsMax\2025 - 64bit\ENU\scripts`) |
 | Krita | the `tik_manager5` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc` |
 | Substance 3D Painter | `tik_manager5.py` in `Documents\Adobe\Adobe Substance 3D Painter\python\startup` (`~/Documents/...` on macOS and Linux), or in the first folder of `SUBSTANCE_PAINTER_PLUGINS_PATH` when it is set |
+| Mari | `tik_manager5.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux) |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -203,6 +204,25 @@ open it starts one from the mesh (UV tiles, as Tik Manager 4 did); with a projec
 replaces the project's mesh and keeps the painting, and the scene inventory updates the
 mesh to a newer publish the same way. A published image comes in as a project resource,
 on the shelf. Tik Manager in Substance Painter needs one whose Python is 3.10 or newer.
+
+### Mari
+
+The **Tik Manager** menu in Mari's menu bar has the same three tools; **New Version** and
+**Publish** ask for notes in a Mari dialog. Mari keeps projects in its own cache and has
+no Save As, so a work version is a Mari **backup** in the work folder, named after the
+version (`Project-<work>_v003.mri`, with Mari's data beside it). The project remembers
+which backup it was saved to, so Tik Manager always knows the open work version (Tik
+Manager 4 guessed from the newest backup in the folder). Opening a work version restores
+its backup; an `.mra` archive is extracted and opened.
+
+Publishing writes a backup (`.mri`), an archive of the whole project (`.mra`) and a
+texture bundle: every channel of every object, one file per UDIM, through a file
+template and format the studio can set. Ingest brings a published mesh in: with no
+project open it starts one (Base Color, Specular, Roughness and Bump, as Tik Manager 4
+did); with a project open it is added as another object. The scene inventory updates a
+mesh to a newer publish as a new **geometry version** of the same object, so the paint
+stays. Published images go into the Image Manager. Missing Meshes stops a publish whose
+meshes lost their files. Tik Manager in Mari needs Mari 7 or newer.
 
 ### Photoshop
 

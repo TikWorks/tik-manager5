@@ -1,5 +1,5 @@
-"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop and Substance 3D Painter
-on this computer.
+"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop, Substance 3D Painter
+and Mari on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -8,7 +8,7 @@ Where it looks, in order (duplicates of one executable are reported once):
 
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
      ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
-     ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
+     ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``, ``Mari*``,
      plus the install folders the registry lists (Autodesk, SideFX and Adobe keys, and
      the uninstall entries); 3ds Max runs on Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
@@ -17,7 +17,8 @@ Where it looks, in order (duplicates of one executable are reported once):
      ``/Applications/Adobe Substance 3D Painter*`` (and ``~/Applications``);
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
      ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap,
-     ``/opt/krita*``, ``/opt/Adobe/Adobe_Substance_3D_Painter*``;
+     ``/opt/krita*``, ``/opt/Adobe/Adobe_Substance_3D_Painter*``, ``/opt/Mari*``,
+     ``/usr/local/Mari*``;
 
 3. ``PATH``.
 
@@ -39,7 +40,7 @@ from pathlib import Path, PurePosixPath
 
 __all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
 
-DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "krita", "photoshop", "substance")
+DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "krita", "photoshop", "substance", "mari")
 DISPLAY = {
     "maya": "Maya",
     "houdini": "Houdini",
@@ -49,6 +50,7 @@ DISPLAY = {
     "krita": "Krita",
     "photoshop": "Photoshop",
     "substance": "Substance 3D Painter",
+    "mari": "Mari",
 }
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
 MIN_PYTHON = (3, 11)
@@ -65,6 +67,7 @@ _VERSION_DIR = {
     "photoshop": re.compile(r"^adobe photoshop (?:cc )?(\d{4})", re.IGNORECASE),
     "krita": re.compile(r"^krita[- ]?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
     "substance": re.compile(r"^adobe substance 3d painter[- ]?(\d+(?:\.\d+)*)", re.IGNORECASE),
+    "mari": re.compile(r"^mari\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -74,6 +77,7 @@ _MAYA_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2
 _HOUDINI_PYTHON = {"19.0": "3.7", "19.5": "3.9", "20.0": "3.10", "20.5": "3.11", "21.0": "3.11"}
 _NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
 _KRITA_PYTHON = {"5.1": "3.8", "5.2": "3.10"}
+_MARI_PYTHON = {"5.0": "3.7", "6.0": "3.9", "7.0": "3.10"}
 _MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
     "2.93": "3.9",
@@ -280,6 +284,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "photoshop": ["Adobe/Adobe Photoshop */Photoshop.exe"],
             "krita": ["Krita*/bin/krita.exe"],
             "substance": ["Adobe/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.exe"],
+            "mari": ["Mari*/Bundle/bin/Mari*.exe"],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -303,6 +308,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
                 "Adobe Substance 3D Painter*/Adobe Substance 3D Painter.app"
                 "/Contents/MacOS/Adobe Substance 3D Painter"
             ],
+            "mari": ["Mari*/Mari*.app/Contents/MacOS/Mari*"],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -317,6 +323,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "photoshop": [],
             "krita": ["/opt/krita*/bin/krita"],
             "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
+            "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -336,6 +343,7 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "photoshop": ["Photoshop.exe"],
         "krita": ["bin/krita.exe"],
         "substance": ["Adobe Substance 3D Painter.exe"],
+        "mari": [],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -353,6 +361,7 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "photoshop": [],
         "krita": ["krita"],
         "substance": [],
+        "mari": ["mari"],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -437,6 +446,8 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [install_dir, install_dir / "Python"]
     if dcc == "photoshop":
         return []
+    if dcc == "mari":
+        return [install_dir / "Bundle" / "bin", install_dir / "Bundle" / "lib", exe.parent]
     if dcc == "substance":
         return [
             exe.parent,
@@ -473,6 +484,7 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "photoshop": ({}, version),
         "krita": (_KRITA_PYTHON, ".".join(version.split(".")[:2])),
         "substance": ({}, version),
+        "mari": (_MARI_PYTHON, version.split("v")[0]),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -489,6 +501,7 @@ _UNINSTALL_NAMES = {
     "photoshop": re.compile(r"^Adobe Photoshop (?:CC )?\d{4}", re.IGNORECASE),
     "krita": re.compile(r"^Krita", re.IGNORECASE),
     "substance": re.compile(r"^Adobe Substance 3D Painter", re.IGNORECASE),
+    "mari": re.compile(r"^Mari\s?\d", re.IGNORECASE),
 }
 
 

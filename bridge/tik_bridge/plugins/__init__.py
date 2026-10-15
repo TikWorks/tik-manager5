@@ -36,6 +36,7 @@ DCC_MODULES = {
     "3dsmax": "pymxs",
     "krita": "krita",
     "substance": "substance_painter",
+    "mari": "mari",
     # Photoshop runs no Python: its plugins run in Tik Manager's Photoshop host.
     "photoshop": "tik_bridge.photoshop_link",
 }
