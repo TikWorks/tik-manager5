@@ -158,6 +158,19 @@ def _kept(owner, *names):
 class BlenderHandler(DccHandler):
     name = "blender"
     formats = [".blend"]
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset(
+        {
+            "save_selection",
+            "thumbnail",
+            "ingest",
+            "fps",
+            "ranges",
+            "resolution",
+            "project",
+            "cameras",
+        }
+    )
     thumbnails_enabled = True
     single_range = True
 

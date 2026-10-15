@@ -742,10 +742,13 @@ class Engine:
         file_format: str | None = None,
         from_publish_version: str | None = None,
         selection: bool = False,
+        ingested_from: Mapping[str, Any] | None = None,
     ) -> Record:
         """Save the open scene as the next work version (TM4's Increment Version).
         ``from_publish_version``: the scene is that publish version's source (TM5-115).
-        ``selection``: save only what is selected (Export Selection as Work, TM5-150)."""
+        ``selection``: save only what is selected (Export Selection as Work, TM5-150).
+        ``ingested_from``: ``{path, sha256, host}`` of the scene Ingest Version took in
+        (TM5-155)."""
         return self.work_versions.new_work_version(
             work_id,
             self.principal,
@@ -755,6 +758,7 @@ class Engine:
             file_format=file_format,
             from_publish_version=from_publish_version,
             selection=selection,
+            ingested_from=ingested_from,
         )
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:

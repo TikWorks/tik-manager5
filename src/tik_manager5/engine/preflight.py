@@ -31,6 +31,8 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from tik_manager5.core.dccs import display_name
+
 __all__ = [
     "ACTIONS",
     "CHECKS",
@@ -197,10 +199,6 @@ def _range_text(ranges, single: bool) -> str:
     )
 
 
-#: How a finding names a DCC.
-_NAMES = {"3dsmax": "3ds Max", "max": "3ds Max", "substance": "Substance Painter"}
-
-
 # -- the check -----------------------------------------------------------------------------
 
 
@@ -225,7 +223,7 @@ def preflight(
 
     out: list[Finding] = []
     dcc = str(scene.get("dcc") or "")
-    name = _NAMES.get(dcc.lower(), dcc[:1].upper() + dcc[1:])
+    name = display_name(dcc)
     running = str(scene.get("dcc_version") or "")
     if action != "open":
         wanted_fps = _number(metadata.get("fps"))

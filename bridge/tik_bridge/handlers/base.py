@@ -35,9 +35,10 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = [
+    "CAPABILITY_NAMES",
     "DccHandler",
     "FrameRanges",
     "METADATA_SCENE_KEYS",
@@ -117,6 +118,21 @@ def _norm(path) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
 
 
+#: What a handler can declare it does (``DccHandler.CAPABILITIES``).
+CAPABILITY_NAMES = (
+    "save_selection",
+    "thumbnail",
+    "import",
+    "reference",
+    "ingest",
+    "fps",
+    "ranges",
+    "resolution",
+    "project",
+    "cameras",
+)
+
+
 class DccHandler:
     """Base DCC handler. Subclass per DCC; the defaults suit a DCC with no scene."""
 
@@ -126,6 +142,10 @@ class DccHandler:
     formats: List[str] = []
     #: TM4's ``preview_enabled``: whether a thumbnail can be captured at all.
     thumbnails_enabled = False
+    #: What this DCC can do, declared (TM5-155): names from ``CAPABILITY_NAMES``. The
+    #: hub reads them through ``engine.hello`` instead of probing for methods; a test
+    #: keeps each declaration true to what the handler implements. None: work it out.
+    CAPABILITIES: Optional[FrozenSet[str]] = None
     #: The DCC has one frame range, not an animation range around a playback range
     #: (Nuke, Blender, 3ds Max): a pre-flight compares the range with handles (TM5-153).
     single_range = False
@@ -191,6 +211,36 @@ class DccHandler:
         else:
             self._save_as(target)
         self.post_save()
+
+    # -- capabilities (TM5-155) -------------------------------------------------------
+
+    def capabilities(self) -> FrozenSet[str]:
+        """What this DCC can do: its ``CAPABILITIES``, else what it implements."""
+        if self.CAPABILITIES is not None:
+            return frozenset(self.CAPABILITIES)
+        return self.implemented_capabilities()
+
+    def implemented_capabilities(self) -> FrozenSet[str]:
+        """What the handler's methods implement, worked out from what it overrides."""
+        cls = type(self)
+
+        def overrides(name: str) -> bool:
+            mine = getattr(cls, name, None)
+            return mine is not None and mine is not getattr(DccHandler, name, None)
+
+        found = {
+            "save_selection": overrides("_save_selection"),
+            "thumbnail": bool(getattr(cls, "thumbnails_enabled", False)),
+            "import": hasattr(cls, "import_scene"),
+            "reference": hasattr(cls, "reference_scene"),
+            "ingest": overrides("ingest"),
+            "fps": overrides("get_fps"),
+            "ranges": overrides("get_ranges"),
+            "resolution": overrides("get_resolution"),
+            "project": overrides("_set_project_context"),
+            "cameras": hasattr(cls, "cameras"),
+        }
+        return frozenset(k for k, v in found.items() if v)
 
     # -- Export Selection as Work (TM4's save_selection) -------------------------------
 

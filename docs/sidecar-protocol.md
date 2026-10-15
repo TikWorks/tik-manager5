@@ -263,7 +263,11 @@ Call first. Params: none. Result:
     can_save_selection: boolean,    // Export Selection as Work works here (TM5-150)
     can_capture_thumbnail: boolean, // dcc.capture_thumbnail works here (TM5-151)
     can_preview: boolean, // Tik Manager ships a preview extractor for this DCC (TM5-152)
-    window_handle: number | null    // the DCC's main window (Windows HWND): the hub's owner
+    // What the DCC's handler declares it does (TM5-155): save_selection, thumbnail,
+    // import, reference, ingest, fps, ranges, resolution, project, cameras, preview.
+    capabilities: string[],
+    hub_attached: boolean,          // a hub follows this DCC already (one hub per DCC)
+    window_handle: number | null    // the DCC's main window (HWND, X11 id): the hub's owner
   }
 }
 ```
@@ -1668,13 +1672,21 @@ updates: integer, read_only}`. `read_only` is `{publish_version_id, number, role
 work_id, label, path}` while a publish element opened with `dcc.open_read_only` is the
 open scene (`label` reads "read-only <work> publish v003"), else null. `context` is null when the open scene is not a work version; otherwise
 `{work_version_id, work_id, category_id, task_id, number, author, mine, frozen, path,
-category, work_name, scene_path, file_format, label}`. `updates` counts the scene's inputs
+category, work_name, scene_path, file_format, label, latest_number, latest_id,
+latest_author, is_latest, latest_text}`: the last five say whether someone saved a newer
+version of the open work (`latest_text` reads "latest is v005 by anil", "" when the open
+version is the newest; TM5-155). `updates` counts the scene's inputs
 that are not their publish's live publish version (the DCC bar's "2 updates").
 
 #### `dcc.wait`
 `{since?: integer = 0, timeout_ms?: integer = 25000}` (at most 60000) → `{seq, raise}`.
 Returns when the scene changes (`seq` > `since`), when the DCC asks the hub to come
 to the front (`raise: true`), or on timeout.
+
+#### `dcc.raise_hub`
+`{}` → `{ok: true}`. Asks the hub already following this DCC (`hub_attached`) to come to
+the front, as the Tik Manager button does. A second hub started for the same DCC calls
+this and closes, so each DCC has one hub (TM5-155).
 
 #### `dcc.save_new_work`
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Save New

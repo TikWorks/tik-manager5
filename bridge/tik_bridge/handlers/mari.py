@@ -100,6 +100,8 @@ class MariHandler(DccHandler):
 
     name = "mari"
     formats = [".mri"]
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset({"thumbnail", "ingest"})
     thumbnails_enabled = True
 
     # -- identity and the project ---------------------------------------------------------

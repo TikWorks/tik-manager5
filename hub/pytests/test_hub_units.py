@@ -291,3 +291,16 @@ def test_a_project_found_at_a_new_root_replaces_its_old_entry(tmp_path):
     assert settings.selection_for("E:/archive/a") == {"node_id": "n1"}
     settings.save()
     assert HubSettings.load(tmp_path / "hub.json").project_ids == settings.project_ids
+
+
+def test_ingest_provenance_and_the_latest_version_read_plainly():
+    """TM5-155: where Ingest Version took the scene from, and the bar's newer version."""
+    from tik_manager5_hub.views.dcc_bar import scene_text
+    from tik_manager5_hub.views.details_panel import delivery_text
+
+    body = {"ingested_from": {"path": "/tmp/scene.ma", "host": "ws12", "sha256": "ab" * 32}}
+    assert delivery_text(body) == "Ingested from /tmp/scene.ma on ws12 (sha256 abababababab)"
+    assert delivery_text({"ingested_from": {}}) == ""
+    ctx = {"number": 3, "work_name": "anim_main", "latest_text": "latest is v005 by anil"}
+    assert scene_text({"context": ctx})[0] == "anim_main v003, latest is v005 by anil"
+    assert scene_text({"context": dict(ctx, latest_text="")})[0] == "anim_main v003"

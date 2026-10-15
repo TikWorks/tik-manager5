@@ -22,6 +22,7 @@ import dataclasses
 import logging
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 from tik_bridge.session import ActionResult, Session
@@ -34,6 +35,7 @@ __all__ = ["DccHost", "DCC_METHODS", "result_dict", "runtime_dir_for"]
 DCC_METHODS = (
     "dcc.state",
     "dcc.wait",
+    "dcc.raise_hub",
     "dcc.save_new_work",
     "dcc.save_selection_as_work",
     "dcc.capture_thumbnail",
@@ -65,6 +67,8 @@ DCC_METHODS = (
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
 MAX_WAIT_MS = 60000
+#: A hub that has not polled for this long is gone (it polls again at once).
+HUB_GONE_AFTER_S = 5.0
 
 
 def _has_preview(handler) -> bool:
@@ -135,6 +139,9 @@ class DccHost:
         self._changed = threading.Condition()
         self._seq = 0
         self._raise_seq = 0
+        #: Hubs holding a ``dcc.wait`` now, and when the last one returned (TM5-155).
+        self._waiting = 0
+        self._last_wait = None
         self.api = None
         self.server = None
         self.discovery = None
@@ -221,10 +228,25 @@ class DccHost:
     def wait(self, since: int, timeout_ms: int) -> Dict[str, Any]:
         timeout = max(0, min(int(timeout_ms), MAX_WAIT_MS)) / 1000.0
         with self._changed:
-            if self._seq <= since and self.server is not None:
-                self._changed.wait(timeout)
-            seq, raised = self._seq, self._raise_seq > since
+            self._waiting += 1
+            try:
+                if self._seq <= since and self.server is not None:
+                    self._changed.wait(timeout)
+                seq, raised = self._seq, self._raise_seq > since
+            finally:
+                self._waiting -= 1
+                self._last_wait = time.monotonic()
         return {"seq": seq, "raise": raised}
+
+    def hub_attached(self) -> bool:
+        """A hub is following this DCC: it holds a ``dcc.wait``, or held one in the last
+        few seconds (between two polls). The Tik Manager button then raises that hub
+        instead of starting a second one (TM5-155)."""
+        with self._changed:
+            if self._waiting:
+                return True
+            last = self._last_wait
+        return last is not None and time.monotonic() - last < HUB_GONE_AFTER_S
 
     # -- state ---------------------------------------------------------------------------
 
@@ -241,17 +263,29 @@ class DccHost:
             version = handler.get_dcc_version()
         except Exception:  # the DCC may not answer from this thread; the name is enough
             version = ""
+        declared = getattr(handler, "capabilities", None)
+        try:
+            caps = set(declared()) if callable(declared) else set()
+        except Exception as exc:  # a broken declaration falls back to probing
+            LOG.debug("could not read the capabilities: %s", exc)
+            caps = set()
+        if _has_preview(handler):
+            caps.add("preview")
         return {
             "name": handler.name,
             "version": str(version or ""),
             "pid": os.getpid(),
             "formats": list(getattr(handler, "formats", []) or []),
-            "can_import": hasattr(handler, "import_scene"),
-            "can_reference": hasattr(handler, "reference_scene"),
+            #: What the DCC declares it does (TM5-155); the can_* keys repeat the ones the
+            #: hub already read.
+            "capabilities": sorted(caps),
+            "can_import": "import" in caps or hasattr(handler, "import_scene"),
+            "can_reference": "reference" in caps or hasattr(handler, "reference_scene"),
             "can_save_selection": bool(getattr(handler, "can_save_selection", False)),
             "can_capture_thumbnail": bool(getattr(handler, "thumbnails_enabled", False)),
-            "can_preview": _has_preview(handler),
+            "can_preview": "preview" in caps,
             "window_handle": self.window_handle,
+            "hub_attached": self.hub_attached(),
         }
 
     def state(self, handle: Optional[str]) -> Dict[str, Any]:
@@ -275,6 +309,8 @@ class DccHost:
                     ctx = dataclasses.asdict(found)
                     ctx["open_by"] = [o.text for o in found.open_by]
                     ctx["label"] = found.long_label
+                    ctx["is_latest"] = found.is_latest
+                    ctx["latest_text"] = found.latest_text
                 else:
                     read_only = self.session(handle).read_only()
             return {
@@ -452,6 +488,14 @@ class DccHost:
                 Param("timeout_ms", "integer", required=False, default=25000),
             ),
             "{seq, raise}",
+        )
+        add(
+            "dcc.raise_hub",
+            "Bring the hub already attached to this DCC to the front: a second hub started "
+            "for this DCC asks this, then closes (one hub per DCC, TM5-155).",
+            lambda api, p: host.request_raise() or {"ok": True},
+            (),
+            "{ok}",
         )
         add(
             "dcc.save_new_work",

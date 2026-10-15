@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.core import dccs
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import Principal
@@ -54,13 +55,9 @@ __all__ = [
     "dcc_for_file",
 ]
 
-#: The scene extensions each DCC opens. Anything else is a standalone file.
-DCC_EXTENSIONS: dict[str, tuple[str, ...]] = {
-    "maya": (".ma", ".mb"),
-    "houdini": (".hip", ".hipnc", ".hiplc"),
-    "nuke": (".nk", ".nknc"),
-    "blender": (".blend",),
-}
+#: The scene extensions each DCC opens (``tik_manager5.core.dccs``, the one table).
+#: Anything else is a standalone file.
+DCC_EXTENSIONS: dict[str, tuple[str, ...]] = dccs.extensions()
 
 #: TM4's DCC name for a work that is just files (an image, a PDF, a reference video).
 STANDALONE = "standalone"

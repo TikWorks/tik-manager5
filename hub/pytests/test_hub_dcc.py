@@ -278,9 +278,11 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     # The animator's next work version records the model as an input.
     window.reveal(info["anim_category_id"], info["anim_work_id"])
     window.settle()
-    dialogs.answers = [{"notes": "With the model"}]
+    assert ", latest is v" in window.dcc_bar.scene.text()  # v001 is open (TM5-155)
+    dialogs.answers = [{}, {"notes": "With the model"}]
     window.increment_version()
     window.settle()
+    assert dialogs.seen[-2].windowTitle() == "Increment from an older version?"
     newest = window.works_panel.selected_version()
     assert newest["record"]["body"]["inputs"], newest
     _drop_deleted()
@@ -560,3 +562,48 @@ def test_scene_checks_before_increment_fix_and_block(maya_window, dialogs, monke
     (dialog,) = shown
     assert dialog.only_checking and not dialog.continue_button.isVisibleTo(dialog)
     assert [f["key"] for f in dialog.findings] == ["fps"]
+
+
+def test_unsaved_changes_increment_then_load(maya_window, dialogs, monkeypatch):
+    """TM5-155: loading over unsaved changes offers Increment, then Load (the changes
+    become the next version), Discard and Load, or Cancel."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    oldest = _items(window.works_panel.versions)[-1]
+    dialogs.answers = [{"notes": "Mine"}]
+    window.ingest_version()
+    window.settle()
+    newest = window.works_panel.selected_version()["number"]
+    # The stand-in Maya never reports changes: say the scene has some.
+    state = window.api.raw("dcc.state", handle=window.api.handle)
+    monkeypatch.setattr(
+        window,
+        "refresh_dcc_state",
+        lambda: setattr(window, "_dcc_state", dict(state, modified=True)),
+    )
+    loads = []
+    real_call = window.api.call
+    monkeypatch.setattr(
+        window.api,
+        "call",
+        lambda method, **kw: loads.append(kw) if method == "dcc.load" else real_call(method, **kw),
+    )
+
+    dialogs.answers = [None]  # Cancel: nothing happens
+    window.load_in_dcc(window.works_panel.selected_work(), oldest)
+    window.settle()
+    asked = dialogs.seen[-1]
+    assert asked.windowTitle() == "Unsaved Changes"
+    assert asked.ok_button.text() == "Increment, then Load"
+    assert asked.findChild(QPushButton, "choice_discard").text() == "Discard and Load"
+    assert loads == []
+
+    dialogs.answers = [{}]  # Increment, then Load
+    window.load_in_dcc(window.works_panel.selected_work(), oldest)
+    window.settle()
+    assert dialogs.seen[-1].problem.text() == "", dialogs.seen[-1].problem.text()
+    assert loads and loads[-1]["force"] is True
+    versions = real_call("work_versions.details", work_id=info["anim_work_id"])
+    numbers = [v["record"]["body"]["number"] for v in versions["work_versions"]]
+    assert max(numbers) == newest + 1

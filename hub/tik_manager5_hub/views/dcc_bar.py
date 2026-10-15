@@ -28,6 +28,8 @@ def scene_text(state: dict[str, Any] | None) -> tuple[str, str]:
         path = [str(p) for p in ctx.get("path") or []]
         if ctx.get("category"):
             path.append(str(ctx["category"]))
+        if ctx.get("latest_text"):  # someone saved a newer version (TM5-155)
+            title += f", {ctx['latest_text']}"
         return title + modified, " / ".join(path)
     read_only = state.get("read_only")
     if read_only:  # a publish element opened read-only (TM5-166)
@@ -100,6 +102,8 @@ class DccBar(QFrame):
         self.state = state
         title, detail = scene_text(state)
         self.scene.setText(title)
+        behind = bool(state and (state.get("context") or {}).get("latest_text"))
+        set_role(self.scene, "updates" if behind else "ghost")
         self.detail.setText(detail)
         is_work = bool(state and state.get("context"))
         self.scene.setEnabled(is_work)

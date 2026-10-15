@@ -212,3 +212,21 @@ def test_create_preview_needs_a_preview_extractor(host, project, handler):
     assert not options["ok"] and "makes no previews here" in options["message"]  # no Maya
     done = client.call("dcc.create_preview", handle=handle, label="x")
     assert not done["ok"]
+
+
+def test_one_hub_per_dcc(host, monkeypatch):
+    """TM5-155: while a hub polls dcc.wait the DCC knows one is attached, so the Tik
+    Manager button and a second hub raise it instead of opening another."""
+    from tik_bridge import dcc_host
+
+    client = _client(host)
+    assert not host.hub_attached()
+    assert client.call("engine.hello")["dcc"]["hub_attached"] is False
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    assert host.hub_attached()  # it polled a moment ago
+    assert client.call("engine.hello")["dcc"]["hub_attached"] is True
+    assert client.call("dcc.raise_hub") == {"ok": True}
+    assert client.call("dcc.wait", since=seq, timeout_ms=0)["raise"] is True
+    monkeypatch.setattr(dcc_host, "HUB_GONE_AFTER_S", 0.0)
+    assert not host.hub_attached()  # it stopped polling: gone
+    assert "capabilities" in client.call("engine.hello")["dcc"]

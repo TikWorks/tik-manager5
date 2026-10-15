@@ -86,6 +86,8 @@ class KatanaHandler(DccHandler):
 
     name = "katana"
     formats = [".katana"]
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset({"save_selection", "thumbnail", "ingest", "ranges"})
     thumbnails_enabled = True
 
     # -- identity and the project -----------------------------------------------------------

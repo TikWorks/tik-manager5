@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 
+from tik_bridge import actions as _actions
 from tik_bridge.houdini_setup import HOUDINI_DIR
 
 __all__ = ["ITEMS", "SHELF_NAME", "menu_xml", "shelf_xml", "write_files"]
@@ -22,18 +23,11 @@ SHELF_NAME = "tik_manager5"
 SHELF_LABEL = "Tik Manager 5"
 MENU_ID = "tik_manager5_menu"
 
-_LAUNCH = "from tik_bridge.houdini_setup import launch\n"
-
-#: (tool name, label, icon in ``houdini/config/Icons``, python command), in TM4's order.
-ITEMS = (
-    ("tik5_hub", "Tik Manager", "tik_hub.png", _LAUNCH + "launch.show_hub()"),
-    (
-        "tik5_new_version",
-        "New Version",
-        "tik_new_version.png",
-        _LAUNCH + "launch.run_action('increment_version')",
-    ),
-    ("tik5_publish", "Publish Scene", "tik_publish.png", _LAUNCH + "launch.run_action('publish')"),
+#: (tool name, label, icon in ``houdini/config/Icons``, python command), in TM4's order:
+#: ``tik_bridge.actions``.
+ITEMS = tuple(
+    ("tik5_" + a.key, a.label, a.icon, _actions.command("tik_bridge.houdini_setup", a))
+    for a in _actions.SHELF_ACTIONS
 )
 
 #: The Pythons of the Houdinis Tik Manager supports (19.5 to 21).

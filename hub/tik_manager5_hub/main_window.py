@@ -597,6 +597,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.fail(exc, "Could not read the project")
             return
         self.tree_panel.set_nodes(self.nodes)
+        if self.api.dcc:  # someone may have saved a newer version of the open work
+            self.refresh_dcc_state()
 
     def refresh(self) -> None:
         """Refresh: read the tree again off the UI thread, keeping every selection."""

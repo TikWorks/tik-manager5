@@ -189,6 +189,8 @@ class PhotoshopHandler(DccHandler):
 
     name = "photoshop"
     formats = [".psd", ".psb"]
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset({"thumbnail", "ingest", "resolution"})
     thumbnails_enabled = True
 
     def __init__(self, link=None):

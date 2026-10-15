@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from tik_manager5.core import dccs as _registry
 from tik_manager5.plugins.folders import PLUGIN_PATH_ENV
 
 __all__ = [
@@ -40,80 +41,27 @@ __all__ = [
     "viewer_for",
 ]
 
-KNOWN_DCCS = (
-    "maya",
-    "houdini",
-    "nuke",
-    "blender",
-    "3dsmax",
-    "krita",
-    "photoshop",
-    "substance",
-    "mari",
-    "katana",
-    "gaffer",
-)
-#: Other names works carry for a DCC (TM4 wrote "Max" for 3ds Max).
-_ALIASES = {
-    "max": "3dsmax",
-    "3ds max": "3dsmax",
-    "3ds_max": "3dsmax",
-    "substance_painter": "substance",
-}
-
-DISPLAY_NAMES = {
-    "maya": "Maya",
-    "houdini": "Houdini",
-    "nuke": "Nuke",
-    "blender": "Blender",
-    "3dsmax": "3ds Max",
-    "krita": "Krita",
-    "katana": "Katana",
-    "photoshop": "Photoshop",
-    "substance": "Substance 3D Painter",
-    "mari": "Mari",
-    "gaffer": "Gaffer",
-}
-
-_EXTENSIONS = {
-    ".ma": "maya",
-    ".mb": "maya",
-    ".hip": "houdini",
-    ".hipnc": "houdini",
-    ".hiplc": "houdini",
-    ".nk": "nuke",
-    ".nknc": "nuke",
-    ".blend": "blender",
-    ".max": "3dsmax",
-    ".kra": "krita",
-    ".psd": "photoshop",
-    ".psb": "photoshop",
-    ".spp": "substance",
-    ".mri": "mari",
-    ".mra": "mari",
-    ".katana": "katana",
-    ".gfr": "gaffer",
-}
+#: Every DCC id, from the one table (``tik_manager5.core.dccs``, TM5-155).
+KNOWN_DCCS = _registry.dcc_ids()
+DISPLAY_NAMES = {spec.id: spec.display for spec in _registry.DCC_SPECS}
 
 
 def display_name(dcc: str | None) -> str:
     """``"Maya"`` for ``"maya"``; an unknown name is title-cased."""
-    name = (dcc or "").strip()
-    return DISPLAY_NAMES.get(name.lower(), name[:1].upper() + name[1:])
+    return _registry.display_name(dcc)
 
 
 def dcc_for_file(path: str) -> str | None:
-    return _EXTENSIONS.get(os.path.splitext(path)[1].lower())
+    spec = _registry.spec_for_file(path)
+    return spec.id if spec is not None else None
 
 
 def normalise_dcc(dcc: str | None, scene_path: str | None = None) -> str | None:
     """A work's ``dcc`` as one of the known names (TM4 wrote "Maya", "houdini_fx")."""
+    found = _registry.normalise(dcc)
+    if found:
+        return found
     name = (dcc or "").strip().lower()
-    if name in _ALIASES:
-        return _ALIASES[name]
-    for known in KNOWN_DCCS:
-        if name.startswith(known):
-            return known
     from_file = dcc_for_file(scene_path) if scene_path else None
     return from_file or (name or None)
 

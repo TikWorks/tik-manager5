@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
+from typing import Callable, Dict
+
 from tik_bridge.handlers.base import (
     STAMP_ID_ATTR,
     STAMP_NUMBER_ATTR,
@@ -14,61 +17,63 @@ __all__ = [
     "FrameRanges",
     "STAMP_ID_ATTR",
     "STAMP_NUMBER_ATTR",
+    "ENTRY_POINT_GROUP",
     "handler_for",
+    "register_handler",
 ]
 
 
+#: Handlers a studio added (``register_handler``), by DCC id.
+_REGISTERED: Dict[str, Callable[[], DccHandler]] = {}
+#: The entry point group a package names its handlers in (``my_dcc = pkg.mod:Handler``).
+ENTRY_POINT_GROUP = "tik_manager5.dcc_handlers"
+
+
+def register_handler(dcc: str, factory: Callable[[], DccHandler]) -> None:
+    """Add (or replace) the handler for ``dcc``: a studio's own DCC, or its own take on
+    one Tik Manager ships (TM5-155)."""
+    _REGISTERED[dcc.strip().lower()] = factory
+
+
+def _entry_point(key: str):
+    try:
+        from importlib import metadata
+    except ImportError:  # pragma: no cover - Python 3.8 and older
+        return None
+    try:
+        found = metadata.entry_points()
+        group = (
+            found.select(group=ENTRY_POINT_GROUP)
+            if hasattr(found, "select")
+            else found.get(ENTRY_POINT_GROUP, ())
+        )
+    except Exception:  # a broken install never stops the built-in handlers
+        return None
+    for entry in group:
+        if entry.name.strip().lower() == key:
+            return entry.load()
+    return None
+
+
 def handler_for(dcc: str) -> DccHandler:
-    """A handler instance for ``dcc`` (maya, houdini, nuke, blender, 3dsmax, krita,
-    photoshop, substance, mari, katana,
-    gaffer, standalone)."""
+    """A handler instance for ``dcc``: one ``register_handler`` added, else one a package
+    names in the ``tik_manager5.dcc_handlers`` entry points, else the built-in one the DCC
+    table names (``tik_manager5.core.dccs``: maya, houdini, nuke, blender, 3dsmax, krita,
+    photoshop, substance, mari, katana, gaffer), or ``standalone``."""
     key = dcc.strip().lower()
-    if key == "maya":
-        from tik_bridge.handlers.maya import MayaHandler
-
-        return MayaHandler()
-    if key == "houdini":
-        from tik_bridge.handlers.houdini import HoudiniHandler
-
-        return HoudiniHandler()
-    if key == "nuke":
-        from tik_bridge.handlers.nuke import NukeHandler
-
-        return NukeHandler()
-    if key == "blender":
-        from tik_bridge.handlers.blender import BlenderHandler
-
-        return BlenderHandler()
-    if key in ("3dsmax", "max"):
-        from tik_bridge.handlers.max import MaxHandler
-
-        return MaxHandler()
-    if key == "krita":
-        from tik_bridge.handlers.krita import KritaHandler
-
-        return KritaHandler()
-    if key == "photoshop":
-        from tik_bridge.handlers.photoshop import PhotoshopHandler
-
-        return PhotoshopHandler()
-    if key in ("substance", "substance_painter"):
-        from tik_bridge.handlers.substance import SubstanceHandler
-
-        return SubstanceHandler()
-    if key == "mari":
-        from tik_bridge.handlers.mari import MariHandler
-
-        return MariHandler()
-    if key == "katana":
-        from tik_bridge.handlers.katana import KatanaHandler
-
-        return KatanaHandler()
-    if key == "gaffer":
-        from tik_bridge.handlers.gaffer import GafferHandler
-
-        return GafferHandler()
+    if key in _REGISTERED:
+        return _REGISTERED[key]()
     if key == "standalone":
         from tik_bridge.handlers.standalone import StandaloneHandler
 
         return StandaloneHandler()
-    raise ValueError("no Tik Manager handler for DCC %r yet" % dcc)
+    from tik_manager5.core.dccs import spec_for
+
+    spec = spec_for(key)
+    found = _entry_point(spec.id if spec is not None else key)
+    if found is not None:
+        return found()
+    if spec is None or not spec.handler:
+        raise ValueError("no Tik Manager handler for DCC %r yet" % dcc)
+    module, _, name = spec.handler.partition(":")
+    return getattr(importlib.import_module(module), name)()

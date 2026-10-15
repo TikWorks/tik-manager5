@@ -659,7 +659,17 @@ def preview_targets(version: dict[str, Any]) -> list[tuple[str, str]]:
 
 def delivery_text(body: dict[str, Any]) -> str:
     """``Delivered by ACME Scans: SH010_plate, 6 files`` for a work version copied in from
-    outside the project (TM5-107); empty otherwise."""
+    outside the project (TM5-107), ``Ingested from /x/scene.ma on ws12 (sha256 ...)`` for
+    one Ingest Version made (TM5-155); empty otherwise."""
+    ingested = body.get("ingested_from") or {}
+    if ingested.get("path") and not body.get("delivery"):
+        # Ingest Version took in a scene (TM5-155): name it, where, and its hash.
+        text = "Ingested from " + str(ingested["path"])
+        if ingested.get("host"):
+            text += f" on {ingested['host']}"
+        if ingested.get("sha256"):
+            text += f" (sha256 {str(ingested['sha256'])[:12]})"
+        return text
     delivery = body.get("delivery") or {}
     source = str(delivery.get("source_path") or "")
     if not source:

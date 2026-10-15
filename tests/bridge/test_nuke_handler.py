@@ -183,7 +183,7 @@ def test_nuke_setup_blocks(tmp_path):
     compile(first, "menu.py", "exec")
     namespace: dict = {}
     exec(init_text, namespace)  # puts the bridge on sys.path, which it already is
-    for _label, command in menu.ITEMS:
+    for _label, command, _shortcut in menu.ITEMS:
         compile(command, "<menu>", "exec")
 
 
@@ -197,13 +197,14 @@ def test_nuke_menu_install(nuke):
             added.append(("menu", label))
             return self
 
-        def addCommand(self, label, command):  # noqa: N802
-            added.append(("command", label))
+        def addCommand(self, label, command, shortcut=""):  # noqa: N802
+            added.append(("command", label, shortcut))
 
     nuke.menu = lambda name: Menu() if name in ("Nuke", "Nodes") else None
     assert len(menu.install()) == 2
     assert added.count(("menu", "Tik Manager")) == 2
-    assert ("command", "Publish Scene") in added
+    assert ("command", "Publish Scene", "ctrl+alt+shift+P") in added  # the menu bar's
+    assert ("command", "Publish Scene", "") in added  # the Nodes toolbar's: no second key
 
 
 def test_apply_metadata_sets_fps_range_and_format(nuke):

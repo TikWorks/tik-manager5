@@ -323,6 +323,23 @@ class SessionContext:
     file_format: str
     #: Others who have this work open right now, earliest first.
     open_by: Tuple[OpenByOther, ...] = ()
+    #: The work's newest work version: its number, id and author (TM5-155).
+    latest_number: Optional[int] = None
+    latest_id: Optional[str] = None
+    latest_author: str = ""
+
+    @property
+    def is_latest(self) -> bool:
+        """The open version is the work's newest (or the newest cannot be read)."""
+        return self.latest_number is None or self.latest_number <= self.number
+
+    @property
+    def latest_text(self) -> str:
+        """``"latest is v005 by anil"``; "" when the open version is the latest."""
+        if self.is_latest:
+            return ""
+        by = " by %s" % self.latest_author if self.latest_author else ""
+        return "latest is v%03d%s" % (self.latest_number, by)
 
     @property
     def label(self) -> str:
@@ -332,6 +349,8 @@ class SessionContext:
         text = "%s / %s / v%03d, %s" % (task, self.category, self.number, who)
         if self.frozen:
             text += ", published"
+        if not self.is_latest:
+            text += ", " + self.latest_text
         if self.open_by:
             text += ", also open by " + ", ".join(o.text for o in self.open_by)
         return text
@@ -464,7 +483,24 @@ class Session:
             scene_path=work_version.body.get("scene_path", ""),
             file_format=work_version.body.get("file_format", ""),
             open_by=tuple(self.others(work.id)),
+            **self._latest_of(work.id),
         )
+
+    def _latest_of(self, work_id: str) -> dict:
+        """``latest_number``, ``latest_id`` and ``latest_author`` of a work. Never raises."""
+        try:
+            versions = self.engine.index.work_versions(work_id)
+        except Exception as exc:
+            LOG.debug("could not list the versions of %s: %s", work_id, exc)
+            return {}
+        if not versions:
+            return {}
+        latest = max(versions, key=lambda v: int(v.body.get("number", 0)))
+        return {
+            "latest_number": int(latest.body.get("number", 0)),
+            "latest_id": latest.id,
+            "latest_author": str(latest.body.get("author", "")),
+        }
 
     def others(self, work_id: str) -> List[OpenByOther]:
         """Who else has ``work_id`` open. Empty when presence cannot be read."""
@@ -667,6 +703,7 @@ class Session:
         if refused is not None:
             return refused
         ctx = self.context()
+        source = self._ingest_source()
         project = self.set_project()
         try:
             record = self.engine.new_work_version(
@@ -676,6 +713,7 @@ class Session:
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
                 from_publish_version=self._read_only_source(),
+                ingested_from=source,
             )
         except Exception as exc:
             return _failed("ingest_version", exc)
@@ -754,6 +792,31 @@ class Session:
         if not done:
             return ActionResult(action, True, "The scene already matches the project.")
         return ActionResult(action, True, "; ".join(done) + ".", details=done)
+
+    def _ingest_source(self) -> Optional[dict]:
+        """``{path, sha256, host}`` of the scene Ingest Version takes in (TM5-155): the file
+        as it was last saved on disk, hashed before the new version is written. None for
+        an untitled scene. Never raises."""
+        import hashlib
+        import socket
+
+        try:
+            scene = self.handler.get_scene_file()
+        except Exception:
+            scene = None
+        if not scene:
+            return None
+        out = {"path": str(scene), "host": socket.gethostname()}
+        try:
+            if os.path.isfile(scene):
+                digest = hashlib.sha256()
+                with open(scene, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(1 << 20), b""):
+                        digest.update(chunk)
+                out["sha256"] = digest.hexdigest()
+        except OSError as exc:
+            LOG.debug("could not hash %s: %s", scene, exc)
+        return out
 
     def metadata_mismatches(self, record_id: str) -> List[str]:
         """What in the open scene differs from ``record_id``'s metadata (TM4's pre-checks)."""

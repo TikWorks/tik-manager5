@@ -986,3 +986,28 @@ def test_no_preview_without_a_preview_extractor(session, project):
     options = session.preview_options()
     assert not options["ok"]
     assert not session.create_preview().ok
+
+
+def test_the_context_knows_the_latest_version_and_ingest_records_its_source(
+    project, handler, tmp_path
+):
+    """TM5-155: the open scene's work says its newest version; Ingest Version records
+    the scene it took in (path, host, sha256)."""
+    session = Session(
+        project["engine"], handler, launcher=lambda args, env: None, hub_finder=lambda: None
+    )
+    first = session.new_work(project["category"].id, "main").work_version
+    second = session.increment_version().work_version
+    session.open_work_version(first.id)
+    ctx = session.context()
+    assert ctx.number == 1 and ctx.latest_number == 2 and not ctx.is_latest
+    assert ctx.latest_text == "latest is v002 by arda" and ctx.latest_id == second.id
+    assert "latest is v002 by arda" in ctx.label
+
+    outside = tmp_path / "elsewhere" / "scene.ma"
+    outside.parent.mkdir()
+    outside.write_text("outside")
+    handler.scene = str(outside)
+    ingested = session.ingest_version(first.parent_id).work_version
+    source = ingested.body["ingested_from"]
+    assert source["path"] == str(outside) and len(source["sha256"]) == 64 and source["host"]

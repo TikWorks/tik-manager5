@@ -178,15 +178,45 @@ CLASSES = (
 )
 
 
+#: The keymap items this add-on added, removed again on unregister.
+_KEYMAPS = []
+#: Which operator each action of ``tik_bridge.actions`` runs.
+_OPERATORS = {"hub": "tik.hub", "new_version": "tik.new_version", "publish": "tik.publish"}
+
+
+def _register_hotkeys():
+    """The default hotkeys of ``tik_bridge.actions`` (Ctrl+Alt+Shift+T, V, P) in the add-on
+    keyconfig, so a user keymap still wins and Preferences > Keymap can change them."""
+    keyconfig = bpy.context.window_manager.keyconfigs.addon
+    if keyconfig is None:  # background mode has no keyconfigs
+        return
+    from tik_bridge import actions
+
+    keymap = keyconfig.keymaps.new(name="Window", space_type="EMPTY")
+    for action in actions.SHELF_ACTIONS:
+        keys = actions.blender_keymap(action.hotkey)
+        operator = _OPERATORS.get(action.key)
+        if keys is None or operator is None:
+            continue
+        _KEYMAPS.append((keymap, keymap.keymap_items.new(operator, **keys)))
+
+
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.TOPBAR_MT_editor_menus.append(_menu_func)
     bpy.app.handlers.load_post.append(_on_file_event)
     bpy.app.handlers.save_post.append(_on_file_event)
+    try:
+        _register_hotkeys()
+    except Exception as exc:  # the menu works without hotkeys
+        print("Tik Manager: could not add the hotkeys: %s" % exc)
 
 
 def unregister():
+    while _KEYMAPS:
+        keymap, item = _KEYMAPS.pop()
+        keymap.keymap_items.remove(item)
     for handlers in (bpy.app.handlers.load_post, bpy.app.handlers.save_post):
         if _on_file_event in handlers:
             handlers.remove(_on_file_event)

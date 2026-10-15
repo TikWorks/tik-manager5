@@ -152,6 +152,9 @@ class HoudiniHandler(DccHandler):
     name = "houdini"
     thumbnails_enabled = True
 
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset({"save_selection", "thumbnail", "ingest", "fps", "ranges", "project"})
+
     @property
     def formats(self) -> List[str]:  # type: ignore[override]
         try:

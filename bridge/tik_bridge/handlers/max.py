@@ -109,6 +109,19 @@ def _descendants(node) -> list:
 class MaxHandler(DccHandler):
     name = "3dsmax"
     formats = list(MAX_FORMATS)
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset(
+        {
+            "save_selection",
+            "thumbnail",
+            "ingest",
+            "fps",
+            "ranges",
+            "resolution",
+            "project",
+            "cameras",
+        }
+    )
     thumbnails_enabled = True
     single_range = True
 

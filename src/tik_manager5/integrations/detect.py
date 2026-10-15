@@ -39,34 +39,12 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from tik_manager5.core import dccs
+
 __all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
 
-DCCS = (
-    "maya",
-    "houdini",
-    "nuke",
-    "blender",
-    "3dsmax",
-    "krita",
-    "photoshop",
-    "substance",
-    "mari",
-    "katana",
-    "gaffer",
-)
-DISPLAY = {
-    "maya": "Maya",
-    "houdini": "Houdini",
-    "nuke": "Nuke",
-    "blender": "Blender",
-    "3dsmax": "3ds Max",
-    "krita": "Krita",
-    "photoshop": "Photoshop",
-    "substance": "Substance 3D Painter",
-    "mari": "Mari",
-    "katana": "Katana",
-    "gaffer": "Gaffer",
-}
+DCCS = dccs.dcc_ids()
+DISPLAY = {spec.id: spec.display for spec in dccs.DCC_SPECS}
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
 MIN_PYTHON = (3, 11)
 #: The oldest Photoshop that runs the Tik Manager panel (UXP manifest v5, 24.4).

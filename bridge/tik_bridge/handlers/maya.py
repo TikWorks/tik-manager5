@@ -70,6 +70,20 @@ def file_type_for(path: str) -> str:
 class MayaHandler(DccHandler):
     name = "maya"
     formats = [".ma", ".mb"]
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset(
+        {
+            "save_selection",
+            "thumbnail",
+            "import",
+            "reference",
+            "ingest",
+            "fps",
+            "ranges",
+            "resolution",
+            "project",
+        }
+    )
     thumbnails_enabled = True
 
     def get_dcc_version(self) -> str:

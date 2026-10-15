@@ -1329,12 +1329,26 @@ class DccActions:
             if category
             else "Pick a category to save the scene into."
         )
-        self.ingest_button.setEnabled(bool(work) and on_works and not (work or {}).get("deleted"))
-        self.ingest_button.setToolTip(
-            "Save the open scene as the next version of the selected work."
-            if work
-            else "Pick a work to add the open scene to."
+        # A work of another DCC cannot take this scene (the engine's DccMismatch, TM5-155).
+        other_dcc = bool(
+            work
+            and attached
+            and normalise_dcc(work.get("dcc")) != normalise_dcc(self.api.dcc.get("name"))
         )
+        self.ingest_button.setEnabled(
+            bool(work) and on_works and not (work or {}).get("deleted") and not other_dcc
+        )
+        if other_dcc:
+            tip = (
+                f"{work.get('label', 'This work')} is a "
+                f"{display_name(normalise_dcc(work.get('dcc')))} work; pick a "
+                f"{display_name(self.api.dcc.get('name'))} work, or Save New Work."
+            )
+        elif work:
+            tip = "Save the open scene as the next version of the selected work."
+        else:
+            tip = "Pick a work to add the open scene to."
+        self.ingest_button.setToolTip(tip)
         self.new_work_button.setEnabled(bool(category))
 
     def _formats(self: MainWindow) -> tuple[list[str], str]:
@@ -1434,6 +1448,15 @@ class DccActions:
     def increment_version(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")
         if not ctx:
+            return
+        if ctx.get("is_latest") is False and not confirm(
+            self,
+            "Increment from an older version?",
+            f"The open scene is v{int(ctx.get('number') or 0):03d}; "
+            f"{ctx.get('latest_text', 'a newer version exists')}. Increment Version saves "
+            "it as the next version on top, and records which version it came from.",
+            action="Increment anyway",
+        ):
             return
         if not run_preflight(self, "increment"):
             return
@@ -1630,23 +1653,56 @@ class DccActions:
         if ctx:
             self.reveal_work(ctx["work_id"], ctx.get("work_version_id"))
 
+    def _settle_unsaved(self: MainWindow, question: str, verb: str = "Load") -> bool | None:
+        """Before opening another scene (TM5-155): None to stop; else whether to drop the
+        open scene's changes (``force``). With unsaved changes in a work version the artist
+        picks Increment, then ``verb`` (the changes become the next version, never saved
+        over one), Discard and ``verb``, or Cancel. An untitled scene, or one that is no
+        work version, can only be discarded here: Save New Work keeps it."""
+        self.refresh_dcc_state()
+        state = self.dcc_state or {}
+        if not state.get("modified"):
+            return False
+        ctx = state.get("context")
+        dialog = FormDialog(self, "Unsaved Changes", question, action=f"Increment, then {verb}")
+        if ctx:
+            dialog.add_hint(
+                "about",
+                f"{ctx.get('work_name', 'The open scene')} v{int(ctx.get('number') or 0):03d} "
+                "has unsaved changes. Increment "
+                "Version saves them as the next version first; Discard drops them.",
+            )
+            dialog.add_choice_button("discard", f"Discard and {verb}", danger=True)
+        else:
+            dialog.add_hint(
+                "about",
+                "The open scene has unsaved changes and is not a work version yet. Cancel "
+                "and use Save New Work to keep it, or discard the changes.",
+            )
+            dialog.ok_button.setText(f"Discard and {verb}")
+            set_role(dialog.ok_button, "danger")
+        if ctx:
+            dialog.background = self.background
+            dialog.busy_text = f"{display_name((self.api.dcc or {}).get('name'))} is saving..."
+            # The main button only: Discard closes the dialog without running this.
+            dialog.apply = lambda _d: _ok(
+                self.api.call(
+                    "dcc.increment_version", notes=f"Saved before: {question.rstrip('?')}"
+                )
+            )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        if ctx and not dialog.choice:
+            self.set_status(str((dialog.result_value or {}).get("message") or "Saved"))
+        return True
+
     def load_in_dcc(self: MainWindow, work: dict[str, Any], version: dict[str, Any]) -> None:
         self.refresh_dcc_state()
         name = display_name(self.api.dcc.get("name"))
         what = f"{work.get('label', '')} {version['number_text']}"
-        force = False
-        if (self.dcc_state or {}).get("modified"):
-            if not confirm(
-                self,
-                "Load",
-                f"Load {what} in {name}?",
-                "The open scene has unsaved changes. They are lost. Save them first with "
-                "Increment Version to keep them.",
-                action="Discard and Load",
-                danger=True,
-            ):
-                return
-            force = True
+        force = self._settle_unsaved(f"Load {what} in {name}?")
+        if force is None:
+            return
         self.set_status(f"Loading {what} in {name}...")
         self.setCursor(Qt.CursorShape.BusyCursor)
 
@@ -1684,21 +1740,12 @@ class DccActions:
         if not self.can_work_from_publish(version):
             return
         work = self.works_panel.selected_work() or {}
-        self.refresh_dcc_state()
         name = display_name(self.api.dcc.get("name"))
-        force = False
-        if (self.dcc_state or {}).get("modified"):
-            if not confirm(
-                self,
-                "Work from Publish",
-                f"Open {work.get('label', '')} publish {version['number_text']} in {name}?",
-                "The open scene has unsaved changes. They are lost. Save them first with "
-                "Increment Version to keep them.",
-                action="Discard and Open",
-                danger=True,
-            ):
-                return
-            force = True
+        force = self._settle_unsaved(
+            f"Open {work.get('label', '')} publish {version['number_text']} in {name}?", "Open"
+        )
+        if force is None:
+            return
         dcc = normalise_dcc(work.get("dcc"))
         targets = [(f"{work.get('label', '')} (the publishing work)", work["id"])]
         for i in range(self.works_panel.works.count()):
@@ -1755,20 +1802,9 @@ class DccActions:
             return
         work = self.works_panel.selected_work() or {}
         what = f"{work.get('label', '')} publish {version['number_text']}"
-        self.refresh_dcc_state()
-        force = False
-        if (self.dcc_state or {}).get("modified"):
-            if not confirm(
-                self,
-                "Open Read-only",
-                f"Open {what} read-only?",
-                "The open scene has unsaved changes. They are lost. Save them first with "
-                "Increment Version to keep them.",
-                action="Discard and Open",
-                danger=True,
-            ):
-                return
-            force = True
+        force = self._settle_unsaved(f"Open {what} read-only?", "Open")
+        if force is None:
+            return
         self._dcc_action(
             "dcc.open_read_only",
             {"publish_version_id": version["id"], "force": force},

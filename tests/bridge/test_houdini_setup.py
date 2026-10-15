@@ -175,6 +175,9 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
         def request_raise(self):
             self.raised += 1
 
+        def hub_attached(self):
+            return False
+
         def notify(self):
             self.notified += 1
 

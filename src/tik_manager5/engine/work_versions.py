@@ -107,6 +107,7 @@ class WorkVersions:
         from_publish_version: str | None = None,
         delivery: Mapping[str, Any] | None = None,
         selection: bool = False,
+        ingested_from: Mapping[str, Any] | None = None,
     ) -> Record:
         """Save the open scene as the next work version of ``work_id`` and return its record.
 
@@ -121,7 +122,10 @@ class WorkVersions:
 
         ``selection`` (Export Selection as Work, TM5-150): the handler saves only what is
         selected (``handler.save_selection``) and the open scene keeps its own name. The
-        record says ``scope: selection``, and ``derived_from`` is the scene it came from."""
+        record says ``scope: selection``, and ``derived_from`` is the scene it came from.
+
+        ``ingested_from`` (Ingest Version, TM5-155): ``{path, sha256, host}`` of the scene
+        that was open, kept on the record as write-once provenance."""
         self.ctx.authorize(principal, "new_work_version", work_id)
         work = self.ctx.get(work_id, "work")
         if isinstance(derived_from, OpenContext):
@@ -212,6 +216,10 @@ class WorkVersions:
             body["from_publish_version"] = source.id
         if selection:
             body["scope"] = "selection"
+        if ingested_from:
+            body["ingested_from"] = {
+                k: ingested_from[k] for k in ("path", "sha256", "host") if ingested_from.get(k)
+            }
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
         self.ctx.store.promote_claim(work_id, number, token, record.id)
         streams.advance_pointer(

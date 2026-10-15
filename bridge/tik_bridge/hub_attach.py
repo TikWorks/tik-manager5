@@ -31,8 +31,10 @@ NOT_A_WORK_VERSION = (
 
 
 def main_window_handle(handler) -> Optional[int]:
-    """The DCC's main window HWND on Windows (the hub's owner window), else None."""
-    if not sys.platform.startswith("win"):
+    """The DCC's main window id, the hub's owner window: an HWND on Windows, an X11
+    window on Linux (the hub sets it as its transient parent, TM5-155). None on macOS,
+    where another process's window cannot own the hub."""
+    if sys.platform == "darwin":
         return None
     try:
         window = handler.main_window()
@@ -108,7 +110,7 @@ class HubAttach:
         started = self.host()
         if started is None:
             return None
-        if self.hub_running():
+        if self.hub_running() or started.hub_attached():  # one hub per DCC
             started.request_raise()
             return None
         result = _session.launch_hub(
