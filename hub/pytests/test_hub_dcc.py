@@ -9,6 +9,13 @@ from PySide6.QtWidgets import QLabel
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
 
 
+def _drop_deleted():
+    """Delete the widgets a rebuilt panel let go of, so findChild sees only the new ones."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def _items(view):
     return [view.item(i).data(ITEM_ROLE) for i in range(view.count())]
 
@@ -155,6 +162,7 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     window.settle()
     qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
     window.settle()
+    _drop_deleted()
     details = window.details
     cache = details.findChild(QComboBox, "ingest_with:cache")
     preview = details.findChild(QComboBox, "ingest_with:preview")
@@ -181,6 +189,64 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     window.settle()
     newest = window.works_panel.selected_version()
     assert newest["record"]["body"]["inputs"], newest
+
+
+def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QPushButton
+
+    from tik_manager5_hub.views.inventory_dialog import InventoryDialog
+
+    window, info, runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.open_version(_items(window.works_panel.versions)[-1])
+    window.settle()
+    qtbot.waitUntil(lambda: "v001" in window.dcc_bar.scene.text(), timeout=10000)
+    assert window.dcc_bar.inventory.text() == "Scene Inventory"
+
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    versions = window.works_panel.versions
+    old = next(i for i in range(versions.count()) if _items(versions)[i]["number"] == 1)
+    versions.setCurrentRow(old)
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    window.settle()
+    _drop_deleted()
+    window.details.findChild(QPushButton, "reference:cache").click()
+    window.settle()
+    qtbot.waitUntil(lambda: "reference" in (runtime / "maya.log").read_text(), timeout=10000)
+    assert "v001/hero.abc" in (runtime / "maya.log").read_text()
+    qtbot.waitUntil(lambda: window.dcc_bar.inventory.text() == "1 update", timeout=10000)
+
+    seen = []
+
+    def drive(dialog):
+        seen.append(dialog)
+        qtbot.waitUntil(lambda: dialog.loaded and not dialog._busy, timeout=10000)
+        (entry,) = dialog.inputs
+        assert entry["out_of_date"] and entry["number"] == 1 and entry["live_number"] == 2
+        assert dialog.table.item(0, 1).text() == "Reference, cache"
+        dialog.findChild(QPushButton, f"select:{entry['publish_version_id']}").click()
+        qtbot.waitUntil(lambda: "select hero" in (runtime / "maya.log").read_text())
+        qtbot.waitUntil(lambda: not dialog._busy, timeout=10000)
+        dialog.update_all.click()
+        qtbot.waitUntil(
+            lambda: dialog.inputs and dialog.inputs[0]["number"] == 2 and not dialog._busy,
+            timeout=10000,
+        )
+        assert not dialog.inputs[0]["out_of_date"]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(InventoryDialog, "exec", drive)
+    window.dcc_bar.inventory.click()
+    window.settle()
+    assert seen
+    log = (runtime / "maya.log").read_text()
+    assert "remove hero" in log  # no repath in the stand-in: removed and referenced again
+    qtbot.waitUntil(lambda: window.dcc_bar.inventory.text() == "Scene Inventory", timeout=10000)
 
 
 def test_a_refused_scene_action_shows_why():

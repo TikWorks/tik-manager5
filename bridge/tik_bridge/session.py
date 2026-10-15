@@ -1436,11 +1436,16 @@ class Session:
             publish_version_id, number, role, Path(abs_path), mode, namespace=namespace
         )
         plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
+        before = set(self._stamped(publish_version_id))
         try:
             run_ingest(plugin, request, context)
         except PluginFailure as exc:
             details = [exc.detail] if exc.detail else []
             return ActionResult(mode, False, exc.message, details=details)
+        info = {"role": role, "mode": mode, "ingestor": chosen["name"]}
+        for node in self._stamped(publish_version_id):
+            if node not in before:
+                self._note_ingest(node, info)
         verb = "Referenced" if mode == "reference" else "Imported"
         return ActionResult(
             mode,
@@ -1449,6 +1454,152 @@ class Session:
             % (verb, source["work_name"], number, name, chosen["label"]),
             ingested={"ingestor": chosen["name"], "role": role, "path": abs_path},
         )
+
+    def _stamped(self, publish_version_id: str) -> List[Any]:
+        """The scene nodes stamped with ``publish_version_id``."""
+        try:
+            stamps = list(self.handler.iter_input_stamps())
+        except Exception as exc:  # reading stamps never breaks an action
+            LOG.debug("could not read the input stamps: %s", exc)
+            return []
+        return [node for pv_id, _number, node in stamps if pv_id == publish_version_id]
+
+    def _note_ingest(self, node, info: dict) -> None:
+        try:
+            self.handler.write_ingest_info(node, info)
+        except Exception as exc:  # the stamp itself is there; the note only helps updates
+            LOG.debug("could not note how %s came in: %s", node, exc)
+
+    # -- scene inventory ---------------------------------------------------------------------
+
+    def inventory(self) -> List[dict]:
+        """What the open scene uses: one entry per stamped publish version, in the order
+        the stamps are found, with how it came in and whether it is out of date (not its
+        publish's live publish version)."""
+        groups = {}  # type: dict
+        for pv_id, number, node in self.handler.iter_input_stamps():
+            group = groups.setdefault(pv_id, {"number": number, "nodes": [], "info": {}})
+            group["nodes"].append(node)
+            if not group["info"]:
+                group["info"] = self.handler.ingest_info(node) or {}
+        if not groups:
+            return []
+        self.engine.refresh()
+        return [self._inventory_entry(pv_id, group) for pv_id, group in groups.items()]
+
+    def _inventory_entry(self, pv_id: str, group: dict) -> dict:
+        index = self.engine.index
+        info = group["info"]
+        entry = {
+            "publish_version_id": pv_id,
+            "number": int(group["number"] or 0),
+            "nodes": [str(n) for n in group["nodes"]],
+            "mode": str(info.get("mode") or ""),
+            "role": str(info.get("role") or ""),
+            "ingestor": str(info.get("ingestor") or ""),
+            "follows": "pinned",
+            "known": False,
+            "out_of_date": False,
+            "live_id": None,
+            "live_number": None,
+            "latest_number": None,
+            "versions": [],
+            "work_name": "",
+            "category": "",
+            "label": pv_id,
+        }
+        record = index.find(pv_id)
+        if record is None:  # another project's, or not synced here yet
+            return entry
+        ancestors = {r.kind: r for r in index.ancestors(record.id)}
+        work, category = ancestors.get("work"), ancestors.get("category")
+        live = self.engine.resolve(record.parent_id)
+        versions = [
+            {"id": v.id, "number": int(v.body.get("number", 0))}
+            for v in index.publish_versions(record.parent_id)
+        ]
+        entry.update(
+            known=True,
+            work_name=index.label(work.id) if work is not None else "",
+            category=index.label(category.id) if category is not None else "",
+            live_id=live.id if live is not None else None,
+            live_number=int(live.body.get("number", 0)) if live is not None else None,
+            latest_number=max([v["number"] for v in versions], default=None),
+            versions=versions,
+            out_of_date=live is not None and live.id != pv_id,
+        )
+        entry["label"] = "%s (%s)" % (entry["work_name"], entry["category"])
+        return entry
+
+    def update_input(self, publish_version_id: str, to: Optional[str] = None) -> ActionResult:
+        """Move everything stamped with ``publish_version_id`` to ``to`` (default: its
+        publish's live publish version). A reference or cache is repathed in place so the
+        artist's edits stay; anything else is removed and brought in again the way it
+        first came in."""
+        nodes = self._stamped(publish_version_id)
+        if not nodes:
+            return ActionResult("update", False, "Nothing in the scene uses that version.")
+        self.engine.refresh()
+        record = self.engine.index.find(publish_version_id)
+        if to is None and record is not None:
+            live = self.engine.resolve(record.parent_id)
+            to = live.id if live is not None else None
+        if not to:
+            return ActionResult("update", False, "There is no live version to update to.")
+        if to == publish_version_id:
+            return ActionResult("update", True, "Already up to date.")
+        info = self.handler.ingest_info(nodes[0]) or {}
+        role, mode = info.get("role") or None, info.get("mode") or "import"
+        try:
+            target, _entry, abs_path, source = self._element(to, role)
+        except LookupError as exc:
+            return ActionResult("update", False, str(exc), error=exc)
+        number = int(target.body.get("number", 0))
+        rest = []
+        try:
+            for node in nodes:
+                if self.handler.replace_input(node, abs_path):
+                    self.handler.write_input_stamp(node, to, number)
+                else:
+                    rest.append(node)
+            for node in rest:
+                self.handler.remove_input(node)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult("update", False, str(exc) or type(exc).__name__, error=exc)
+        if rest:
+            again = self.ingest(to, mode, role, info.get("ingestor") or None)
+            if not again.ok:
+                return ActionResult(
+                    "update",
+                    False,
+                    "Removed the old version but could not bring v%03d in: %s"
+                    % (number, again.message),
+                    details=again.details,
+                )
+        return ActionResult(
+            "update", True, "%s is now v%03d." % (source["work_name"] or "The input", number)
+        )
+
+    def select_input(self, publish_version_id: str) -> ActionResult:
+        """Select what ``publish_version_id`` brought into the scene."""
+        nodes = self._stamped(publish_version_id)
+        try:
+            self.handler.select_nodes(nodes)
+        except Exception as exc:
+            return ActionResult("select", False, str(exc) or type(exc).__name__, error=exc)
+        return ActionResult("select", True, "Selected %d node(s)." % len(nodes))
+
+    def remove_input(self, publish_version_id: str) -> ActionResult:
+        """Take what ``publish_version_id`` brought in out of the scene."""
+        nodes = self._stamped(publish_version_id)
+        if not nodes:
+            return ActionResult("remove", False, "Nothing in the scene uses that version.")
+        try:
+            for node in nodes:
+                self.handler.remove_input(node)
+        except Exception as exc:
+            return ActionResult("remove", False, str(exc) or type(exc).__name__, error=exc)
+        return ActionResult("remove", True, "Removed %d node(s)." % len(nodes))
 
     def _element(self, publish_version_id: str, element: Optional[str]):
         """``(record, element, abs_path, source)`` of a publish version's element:
@@ -1482,6 +1633,7 @@ class Session:
 
     def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):
         """No ingestor plugins here: the DCC handler brings the scene in and stamps it."""
+        before = set(self._stamped(publish_version_id))
         try:
             if hasattr(self.handler, "ingest"):
                 self.handler.ingest(abs_path, publish_version_id, number, mode=mode)
@@ -1491,6 +1643,9 @@ class Session:
                 self.handler.import_scene(abs_path)
         except Exception as exc:  # the DCC's own error, shown in the hub
             return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
+        for node in self._stamped(publish_version_id):
+            if node not in before:
+                self._note_ingest(node, {"role": "", "mode": mode, "ingestor": ""})
         verb = "Referenced" if mode == "reference" else "Imported"
         return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(abs_path)))
 

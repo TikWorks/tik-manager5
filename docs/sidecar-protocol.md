@@ -1398,10 +1398,11 @@ Check = {                               // one validator's result (dcc.validate,
 ```
 
 #### `dcc.state`
-`{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq}`.
-`context` is null when the open scene is not a work version; otherwise
+`{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq,
+updates: integer}`. `context` is null when the open scene is not a work version; otherwise
 `{work_version_id, work_id, category_id, task_id, number, author, mine, frozen, path,
-category, work_name, scene_path, file_format, label}`.
+category, work_name, scene_path, file_format, label}`. `updates` counts the scene's inputs
+that are not their publish's live publish version (the DCC bar's "2 updates").
 
 #### `dcc.wait`
 `{since?: integer = 0, timeout_ms?: integer = 25000}` (at most 60000) → `{seq, raise}`.
@@ -1489,6 +1490,26 @@ version lists the publish version among its inputs. `ingested` says
 `{ingestor, role, path}`. With no ingestor plugins loaded, the DCC handler brings the
 element in. Without `publish_version_id`, `path` is imported or referenced as a plain
 file.
+
+#### `dcc.inventory`
+`{handle}` → `{inputs: Input[], updates: integer}`: what the open scene uses, read from
+its input stamps, one `Input` per publish version: `{publish_version_id, number, nodes,
+mode, role, ingestor, follows, known, out_of_date, live_id, live_number, latest_number,
+versions: [{id, number}], work_name, category, label}`. `mode`, `role` and `ingestor`
+say how it came in (empty for stamps written before TM5 noted them); `follows` is
+`"pinned"` until stable LIVE and PRO paths exist; `known` is false for a publish version
+this project does not have.
+
+#### `dcc.update_input`
+`{handle, publish_version_id, to?: Id | null}` → `DccResult`. Moves what
+`publish_version_id` brought in to `to` (default: its publish's live publish version). A
+reference or a cache that reads a file is repathed in place, so edits on it stay, and
+restamped; anything else is removed and brought in again with the same element role,
+mode and ingestor.
+
+#### `dcc.select_input`, `dcc.remove_input`
+`{handle, publish_version_id}` → `DccResult`. Select, or take out of the scene, what
+`publish_version_id` brought in.
 
 #### `dcc.ingestors`
 `{handle}` → `{ingestors: [{name, label, roles, extensions, modes, description}]}`: the

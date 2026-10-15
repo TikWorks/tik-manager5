@@ -65,6 +65,8 @@ class FakeCmds:
             self.add_node(ns + "RN", "reference")
             self.add_node(ns + ":geo", referenced=True)
             return [ns + ":geo"]
+        if kwargs.get("loadReference") or kwargs.get("removeReference"):
+            return None
         if kwargs.get("i"):
             self.add_node("|imported_grp")
             self.add_node("|imported_grp|child")
@@ -72,6 +74,11 @@ class FakeCmds:
         raise AssertionError(f"unexpected file call {args} {kwargs}")
 
     def referenceQuery(self, target, **kwargs):  # noqa: N802
+        if kwargs.get("nodes"):
+            prefix = target[: -len("RN")] + ":"
+            return [n for n in self.nodes if n.startswith(prefix)]
+        if kwargs.get("filename"):
+            return "/pub/" + target[: -len("RN")] + ".ma"
         if kwargs.get("referenceNode"):
             return target.split(":")[0] + "RN"
         if kwargs.get("isNodeReferenced"):
@@ -141,6 +148,21 @@ class FakeCmds:
                 if attr in data["attrs"] and fnmatch.fnmatch(n.split(":")[-1], pattern)
             ]
         raise AssertionError((args, kwargs))
+
+    def listRelatives(self, node, **kwargs):  # noqa: N802
+        kind = kwargs.get("type")
+        return [
+            n
+            for n, data in self.nodes.items()
+            if n.startswith(node + "|") and (kind is None or data["type"] == kind)
+        ]
+
+    def select(self, nodes, **kwargs):
+        self._log("select", (list(nodes),), kwargs)
+
+    def delete(self, node):
+        self._log("delete", (node,), {})
+        self.nodes.pop(node)
 
     def playblast(self, **kwargs):
         self._log("playblast", (), kwargs)
@@ -257,6 +279,35 @@ def test_stamps_round_trip(maya, tmp_path):
     # Re-stamping a locked attribute unlocks, sets and locks again.
     handler.write_input_stamp("rigRN", "pub-rig", 5)
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["5", True]
+
+
+def test_inventory_hooks(maya, tmp_path):
+    cmds, _ = maya
+    handler = MayaHandler()
+    (ref_node,) = handler.ingest(str(tmp_path / "rig.ma"), "pub-rig", 4, mode="reference")
+    handler.write_ingest_info(ref_node, {"role": "source", "mode": "reference"})
+    assert handler.ingest_info(ref_node) == {"role": "source", "mode": "reference"}
+    assert handler.ingest_info("rig:geo") == {}
+
+    handler.select_nodes([ref_node])
+    assert cmds.calls[-1] == ("select", (["rig:geo"],), {"replace": True})
+
+    assert handler.replace_input(ref_node, str(tmp_path / "rig_v005.mb"))
+    path = str(tmp_path / "rig_v005.mb").replace("\\", "/")
+    assert ("file", (path,), {"loadReference": "rigRN", "type": "mayaBinary"}) in cmds.calls
+
+    cmds.add_node("|hero")
+    cmds.add_node("|hero|heroCacheShape", "gpuCache")
+    cmds.nodes["|hero|heroCacheShape"]["attrs"]["cacheFileName"] = ["old.abc", False]
+    assert handler.replace_input("|hero", "/pub/hero_v002.abc")
+    assert cmds.nodes["|hero|heroCacheShape"]["attrs"]["cacheFileName"][0] == "/pub/hero_v002.abc"
+    (top,) = handler.ingest(str(tmp_path / "set.ma"), "pub-set", 2, mode="import")
+    assert not handler.replace_input(top, "/pub/set_v003.ma")  # an import cannot repath
+
+    handler.remove_input(ref_node)
+    assert ("file", ("/pub/rig.ma",), {"removeReference": True}) in cmds.calls
+    handler.remove_input("|hero")
+    assert "|hero" not in cmds.nodes
 
 
 def test_modified_scene_detection(maya):

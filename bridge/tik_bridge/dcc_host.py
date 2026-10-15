@@ -19,11 +19,14 @@ bridge (``tik_manager5.sidecar`` is imported when the host starts, not at import
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 import threading
 from typing import Any, Callable, Dict, Optional
 
 from tik_bridge.session import ActionResult, Session
+
+LOG = logging.getLogger(__name__)
 
 __all__ = ["DccHost", "DCC_METHODS", "result_dict", "runtime_dir_for"]
 
@@ -45,6 +48,10 @@ DCC_METHODS = (
     "dcc.import",
     "dcc.reference",
     "dcc.ingestors",
+    "dcc.inventory",
+    "dcc.update_input",
+    "dcc.select_input",
+    "dcc.remove_input",
 )
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
@@ -234,13 +241,24 @@ class DccHost:
             except Exception:
                 modified = False
             ctx = None
+            updates = 0
             if handle:
+                try:
+                    inputs = self.session(handle).inventory()
+                    updates = sum(1 for e in inputs if e["out_of_date"])
+                except Exception as exc:  # the badge is a hint; never break the state
+                    LOG.debug("could not read the scene inventory: %s", exc)
                 found = self.session(handle).context()
                 if found is not None:
                     ctx = dataclasses.asdict(found)
                     ctx["open_by"] = [o.text for o in found.open_by]
                     ctx["label"] = found.long_label
-            return {"scene": scene or "", "modified": modified, "context": ctx}
+            return {
+                "scene": scene or "",
+                "modified": modified,
+                "context": ctx,
+                "updates": updates,
+            }
 
         out = self._call_in_main(read)
         out.update({"dcc": self.info(), "seq": self._seq})
@@ -337,6 +355,13 @@ class DccHost:
             result = self._call_in_main(act)
         self.notify()
         return result_dict(result)
+
+    def inventory(self, handle: str) -> Dict[str, Any]:
+        """``Session.inventory`` on the main thread, with how many entries are out of date."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            entries = self._call_in_main(session.inventory)
+        return {"inputs": entries, "updates": sum(1 for e in entries if e["out_of_date"])}
 
     def ingestors(self, handle: str) -> Dict[str, Any]:
         """The ingestors loaded for this DCC in the project, for the hub's "Ingest with"."""
@@ -543,6 +568,36 @@ class DccHost:
                     Param("namespace", "string", required=False, default=""),
                 ),
             )
+        pv = Param("publish_version_id", "id")
+        add(
+            "dcc.inventory",
+            "What the open scene uses: one entry per stamped publish version, how it came "
+            "in, and whether it is out of date.",
+            lambda api, p: host.inventory(p["handle"]),
+            (handle,),
+        )
+        add(
+            "dcc.update_input",
+            "Move what a publish version brought in to another one (default: its live one).",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.update_input(p["publish_version_id"], p["to"])
+            ),
+            (handle, pv, Param("to", "id", required=False, nullable=True)),
+        )
+        add(
+            "dcc.select_input",
+            "Select in the scene what a publish version brought in.",
+            lambda api, p: host.run(
+                p["handle"], lambda s: s.select_input(p["publish_version_id"]), False
+            ),
+            (handle, pv),
+        )
+        add(
+            "dcc.remove_input",
+            "Take what a publish version brought in out of the scene.",
+            lambda api, p: host.run(p["handle"], lambda s: s.remove_input(p["publish_version_id"])),
+            (handle, pv),
+        )
         add(
             "dcc.ingestors",
             "The ingestor plugins loaded for this DCC: name, label, roles, extensions, modes.",

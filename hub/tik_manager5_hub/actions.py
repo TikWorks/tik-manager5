@@ -39,6 +39,7 @@ from tik_manager5_hub.dccs import (
 from tik_manager5_hub.owner import set_owner
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
+from tik_manager5_hub.views.inventory_dialog import InventoryDialog
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.publish_window import PublishWindow
 from tik_manager5_hub.views.works_panel import WorksPanel
@@ -683,6 +684,7 @@ class DccActions:
         self.dcc_bar.increment_requested.connect(self.increment_version)
         self.dcc_bar.publish_requested.connect(self.publish_scene)
         self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
+        self.dcc_bar.inventory_requested.connect(self.show_inventory)
         self._update_project_ui()
         self.refresh_dcc_state()
         api = self.api
@@ -969,6 +971,16 @@ class DccActions:
         if ingestor:
             params["ingestor"] = ingestor
         self.background.run(lambda: _ok(self.api.call(f"dcc.{mode}", **params)), done, failed)
+
+    def show_inventory(self: MainWindow) -> None:
+        """The scene inventory of the attached DCC's open scene (TM5-112)."""
+        if not self.api.dcc or not self.api.is_open:
+            return
+        dialog = InventoryDialog(self.api, self.background, parent=self)
+        dialog.changed.connect(self.refresh_dcc_state)
+        dialog.load()
+        dialog.exec()
+        self.refresh_dcc_state()
 
     def load_ingestors(self: MainWindow) -> None:
         """Ask the attached DCC once per project which ingestors it has; the details panel

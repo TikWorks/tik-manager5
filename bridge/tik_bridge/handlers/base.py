@@ -42,6 +42,7 @@ __all__ = [
     "METADATA_SCENE_KEYS",
     "STAMP_ID_ATTR",
     "STAMP_NUMBER_ATTR",
+    "STAMP_INGEST_ATTR",
 ]
 
 LOG = logging.getLogger(__name__)
@@ -49,6 +50,8 @@ LOG = logging.getLogger(__name__)
 #: Attribute names of an input stamp on a DCC node.
 STAMP_ID_ATTR = "tikPublishVersionId"
 STAMP_NUMBER_ATTR = "tikPublishVersionNumber"
+#: How the stamped node came in, as JSON: ``{"role", "mode", "ingestor"}``.
+STAMP_INGEST_ATTR = "tikIngest"
 
 
 class FrameRanges(NamedTuple):
@@ -329,6 +332,29 @@ class DccHandler:
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         """Mark ``node`` (a reference or an imported top node) as coming from a publish version."""
         raise NotImplementedError("%s cannot stamp scene nodes" % self.name)
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        """Note on a stamped ``node`` how it came in (``role``, ``mode``, ``ingestor``), so
+        the scene inventory can update or switch it the same way. Optional."""
+
+    def ingest_info(self, node) -> dict:
+        """What :meth:`write_ingest_info` noted on ``node``; empty when nothing was."""
+        return {}
+
+    def select_nodes(self, nodes: List[Any]) -> None:
+        """Select ``nodes`` in the scene (the inventory's Select)."""
+        raise NotImplementedError("%s cannot select scene nodes" % self.name)
+
+    def remove_input(self, node) -> None:
+        """Take a stamped ``node`` out of the scene: unload and remove a reference, delete
+        an imported node (the inventory's Remove, and Update when it cannot repath)."""
+        raise NotImplementedError("%s cannot remove scene nodes" % self.name)
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Point a stamped ``node`` at ``abs_path`` in place (a reference or a cache that
+        reads a file), keeping the artist's edits on it. False when ``node`` cannot be
+        repathed: the inventory then removes it and brings the new version in."""
+        return False
 
     # -- hooks, as TM4's MainCore -------------------------------------------------
 

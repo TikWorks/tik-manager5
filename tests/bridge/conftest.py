@@ -22,6 +22,10 @@ class FakeHandler(DccHandler):
         self.modified = False
         self.stamps: dict[str, tuple[str, int]] = {}
         self.saves: list[tuple[str, str]] = []
+        self.ingest_notes: dict[str, dict] = {}
+        self.selected: list = []
+        self.removed: list[str] = []
+        self.repathed: list[tuple[str, str]] = []
 
     def get_dcc_version(self) -> str:
         return "2025"
@@ -58,6 +62,26 @@ class FakeHandler(DccHandler):
 
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         self.stamps[str(node)] = (publish_version_id, int(number))
+
+    def write_ingest_info(self, node, info) -> None:
+        self.ingest_notes[str(node)] = dict(info)
+
+    def ingest_info(self, node) -> dict:
+        return dict(self.ingest_notes.get(str(node), {}))
+
+    def select_nodes(self, nodes) -> None:
+        self.selected = list(nodes)
+
+    def remove_input(self, node) -> None:
+        self.stamps.pop(str(node))
+        self.ingest_notes.pop(str(node), None)
+        self.removed.append(str(node))
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        if not str(node).endswith("RN"):  # only "references" repath in place
+            return False
+        self.repathed.append((str(node), os.path.basename(abs_path)))
+        return True
 
 
 @pytest.fixture

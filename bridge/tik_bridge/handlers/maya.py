@@ -14,11 +14,13 @@ Python 3.9 syntax: this file runs inside Maya.
 
 from __future__ import annotations
 
+import json
 import os
-from typing import List, Optional, Tuple
+from typing import Any, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import (
     STAMP_ID_ATTR,
+    STAMP_INGEST_ATTR,
     STAMP_NUMBER_ATTR,
     DccHandler,
     FrameRanges,
@@ -219,6 +221,55 @@ class MayaHandler(DccHandler):
                 except (TypeError, ValueError):
                     number = 0
             yield publish_version_id, number, node
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        self._set_locked_string(node, STAMP_INGEST_ATTR, json.dumps(dict(info), sort_keys=True))
+
+    def ingest_info(self, node) -> dict:
+        cmds = _cmds()
+        if not cmds.attributeQuery(STAMP_INGEST_ATTR, node=node, exists=True):
+            return {}
+        try:
+            info = json.loads(cmds.getAttr("%s.%s" % (node, STAMP_INGEST_ATTR)) or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    def select_nodes(self, nodes: List[Any]) -> None:
+        cmds = _cmds()
+        picked = []
+        for node in nodes:
+            if cmds.nodeType(node) == "reference":
+                # A reference node is not in the outliner: select what it brought in.
+                picked.extend(cmds.referenceQuery(node, nodes=True, dagPath=True) or [])
+            else:
+                picked.append(node)
+        cmds.select(picked, replace=True)
+
+    def remove_input(self, node) -> None:
+        cmds = _cmds()
+        if cmds.nodeType(node) == "reference":
+            path = cmds.referenceQuery(node, filename=True)
+            cmds.file(path, removeReference=True)
+        else:
+            cmds.delete(node)
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Reload a reference from ``abs_path`` (its edits stay), or point a gpuCache at
+        it; anything else cannot be repathed."""
+        cmds = _cmds()
+        path = str(abs_path).replace("\\", "/")
+        if cmds.nodeType(node) == "reference":
+            file_type = MAYA_FILE_TYPES.get(os.path.splitext(path)[1].lower())
+            options = {"type": file_type} if file_type else {}
+            cmds.file(path, loadReference=node, **options)
+            return True
+        shapes = cmds.listRelatives(node, shapes=True, type="gpuCache", fullPath=True) or []
+        if not shapes:
+            return False
+        for shape in shapes:
+            cmds.setAttr(shape + ".cacheFileName", path, type="string")
+        return True
 
     # -- ingest (TM4's ingest/source.py) ---------------------------------------------------
 

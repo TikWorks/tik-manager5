@@ -41,6 +41,7 @@ class DccBar(QFrame):
     increment_requested = Signal()
     publish_requested = Signal()
     show_scene_requested = Signal()
+    inventory_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -62,6 +63,10 @@ class DccBar(QFrame):
         layout.addWidget(self.name)
         layout.addWidget(self.scene)
         layout.addWidget(self.detail, 1)
+        self.inventory = QPushButton("Scene Inventory")
+        set_role(self.inventory, "ghost")
+        self.inventory.clicked.connect(self.inventory_requested.emit)
+        layout.addWidget(self.inventory)
         self.increment = QPushButton("Increment Version")
         self.increment.clicked.connect(self.increment_requested.emit)
         self.publish = QPushButton("Publish Scene")
@@ -83,6 +88,17 @@ class DccBar(QFrame):
         self.scene.setEnabled(is_work)
         self.increment.setEnabled(is_work and not busy)
         self.publish.setEnabled(is_work and not busy)
+        updates = int((state or {}).get("updates") or 0)
+        self.inventory.setText(
+            f"{updates} update{'s' if updates != 1 else ''}" if updates else "Scene Inventory"
+        )
+        set_role(self.inventory, "updates" if updates else "ghost")
+        self.inventory.setToolTip(
+            f"{updates} publish version{'s' if updates != 1 else ''} in this scene "
+            "are not the live one. Open the inventory to update them."
+            if updates
+            else "What this scene uses, which version, and what is out of date"
+        )
         tip = "" if is_work else "Open or save a work version first."
         self.increment.setToolTip(tip or "Save the open scene as the next work version.")
         self.publish.setToolTip(tip or "Validate, extract and publish the open work version.")

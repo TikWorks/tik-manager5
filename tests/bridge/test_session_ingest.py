@@ -55,7 +55,8 @@ class IngestAlembic(Ingestor):
     def ingest(self, request, context):
         SEEN.append((self.name, request.mode, request.role, context.category, request.path.name))
         SEEN.append(("metadata", dict(context.metadata), dict(context.source_metadata)))
-        context.dcc.write_input_stamp("hero_abc", request.publish_version_id, request.number)
+        node = "heroRN" if request.mode == "reference" else "hero_abc"
+        context.dcc.write_input_stamp(node, request.publish_version_id, request.number)
         return self.stamp(request)
 
 
@@ -94,11 +95,23 @@ def published(project, handler):
     model_task = engine.create_task(project["shot"].id, "model", ["Model"])
     (model,) = engine.children(model_task.id, "category")
     engine.set_setting("categories", "Model", {"type": "asset"})
-    assert session.new_work(model.id, "hero", "model").ok
+    model_work = session.new_work(model.id, "hero", "model")
+    assert model_work.ok
     result = session.publish("hero model")
     assert result.ok, (result.message, result.details)
     assert session.new_work(project["category"].id, "main", "anim").ok
+    session.model_work_version = model_work.work_version
     return session, result.publish_version
+
+
+def _publish_model_again(session):
+    """The modeller publishes hero v002; the animator's scene is open again after."""
+    anim = session.context().work_version_id
+    assert session.open_work_version(session.model_work_version.id).ok
+    again = session.publish("hero v2")
+    assert again.ok, again.message
+    assert session.open_work_version(anim).ok
+    return again.publish_version
 
 
 def test_reference_goes_through_the_best_ingestor_with_the_source_category(published, handler):
@@ -108,7 +121,7 @@ def test_reference_goes_through_the_best_ingestor_with_the_source_category(publi
     assert SEEN[0] == ("alembic", "reference", "alembic", "Model", "hero.abc")
     assert result.ingested["ingestor"] == "alembic"
     assert "with Ingest Alembic" in result.message
-    assert handler.stamps["hero_abc"] == (pv.id, 1)
+    assert handler.stamps["heroRN"] == (pv.id, 1)
     # The animator's next work version knows it uses the model.
     saved = session.increment_version("with the model")
     assert pv.id in saved.work_version.body["inputs"]
@@ -165,3 +178,52 @@ def test_rank_ingestors_role_then_extension_then_any():
     ]
     assert [e["name"] for e in rank_ingestors(entries, "alembic", "x.abc", "reference")] == ["role"]
     assert [e["name"] for e in rank_ingestors(entries, "preview", "x.jpg")] == ["any"]
+
+
+def test_inventory_says_what_the_scene_uses_and_updates_a_reference_in_place(published, handler):
+    session, pv = published
+    assert session.inventory() == []
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    (entry,) = session.inventory()
+    assert (entry["number"], entry["mode"], entry["role"], entry["ingestor"]) == (
+        1,
+        "reference",
+        "alembic",
+        "alembic",
+    )
+    assert entry["label"] == "model_Model_hero (Model)" and entry["nodes"] == ["heroRN"]
+    assert not entry["out_of_date"] and entry["live_number"] == 1
+
+    v2 = _publish_model_again(session)
+    (entry,) = session.inventory()
+    assert entry["out_of_date"] and entry["live_number"] == 2
+    assert [v["number"] for v in entry["versions"]] == [1, 2]
+
+    result = session.update_input(pv.id)
+    assert result.ok and result.message == "model_Model_hero is now v002."
+    assert handler.repathed == [("heroRN", "hero.abc")]
+    assert handler.stamps["heroRN"] == (v2.id, 2)
+    assert handler.ingest_notes["heroRN"]["mode"] == "reference"  # the note stays
+    assert not session.inventory()[0]["out_of_date"]
+
+
+def test_an_import_is_removed_and_brought_in_again(published, handler):
+    session, pv = published
+    assert session.ingest(pv.id, "import", element="alembic").ok
+    v2 = _publish_model_again(session)
+    SEEN.clear()
+    result = session.update_input(pv.id, to=v2.id)
+    assert result.ok, result.message
+    assert handler.removed == ["hero_abc"]
+    assert SEEN[0][:3] == ("alembic", "import", "alembic")
+    assert handler.stamps["hero_abc"] == (v2.id, 2)
+    assert session.update_input(v2.id).message == "Already up to date."
+
+
+def test_select_and_remove_an_input(published, handler):
+    session, pv = published
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    assert session.select_input(pv.id).ok and handler.selected == ["heroRN"]
+    assert session.remove_input(pv.id).ok
+    assert session.inventory() == []
+    assert not session.remove_input(pv.id).ok

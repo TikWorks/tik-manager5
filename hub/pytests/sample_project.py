@@ -683,6 +683,7 @@ def maya(runtime_dir: Path) -> None:
             self.modified = False
             self.hue = 0.6
             self.stamps: dict[str, tuple[str, int]] = {}
+            self.notes: dict[str, dict] = {}
 
         def get_dcc_version(self) -> str:
             return "2025"
@@ -728,6 +729,22 @@ def maya(runtime_dir: Path) -> None:
 
         def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
             self.stamps[str(node)] = (publish_version_id, int(number))
+
+        def write_ingest_info(self, node, info) -> None:
+            self.notes[str(node)] = dict(info)
+
+        def ingest_info(self, node) -> dict:
+            return dict(self.notes.get(str(node), {}))
+
+        def select_nodes(self, nodes) -> None:
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"select {' '.join(map(str, nodes))}\n")
+
+        def remove_input(self, node) -> None:
+            self.stamps.pop(str(node), None)
+            self.notes.pop(str(node), None)
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"remove {node}\n")
 
     # The Animation category's publish (TM4's: forbidden_nodes and turtle, then source,
     # alembic and preview) as stand-in plugins, loaded the way TIK_PLUGIN_PATH loads them.
