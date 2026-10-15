@@ -1388,17 +1388,21 @@ def _type_of(record: Record, index=None) -> str:
     return ""
 
 
-def _project_file(engine: Engine, rel_path: Any, check: bool = True) -> dict[str, Any] | None:
+def _project_file(
+    engine: Engine, rel_path: Any, check: bool = True, folder: bool = False
+) -> dict[str, Any] | None:
     """``{abs_path, exists}`` for a project-relative POSIX path, or None when the path
-    is empty or would leave the project root. Unchecked, ``exists`` is None: no file
-    system call, which matters for hundreds of versions on a share."""
+    is empty or would leave the project root (``folder``: the path is a bundle's folder).
+    Unchecked, ``exists`` is None: no file system call, which matters for hundreds of
+    versions on a share."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         return None
     root = Path(os.path.abspath(engine.project_root))
     target = Path(os.path.abspath(engine.ctx.abs_path(rel_path)))
     if target != root and root not in target.parents:
         return None
-    return {"abs_path": str(target), "exists": target.is_file() if check else None}
+    exists = (target.is_dir() if folder else target.is_file()) if check else None
+    return {"abs_path": str(target), "exists": exists}
 
 
 def _existing(engine: Engine, rel_path: Any, check: bool = True) -> str | None:
@@ -1417,9 +1421,10 @@ def _readable(engine: Engine, record_id: str) -> bool:
 
 @method(
     "files.exist",
-    "Which of these absolute paths are existing files: for checking only what is on screen "
-    "(the selected version's scene, the thumbnails in view) after a details call with "
-    "check_files false. Paths outside the project are reported false without a look.",
+    "Which of these absolute paths are existing files, or folders (a bundle element): for "
+    "checking only what is on screen (the selected version's scene, the thumbnails in "
+    "view) after a details call with check_files false. Paths outside the project, and "
+    "the project root itself, are reported false without a look.",
     (HANDLE, Param("paths", "array", description="absolute file paths")),
     result="{exists: {[path: string]: boolean}}",
 )
@@ -1431,8 +1436,8 @@ def _files_exist(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw, str) or not raw:
             continue
         target = Path(os.path.abspath(raw))
-        inside = target == root or root in target.parents
-        out[raw] = bool(inside and target.is_file())
+        inside = root in target.parents
+        out[raw] = bool(inside and (target.is_file() or target.is_dir()))
     return {"exists": out}
 
 
@@ -1589,8 +1594,12 @@ def _input_dict(index, input_id: Any) -> dict[str, Any]:
 def _element_dict(
     engine: Engine, element: Mapping[str, Any], entry: Any, check: bool = True
 ) -> dict[str, Any]:
-    found = _project_file(engine, element.get("path"), check)
+    bundled = bool(element.get("bundled"))
+    found = _project_file(engine, element.get("path"), check, folder=bundled)
+    pieces = element.get("pieces") if isinstance(element.get("pieces"), Mapping) else {}
     return {
+        "bundled": bundled,
+        "pieces": {str(k): dict(v) for k, v in pieces.items() if isinstance(v, Mapping)},
         "role": str(element.get("role", "")),
         "path": str(element.get("path", "")),
         "abs_path": found["abs_path"] if found else None,

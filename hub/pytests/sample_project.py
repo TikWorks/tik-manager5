@@ -34,7 +34,7 @@ import zlib
 from pathlib import Path
 
 from tik_manager5.engine import Engine, Principal
-from tik_manager5.plugins import Extractor, ValidationResult, Validator
+from tik_manager5.plugins import ExtractedElement, Extractor, ValidationResult, Validator
 
 ARDA = Principal("arda", "Arda Kutlu", "user")
 ANIL = Principal("anil", "Anil Demir", "user")
@@ -168,7 +168,7 @@ def build(root: Path) -> dict:
     work(sh10, "anim", "Animation", "blocking", "maya", 2, 0.95)
     light, _ = work(sh10, "light", "Lighting", "main", "houdini", 2, 0.66)
     work(sh10, "comp", "Comp", "main", "nuke", 3, 0.5)
-    work(sh20, "anim", "Layout", "main", "maya", 1, 0.3)
+    layout, layout_versions = work(sh20, "anim", "Layout", "main", "maya", 1, 0.3)
 
     def extract(directory: Path):
         (directory / "hero.abc").write_bytes(b"alembic" * 2000)
@@ -185,6 +185,27 @@ def build(root: Path) -> dict:
 
     engine.publish(anim_versions[-1].id, anim_extract, "cache", inputs=[geo2.id])
 
+    def layout_extract(directory: Path):
+        # A playblast bundle: one image sequence per camera, its pieces named.
+        (directory / "layout.ma").write_text("maya layout")
+        folder = directory / "layout_preview"
+        folder.mkdir()
+        pieces = {}
+        for camera in ("persp", "shotCam"):
+            for frame in (1001, 1002, 1003):
+                (folder / f"{camera}.{frame}.jpg").write_bytes(b"jpg")
+            pieces[camera] = {
+                "path": f"{camera}.1001-1003#.jpg",
+                "extension": ".jpg",
+                "sequential": True,
+            }
+        return [
+            ("source", directory / "layout.ma"),
+            ExtractedElement("preview", folder, {"bundle_info": pieces}),
+        ]
+
+    engine.publish(layout_versions[0].id, layout_extract, "source", notes="Blocking cameras")
+
     # Other artists have works open (presence notes, as their DCC panels write them).
     anil = Engine.open(root, ANIL, host="ws-anil")
     anil.open_presence(anim.id, anim_versions[-1].id, dcc="maya")
@@ -198,6 +219,8 @@ def build(root: Path) -> dict:
         "anim_work_name": anim.body["name"],
         "anim_category_id": anim.parent_id,
         "anim_task_id": anim_task.id,
+        "layout_work_id": layout.id,
+        "layout_category_id": layout.parent_id,
         "hero_model_work_id": hero_model.id,
         "hero_model_work_name": hero_model.body["name"],
         "hero_model_category_id": hero_model.parent_id,
@@ -867,6 +890,23 @@ class IngestAlembic(Ingestor):
         with open(RUNTIME / "maya.log", "a", encoding="utf-8") as handle:
             handle.write("%s %s %s\\n" % (request.mode, context.category, request.path))
         context.dcc.write_input_stamp(request.path.stem, request.publish_version_id, request.number)
+        return self.stamp(request)
+
+
+class ImagePlane(Ingestor):
+    """Image Plane: an image or image sequence on the camera."""
+
+    name = "image_plane"
+    label = "Image Plane"
+    dcc = "maya"
+    extensions = (".jpg", ".png", ".exr")
+
+    def ingest(self, request, context):
+        with open(RUNTIME / "maya.log", "a", encoding="utf-8") as handle:
+            handle.write("image_plane %s %s\\n" % (request.sequential, request.path.name))
+        context.dcc.write_input_stamp(
+            "plane_" + request.path.name.split(".")[0], request.publish_version_id, request.number
+        )
         return self.stamp(request)
 
 

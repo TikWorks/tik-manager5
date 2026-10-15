@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tik_manager5.plugins.ingest import rank_ingestors
+from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
     DccResolver,
@@ -37,6 +37,7 @@ from tik_manager5_hub.dccs import (
     reveal,
 )
 from tik_manager5_hub.owner import set_owner
+from tik_manager5_hub.views.bundle_dialog import BundleDialog
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.inventory_dialog import InventoryDialog
@@ -929,7 +930,11 @@ class DccActions:
             preferred = self.settings.ingestors.get(str(entry.get("role", "")))
             mode = "reference" if reference else "import"
             ranked = rank_ingestors(
-                self.ingestors or [], str(entry.get("role", "")), str(entry.get("path", "")), mode
+                self.ingestors or [],
+                str(entry.get("role", "")),
+                str(entry.get("path", "")),
+                mode,
+                folder=bundle_extensions(entry),
             )
             if preferred in [e["name"] for e in ranked]:
                 ingestor = preferred
@@ -971,6 +976,22 @@ class DccActions:
         if ingestor:
             params["ingestor"] = ingestor
         self.background.run(lambda: _ok(self.api.call(f"dcc.{mode}", **params)), done, failed)
+
+    def ingest_pieces(self: MainWindow, version: dict[str, Any], element: dict[str, Any]) -> None:
+        """Bring chosen pieces of a bundle element in, each with its own ingestor (TM5-113)."""
+        if not self.api.dcc:
+            return
+        dialog = BundleDialog(
+            self.api,
+            self.background,
+            version,
+            element,
+            self.ingestors or [],
+            display_name(self.api.dcc.get("name")),
+            parent=self,
+        )
+        dialog.changed.connect(self.refresh_dcc_state)
+        dialog.exec()
 
     def show_inventory(self: MainWindow) -> None:
         """The scene inventory of the attached DCC's open scene (TM5-112)."""

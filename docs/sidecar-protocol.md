@@ -883,7 +883,10 @@ element `exists` is null. Errors: `WrongKind` if `work_id` is not a work.
 PublishVersionDetail = {
   record: Record, is_live: boolean, is_promoted: boolean, deleted: boolean,
   elements: {role, path, abs_path: string | null, exists: boolean | null,
-             size: number | null, sha256: string | null, entry: boolean}[],
+             size: number | null, sha256: string | null, entry: boolean,
+             bundled: boolean,      // a folder (a bundle), hashed as a whole
+             pieces: {[name]: {path, ...}}  // its pieces, path relative to the folder
+            }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
   thumbnail_path: string | null,
@@ -1482,7 +1485,8 @@ next version of `work_id`.
 version in the DCC. Without `force`, unsaved changes refuse it.
 
 #### `dcc.import`, `dcc.reference`
-`{handle, path?, publish_version_id?, element?, ingestor?, namespace?: string = ""}` →
+`{handle, path?, publish_version_id?, element?, ingestor?, namespace?: string = "",
+piece?: string | null}` →
 `DccResult`. With `publish_version_id`, one of its elements comes in through an
 ingestor plugin: `element` is the element's role or project-relative path (default:
 the entry element) and `ingestor` the plugin's name (default: the best match, by role,
@@ -1490,7 +1494,10 @@ then extension, then one that takes anything). The ingestor gets the publishing 
 category as `category`, the receiving task's metadata as `metadata` and the publishing
 work's as `source_metadata`, and must stamp what it brought in, so the next work
 version lists the publish version among its inputs. `ingested` says
-`{ingestor, role, path}`. With no ingestor plugins loaded, the DCC handler brings the
+`{ingestor, role, path, piece}`. `piece` names one piece of a bundle element (its
+`pieces`): only that piece comes in, its ingestor matched by the piece's extension and
+the request's `sequential` set from it; without it a bundle comes in as its folder. With
+no ingestor plugins loaded, the DCC handler brings the
 element in. Without `publish_version_id`, `path` is imported or referenced as a plain
 file.
 

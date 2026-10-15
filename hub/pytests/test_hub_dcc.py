@@ -252,6 +252,42 @@ def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: window.dcc_bar.inventory.text() == "Scene Inventory", timeout=10000)
 
 
+def test_ingest_chosen_pieces_of_a_bundle(maya_window, qtbot, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog, QPushButton
+
+    from tik_manager5_hub.views.bundle_dialog import BundleDialog
+
+    window, info, runtime = maya_window
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    window.settle()
+    _drop_deleted()
+    seen = []
+
+    def drive(dialog):
+        seen.append(dialog)
+        assert list(dialog.rows) == ["persp", "shotCam"]
+        choice = dialog.rows["shotCam"]["choice"]
+        assert choice.itemText(0) == "Image Plane"
+        assert dialog.rows["shotCam"]["mode"].currentData() == "import"
+        dialog.rows["shotCam"]["tick"].setCheckState(Qt.CheckState.Checked)
+        dialog.ingest_ticked()
+        qtbot.waitUntil(lambda: "shotCam" in dialog.results and not dialog._busy, timeout=10000)
+        assert dialog.results["shotCam"]["ok"], dialog.results
+        assert dialog.rows["shotCam"]["result"].text().startswith("Imported")
+        assert "persp" not in dialog.results  # only the ticked piece came in
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(BundleDialog, "exec", drive)
+    window.details.findChild(QPushButton, "pieces:preview").click()
+    window.settle()
+    assert seen
+    log = (runtime / "maya.log").read_text()
+    assert "image_plane True shotCam.1001-1003#.jpg" in log
+
+
 def test_a_refused_scene_action_shows_why():
     from tik_manager5_hub.actions import _ok, scene_details
     from tik_manager5_hub.api import HubError

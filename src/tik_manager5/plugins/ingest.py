@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-__all__ = ["MATCHES", "ingestor_entry", "rank_ingestors"]
+__all__ = ["MATCHES", "bundle_extensions", "ingestor_entry", "rank_ingestors"]
 
 #: How well an ingestor matches an element, best first.
 MATCHES = ("role", "extension", "any")
@@ -30,18 +30,45 @@ def ingestor_entry(cls: Any) -> dict[str, Any]:
     }
 
 
+def bundle_extensions(element: Mapping[str, Any]) -> list[str] | None:
+    """The extensions of a bundle element's pieces (``rank_ingestors``' ``folder``), or
+    None when ``element`` is not a bundle."""
+    if not element.get("bundled"):
+        return None
+    pieces = element.get("pieces") or {}
+    return sorted(
+        {
+            str(p.get("extension") or _suffix(str(p.get("path", "")))).lower()
+            for p in pieces.values()
+            if isinstance(p, Mapping)
+        }
+        - {""}
+    )
+
+
 def _suffix(path: str) -> str:
     name = str(path).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
     return "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
 
 
 def rank_ingestors(
-    entries: Iterable[Mapping[str, Any]], role: str, path: str, mode: str | None = None
+    entries: Iterable[Mapping[str, Any]],
+    role: str,
+    path: str,
+    mode: str | None = None,
+    *,
+    folder: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The entries that accept a ``role`` element at ``path`` (in ``mode`` when given),
     best match first, each with ``match`` set to one of :data:`MATCHES`. Within a
-    match the given order (the registry's load order) is kept."""
-    suffix = _suffix(path)
+    match the given order (the registry's load order) is kept.
+
+    ``folder`` says ``path`` is a bundle's folder and lists its pieces' extensions: an
+    ingestor written for extensions takes the folder only when it takes every one of
+    them (an image plane takes a folder of .jpg sequences; an Alembic ingestor never
+    takes a playblast folder)."""
+    suffix = "" if folder is not None else _suffix(path)
+    inside = {str(e).lower() for e in folder or ()}
     ranked: list[tuple[int, int, dict[str, Any]]] = []
     for order, entry in enumerate(entries):
         roles = list(entry.get("roles") or ())
@@ -49,6 +76,8 @@ def rank_ingestors(
         if mode is not None and mode not in (entry.get("modes") or ()):
             continue
         if roles and role not in roles:
+            continue
+        if extensions and folder is not None and not (inside and inside <= set(extensions)):
             continue
         if extensions and suffix and suffix not in extensions:
             continue

@@ -35,7 +35,7 @@ import logging
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from tik_manager5.core import canonical
@@ -122,11 +122,54 @@ def inputs_from_paths(ctx: EngineContext, paths: Iterable[str]) -> list[str]:
         for element in record.body.get("elements") or ():
             if isinstance(element, Mapping) and isinstance(element.get("path"), str):
                 owners.setdefault(element["path"], record.id)
-    return list(dict.fromkeys(owners[rel] for rel in wanted if rel in owners))
+    found = []
+    for rel in wanted:
+        # A file inside a bundle (one image of a sequence) belongs to the bundle's folder.
+        candidates = [rel] + [p.as_posix() for p in PurePosixPath(rel).parents][:-1]
+        owner = next((owners[c] for c in candidates if c in owners), None)
+        if owner is not None:
+            found.append(owner)
+    return list(dict.fromkeys(found))
+
+
+def _pieces(meta: Any) -> dict[str, dict[str, Any]] | None:
+    """A bundle's pieces from an extractor's element meta (``pieces``, or TM4's
+    ``bundle_info``): ``{name: {path, ...}}`` with each ``path`` relative to the bundle
+    folder. Only plain values are kept; a piece path that leaves the folder is refused."""
+    if not isinstance(meta, Mapping):
+        return None
+    raw = meta.get("pieces", meta.get("bundle_info"))
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    pieces: dict[str, dict[str, Any]] = {}
+    for name, info in raw.items():
+        if not isinstance(info, Mapping) or not isinstance(info.get("path"), str):
+            raise PublishError(f"bundle piece {name!r} needs a path")
+        rel = PurePosixPath(info["path"].replace("\\", "/"))
+        if rel.is_absolute() or ".." in rel.parts:
+            raise PublishError(f"bundle piece {name!r} must stay inside its folder: {rel}")
+        piece = {
+            k: v for k, v in info.items() if isinstance(v, (str, int, float, bool)) or v is None
+        }
+        piece["path"] = rel.as_posix()
+        pieces[str(name)] = piece
+    return pieces
 
 
 def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
-    """(sha256 hex, size in bytes), read in 1 MiB chunks."""
+    """(sha256 hex, size in bytes), read in 1 MiB chunks. For a folder (a bundle), the
+    hash of its files' relative paths and hashes, sorted, and their total size: the same
+    as ``tik_manager5.workflows.runs.hash_path``."""
+    if os.path.isdir(path):
+        folder = Path(path)
+        tree = hashlib.sha256()
+        total = 0
+        for child in sorted(p for p in folder.rglob("*") if p.is_file()):
+            sha, n = hash_file(child)
+            tree.update(child.relative_to(folder).as_posix().encode("utf-8") + b"\0")
+            tree.update(sha.encode("ascii") + b"\n")
+            total += n
+        return tree.hexdigest(), total
     digest = hashlib.sha256()
     size = 0
     with open(path, "rb") as handle:
@@ -240,8 +283,10 @@ class Publishing:
     ) -> Record:
         """Hash the package, write its manifest and publish version record, move ``live``.
 
-        ``elements`` are ``(role, path)`` pairs; a relative path is relative to the
-        package directory, and every file must be inside it. ``inputs`` (publish
+        ``elements`` are ``(role, path)`` pairs (an extractor's ``ExtractedElement`` is
+        one); a relative path is relative to the package directory, and every file must be
+        inside it. A folder is a bundle: hashed as a whole and recorded ``bundled``, with
+        its ``pieces`` when the element's ``meta`` names them. ``inputs`` (publish
         version ids) defaults to the work version's inputs. ``workflow`` is the
         provenance of the publish workflow that made the package
         (``WorkflowRunResult.provenance()``: name, version, content hash and every
@@ -376,7 +421,9 @@ class Publishing:
         root = Path(os.path.abspath(ticket.directory))
         entries = []
         seen: set[str] = set()
-        for role, path in elements:
+        for element in elements:
+            role, path = element
+            meta = getattr(element, "meta", None)
             if not role or role in seen:
                 raise PublishError(f"element roles must be unique and non-empty: {role!r}")
             seen.add(role)
@@ -388,12 +435,21 @@ class Publishing:
                 raise PublishError(f"{full} is outside the publish version package {root}")
             if full.name == MANIFEST_NAME and full.parent == root:
                 raise PublishError(f"{MANIFEST_NAME} is reserved for the package manifest")
-            if not full.is_file():
+            if full.is_dir() and full != root:
+                pieces = _pieces(meta)
+                if not any(p.is_file() for p in full.rglob("*")):
+                    raise PublishError(f"element {role!r} folder {full} is empty")
+            elif full.is_file():
+                pieces = None
+            else:
                 raise PublishError(f"element {role!r} file {full} does not exist")
             sha, size = hash_file(full)
-            entries.append(
-                {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
-            )
+            entry = {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
+            if full.is_dir():
+                entry["bundled"] = True
+                if pieces:
+                    entry["pieces"] = pieces
+            entries.append(entry)
         return entries
 
     def _number_of(self, record_id: str) -> int | None:
@@ -411,7 +467,7 @@ class Publishing:
         manifest_path = self.package_dir(record) / MANIFEST_NAME
         for element in record.body.get("elements", []):
             path = self.ctx.abs_path(element["path"])
-            if not path.is_file():
+            if not (path.is_dir() if element.get("bundled") else path.is_file()):
                 problems.append(f"{element['role']}: {element['path']} is missing")
                 continue
             sha, size = hash_file(path)

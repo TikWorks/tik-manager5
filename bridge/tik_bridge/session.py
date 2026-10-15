@@ -1095,7 +1095,8 @@ class Session:
                 "%s; publish version v%03d of %s was released unpublished."
                 % (failure, ticket.number, ctx.work_name),
             )
-        elements = [(role, path) for role, path in result.elements]
+        # The extractors' own elements, so a bundle keeps its pieces (meta).
+        elements = _as_elements(e for step in result.steps for e in step.elements)
         roles = [role for role, _path in elements]
         entry = _entry_role(roles)
         validations = _workflow_validations(
@@ -1312,7 +1313,7 @@ class Session:
         for x in outcomes:
             if x.state != "ok":
                 out.append("%s %s: %s" % (x.plugin, x.state, x.message))
-        elements = [(e.role, e.path) for x in outcomes if x.state == "ok" for e in x.elements]
+        elements = _as_elements(e for x in outcomes if x.state == "ok" for e in x.elements)
         if failed or not elements:
             return "Extraction failed", elements
         package = runner.validate(
@@ -1381,9 +1382,14 @@ class Session:
         element: Optional[str] = None,
         ingestor: Optional[str] = None,
         namespace: str = "",
+        piece: Optional[str] = None,
     ) -> ActionResult:
         """Bring one element of a publish version into the open scene (TM4's Import and
         Reference) through an ingestor plugin, and stamp it.
+
+        ``piece`` names one piece of a bundle (one camera's playblast, one texture set):
+        only that piece comes in, matched to an ingestor by its own extension, with the
+        request's ``sequential`` set from the piece. Without it a bundle comes in whole.
 
         ``element`` is the element's role or project-relative path (default: the entry
         element); ``ingestor`` the plugin's name (default: the best match, by role, then
@@ -1401,6 +1407,14 @@ class Session:
         name = os.path.basename(abs_path)
         if not os.path.exists(abs_path):
             return ActionResult(mode, False, "%s is missing on disk." % name)
+        sequential = False
+        if piece:
+            pieces = entry.get("pieces") if isinstance(entry.get("pieces"), Mapping) else {}
+            if piece not in pieces:
+                return ActionResult(mode, False, "%s has no piece %s." % (name, piece))
+            sequential = bool(pieces[piece].get("sequential"))
+            abs_path = os.path.join(abs_path, *str(pieces[piece]["path"]).split("/"))
+            name = "%s of %s" % (piece, name)
         runner = self._plugin_runner()
         registry = getattr(runner, "registry", None)
         loaded = self.ingestors() if registry is not None else []
@@ -1408,9 +1422,16 @@ class Session:
             return self._handler_ingest(abs_path, publish_version_id, number, mode, namespace)
         from pathlib import Path
 
-        from tik_manager5.plugins import IngestRequest, PluginFailure, rank_ingestors, run_ingest
+        from tik_manager5.plugins import (
+            IngestRequest,
+            PluginFailure,
+            bundle_extensions,
+            rank_ingestors,
+            run_ingest,
+        )
 
-        ranked = rank_ingestors(loaded, role, abs_path, mode)
+        folder = None if piece else bundle_extensions(entry)
+        ranked = rank_ingestors(loaded, role, abs_path, mode, folder=folder)
         if ingestor:
             ranked = [e for e in ranked if e["name"] == ingestor]
         if not ranked:
@@ -1433,7 +1454,13 @@ class Session:
             source_metadata=self.metadata(source["work_id"]),
         )
         request = IngestRequest(
-            publish_version_id, number, role, Path(abs_path), mode, namespace=namespace
+            publish_version_id,
+            number,
+            role,
+            Path(abs_path),
+            mode,
+            namespace=namespace,
+            sequential=sequential,
         )
         plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
         before = set(self._stamped(publish_version_id))
@@ -1443,6 +1470,8 @@ class Session:
             details = [exc.detail] if exc.detail else []
             return ActionResult(mode, False, exc.message, details=details)
         info = {"role": role, "mode": mode, "ingestor": chosen["name"]}
+        if piece:
+            info["piece"] = piece
         for node in self._stamped(publish_version_id):
             if node not in before:
                 self._note_ingest(node, info)
@@ -1452,7 +1481,12 @@ class Session:
             True,
             "%s %s v%03d (%s) with %s."
             % (verb, source["work_name"], number, name, chosen["label"]),
-            ingested={"ingestor": chosen["name"], "role": role, "path": abs_path},
+            ingested={
+                "ingestor": chosen["name"],
+                "role": role,
+                "path": abs_path,
+                "piece": piece or None,
+            },
         )
 
     def _stamped(self, publish_version_id: str) -> List[Any]:
@@ -1550,10 +1584,17 @@ class Session:
             return ActionResult("update", True, "Already up to date.")
         info = self.handler.ingest_info(nodes[0]) or {}
         role, mode = info.get("role") or None, info.get("mode") or "import"
+        piece = info.get("piece") or None
         try:
-            target, _entry, abs_path, source = self._element(to, role)
+            target, entry, abs_path, source = self._element(to, role)
         except LookupError as exc:
             return ActionResult("update", False, str(exc), error=exc)
+        if piece:
+            pieces = entry.get("pieces") if isinstance(entry.get("pieces"), Mapping) else {}
+            if piece not in pieces:
+                message = "v%03d has no piece %s." % (int(target.body.get("number", 0)), piece)
+                return ActionResult("update", False, message)
+            abs_path = os.path.join(abs_path, *str(pieces[piece]["path"]).split("/"))
         number = int(target.body.get("number", 0))
         rest = []
         try:
@@ -1567,7 +1608,7 @@ class Session:
         except Exception as exc:  # the DCC's own error, shown in the hub
             return ActionResult("update", False, str(exc) or type(exc).__name__, error=exc)
         if rest:
-            again = self.ingest(to, mode, role, info.get("ingestor") or None)
+            again = self.ingest(to, mode, role, info.get("ingestor") or None, piece=piece)
             if not again.ok:
                 return ActionResult(
                     "update",
@@ -1716,6 +1757,25 @@ def _tailored(workflow, runner, options, out):
     ):
         raise ValueError("Every extract is switched off; switch one on to publish.")
     return dataclasses.replace(workflow, steps=tuple(steps))
+
+
+def _as_elements(items) -> list:
+    """Extractor outputs as ``(role, path)`` pairs the engine commits, keeping an element's
+    ``meta`` (a bundle's pieces) when it has one."""
+    out = []
+    for item in items:
+        role = getattr(item, "role", None)
+        if role is None:
+            out.append(tuple(item))
+            continue
+        meta = dict(getattr(item, "meta", None) or {})
+        if meta:
+            from tik_manager5.plugins import ExtractedElement
+
+            out.append(ExtractedElement(role, item.path, meta))
+        else:
+            out.append((role, item.path))
+    return out
 
 
 def _first_paragraph(cls) -> str:

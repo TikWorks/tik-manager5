@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tik_manager5.plugins.ingest import rank_ingestors
+from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
@@ -62,6 +62,8 @@ class DetailsPanel(QFrame):
     import_requested = Signal(object, bool)
     #: Bring one element in: (publish version, element, ingestor name, "import" or "reference").
     ingest_requested = Signal(object, object, str, str)
+    #: Bring in chosen pieces of a bundle element: (publish version, element).
+    bundle_requested = Signal(object, object)
     set_live_requested = Signal(object)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
     view_requested = Signal(str)
@@ -137,14 +139,22 @@ class DetailsPanel(QFrame):
     def _ingest_row(self, version: dict[str, Any], element: dict[str, Any]) -> None:
         """ "Ingest with" and Import / Reference for one element, or why it cannot come in."""
         role = str(element.get("role", ""))
-        ranked = rank_ingestors(self.ingestors or [], role, str(element.get("path", "")))
+        ranked = rank_ingestors(
+            self.ingestors or [],
+            role,
+            str(element.get("path", "")),
+            folder=bundle_extensions(element),
+        )
         dcc = display_name((self.dcc or {}).get("name"))
-        if not ranked:
+        if not ranked and not element.get("pieces"):
             self.body.addWidget(_label(f"No {dcc} ingestor takes this element.", "muted"))
             return
         row = QHBoxLayout()
         row.setContentsMargins(12, 0, 0, 4)
         choice = QComboBox()
+        # Shrinks with a narrow panel instead of pushing it wider.
+        choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        choice.setMinimumContentsLength(6)
         choice.setObjectName(f"ingest_with:{role}")
         choice.setToolTip(f"The {dcc} ingestor that brings this element in")
         for entry in ranked:
@@ -183,7 +193,23 @@ class DetailsPanel(QFrame):
 
         choice.currentIndexChanged.connect(modes)
         modes()
-        self.body.addLayout(row)
+        if ranked:
+            self.body.addLayout(row)
+        else:  # only its pieces can come in
+            _delete_layout(row)
+        if element.get("pieces"):
+            line = QHBoxLayout()
+            line.setContentsMargins(12, 0, 0, 4)
+            count = len(element["pieces"])
+            pieces = QPushButton(f"Choose from its {count} piece{'s' if count != 1 else ''}...")
+            set_role(pieces, "small")
+            pieces.setObjectName(f"pieces:{role}")
+            pieces.setToolTip("Bring in some of the bundle's pieces, each with its own ingestor")
+            pieces.setEnabled(not version.get("deleted"))
+            pieces.clicked.connect(lambda: self.bundle_requested.emit(version, element))
+            line.addWidget(pieces)
+            line.addStretch(1)
+            self.body.addLayout(line)
 
     def _title(self, caption: str, number: str, badges: list[tuple[str, str]]) -> None:
         self.body.addWidget(_label(caption, "muted"))

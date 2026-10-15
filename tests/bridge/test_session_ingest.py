@@ -42,6 +42,37 @@ class Alembic(Extractor):
         return [self.element(path, role="alembic")]
 
 
+class Preview(Extractor):
+    name = "preview"
+    dcc = "maya"
+    role = "preview"
+
+    def extract(self, output_dir, context):
+        folder = Path(output_dir) / "hero_preview"
+        folder.mkdir()
+        pieces = {}
+        for camera in ("persp", "front"):
+            for frame in (1001, 1002):
+                (folder / f"{camera}.{frame}.jpg").write_text(camera)
+            pieces[camera] = {"path": f"{camera}.1001-1002#.jpg", "sequential": True}
+        return [self.element(folder, role="preview", bundled=True, bundle_info=pieces)]
+
+
+class ImagePlane(Ingestor):
+    name = "image_plane"
+    label = "Image Plane"
+    dcc = "maya"
+    extensions = (".jpg",)
+    modes = ("import",)
+
+    def ingest(self, request, context):
+        SEEN.append((self.name, request.path.name, request.sequential))
+        context.dcc.write_input_stamp(
+            "plane_" + request.path.name.split(".")[0], request.publish_version_id, request.number
+        )
+        return self.stamp(request)
+
+
 class IngestAlembic(Ingestor):
     """Bring an Alembic in, the way the publishing category wants it."""
 
@@ -87,7 +118,7 @@ def published(project, handler):
     """Model publishes hero (source + alembic); a fresh animation scene is open."""
     SEEN.clear()
     registry = PluginRegistry()
-    for plugin in (Source, Alembic, IngestAlembic, AnyFile, Broken):
+    for plugin in (Source, Alembic, Preview, IngestAlembic, ImagePlane, AnyFile, Broken):
         registry.register(plugin)
     runner = WorkflowRunner(registry, "maya", dcc_handler=handler)
     session = Session(project["engine"], handler, runner=runner)
@@ -158,7 +189,7 @@ def test_the_entry_element_by_default_and_unknown_elements(published):
 def test_ingestors_lists_what_is_loaded(published):
     session, _pv = published
     names = [e["name"] for e in session.ingestors()]
-    assert names == ["alembic", "any_file", "broken"]
+    assert names == ["alembic", "image_plane", "any_file", "broken"]
     alembic = session.ingestors()[0]
     assert alembic["description"].startswith("Bring an Alembic in, the way the publishing")
 
@@ -239,3 +270,36 @@ def test_a_file_referenced_by_hand_counts_as_an_input(published, handler, projec
     ]
     saved = session.increment_version("hand-made reference")
     assert saved.work_version.body["inputs"] == [pv.id]
+
+
+def test_a_bundle_piece_comes_in_with_its_own_ingestor(published, handler):
+    session, pv = published
+    preview = next(e for e in pv.body["elements"] if e["role"] == "preview")
+    assert preview["bundled"] and sorted(preview["pieces"]) == ["front", "persp"]
+    result = session.ingest(pv.id, "import", element="preview", piece="front")
+    assert result.ok, result.message
+    assert SEEN == [("image_plane", "front.1001-1002#.jpg", True)]
+    assert result.ingested["piece"] == "front"
+    assert handler.ingest_notes["plane_front"]["piece"] == "front"
+    missing = session.ingest(pv.id, "import", element="preview", piece="top")
+    assert not missing.ok and "has no piece top" in missing.message
+
+
+def test_a_whole_bundle_comes_in_as_its_folder(published):
+    session, pv = published
+    whole = session.ingest(pv.id, "import", element="preview")
+    assert whole.ok and whole.ingested["piece"] is None
+    assert SEEN == [("image_plane", "hero_preview", False)]
+
+
+def test_a_bundle_folder_only_goes_to_ingestors_for_all_its_pieces():
+    entries = [
+        {"name": "alembic", "extensions": [".abc"], "modes": ["import"]},
+        {"name": "plane", "extensions": [".jpg", ".png"], "modes": ["import"]},
+        {"name": "any", "modes": ["import"]},
+    ]
+    ranked = rank_ingestors(entries, "preview", "pub/v001/preview", folder=[".jpg"])
+    assert [e["name"] for e in ranked] == ["plane", "any"]
+    mixed = rank_ingestors(entries, "preview", "pub/v001/preview", folder=[".jpg", ".exr"])
+    assert [e["name"] for e in mixed] == ["any"]
+    assert [e["name"] for e in rank_ingestors(entries, "x", "f", folder=[])] == ["any"]
