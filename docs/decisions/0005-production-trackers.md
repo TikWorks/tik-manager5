@@ -200,3 +200,30 @@ playblast. TM5's publish window does the same, and:
 - Who counts as a supervisor (so may pick approval statuses) waits for the people and
   access work (TM5-120..126); until then the allowlist applies to every publish.
 - Tested against the local fakes only.
+
+## Tracker-driven structure (TM5-145)
+
+TM4 let a studio say the tracker is the source of truth, then left every artist free to
+add, rename and delete subprojects and tasks by hand, so the next sync either undid it or
+duplicated it. In TM5 a project linked with `drives_structure` (New Project from a tracker
+ticks "The tracker owns the structure" by default) is locked where the tracker owns it:
+
+- **Refused in the engine, said in words.** Adding subprojects and tasks anywhere, and
+  renaming, deleting, restoring, retyping, adding categories to or setting the tracker's
+  metadata keys on a linked record, raise `StructureLocked` (a `PermissionDenied`) with
+  where to do it instead: "Shots/SQ010 is managed by Kitsu: add tasks there, then sync with
+  Kitsu." The check sits in the engine, so the hub, the DCC bridge, the CLI and scripts all
+  meet it. Records made here and never linked stay free.
+- **The sync writes as a service person.** Sync and Hide/Restore act as
+  `tik-tracker-sync`, the one principal the lock lets through; its records say so in
+  `created_by`, and a hide stamp keeps who pressed the button (`by`).
+- **An owner can override, on the record.** `Engine.override_lock(reason)` (sidecar:
+  `override_lock` on the create and structure methods) needs `configure` and a reason, and
+  writes a project note "Overrode Kitsu's structure lock: <reason>". The hub shows the lock
+  (disabled buttons and menu items with "Managed by Kitsu" tooltips, a read-only edit
+  dialog); a hub button for the override waits for the supervisor role.
+- **People mapped by email.** Each sync matches the project's people to tracker people by
+  email and keeps `tracker.<name>` `{person_id, email}` on the principal record; logging in
+  from a project marks the person `verified`. Publishing uses it to post as the artist.
+- Who may override (owners only, or supervisors) is settled with the people and access work
+  (TM5-120..126). Tested against the local fakes only.

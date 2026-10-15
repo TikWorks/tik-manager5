@@ -19,14 +19,28 @@ from tik_manager5.engine.auth import (
     ASSIGNMENT_CAPABILITIES,
     CAPABILITIES,
     PRINCIPAL_TYPES,
+    SYNC_PRINCIPAL,
     Principal,
 )
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
+from tik_manager5.engine.errors import (
+    InvalidName,
+    NameCollision,
+    ParentDeleted,
+    StructureLocked,
+    WrongKind,
+)
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
 from tik_manager5.relay.client import check_url
 
 __all__ = ["Projects", "STRUCTURE_KINDS", "VERSION_KINDS"]
+
+#: Annotations a tracker-driven project refuses on linked structure, and what to do instead.
+_LOCKED_FIELDS = {
+    "label": "rename it",
+    "deleted": "delete or restore it",
+    "subproject_type": "change its type",
+}
 
 # Children whose names share one directory on disk.
 _DIR_SIBLINGS = ("subproject", "task")
@@ -39,9 +53,77 @@ STRUCTURE_KINDS = ("subproject", "task", "category")
 VERSION_KINDS = ("work_version", "publish_version")
 
 
+#: How the structure lock names a tracker.
+_TRACKER_LABELS = {"kitsu": "Kitsu", "flow": "Flow", "ftrack": "ftrack"}
+
+
 class Projects:
     def __init__(self, ctx: EngineContext):
         self.ctx = ctx
+        #: Set while an owner overrides a tracker's structure lock (``Engine.override_lock``).
+        self.lock_override: str | None = None
+
+    # The tracker structure lock (TM5-145) ---------------------------------------------
+    def structure_owner(self, record_id: str) -> str | None:
+        """The tracker whose project link drives this project's structure
+        (``drives_structure``), or None."""
+        index = self.ctx.index
+        lineage = index.lineage(record_id) if index.find(record_id) is not None else []
+        project_id = lineage[-1] if lineage else None
+        if project_id is None:
+            return None
+        for field in index.annotated_fields(project_id, "tracker."):
+            value = index.value(project_id, field)
+            if isinstance(value, dict) and value.get("drives_structure"):
+                return tracker_of(field)
+        return None
+
+    def _linked_to(self, record_id: str, tracker: str) -> dict[str, Any] | None:
+        value = self.ctx.index.value(record_id, f"tracker.{tracker}")
+        if isinstance(value, dict) and value.get("id") and value.get("entity"):
+            return value
+        return None
+
+    def _check_lock(
+        self,
+        principal: Principal,
+        record_id: str,
+        what: str,
+        *,
+        linked_only: bool = True,
+        metadata_key: str | None = None,
+    ) -> None:
+        """Refuse a structure change the project's tracker owns. ``linked_only``: only a
+        record linked to the tracker is locked (a rename, delete, restore, type or synced
+        metadata value); otherwise the change is refused anywhere under the project (a new
+        subproject or task)."""
+        if principal.type == "service" and principal.id == SYNC_PRINCIPAL.id:
+            return
+        if self.lock_override is not None:
+            return
+        tracker = self.structure_owner(record_id)
+        if tracker is None:
+            return
+        if linked_only:
+            link = self._linked_to(record_id, tracker)
+            if link is None:
+                return  # made here (an override): not the tracker's
+            if metadata_key is not None and metadata_key not in (link.get("data") or {}):
+                return
+        label = _TRACKER_LABELS.get(tracker, tracker)
+        where = self._path(record_id)
+        raise StructureLocked(
+            f"{where} is managed by {label}: {what} there, then sync with {label}.",
+            tracker,
+        )
+
+    def _path(self, record_id: str) -> str:
+        index = self.ctx.index
+        record = index.get(record_id)
+        if record.kind == "project":
+            return "This project's structure"
+        names = [index.label(r.id) for r in index.ancestors(record_id) if r.kind != "project"]
+        return "/".join([*reversed(names), index.label(record_id)])
 
     # Helpers ---------------------------------------------------------------
     def _parent(self, parent_id: str, allowed: Iterable[str]) -> Record:
@@ -114,6 +196,7 @@ class Projects:
     ) -> Record:
         self.ctx.authorize(principal, "create_subproject", parent_id)
         self._parent(parent_id, ("project", "subproject"))
+        self._check_lock(principal, parent_id, "add subprojects", linked_only=False)
         naming.check_name(name, "subproject name")
         _check_type(subproject_type)
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
@@ -131,6 +214,7 @@ class Projects:
         """Create a task and, as TM4 does, its first categories (``Model``, ``Rig``...)."""
         self.ctx.authorize(principal, "create_task", parent_id)
         self._parent(parent_id, ("project", "subproject"))
+        self._check_lock(principal, parent_id, "add tasks", linked_only=False)
         naming.check_name(name, "task name")
         categories = list(categories)
         for category in categories:
@@ -152,6 +236,7 @@ class Projects:
     def create_category(self, principal: Principal, task_id: str, name: str) -> Record:
         self.ctx.authorize(principal, "create_category", task_id)
         self._parent(task_id, ("task",))
+        self._check_lock(principal, task_id, "add its tasks")
         naming.check_name(name, "category name")
         self._check_collision(name, self._siblings(task_id, ("category",)))
         self._check_label(task_id, "category", name)
@@ -305,6 +390,16 @@ class Projects:
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
             raise WrongKind("annotations cannot be annotated")
+        if target.kind in STRUCTURE_KINDS:
+            if field in _LOCKED_FIELDS:
+                self._check_lock(principal, target_id, _LOCKED_FIELDS[field])
+            elif metadata_key is not None:
+                self._check_lock(
+                    principal,
+                    target_id,
+                    f"change {metadata_key}",
+                    metadata_key=metadata_key,
+                )
         if tracker is not None:
             value = _check_tracker_value(field, value)
         elif setting is not None:

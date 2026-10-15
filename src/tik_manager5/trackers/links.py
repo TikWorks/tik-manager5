@@ -46,6 +46,9 @@ class ProjectLink:
     project_name: str = ""
     push_on_publish: bool = True
     publish_status: str = ""
+    #: The tracker owns the structure: subprojects, tasks and linked categories change
+    #: there and arrive by sync; the engine refuses changing them here (TM5-145).
+    drives_structure: bool = False
 
     def to_value(self) -> dict[str, Any]:
         return {
@@ -54,6 +57,7 @@ class ProjectLink:
             "project_name": self.project_name,
             "push_on_publish": self.push_on_publish,
             "publish_status": self.publish_status,
+            "drives_structure": self.drives_structure,
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -70,6 +74,7 @@ class ProjectLink:
             str(value.get("project_name") or ""),
             bool(value.get("push_on_publish", True)),
             str(value.get("publish_status") or ""),
+            bool(value.get("drives_structure", False)),
         )
 
 

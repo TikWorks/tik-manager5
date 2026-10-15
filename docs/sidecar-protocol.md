@@ -720,6 +720,23 @@ not a subproject, task or category.
 `annotations.set` with `field` `label`, `deleted` or `subproject_type` on these kinds
 applies the same rules, so no client can get around them.
 
+#### A tracker-driven structure (TM5-145)
+
+When a project's tracker link has `drives_structure` (see `tracker.link`), the tracker
+owns the structure: `create.subproject` and `create.task` anywhere in the project, and
+`create.category`, `structure.rename`, `structure.delete`, `structure.restore`,
+`subproject.set_type` and the tracker's metadata keys (`metadata.set`, e.g.
+`start_frame`) on a record linked to that tracker, fail with `PermissionDenied`
+(-32001, `data.type` `StructureLocked`) and a message saying where to make the change,
+e.g. "Shots/SQ010 is managed by Kitsu: add tasks there, then sync with Kitsu."
+Records made here (not linked) stay free. Only the tracker sync (and Hide/Restore from
+`tracker.resolve_finding`) writes there, as the service person `tik-tracker-sync`.
+
+`create.subproject`, `create.task`, `create.category`, `structure.rename`,
+`structure.delete` and `structure.restore` take `override_lock?: string`: a reason, from
+someone with `configure`. The change goes through and the project gets a note
+"Overrode Kitsu's structure lock: <reason>", so the history shows who and why.
+
 ### works, work versions and publish versions (editing from the hub)
 
 Everything below a category, as TM4's right-click menus offer it. Every edit except
@@ -883,6 +900,9 @@ TreeNode = {
   status: string | null, deleted: boolean,
   conflicts: string[],   // fields edited concurrently (see conflicts.list), e.g. ["label"]
   trackers: TreeTrackerLink[]  // production tracker links (see trackers below); [] for works and publishes
+  locked_by: string      // the tracker label that owns this record's structure ("Kitsu"),
+                         // or "" (TM5-145); on the project node, see its trackers'
+                         // drives_structure for adding subprojects and tasks
 }
 
 TreeTrackerLink = {
@@ -891,7 +911,8 @@ TreeTrackerLink = {
   entity: string,        // "project" | "root" | "asset_type" | "asset" | "episode" | "sequence"
                          // | "shot" | "task"
   id: string,            // the tracker's id
-  name: string           // the tracker's name when last synced (may differ from label)
+  name: string,          // the tracker's name when last synced (may differ from label)
+  drives_structure?: boolean  // on the project node: the tracker owns the structure
 }
 ```
 
@@ -1206,7 +1227,9 @@ SyncResult = {
   pulled: { [entity: string]: number },   // how many of each the tracker sent
   dry_run: boolean,
   applied: number,                    // 0 on a dry run
-  failed: SyncFinding[]               // changes that failed while applying (code "failed")
+  failed: SyncFinding[],              // changes that failed while applying (code "failed")
+  people?: number                     // the project's people newly matched to a tracker
+                                      // person by email (TM5-145), when applying
 }
 PushOutcome = {
   publish_version_id: Id, tracker: string,
@@ -1232,6 +1255,7 @@ server and where it comes from. Does not contact the tracker.
 | `password?` | string = `""` | Kitsu, or a Flow person's password |
 | `token?` | string = `""` | an API token or key: a Kitsu bot's token (alone), ftrack's API key or a Flow script's key (with `login`) |
 | `remember?` | boolean = true | save to the user's `trackers.json` |
+| `handle?` | string | an open project: remember the tracker person on the logged-in principal's record (`tracker.<name>` `{user_id, login, verified: true}`) |
 
 → `{user: TrackerUser, credentials: TrackerCredentials}`. Logs in first and saves only
 when the tracker accepted it. -32602 when neither a login with a password nor a token is
@@ -1259,6 +1283,7 @@ none or it cannot be fetched; a missing picture is never an error.
 | `project_id` | string | the tracker project's id (from `tracker.projects`) |
 | `push_on_publish?` | boolean = true | |
 | `publish_status?` | string = `""` | a status name or short name an artist may set (`"wfa"` → `"Waiting For Approval"`); `""` leaves the status |
+| `drives_structure?` | boolean = false | the tracker owns the structure: see "A tracker-driven structure" |
 
 → `{link: ProjectLink, record: Record}` (the annotation). Needs `configure`. The tracker
 project and status are checked first, so a wrong id fails with -32015 and nothing is

@@ -36,6 +36,7 @@ __all__ = [
     "actor_for",
     "ASSIGNMENT_CAPABILITIES",
     "live_assignments",
+    "SYNC_PRINCIPAL",
 ]
 
 CAPABILITIES = frozenset(
@@ -103,6 +104,12 @@ class Principal:
     @property
     def display_name(self) -> str:
         return self.name or self.id
+
+
+#: The service person production tracker sync writes as: the only one who may change a
+#: tracker-driven project's structure (TM5-145). With grants (gateway, server) it needs
+#: ``configure`` on the project like any person.
+SYNC_PRINCIPAL = Principal("tik-tracker-sync", "Tracker sync", "service")
 
 
 def actor_for(principal: Principal | str, host: str | None = None) -> str:

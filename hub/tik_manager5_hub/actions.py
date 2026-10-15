@@ -261,21 +261,26 @@ class StructureActions:
     def edit_node(self: MainWindow, node: dict[str, Any]) -> None:
         kind = node["kind"]
         dialog = FormDialog(self, f"Edit {kind.title()}", self._where(node), action="Save")
-        dialog.add_text("name", "Name", str(node.get("label", "")))
+        name = dialog.add_text("name", "Name", str(node.get("label", "")))
+        locked = str(node.get("locked_by") or "")
         dialog.add_hint(
             "hint",
-            "Renaming changes the name shown everywhere. Folders on disk keep the name they "
-            "were created with.",
+            f"Managed by {locked}: rename it, change its type or its categories there, then sync."
+            if locked
+            else "Renaming changes the name shown everywhere. Folders on disk keep the name "
+            "they were created with.",
         )
+        name.setEnabled(not locked)
         picker = None
         if kind == "subproject":
-            dialog.add_choice(
+            combo = dialog.add_choice(
                 "type",
                 "Type",
                 [(t, t) for t in SUBPROJECT_TYPES],
                 node.get("type") or "asset",
                 editable=True,
             )
+            combo.setEnabled(not locked)
         if kind == "task":
             try:
                 everything = self.api.call("project.tree", include_deleted=True)["nodes"]
@@ -291,6 +296,7 @@ class StructureActions:
             presets, _ticked = _presets((parent or {}).get("type"), self.category_definitions())
             dialog._label("Categories")
             picker = CategoryPicker(presets, (), existing)
+            picker.setEnabled(not locked)
             dialog.add_widget(picker)
         dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
 

@@ -407,6 +407,10 @@ class FtrackTracker:
             str(made.get("id") or version_id),
         )
 
+    def person_id(self, email: str) -> str:
+        """The ftrack user with this email, or ""."""
+        return self._user_id(email)
+
     def _user_id(self, email: str) -> str:
         """The ftrack user with this email, or ""."""
         if not email.strip():

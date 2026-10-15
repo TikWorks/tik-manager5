@@ -491,6 +491,11 @@ class FlowTracker:
         shown = self._statuses().get(code or str(task.get("sg_status_list") or ""), "")
         return PostedComment(f"Note:{note['id']}", task_id, shown, f"Version:{made['id']}")
 
+    def person_id(self, email: str) -> str:
+        """The Flow HumanUser with this email (``HumanUser:<id>``), or ""."""
+        found = self._human_user(email)
+        return f"HumanUser:{found['id']}" if found else ""
+
     def _human_user(self, email: str) -> dict[str, Any] | None:
         """The Flow HumanUser with this email, as a link; None when there is none."""
         if not email.strip():

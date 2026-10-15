@@ -227,6 +227,7 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             found,
             push_on_publish=bool(spec.get("push_on_publish", True)),
             publish_status=str(spec.get("publish_status") or ""),
+            drives_structure=bool(spec.get("drives_structure", False)),
         ).to_dict()
     store_root = getattr(store, "root", None)
     return {

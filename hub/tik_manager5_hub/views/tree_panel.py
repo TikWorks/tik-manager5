@@ -284,17 +284,33 @@ class TreePanel(QFrame):
         self._update_buttons()
         self.node_selected.emit(self.selected_node())
 
+    def structure_owner(self) -> str:
+        """The tracker that owns this project's structure (TM5-145), or ""."""
+        root = self.root_node()
+        for link in (root or {}).get("trackers") or []:
+            if link.get("drives_structure"):
+                return str(link.get("label") or link.get("tracker") or "")
+        return ""
+
     def _update_buttons(self) -> None:
         node = self.selected_node()
         has_project = self.root_node() is not None
+        owner = self.structure_owner()
+        locked = str((node or {}).get("locked_by") or "")
+        add_tip = f"Managed by {owner}: add it there, then sync." if owner else ""
         self.add_subproject_button.setEnabled(
-            has_project and (node is None or node["kind"] == "subproject")
+            has_project and not owner and (node is None or node["kind"] == "subproject")
         )
         self.add_task_button.setEnabled(
-            has_project and node is not None and node["kind"] == "subproject"
+            has_project and not owner and node is not None and node["kind"] == "subproject"
         )
+        self.add_subproject_button.setToolTip(add_tip)
+        self.add_task_button.setToolTip(add_tip)
         self.edit_button.setEnabled(node is not None)
-        self.delete_button.setEnabled(node is not None)
+        self.delete_button.setEnabled(node is not None and not locked)
+        self.delete_button.setToolTip(
+            f"Managed by {locked}: delete it there, then sync." if locked else ""
+        )
         self.delete_button.setText("Restore" if node and node.get("deleted") else "Delete")
 
     def _emit_selected(self, signal) -> None:
@@ -324,13 +340,20 @@ class TreePanel(QFrame):
         if node is not None and node.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict.emit(node))
             menu.addSeparator()
+        owner = self.structure_owner()
+        locked = str((node or {}).get("locked_by") or "")
         if node is None or kind == "subproject":
             target = node or self.root_node()
-            menu.addAction("New subproject...", lambda: self.new_subproject.emit(target))
+            action = menu.addAction("New subproject...", lambda: self.new_subproject.emit(target))
+            action.setEnabled(not owner)
         if kind == "subproject":
-            menu.addAction("New task...", lambda: self.new_task.emit(node))
+            action = menu.addAction("New task...", lambda: self.new_task.emit(node))
+            action.setEnabled(not owner)
         if kind == "task":
-            menu.addAction("New category...", lambda: self.new_category.emit(node))
+            action = menu.addAction("New category...", lambda: self.new_category.emit(node))
+            action.setEnabled(not locked)
+        if owner:
+            menu.addSection(f"Structure managed by {owner}")
         if node is None and self.root_node() is not None:
             root = self.root_node()
             menu.addAction("Project Metadata...", lambda: self.edit_metadata.emit(root))
@@ -340,7 +363,8 @@ class TreePanel(QFrame):
             if kind in ("project", "subproject", "task") and not node.get("deleted"):
                 menu.addAction("Edit Metadata...", lambda: self.edit_metadata.emit(node))
             if node.get("deleted"):
-                menu.addAction("Restore", lambda: self.restore_node.emit(node))
+                action = menu.addAction("Restore", lambda: self.restore_node.emit(node))
             else:
-                menu.addAction("Delete...", lambda: self.delete_node.emit(node))
+                action = menu.addAction("Delete...", lambda: self.delete_node.emit(node))
+            action.setEnabled(not locked)
         return menu

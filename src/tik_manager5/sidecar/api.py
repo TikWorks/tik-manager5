@@ -15,6 +15,7 @@ in-process ``Engine``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -231,6 +232,16 @@ class Method:
 REGISTRY: dict[str, Method] = {}
 
 HANDLE = Param("handle", "string", description="A handle returned by project.open.")
+#: On the structure edits: a reason to change structure a production tracker owns
+#: (TM5-145). Needs configure; the reason is kept in the project's history.
+OVERRIDE_LOCK = Param(
+    "override_lock",
+    "string",
+    required=False,
+    nullable=True,
+    default=None,
+    description="A reason to change structure the project's production tracker owns.",
+)
 
 
 def method(name: str, summary: str, params: tuple[Param, ...] = (), result: str = "null"):
@@ -1072,12 +1083,13 @@ def _create_project(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None
             "string",
             description="asset, sequence, shot, ..., global or a studio type",
         ),
+        OVERRIDE_LOCK,
     ),
     result="Record",
 )
 def _create_subproject(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(
             engine.create_subproject(p["parent_id"], p["name"], p["subproject_type"])
         )
@@ -1097,6 +1109,7 @@ def _create_subproject(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | N
             default=[],
             description="Category names to create in the task (Model, Rig, ...).",
         ),
+        OVERRIDE_LOCK,
     ),
     result="Record (the task)",
 )
@@ -1105,19 +1118,19 @@ def _create_task(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     if not all(isinstance(c, str) for c in categories):
         raise InvalidParams("categories must be strings")
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.create_task(p["parent_id"], p["name"], categories))
 
 
 @method(
     "create.category",
     "Create a category (Model, Rig, ...) in a task.",
-    (HANDLE, Param("task_id", "id"), Param("name", "string")),
+    (HANDLE, Param("task_id", "id"), Param("name", "string"), OVERRIDE_LOCK),
     result="Record",
 )
 def _create_category(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.create_category(p["task_id"], p["name"]))
 
 
@@ -1140,17 +1153,23 @@ def _create_work(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
 
 
 # structure.* and subproject.* ---------------------------------------------------
+def _unlocked(engine, p: dict[str, Any]):
+    """``engine.override_lock`` when the call gives ``override_lock`` (a reason)."""
+    reason = p.get("override_lock")
+    return engine.override_lock(reason) if reason else contextlib.nullcontext()
+
+
 @method(
     "structure.rename",
     "Rename a subproject, task or category: a label annotation. Folders on disk keep the "
     "name the record was created with. The label must be a usable name and unique among "
     "the live siblings of the same kind (case-insensitive).",
-    (HANDLE, Param("record_id", "id"), Param("label", "string")),
+    (HANDLE, Param("record_id", "id"), Param("label", "string"), OVERRIDE_LOCK),
     result="Record (the label annotation)",
 )
 def _structure_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.rename(p["record_id"], p["label"]))
 
 
@@ -1158,12 +1177,12 @@ def _structure_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | No
     "structure.delete",
     "Delete a subproject, task or category: a deleted annotation. It and everything under "
     "it leave the tree; no file on disk is touched. structure.restore undoes it.",
-    (HANDLE, Param("record_id", "id")),
+    (HANDLE, Param("record_id", "id"), OVERRIDE_LOCK),
     result="Record (the deleted annotation)",
 )
 def _structure_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.delete(p["record_id"]))
 
 
@@ -1172,12 +1191,12 @@ def _structure_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | No
     "Restore a deleted subproject, task or category. Refused (ParentDeleted) while a record "
     "above it is deleted, and (NameCollision) when a live sibling of the same kind has "
     "taken its label.",
-    (HANDLE, Param("record_id", "id")),
+    (HANDLE, Param("record_id", "id"), OVERRIDE_LOCK),
     result="Record (the deleted=false annotation)",
 )
 def _structure_restore(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
-    with project.lock:
+    with project.lock, _unlocked(engine, p):
         return record_dict(engine.restore(p["record_id"]))
 
 
@@ -1573,6 +1592,9 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             hidden[record_id] = answer
             return answer
 
+        projects = index.records("project")
+        owner = engine.projects.structure_owner(projects[0].id) if projects else None
+        owner_label = TRACKERS[owner].label if owner in TRACKERS else (owner or "")
         for record in sorted(records, key=lambda r: r.id):
             deleted = index.is_deleted(record.id)
             if not p["include_deleted"] and under_deleted(record.id):
@@ -1591,9 +1613,19 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "deleted": deleted,
                     "conflicts": conflicted.get(record.id, []),
                     "trackers": _tracker_links(index, record),
+                    "locked_by": _locked_by(index, record, owner, owner_label),
                 }
             )
     return {"nodes": nodes}
+
+
+def _locked_by(index, record: Record, owner: str | None, label: str) -> str:
+    """The tracker that owns this subproject, task or category (TM5-145): the project's
+    structure is driven by it and the record is linked to it. Empty otherwise."""
+    if owner is None or record.kind not in ("subproject", "task", "category"):
+        return ""
+    value = index.value(record.id, tracker_field(owner))
+    return label if isinstance(value, dict) and value.get("id") else ""
 
 
 def _tracker_links(index, record: Record) -> list[dict[str, Any]]:
@@ -1614,15 +1646,16 @@ def _tracker_links(index, record: Record) -> list[dict[str, Any]]:
         else:
             entity, tracker_id, shown = value.get("entity"), value.get("id"), value.get("name")
         if tracker_id:
-            out.append(
-                {
-                    "tracker": name,
-                    "label": info.label,
-                    "entity": str(entity or ""),
-                    "id": str(tracker_id),
-                    "name": str(shown or ""),
-                }
-            )
+            entry = {
+                "tracker": name,
+                "label": info.label,
+                "entity": str(entity or ""),
+                "id": str(tracker_id),
+                "name": str(shown or ""),
+            }
+            if record.kind == "project":
+                entry["drives_structure"] = bool(value.get("drives_structure"))
+            out.append(entry)
     return out
 
 

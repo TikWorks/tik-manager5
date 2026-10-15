@@ -124,6 +124,11 @@ def register(subparsers) -> None:
     )
     new.add_argument("--status", default="", help="the status a publish moves the task to")
     new.add_argument("--no-push", action="store_true", help="never comment on publishes")
+    new.add_argument(
+        "--drives-structure",
+        action="store_true",
+        help="the tracker owns the structure: subprojects and tasks change there only",
+    )
     new.add_argument("--json", action="store_true", help="print JSON")
     user_arg(new)
     new.set_defaults(func=run_new_project)
@@ -140,6 +145,11 @@ def register(subparsers) -> None:
     )
     link.add_argument(
         "--no-push", action="store_true", help="do not comment on the tracker when publishing"
+    )
+    link.add_argument(
+        "--drives-structure",
+        action="store_true",
+        help="the tracker owns the structure: subprojects and tasks change there only",
     )
     user_arg(link)
     link.set_defaults(func=run_link)
@@ -282,7 +292,12 @@ def run_new_project(args: argparse.Namespace) -> int:
         if template is not None:
             apply_template(engine, project.id, template)
         result = start_from_tracker(
-            engine, port, found, push_on_publish=not args.no_push, publish_status=args.status
+            engine,
+            port,
+            found,
+            push_on_publish=not args.no_push,
+            publish_status=args.status,
+            drives_structure=args.drives_structure,
         )
     except (TikError, ValueError) as exc:
         raise _fail(exc) from None
@@ -319,6 +334,7 @@ def run_link(args: argparse.Namespace) -> int:
             found[0].name,
             push_on_publish=not args.no_push,
             publish_status=status_name,
+            drives_structure=args.drives_structure,
         )
     except (TikError, ValueError) as exc:
         raise _fail(exc) from None

@@ -73,6 +73,7 @@ def test_hub_journey(rpc, handle, fake, tracker_config):
         "project_name": "Sintel Shorts",
         "push_on_publish": True,
         "publish_status": "Waiting For Approval",
+        "drives_structure": False,
     }
     assert rpc.call("tracker.statuses", {"handle": handle})["statuses"][0] == "Todo"
 
@@ -99,6 +100,7 @@ def test_hub_journey(rpc, handle, fake, tracker_config):
             "entity": "project",
             "id": sintel["id"],
             "name": "Sintel Shorts",
+            "drives_structure": False,
         }
     ]
 

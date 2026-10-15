@@ -93,6 +93,18 @@ def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     window.settle()
     labels = {n["label"] for n in window.nodes}
     assert {"Assets", "Shots", "Hero"} <= labels
+
+    panel = window.tree_panel  # the tracker owns the structure (the default, TM5-145)
+    assert dialog.tracker_owns.isChecked()
+    assert panel.structure_owner() == "Kitsu"
+    hero = next(n for n in window.nodes if n["label"] == "Hero")
+    assert hero["locked_by"] == "Kitsu"
+    panel.select(hero["id"])
+    assert not panel.add_task_button.isEnabled() and not panel.delete_button.isEnabled()
+    assert "Managed by Kitsu" in panel.delete_button.toolTip()
+    menu = {a.text(): a.isEnabled() for a in panel.build_menu(hero).actions()}
+    assert menu["New category..."] is False and menu["Delete..."] is False
+    assert menu["Edit..."] is True
     dialog2 = NewProjectDialog(window.api, str(tmp_path), parent=window)
     qtbot.addWidget(dialog2)
     dialog2.set_tracker_source(browser.chosen)

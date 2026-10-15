@@ -133,6 +133,7 @@ def test_hide_a_cancelled_record_then_restore_it_when_back(linked, logged_in):
     assert record_link(linked.index, linked.index.get(finding["record_id"]), "kitsu").hidden == {
         "by_sync": True,
         "reason": "canceled",
+        "by": "arda",
     }
 
     logged_in.rename(logged_in.find("Hero")["id"], "Hero")  # an unrelated change

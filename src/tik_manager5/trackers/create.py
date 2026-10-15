@@ -45,10 +45,13 @@ def start_from_tracker(
     *,
     push_on_publish: bool = True,
     publish_status: str = "",
+    drives_structure: bool = False,
     dry_run: bool = False,
 ) -> SyncResult:
     """Link a new project to ``project`` and run its first sync (``dry_run``: plan only).
-    The link is written either way, so a later ``tik tracker sync`` finds it."""
+    The link is written either way, so a later ``tik tracker sync`` finds it.
+    ``drives_structure``: the tracker owns the structure (TM4's management-driven
+    project; TM5-145)."""
     status_name = pick_status(port, publish_status)
     link_project(
         engine,
@@ -58,6 +61,7 @@ def start_from_tracker(
         project.name,
         push_on_publish=push_on_publish,
         publish_status=status_name,
+        drives_structure=drives_structure,
     )
     _start_metadata(engine, project)
     link = require_link(engine, port.name)

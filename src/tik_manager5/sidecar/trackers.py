@@ -90,6 +90,15 @@ def _tracker_credentials(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         Param("password", "string", required=False, default=""),
         Param("token", "string", required=False, default="", description="An API token."),
         Param("remember", "boolean", required=False, default=True),
+        Param(
+            "handle",
+            "string",
+            required=False,
+            nullable=True,
+            default=None,
+            description="An open project: the login is noted on your principal record there "
+            "as your verified tracker account.",
+        ),
     ),
     result="{user: TrackerUser, credentials: TrackerCredentials}",
 )
@@ -103,6 +112,12 @@ def _tracker_login(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     user = open_tracker(name, url, creds).connect()
     if p["remember"]:
         save_credentials(name, url, login=creds.login, password=creds.password, token=creds.token)
+    if p["handle"]:
+        from tik_manager5.trackers.people import remember_login
+
+        project, engine = _engine(api, p)
+        with project.lock:
+            remember_login(engine, name, user)
     return {"user": user.to_dict(), "credentials": _credentials(name, url)}
 
 
@@ -164,6 +179,14 @@ def _tracker_thumbnail(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             default="",
             description="Status a publish moves the tracker task to; empty keeps it.",
         ),
+        Param(
+            "drives_structure",
+            "boolean",
+            required=False,
+            default=False,
+            description="The tracker owns the structure: subprojects, tasks and linked "
+            "categories change there and arrive by sync; changing them here is refused.",
+        ),
     ),
     result="{link: ProjectLink, record: Record}",
 )
@@ -181,6 +204,7 @@ def _tracker_link(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             found.name,
             push_on_publish=p["push_on_publish"],
             publish_status=status_name,
+            drives_structure=p["drives_structure"],
         )
         link = require_link(engine, p["tracker"])
     return {"link": link.to_dict(), "record": record_dict(record)}

@@ -11,6 +11,10 @@ from the finding:
   category hides its works with it; hiding a task or subproject hides what is under it.
 - ``restore`` undoes it (or undoes a person's delete of a record still live on the
   tracker).
+
+Both write as the tracker sync service person (``SYNC_PRINCIPAL``), since they act on the
+tracker's structure, which a tracker-driven project locks for everyone else (TM5-145);
+the stamp names the person who decided (``by``).
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 from typing import Any
 
 from tik_manager5.core.annotations import tracker_field
+from tik_manager5.engine.auth import SYNC_PRINCIPAL
 from tik_manager5.trackers.port import TrackerError
 
 __all__ = ["REASONS", "hide", "restore"]
@@ -37,18 +42,22 @@ def hide(engine, tracker: str, record_id: str, reason: str = "missing") -> None:
     if reason not in REASONS:
         raise ValueError(f"reason must be one of {', '.join(REASONS)}")
     engine.refresh()
+    engine.authorize("configure", record_id)
     value = _link_value(engine, record_id, tracker)
-    value["hidden"] = {"by_sync": True, "reason": reason}
-    engine.annotate(record_id, tracker_field(tracker), value)
-    if not engine.index.is_deleted(record_id):
-        engine.delete(record_id)
+    value["hidden"] = {"by_sync": True, "reason": reason, "by": engine.principal.id}
+    with engine.acting_as(SYNC_PRINCIPAL):
+        engine.annotate(record_id, tracker_field(tracker), value)
+        if not engine.index.is_deleted(record_id):
+            engine.delete(record_id)
 
 
 def restore(engine, tracker: str, record_id: str) -> None:
     """Show a hidden linked record again; the next sync updates it as usual."""
     engine.refresh()
+    engine.authorize("configure", record_id)
     value = _link_value(engine, record_id, tracker)
-    if value.pop("hidden", None) is not None:
-        engine.annotate(record_id, tracker_field(tracker), value)
-    if engine.index.is_deleted(record_id):
-        engine.restore(record_id)
+    with engine.acting_as(SYNC_PRINCIPAL):
+        if value.pop("hidden", None) is not None:
+            engine.annotate(record_id, tracker_field(tracker), value)
+        if engine.index.is_deleted(record_id):
+            engine.restore(record_id)

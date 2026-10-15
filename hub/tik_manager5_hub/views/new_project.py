@@ -14,6 +14,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -145,6 +146,15 @@ class NewProjectDialog(_Dialog):
         source.addWidget(self.tracker_label, 1)
         source.addWidget(self.tracker_clear)
         self.body.addLayout(source)
+        self.tracker_owns = QCheckBox("The tracker owns the structure")
+        self.tracker_owns.setChecked(True)
+        self.tracker_owns.setToolTip(
+            "TM4's management-driven project: subprojects, tasks and their categories are "
+            "added, renamed and removed on the tracker and arrive by sync. Tik Manager "
+            "refuses changing them here (an owner can override, with a reason)."
+        )
+        self.tracker_owns.hide()
+        self.body.addWidget(self.tracker_owns)
         self.body.addWidget(_section("Project name"))
         self.name = QLineEdit()
         self.name.setPlaceholderText("e.g. Spring Short")
@@ -251,6 +261,7 @@ class NewProjectDialog(_Dialog):
         before = self.tracker_source
         self.tracker_source = chosen
         self.tracker_clear.setVisible(chosen is not None)
+        self.tracker_owns.setVisible(chosen is not None)
         if chosen is None:
             self.tracker_label.setText("")
             if before is not None and self.name.text() == before["project"]["name"]:
@@ -402,6 +413,7 @@ class NewProjectDialog(_Dialog):
                     "tracker": self.tracker_source["tracker"],
                     "url": self.tracker_source["url"],
                     "project_id": self.tracker_source["project"]["id"],
+                    "drives_structure": self.tracker_owns.isChecked(),
                 },
             )
         except HubError as exc:

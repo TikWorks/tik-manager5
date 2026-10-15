@@ -47,9 +47,16 @@ from tik_manager5.core.annotations import tracker_field
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine, naming
+from tik_manager5.engine.auth import SYNC_PRINCIPAL
 from tik_manager5.engine.errors import InvalidName
 from tik_manager5.trackers.links import ProjectLink, RecordLink, project_record, record_links
-from tik_manager5.trackers.port import TrackerEntity, TrackerPort, TrackerSnapshot, TrackerTask
+from tik_manager5.trackers.port import (
+    TrackerEntity,
+    TrackerError,
+    TrackerPort,
+    TrackerSnapshot,
+    TrackerTask,
+)
 
 __all__ = [
     "ROOTS",
@@ -191,12 +198,15 @@ class SyncResult:
     dry_run: bool
     applied: list[Change] = field(default_factory=list)
     failed: list[Finding] = field(default_factory=list)
+    #: The project's people newly matched to a tracker person by email.
+    people: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         out = self.plan.to_dict()
         out["dry_run"] = self.dry_run
         out["applied"] = len(self.applied)
         out["failed"] = [f.to_dict() for f in self.failed]
+        out["people"] = self.people
         return out
 
 
@@ -721,8 +731,13 @@ class Sync:
 
     # Applying ---------------------------------------------------------------------------
     def apply(self, plan: SyncPlan) -> SyncResult:
-        """Write a plan through the engine. A change that fails is reported and skipped,
-        with everything planned under it."""
+        """Write a plan through the engine, as the tracker sync service person
+        (``SYNC_PRINCIPAL``, the one a tracker-driven project lets change its structure).
+        A change that fails is reported and skipped, with everything planned under it."""
+        with self.engine.acting_as(SYNC_PRINCIPAL):
+            return self._apply(plan)
+
+    def _apply(self, plan: SyncPlan) -> SyncResult:
         engine = self.engine
         result = SyncResult(plan, dry_run=False)
         ids: dict[str, str] = {}
@@ -774,7 +789,39 @@ class Sync:
                             record_id,
                         )
                     )
+        result.people = self._map_people()
         return result
+
+    def _map_people(self) -> int:
+        """Match the project's people to tracker people by email: a ``tracker.<name>``
+        annotation ``{person_id, email}`` on each principal record, so a post can name who
+        published. Returns how many changed. A tracker that cannot say is skipped."""
+        find = getattr(self.tracker, "person_id", None)
+        if find is None:
+            return 0
+        index = self.engine.index
+        changed = 0
+        for person in index.records("principal"):
+            email = str(person.body.get("email") or "").strip()
+            if not email or index.is_deleted(person.id):
+                continue
+            current = index.value(person.id, self.field)
+            current = current if isinstance(current, dict) else {}
+            try:
+                person_id = str(find(email) or "")
+            except TrackerError:
+                return changed
+            if not person_id:
+                continue
+            if current.get("person_id") == person_id and current.get("email") == email:
+                continue
+            value = {**current, "person_id": person_id, "email": email}
+            try:
+                self.engine.annotate(person.id, self.field, value)
+            except (TikError, ValueError):
+                continue
+            changed += 1
+        return changed
 
     def _apply_one(self, change: Change, parent: str | None) -> str:
         engine = self.engine

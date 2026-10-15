@@ -10,6 +10,7 @@ one principal; the operation classes underneath (``Projects``, ``WorkVersions``,
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import socket
@@ -42,7 +43,7 @@ from tik_manager5.engine.presence import (
     OpenBy,
     PresenceTracker,
 )
-from tik_manager5.engine.project import Projects
+from tik_manager5.engine.project import _TRACKER_LABELS, Projects
 from tik_manager5.engine.publishing import OutOfDate, Publishing, PublishTicket
 from tik_manager5.engine.settings import ResolvedSettings, Studio, UserSettings
 from tik_manager5.engine.work_versions import OpenContext, SceneHandler, WorkVersions
@@ -341,6 +342,47 @@ class Engine:
     def restore(self, record_id: str) -> Record:
         """Undo a delete (``deleted`` = false)."""
         return self.projects.restore_structure(self.principal, record_id)
+
+    # A production tracker's structure lock (TM5-145) --------------------------------
+    def structure_owner(self) -> str | None:
+        """The tracker whose link drives this project's structure, or None."""
+        projects = self.index.records("project")
+        return self.projects.structure_owner(projects[0].id) if projects else None
+
+    @contextlib.contextmanager
+    def acting_as(self, principal: Principal):
+        """Write as ``principal`` inside the block (tracker sync writes as
+        ``SYNC_PRINCIPAL``). Not for concurrent use of one engine; callers hold the
+        project lock."""
+        previous, self.principal = self.principal, principal
+        try:
+            yield self
+        finally:
+            self.principal = previous
+
+    @contextlib.contextmanager
+    def override_lock(self, reason: str):
+        """Change a tracker-driven project's structure by hand inside the block (an owner
+        fixing what the tracker cannot). Needs ``configure`` on the project and a reason,
+        which is kept in the project's history as a note."""
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValueError("say why the tracker's structure lock is overridden")
+        project = self.index.records("project")[0]
+        self.authorize("configure", project.id)
+        owner = self.structure_owner()
+        owner = _TRACKER_LABELS.get(owner, owner) if owner else "the tracker"
+        self.projects.annotate(
+            self.principal,
+            project.id,
+            "note",
+            f"Overrode {owner}'s structure lock: {reason}",
+        )
+        previous, self.projects.lock_override = self.projects.lock_override, reason
+        try:
+            yield self
+        finally:
+            self.projects.lock_override = previous
 
     def set_subproject_type(self, subproject_id: str, subproject_type: str) -> Record:
         return self.projects.set_subproject_type(self.principal, subproject_id, subproject_type)

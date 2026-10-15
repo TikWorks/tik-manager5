@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tik_manager5.core.errors import TikError
+from tik_manager5.core.errors import PermissionDenied, TikError
 from tik_manager5.core.metadata import InvalidMetadata
 
 __all__ = [
@@ -16,6 +16,7 @@ __all__ = [
     "InvalidMetadata",
     "NotConflicted",
     "InvalidTemplate",
+    "StructureLocked",
 ]
 
 
@@ -37,6 +38,15 @@ class NameCollision(TikError):
         self.name = name
         self.existing = existing
         self.existing_id = existing_id
+
+
+class StructureLocked(PermissionDenied):
+    """The project's structure is driven by a production tracker: subprojects, tasks and
+    linked categories change there and arrive by sync (TM5-145)."""
+
+    def __init__(self, message: str, tracker: str = ""):
+        super().__init__(message)
+        self.tracker = tracker
 
 
 class WrongKind(TikError, ValueError):
