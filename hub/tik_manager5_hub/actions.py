@@ -623,6 +623,7 @@ class VersionActions:
             promote.setEnabled(not version.get("is_promoted") and not deleted)
             menu.addAction("Open folder", lambda: self.reveal_path(version.get("folder") or ""))
         menu.addAction("Edit notes...", lambda: self.edit_notes(version))
+        menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
         menu.addSeparator()
         menu.addAction(
             "Restore" if deleted else "Delete...",
@@ -980,6 +981,23 @@ class DccActions:
         if follow:
             params["follow"] = follow
         self.background.run(lambda: _ok(self.api.call(f"dcc.{mode}", **params)), done, failed)
+
+    def show_dependencies(self: MainWindow, version: dict[str, Any], start: str = "") -> None:
+        """What ``version`` used and who uses its work's publish (TM5-30). A publish
+        version opens on "Used by", a work version on "Uses"."""
+        from tik_manager5_hub.views.dependencies_dialog import DependenciesDialog
+
+        work = self.works_panel.selected_work() or {}
+
+        def go_to(node: dict[str, Any]) -> None:
+            self.reveal(node["category_id"], node["work_id"])
+
+        start = start or ("down" if version.get("kind") == "publish_version" else "up")
+        dialog = DependenciesDialog(
+            self.api, self.background, work, version, go_to, start=start, parent=self
+        )
+        self.dependencies_dialog = dialog
+        dialog.exec()
 
     def ingest_pieces(self: MainWindow, version: dict[str, Any], element: dict[str, Any]) -> None:
         """Bring chosen pieces of a bundle element in, each with its own ingestor (TM5-113)."""

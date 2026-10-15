@@ -907,6 +907,24 @@ def _publish_versions_out_of_date(api: SidecarApi, p: dict[str, Any]) -> dict[st
 
 
 @method(
+    "publish_versions.dependencies",
+    "The dependency tree: what a work version or publish version used (up), or which "
+    "works use a work's publish and which of them are on an older publish version (down).",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        Param("direction", "string", required=False, default="up", enum=("up", "down")),
+        Param("depth", "integer", required=False, default=6),
+    ),
+    result="{root: DependencyNode, hidden: integer, out_of_date: integer}",
+)
+def _publish_versions_dependencies(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return engine.dependencies(p["record_id"], p["direction"], p["depth"])
+
+
+@method(
     "publish_versions.verify",
     "Re-hash a publish version package against its record and manifest.",
     (HANDLE, Param("publish_version_id", "id")),

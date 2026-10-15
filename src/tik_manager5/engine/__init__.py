@@ -647,6 +647,13 @@ class Engine:
     def out_of_date(self, record_id: str) -> list[OutOfDate]:
         return self.publishing.out_of_date(record_id, self.principal)
 
+    def dependencies(self, record_id: str, direction: str = "up", depth: int = 6) -> dict:
+        """What ``record_id`` used (``up``) or who uses its work's publish (``down``), as a
+        tree (TM5-30, ``tik_manager5.engine.dependencies``)."""
+        from tik_manager5.engine.dependencies import dependency_tree
+
+        return dependency_tree(self, record_id, direction, depth)
+
     # Presence --------------------------------------------------------------
     def open_presence(self, work_id: str, work_version_id: str | None = None, **info: Any) -> None:
         """Say "I have this work open": write this actor's presence note, fresh.

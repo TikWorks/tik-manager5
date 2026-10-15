@@ -65,6 +65,8 @@ class DetailsPanel(QFrame):
     #: Bring in chosen pieces of a bundle element: (publish version, element).
     bundle_requested = Signal(object, object)
     set_live_requested = Signal(object)
+    #: Show what a version used and who uses its work's publish (TM5-30).
+    dependencies_requested = Signal(object)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
     view_requested = Signal(str)
 
@@ -387,7 +389,12 @@ class DetailsPanel(QFrame):
     def _inputs(self, version: dict[str, Any]) -> None:
         """The publish versions this version used (its scene's input stamps)."""
         inputs = version.get("inputs") or []
-        self._section("Inputs")
+        tree = QPushButton("Dependencies...")
+        tree.setObjectName("dependencies")
+        set_role(tree, "small")
+        tree.setToolTip("What this version used, and which works use this work's publish")
+        tree.clicked.connect(lambda: self.dependencies_requested.emit(version))
+        self._section("Inputs", tree)
         if inputs:
             for item in inputs:
                 text = item.get("label") or item.get("publish_label") or item.get("id", "")

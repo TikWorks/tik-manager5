@@ -572,6 +572,36 @@ publish version consumed. `WrongKind` for other kinds.
 consumed publish versions that are no longer their publish's live publish
 version.
 
+#### `publish_versions.dependencies`
+`{handle, record_id, direction?: "up" | "down" = "up", depth?: integer = 6}` →
+`{root: DependencyNode, hidden: integer, out_of_date: integer}`: the dependency tree
+(TM5-30), from record indexes only (no file is read). `up` starts at a work version or
+publish version and follows `inputs`; each child is a publish version it consumed, then
+that one's inputs. `down` starts at the publish of `record_id`'s work (any of a work,
+publish, work version or publish version) and lists the works whose work versions or
+publish versions consumed any of its publish versions, one node per work with its newest
+consumer of each kind, then the works using that work's publish, and so on. `depth` is
+clamped to 1..20. A node reached again on its own branch (a cycle) or across branches has
+`repeated: true` and no children. `hidden` counts records left out because the user
+cannot read them; `out_of_date` counts nodes behind their publish's live version.
+
+```ts
+DependencyNode = {
+  id: Id | null, kind: "work_version" | "publish_version" | "publish" | "work" | "unknown",
+  work_id: Id | null, work_name: string, category: string, category_id: Id | null,
+  path: string,                      // the subprojects and task above the work: "Assets / Hero / model"
+  children: DependencyNode[], repeated?: boolean,
+  // up, kind publish_version:
+  number?: number, publish_id?: Id, live_id?: Id | null, live_number?: number | null,
+  out_of_date?: boolean, deleted?: boolean, known?: boolean,  // known false: id not in project
+  // down, kind work:
+  work_version?: {id, number, uses_id, uses_number, out_of_date} | null,
+  publish_version?: {id, number, uses_id, uses_number, out_of_date} | null,
+  current?: boolean,                 // the work's newest work version is the consumer
+  latest_work_version_number?: number | null
+}
+```
+
 #### `publish_versions.verify`
 `{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
 every file. Can be slow for large packages; use a longer HTTP timeout.

@@ -340,3 +340,22 @@ def test_cache_files_differ_per_project_and_actor(tmp_path):
     assert a != cache_file(tmp_path, "/mnt/b/show", "arda@ws1")
     assert a != cache_file(tmp_path, "/mnt/a/show", "anil@ws1")
     assert a.name.startswith("show-") and a.suffix == ".sqlite"
+
+
+def test_publish_versions_dependencies(api, opened):
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
+
+    def extract(directory):
+        (directory / "cache.abc").write_bytes(b"abc")
+        return [("cache", directory / "cache.abc")]
+
+    pub1 = engine.publish(v1.id, extract, "cache")
+    pub2 = engine.publish(v1.id, extract, "cache", inputs=[pub1.id])
+    up = c("publish_versions.dependencies", record_id=pub2.id)
+    (used,) = up["root"]["children"]
+    assert used["id"] == pub1.id and used["out_of_date"] and up["out_of_date"] == 1
+    down = c("publish_versions.dependencies", record_id=work_id, direction="down")
+    assert down["root"]["kind"] == "publish" and down["root"]["children"] == []

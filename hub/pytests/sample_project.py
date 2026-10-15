@@ -204,7 +204,14 @@ def build(root: Path) -> dict:
             ExtractedElement("preview", folder, {"bundle_info": pieces}),
         ]
 
-    engine.publish(layout_versions[0].id, layout_extract, "source", notes="Blocking cameras")
+    # The layout was blocked with the first model publish and never updated (TM5-30).
+    engine.publish(
+        layout_versions[0].id,
+        layout_extract,
+        "source",
+        notes="Blocking cameras",
+        inputs=[geo1.id],
+    )
 
     # Other artists have works open (presence notes, as their DCC panels write them).
     anil = Engine.open(root, ANIL, host="ws-anil")

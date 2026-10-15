@@ -275,3 +275,53 @@ def test_theme_switch_is_saved(window, settings, qapp):
     assert settings.theme == "light"
     window.set_theme("dark")
     window.settle()
+
+
+def test_dependencies_show_who_is_behind(window, project, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    from tik_manager5_hub.views.dependencies_dialog import DependenciesDialog
+
+    root, info = project
+    assert window.open_project(str(root))
+    window.settle()
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    shown = []
+
+    def capture(self_):
+        shown.append(self_)
+        down = self_.down
+        qtbot.waitUntil(lambda: down.result is not None, timeout=10000)
+        qtbot.waitUntil(lambda: self_.up.result is not None, timeout=10000)
+
+    original = DependenciesDialog.exec
+    DependenciesDialog.exec = capture
+    try:
+        window.details.findChild(QPushButton, "dependencies").click()
+    finally:
+        DependenciesDialog.exec = original
+    (dialog,) = shown
+    assert dialog.tabs.currentWidget() is dialog.down  # a publish version: who uses it
+    tree = dialog.down.tree
+    rows = {
+        tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+    }
+    assert set(rows) == {"anim_Animation_main (Animation)", "anim_Layout_main (Layout)"}
+    layout = rows["anim_Layout_main (Layout)"]
+    assert layout.text(2) == "v001" and layout.text(3) == "v002"
+    assert layout.text(4).startswith("behind (in publish v001)")
+    assert rows["anim_Animation_main (Animation)"].text(4).startswith("up to date")
+    assert "2 works use it; 1 in the tree is on an older version." in dialog.down.summary.text()
+    dialog.down.only_behind.setChecked(True)
+    assert rows["anim_Animation_main (Animation)"].isHidden() and not layout.isHidden()
+
+    # Double-click goes to the layout work.
+    dialog._activated(layout)
+    window.settle()
+    assert window.works_panel.selected_work()["id"] == info["layout_work_id"]
