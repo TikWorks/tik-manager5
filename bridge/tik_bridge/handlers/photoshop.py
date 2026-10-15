@@ -293,14 +293,13 @@ class PhotoshopHandler(DccHandler):
             inputs = self._inputs()
             if not inputs:
                 return
-            layers = {layer.id: layer for layer in self.layers()}
+            layers = self.layers()
         except photoshop_link.PhotoshopUnavailable:
             return
-        for key, stamp in inputs.items():
-            layer = layers.get(_int(key))
-            if layer is None or not stamp.get("id"):
-                continue  # deleted by the artist
-            yield str(stamp["id"]), _int(stamp.get("number")), layer
+        for layer in layers:  # document order; stamps of deleted layers are skipped
+            stamp = inputs.get(str(layer.id)) or {}
+            if stamp.get("id"):
+                yield str(stamp["id"]), _int(stamp.get("number")), layer
 
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         inputs = self._inputs()
