@@ -49,6 +49,9 @@ class HubSettings:
     #: Per project root: what was selected when the hub last showed it
     #: (``{"node_id", "work_id", "version_id", "tab"}``), restored when it opens again.
     last_selection: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The ingestor last used per element role (``{"alembic": "alembic"}``): "Ingest with"
+    #: starts there next time.
+    ingestors: dict[str, str] = field(default_factory=dict)
     #: Keys this hub does not know (the earlier hub's python / engine_path): kept on save.
     extra: dict[str, Any] = field(default_factory=dict)
     path: Path | None = None
@@ -71,6 +74,7 @@ class HubSettings:
             "projects_root",
             "bookmarks",
             "last_selection",
+            "ingestors",
         }
         dccs = data.get("dcc_executables")
         recent = data.get("recent_projects")
@@ -78,6 +82,7 @@ class HubSettings:
         theme = data.get("theme")
         bookmarks = data.get("bookmarks")
         selection = data.get("last_selection")
+        ingestors = data.get("ingestors")
         return cls(
             dcc_executables={
                 str(k).lower(): str(v) for k, v in (dccs or {}).items() if isinstance(v, str)
@@ -98,6 +103,9 @@ class HubSettings:
             last_selection={str(k): dict(v) for k, v in selection.items() if isinstance(v, dict)}
             if isinstance(selection, dict)
             else {},
+            ingestors={str(k): str(v) for k, v in ingestors.items() if isinstance(v, str)}
+            if isinstance(ingestors, dict)
+            else {},
             extra={k: v for k, v in data.items() if k not in known},
             path=target,
         )
@@ -114,6 +122,7 @@ class HubSettings:
             "projects_root": self.projects_root,
             "bookmarks": self.bookmarks,
             "last_selection": self.last_selection,
+            "ingestors": self.ingestors,
         }
         try:
             target.parent.mkdir(parents=True, exist_ok=True)

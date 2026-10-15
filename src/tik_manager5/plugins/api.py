@@ -181,6 +181,9 @@ class PluginContext:
     output_dir: Path | None = None
     elements: tuple[ExtractedElement, ...] = ()
     transport: Transport | None = None
+    #: On an ingest: the resolved metadata of the work that published the element.
+    #: ``category`` is then that work's category and ``metadata`` the receiving task's.
+    source_metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def with_settings(self, settings: Mapping[str, Any]) -> PluginContext:
         return replace(self, settings=dict(settings))

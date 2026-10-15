@@ -1478,7 +1478,22 @@ next version of `work_id`.
 version in the DCC. Without `force`, unsaved changes refuse it.
 
 #### `dcc.import`, `dcc.reference`
-`{handle, path, publish_version_id?}` → `DccResult`.
+`{handle, path?, publish_version_id?, element?, ingestor?, namespace?: string = ""}` →
+`DccResult`. With `publish_version_id`, one of its elements comes in through an
+ingestor plugin: `element` is the element's role or project-relative path (default:
+the entry element) and `ingestor` the plugin's name (default: the best match, by role,
+then extension, then one that takes anything). The ingestor gets the publishing work's
+category as `category`, the receiving task's metadata as `metadata` and the publishing
+work's as `source_metadata`, and must stamp what it brought in, so the next work
+version lists the publish version among its inputs. `ingested` says
+`{ingestor, role, path}`. With no ingestor plugins loaded, the DCC handler brings the
+element in. Without `publish_version_id`, `path` is imported or referenced as a plain
+file.
+
+#### `dcc.ingestors`
+`{handle}` → `{ingestors: [{name, label, roles, extensions, modes, description}]}`: the
+ingestors loaded for this DCC in the project, in load order. The hub ranks them per
+element with `tik_manager5.plugins.rank_ingestors` for "Ingest with".
 
 ### events (live refresh)
 

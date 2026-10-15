@@ -69,6 +69,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self._tree_token = 0
         self.last_problem = ""
         self._presence_token = 0
+        #: The attached DCC's ingestors for the open project (None: not asked yet).
+        self.ingestors: list[dict[str, Any]] | None = None
+        self._ingestors_for: str | None = None
         self._event_poller: Poller | None = None
         self._dcc_poller: Poller | None = None
         self._reload_timer = QTimer(self, singleShot=True, interval=300)
@@ -217,6 +220,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.reveal_requested.connect(self.reveal_path)
         self.details.edit_notes_requested.connect(self.edit_notes)
         self.details.import_requested.connect(self.import_publish)
+        self.details.ingest_requested.connect(self.ingest_element)
         self.details.set_live_requested.connect(self.set_live)
         self.details.view_requested.connect(self.view_file)
         self.connect_structure_signals()
@@ -342,6 +346,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.stop_live_updates()
         if self.api.is_open:
             self.close_project()
+        self.ingestors, self._ingestors_for = None, None
         self._open_token += 1
         token = self._open_token
         name = os.path.basename(os.path.normpath(root)) or root
@@ -736,6 +741,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.details.show_nothing()
             return
         self.details.dcc = self.api.dcc
+        self.details.ingestors = self.ingestors
+        self.details.preferred = dict(self.settings.ingestors)
         self._check_files(version)
         if version["kind"] == "work_version":
             people = [
@@ -753,6 +760,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 number = ((source or {}).get("body") or {}).get("number")
                 version["source_text"] = f"Work version v{number:03d}" if number else ""
             self.details.show_publish_version(work, version)
+            self.load_ingestors()
 
     def settle(self, timeout: float = 15.0) -> bool:
         """Process events until no background read is in flight (tests, benchmarks and

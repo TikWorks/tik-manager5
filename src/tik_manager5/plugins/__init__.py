@@ -38,6 +38,7 @@ from tik_manager5.plugins.folders import (
     load_plugins,
     plugin_folders,
 )
+from tik_manager5.plugins.ingest import MATCHES, ingestor_entry, rank_ingestors
 from tik_manager5.plugins.registry import (
     ENTRY_POINT_GROUP,
     PluginInfo,
@@ -87,6 +88,9 @@ __all__ = [
     "ValidationReport",
     "ExtractionOutcome",
     "run_ingest",
+    "MATCHES",
+    "ingestor_entry",
+    "rank_ingestors",
     "PLUGIN_PATH_ENV",
     "PluginFolder",
     "plugin_folders",

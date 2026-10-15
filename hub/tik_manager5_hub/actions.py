@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.plugins.ingest import rank_ingestors
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
     DccResolver,
@@ -916,12 +917,40 @@ class DccActions:
         )
 
     def import_publish(self: MainWindow, version: dict[str, Any], reference: bool) -> None:
-        path = version.get("folder")
-        if not path or not self.api.dcc:
+        """Import or Reference the publish version's entry element, with the ingestor last
+        used for its role when it takes it (else the DCC picks the best match)."""
+        if not version.get("folder") or not self.api.dcc:
             return
-        verb = "Reference" if reference else "Import"
+        entry = next((e for e in version.get("elements") or [] if e.get("entry")), None)
+        ingestor = None
+        if entry is not None:
+            preferred = self.settings.ingestors.get(str(entry.get("role", "")))
+            mode = "reference" if reference else "import"
+            ranked = rank_ingestors(
+                self.ingestors or [], str(entry.get("role", "")), str(entry.get("path", "")), mode
+            )
+            if preferred in [e["name"] for e in ranked]:
+                ingestor = preferred
+        self.ingest_element(version, entry, ingestor, "reference" if reference else "import")
+
+    def ingest_element(
+        self: MainWindow,
+        version: dict[str, Any],
+        element: dict[str, Any] | None,
+        ingestor: str | None,
+        mode: str,
+    ) -> None:
+        """Bring one element of a publish version into the attached DCC's scene with
+        ``ingestor`` (None: the DCC's best match), and remember the choice for its role."""
+        if not self.api.dcc:
+            return
+        verb = "Reference" if mode == "reference" else "Import"
         label = (self.works_panel.selected_work() or {}).get("label", "")
         what = f"{label} publish {version['number_text']}"
+        if element is not None and ingestor:
+            self.settings.ingestors[str(element.get("role", ""))] = ingestor
+            self.settings.save()
+            self.details.preferred = dict(self.settings.ingestors)
         self.set_status(f"{verb}ing {what}...")
         self.setCursor(Qt.CursorShape.BusyCursor)
 
@@ -934,9 +963,28 @@ class DccActions:
             self.unsetCursor()
             self.fail(exc, f"Could not {verb.lower()} {what}")
 
-        method = "dcc.reference" if reference else "dcc.import"
-        self.background.run(
-            lambda: _ok(self.api.call(method, path=path, publish_version_id=version["id"])),
-            done,
-            failed,
-        )
+        params = {"path": version.get("folder"), "publish_version_id": version["id"]}
+        if element is not None:
+            params["element"] = element.get("path") or element.get("role")
+        if ingestor:
+            params["ingestor"] = ingestor
+        self.background.run(lambda: _ok(self.api.call(f"dcc.{mode}", **params)), done, failed)
+
+    def load_ingestors(self: MainWindow) -> None:
+        """Ask the attached DCC once per project which ingestors it has; the details panel
+        offers them per element ("Ingest with") when they arrive."""
+        handle = self.api.handle
+        if not self.api.dcc or not handle or getattr(self, "_ingestors_for", None) == handle:
+            return
+        self._ingestors_for = handle
+
+        def done(result):
+            if self.api.handle != handle:
+                return
+            self.ingestors = list(result.get("ingestors") or [])
+            self.on_version_selected(self.works_panel.selected_version())
+
+        def failed(_exc):
+            self._ingestors_for = None  # ask again on the next selection
+
+        self.background.run(lambda: self.api.raw("dcc.ingestors", handle=handle), done, failed)

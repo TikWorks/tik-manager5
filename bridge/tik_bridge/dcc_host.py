@@ -44,6 +44,7 @@ DCC_METHODS = (
     "dcc.load",
     "dcc.import",
     "dcc.reference",
+    "dcc.ingestors",
 )
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
@@ -73,6 +74,7 @@ def result_dict(result: ActionResult) -> Dict[str, Any]:
         "publish_version_id": getattr(publish_version, "id", None),
         "checks": [dict(c) for c in getattr(result, "checks", None) or []],
         "scene_hash": getattr(result, "scene_hash", None),
+        "ingested": getattr(result, "ingested", None),
     }
 
 
@@ -303,29 +305,44 @@ class DccHost:
             "result": None if job.get("running") else job.get("result"),
         }
 
-    def ingest(self, handle: str, path: str, mode: str, publish_version_id=None) -> Dict[str, Any]:
-        """Import or reference a file (an element of a publish version, usually)."""
+    def ingest(
+        self,
+        handle: str,
+        path: Optional[str],
+        mode: str,
+        publish_version_id=None,
+        element: Optional[str] = None,
+        ingestor: Optional[str] = None,
+        namespace: str = "",
+    ) -> Dict[str, Any]:
+        """Import or reference a publish version's element through an ingestor plugin
+        (``Session.ingest``), or, with no publish version, a plain file."""
         handler = self.handler
-        engine = self.api.project(handle).engine
+        session = self.session(handle)
 
         def act() -> ActionResult:
+            if publish_version_id:
+                return session.ingest(publish_version_id, mode, element, ingestor, namespace)
             try:
-                if publish_version_id and hasattr(handler, "ingest"):
-                    number = int(engine.index.get(publish_version_id).body.get("number", 0))
-                    handler.ingest(path, publish_version_id, number, mode=mode)
-                elif mode == "reference":
+                if mode == "reference":
                     handler.reference_scene(path)
                 else:
                     handler.import_scene(path)
             except Exception as exc:  # the DCC's own error, shown in the hub
                 return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
             verb = "Referenced" if mode == "reference" else "Imported"
-            return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(path)))
+            return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(path or "")))
 
         with self.api.project(handle).lock:
             result = self._call_in_main(act)
         self.notify()
         return result_dict(result)
+
+    def ingestors(self, handle: str) -> Dict[str, Any]:
+        """The ingestors loaded for this DCC in the project, for the hub's "Ingest with"."""
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return {"ingestors": self._call_in_main(session.ingestors)}
 
     # -- the methods -----------------------------------------------------------------------
 
@@ -495,12 +512,41 @@ class DccHost:
                 "TM4's %s: bring a file (a publish version's element) into the open scene."
                 % mode.title(),
                 lambda api, p, mode=mode: host.ingest(
-                    p["handle"], p["path"], mode, p["publish_version_id"]
+                    p["handle"],
+                    p["path"],
+                    mode,
+                    p["publish_version_id"],
+                    p["element"],
+                    p["ingestor"],
+                    p["namespace"],
                 ),
                 (
                     handle,
-                    Param("path", "string"),
+                    Param("path", "string", required=False, nullable=True),
                     Param("publish_version_id", "id", required=False, nullable=True),
+                    Param(
+                        "element",
+                        "string",
+                        required=False,
+                        nullable=True,
+                        description="The element's role or project-relative path "
+                        "(default: the entry element).",
+                    ),
+                    Param(
+                        "ingestor",
+                        "string",
+                        required=False,
+                        nullable=True,
+                        description="The ingestor plugin (default: the best match by role, "
+                        "then extension).",
+                    ),
+                    Param("namespace", "string", required=False, default=""),
                 ),
             )
+        add(
+            "dcc.ingestors",
+            "The ingestor plugins loaded for this DCC: name, label, roles, extensions, modes.",
+            lambda api, p: host.ingestors(p["handle"]),
+            (handle,),
+        )
         return registry

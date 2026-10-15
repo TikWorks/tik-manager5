@@ -370,6 +370,8 @@ class ActionResult:
     #: For ``validate``: the saved scene's hash the checks ran on (a later change makes
     #: them stale in the publish window).
     scene_hash: Optional[str] = None
+    #: For ``ingest``: the ingestor that ran, and the element's role and path.
+    ingested: Optional[dict] = None
 
     @property
     def fell_back(self) -> bool:
@@ -1358,6 +1360,139 @@ class Session:
             return _failed("open", exc)
         self._track(opened.work_id, opened.work_version_id)
         return ActionResult("open", True, "Opened v%03d." % opened.number)
+
+    # -- ingest ----------------------------------------------------------------------------
+
+    def ingestors(self) -> List[dict]:
+        """Every ingestor loaded for this DCC, as plain data, in load order. The hub
+        ranks them per element with ``tik_manager5.plugins.rank_ingestors``."""
+        registry = getattr(self._plugin_runner(), "registry", None)
+        if registry is None:
+            return []
+        from tik_manager5.plugins import ingestor_entry
+
+        dcc = self.handler.name
+        return [ingestor_entry(info.plugin) for info in registry.plugins("ingestor", dcc)]
+
+    def ingest(
+        self,
+        publish_version_id: str,
+        mode: str = "import",
+        element: Optional[str] = None,
+        ingestor: Optional[str] = None,
+        namespace: str = "",
+    ) -> ActionResult:
+        """Bring one element of a publish version into the open scene (TM4's Import and
+        Reference) through an ingestor plugin, and stamp it.
+
+        ``element`` is the element's role or project-relative path (default: the entry
+        element); ``ingestor`` the plugin's name (default: the best match, by role, then
+        extension). The ingestor gets the publishing work's category, so the same alembic
+        comes in one way for Model and another for Animation, and both the receiving
+        task's metadata and the source's. With no ingestor plugins loaded at all, a scene
+        element comes in through the DCC handler as before."""
+        try:
+            found = self._element(publish_version_id, element)
+        except LookupError as exc:
+            return ActionResult(mode, False, str(exc), error=exc)
+        record, entry, abs_path, source = found
+        number = int(record.body.get("number", 0))
+        role = str(entry.get("role") or "")
+        name = os.path.basename(abs_path)
+        if not os.path.exists(abs_path):
+            return ActionResult(mode, False, "%s is missing on disk." % name)
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        loaded = self.ingestors() if registry is not None else []
+        if not loaded:
+            return self._handler_ingest(abs_path, publish_version_id, number, mode, namespace)
+        from pathlib import Path
+
+        from tik_manager5.plugins import IngestRequest, PluginFailure, rank_ingestors, run_ingest
+
+        ranked = rank_ingestors(loaded, role, abs_path, mode)
+        if ingestor:
+            ranked = [e for e in ranked if e["name"] == ingestor]
+        if not ranked:
+            if ingestor:
+                message = "%s cannot %s a %s element (%s)." % (ingestor, mode, role, name)
+            else:
+                message = "No %s ingestor can %s a %s element (%s)." % (
+                    self.handler.name.title(),
+                    mode,
+                    role or "file",
+                    name,
+                )
+            return ActionResult(mode, False, message)
+        chosen = ranked[0]
+        ctx = self.context()
+        context = runner.context(
+            category=source["category"],
+            name=source["work_name"],
+            metadata=self.metadata(ctx.work_id) if ctx is not None else {},
+            source_metadata=self.metadata(source["work_id"]),
+        )
+        request = IngestRequest(
+            publish_version_id, number, role, Path(abs_path), mode, namespace=namespace
+        )
+        plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
+        try:
+            run_ingest(plugin, request, context)
+        except PluginFailure as exc:
+            details = [exc.detail] if exc.detail else []
+            return ActionResult(mode, False, exc.message, details=details)
+        verb = "Referenced" if mode == "reference" else "Imported"
+        return ActionResult(
+            mode,
+            True,
+            "%s %s v%03d (%s) with %s."
+            % (verb, source["work_name"], number, name, chosen["label"]),
+            ingested={"ingestor": chosen["name"], "role": role, "path": abs_path},
+        )
+
+    def _element(self, publish_version_id: str, element: Optional[str]):
+        """``(record, element, abs_path, source)`` of a publish version's element:
+        ``source`` names the publishing work, its category and id."""
+        index = self.engine.index
+        self.engine.refresh()
+        try:
+            record = index.get(publish_version_id)
+        except Exception:
+            raise LookupError("There is no publish version %s." % publish_version_id) from None
+        elements = [e for e in record.body.get("elements") or [] if isinstance(e, Mapping)]
+        entry_path = record.body.get("entry")
+        if element:
+            picked = [e for e in elements if element in (e.get("role"), e.get("path"))]
+        else:
+            picked = [e for e in elements if e.get("path") == entry_path] or elements[:1]
+        if not picked:
+            raise LookupError(
+                "Publish version v%03d has no %s element."
+                % (int(record.body.get("number", 0)), element or "")
+            )
+        ancestors = {r.kind: r for r in index.ancestors(record.id)}
+        work, category = ancestors.get("work"), ancestors.get("category")
+        source = {
+            "work_id": work.id if work is not None else "",
+            "work_name": index.label(work.id) if work is not None else "",
+            "category": index.label(category.id) if category is not None else "",
+        }
+        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(picked[0].get("path"))))
+        return record, picked[0], abs_path, source
+
+    def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):
+        """No ingestor plugins here: the DCC handler brings the scene in and stamps it."""
+        try:
+            if hasattr(self.handler, "ingest"):
+                self.handler.ingest(abs_path, publish_version_id, number, mode=mode)
+            elif mode == "reference":
+                self.handler.reference_scene(abs_path)
+            else:
+                self.handler.import_scene(abs_path)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
+        verb = "Referenced" if mode == "reference" else "Imported"
+        return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(abs_path)))
 
 
 def check_entry(

@@ -139,6 +139,50 @@ def test_load_and_import(maya_window, qtbot):
     assert log.read_text().strip().endswith("hero.abc")
 
 
+def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QComboBox, QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.open_version(_items(window.works_panel.versions)[-1])
+    window.settle()
+    qtbot.waitUntil(lambda: "v001" in window.dcc_bar.scene.text(), timeout=10000)
+
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    window.settle()
+    details = window.details
+    cache = details.findChild(QComboBox, "ingest_with:cache")
+    preview = details.findChild(QComboBox, "ingest_with:preview")
+    # Matched by extension first, then the one that takes anything.
+    assert [cache.itemText(i) for i in range(cache.count())] == [
+        "Ingest Alembic",
+        "Import Anything",
+    ]
+    assert [preview.itemText(i) for i in range(preview.count())] == ["Import Anything"]
+    assert not details.findChild(QPushButton, "reference:preview").isEnabled()
+
+    details.findChild(QPushButton, "reference:cache").click()
+    window.settle()
+    log = runtime / "maya.log"
+    qtbot.waitUntil(lambda: log.exists() and "reference Model" in log.read_text(), timeout=10000)
+    assert log.read_text().strip().endswith("hero.abc")
+    assert window.settings.ingestors == {"cache": "alembic"}
+
+    # The animator's next work version records the model as an input.
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    dialogs.answers = [{"notes": "With the model"}]
+    window.increment_version()
+    window.settle()
+    newest = window.works_panel.selected_version()
+    assert newest["record"]["body"]["inputs"], newest
+
+
 def test_a_refused_scene_action_shows_why():
     from tik_manager5_hub.actions import _ok, scene_details
     from tik_manager5_hub.api import HubError

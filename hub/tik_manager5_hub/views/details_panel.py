@@ -13,6 +13,7 @@ from typing import Any
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.plugins.ingest import rank_ingestors
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
@@ -58,6 +60,8 @@ class DetailsPanel(QFrame):
     reveal_requested = Signal(str)
     edit_notes_requested = Signal(object)
     import_requested = Signal(object, bool)
+    #: Bring one element in: (publish version, element, ingestor name, "import" or "reference").
+    ingest_requested = Signal(object, object, str, str)
     set_live_requested = Signal(object)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
     view_requested = Signal(str)
@@ -66,6 +70,10 @@ class DetailsPanel(QFrame):
         super().__init__(parent)
         set_role(self, "panel")
         self.dcc: dict[str, Any] | None = None
+        #: The attached DCC's ingestors (``dcc.ingestors``); None until they are known.
+        self.ingestors: list[dict[str, Any]] | None = None
+        #: The ingestor last used per element role, to start "Ingest with" on.
+        self.preferred: dict[str, str] = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -124,6 +132,57 @@ class DetailsPanel(QFrame):
         if button is not None:
             row.addWidget(button)
         self.body.addSpacing(10)
+        self.body.addLayout(row)
+
+    def _ingest_row(self, version: dict[str, Any], element: dict[str, Any]) -> None:
+        """ "Ingest with" and Import / Reference for one element, or why it cannot come in."""
+        role = str(element.get("role", ""))
+        ranked = rank_ingestors(self.ingestors or [], role, str(element.get("path", "")))
+        dcc = display_name((self.dcc or {}).get("name"))
+        if not ranked:
+            self.body.addWidget(_label(f"No {dcc} ingestor takes this element.", "muted"))
+            return
+        row = QHBoxLayout()
+        row.setContentsMargins(12, 0, 0, 4)
+        choice = QComboBox()
+        choice.setObjectName(f"ingest_with:{role}")
+        choice.setToolTip(f"The {dcc} ingestor that brings this element in")
+        for entry in ranked:
+            choice.addItem(entry["label"], entry)
+            choice.setItemData(
+                choice.count() - 1, entry.get("description") or "", Qt.ItemDataRole.ToolTipRole
+            )
+        names = [e["name"] for e in ranked]
+        if self.preferred.get(role) in names:
+            choice.setCurrentIndex(names.index(self.preferred[role]))
+        row.addWidget(choice, 1)
+        buttons = {}
+        for mode in ("import", "reference"):
+            button = QPushButton(mode.title())
+            button.setObjectName(f"{mode}:{role}")
+            set_role(button, "small")
+            button.setEnabled(not version.get("deleted"))
+            button.clicked.connect(
+                lambda _=False, m=mode: self.ingest_requested.emit(
+                    version, element, choice.currentData()["name"], m
+                )
+            )
+            row.addWidget(button)
+            buttons[mode] = button
+
+        def modes(_index: int = 0) -> None:
+            entry = choice.currentData() or {}
+            for mode, button in buttons.items():
+                can = mode in (entry.get("modes") or ())
+                button.setEnabled(can and not version.get("deleted"))
+                button.setToolTip(
+                    f"{mode.title()} it into the open {dcc} scene with {entry.get('label')}"
+                    if can
+                    else f"{entry.get('label')} cannot {mode} this element"
+                )
+
+        choice.currentIndexChanged.connect(modes)
+        modes()
         self.body.addLayout(row)
 
     def _title(self, caption: str, number: str, badges: list[tuple[str, str]]) -> None:
@@ -257,6 +316,8 @@ class DetailsPanel(QFrame):
             self.body.addLayout(row)
             if not element.get("exists", True):
                 self.body.addWidget(_label("Missing on disk.", "danger"))
+            elif self.dcc is not None and self.ingestors is not None:
+                self._ingest_row(version, element)
         if not version.get("elements"):
             self.body.addWidget(_label("No elements.", "muted"))
 

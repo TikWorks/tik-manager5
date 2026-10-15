@@ -682,6 +682,7 @@ def maya(runtime_dir: Path) -> None:
             self.scene: str | None = None
             self.modified = False
             self.hue = 0.6
+            self.stamps: dict[str, tuple[str, int]] = {}
 
         def get_dcc_version(self) -> str:
             return "2025"
@@ -721,6 +722,13 @@ def maya(runtime_dir: Path) -> None:
                 handle.write(f"reference {abs_path}\n")
             return "ref"
 
+        def iter_input_stamps(self):
+            for node, (publish_version_id, number) in self.stamps.items():
+                yield publish_version_id, number, node
+
+        def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+            self.stamps[str(node)] = (publish_version_id, int(number))
+
     # The Animation category's publish (TM4's: forbidden_nodes and turtle, then source,
     # alembic and preview) as stand-in plugins, loaded the way TIK_PLUGIN_PATH loads them.
     plugins = runtime_dir / "plugins" / "maya"
@@ -742,7 +750,7 @@ def maya(runtime_dir: Path) -> None:
 MAYA_PUBLISH_PLUGINS = '''
 from pathlib import Path
 
-from tik_manager5.plugins import Extractor, Setting, ValidationResult, Validator
+from tik_manager5.plugins import Extractor, Ingestor, Setting, ValidationResult, Validator
 
 RUNTIME = Path("@RUNTIME@")
 
@@ -827,6 +835,36 @@ class Preview(Extractor):
         path = Path(output_dir) / (context.name + ".jpg")
         path.write_bytes(b"jpg")
         return [self.element(path)]
+
+
+class IngestAlembic(Ingestor):
+    """Ingest Alembic: a cache comes in as the publishing category wants it."""
+
+    name = "alembic"
+    label = "Ingest Alembic"
+    dcc = "maya"
+    extensions = (".abc",)
+    modes = ("import", "reference")
+
+    def ingest(self, request, context):
+        with open(RUNTIME / "maya.log", "a", encoding="utf-8") as handle:
+            handle.write("%s %s %s\\n" % (request.mode, context.category, request.path))
+        context.dcc.write_input_stamp(request.path.stem, request.publish_version_id, request.number)
+        return self.stamp(request)
+
+
+class ImportAnything(Ingestor):
+    """Import Anything: brings any file in as it is."""
+
+    name = "anything"
+    label = "Import Anything"
+    dcc = "maya"
+
+    def ingest(self, request, context):
+        with open(RUNTIME / "maya.log", "a", encoding="utf-8") as handle:
+            handle.write("anything %s %s\\n" % (request.mode, request.path))
+        context.dcc.write_input_stamp(request.path.stem, request.publish_version_id, request.number)
+        return self.stamp(request)
 '''
 
 
