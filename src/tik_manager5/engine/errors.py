@@ -18,6 +18,7 @@ __all__ = [
     "InvalidTemplate",
     "StructureLocked",
     "Omitted",
+    "BatchRefused",
 ]
 
 
@@ -93,3 +94,19 @@ class NotConflicted(TikError, ValueError):
 class InvalidTemplate(TikError, ValueError):
     """A project template (file or definition) cannot be used. The message names the file,
     when there is one, and what is wrong, in words a person can act on."""
+
+
+class BatchRefused(TikError, ValueError):
+    """A batch (one task under several subprojects) was checked before anything was
+    written and refused: ``problems`` is ``[(record_id, why), ...]``, one per refused
+    target. Nothing was written."""
+
+    def __init__(self, problems):
+        self.problems = [(str(i), str(why)) for i, why in problems]
+        lines = "; ".join(why for _i, why in self.problems)
+        count = len(self.problems)
+        super().__init__(
+            f"nothing was created: {count} of the targets refused it ({lines})"
+            if count > 1
+            else f"nothing was created: {lines}"
+        )

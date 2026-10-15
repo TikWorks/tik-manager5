@@ -239,6 +239,17 @@ tik info C:\TikTest\MyShow
 categories. `tik rename`, `tik delete` and `tik restore` edit by path the same way, for
 example `tik rename C:\TikTest\MyShow Assets/Hero Heroine`.
 
+To try browsing several places at once (TM5-157): Ctrl-click two subprojects in the
+tree. The middle pane lists the works of both subprojects' tasks, each row with its task
+and category, its version count and who made it. Click **+ Task**, type `fx` and
+**Create**: each of the two subprojects gets an `fx` task. Try again with a name one of
+them already has: the dialog names that subproject and nothing is created anywhere. Click
+the empty space under the tree and choose **New task at the project root...** for a task
+directly under the project. Tick **Everything below** and click a top subproject to see
+the works of every task under it. Type in the filters above the tree, the works and the
+versions (notes and authors match too), toggle **Mine**, and pick a sort; reopen the hub
+and the sort and chips are as you left them.
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub import theme
 from tik_manager5_hub.actions import DccActions, StructureActions, VersionActions
 from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
@@ -256,8 +257,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.tree_panel.node_selected.connect(self.on_node_selected)
         self.tree_panel.show_deleted_changed.connect(lambda _on: self.reload())
         self.tree_panel.show_omitted_changed.connect(lambda _on: self.reload())
+        self.tree_panel.everything_below_changed.connect(
+            lambda _on: self.on_node_selected(self.current_node)
+        )
         self.works_panel.tab_changed.connect(lambda _t: self.on_node_selected(self.current_node))
         self.works_panel.work_selected.connect(self.on_work_selected)
+        self.works_panel.browse_changed.connect(self.remember_selection)
         self.works_panel.version_selected.connect(self.on_version_selected)
         self.works_panel.version_activated.connect(self.open_version)
         self.works_panel.work_menu.connect(self.work_context_menu)
@@ -538,6 +543,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 "work_id": work["id"] if work else None,
                 "version_id": version["id"] if version else None,
                 "tab": self.works_panel.tab,
+                "browse": {
+                    **self.works_panel.browse_state(),
+                    "everything_below": self.tree_panel.everything_below.isChecked(),
+                },
             },
         )
         self.settings.save()
@@ -545,6 +554,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def restore_selection(self) -> None:
         """Select what was selected when this project was last shown."""
         saved = self.settings.selection_for(self.api.project_root)
+        browse = saved.get("browse") if isinstance(saved.get("browse"), dict) else {}
+        self.works_panel.set_browse_state(browse)
+        below = self.tree_panel.everything_below
+        below.blockSignals(True)
+        below.setChecked(bool(browse.get("everything_below")))
+        below.blockSignals(False)
         node = next((n for n in self.nodes if n["id"] == saved.get("node_id")), None)
         if node is None:
             return
@@ -635,31 +650,43 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def _categories_in(self, node: dict[str, Any] | None) -> list[dict[str, Any]]:
         if node is None:
             return []
-        if node["kind"] == "category":
-            return [node]
-        if node["kind"] == "task":
-            return [
-                n for n in self.nodes if n["kind"] == "category" and n["parent_id"] == node["id"]
-            ]
-        return []
+        nodes = self.tree_panel.nodes or {n["id"]: n for n in self.nodes}
+        return categories_for(nodes, [node], self.tree_panel.everything_below.isChecked())
 
     def on_node_selected(self, node: dict[str, Any] | None, select_work: str | None = None) -> None:
+        picked = self.tree_panel.selected_nodes()
+        if node is not None and all(n["id"] != node["id"] for n in picked):
+            picked = [node]  # selected in code, not yet in the tree
         path = self.tree_panel.path_of(node["id"]) if node else []
         crumbs = [str(n.get("label", "")) for n in path[:-1]]
-        self.works_panel.set_header(" › ".join(crumbs), str(node.get("label", "")) if node else "")
+        title = str(node.get("label", "")) if node else ""
+        if len(picked) > 1:
+            crumbs = [", ".join(str(n.get("label", "")) for n in picked[:4])]
+            title = f"{len(picked)} selected"
+        self.works_panel.set_header(" › ".join(crumbs), title)
         self.update_dcc_buttons()
-        categories = self._categories_in(node)
-        if node is None or not categories and node["kind"] != "category":
-            hint = (
-                "Pick a task or a category to see its works."
-                if node is None or node["kind"] == "subproject"
-                else "This task has no categories yet. Edit it to add some."
-            )
+        nodes = self.tree_panel.nodes or {n["id"]: n for n in self.nodes}
+        below = self.tree_panel.everything_below.isChecked()
+        categories = categories_for(nodes, picked, below) if node else []
+        if not categories:
+            if node is None:
+                hint = "Pick a subproject, task or category to see its works."
+            elif node["kind"] == "task":
+                hint = "This task has no categories yet. Edit it to add some."
+            elif node["kind"] in ("subproject", "project") and not below:
+                hint = (
+                    "No tasks directly here. Tick Everything below to list the works of "
+                    "the tasks under it."
+                )
+            else:
+                hint = "No tasks here yet."
             self.works = []
             self.works_panel.set_message(hint)
             self.details.show_nothing("")
             return
         by_category = {c["id"]: c for c in categories}
+        tasks = {c["parent_id"] for c in categories}
+        several_tasks = len(tasks) > 1
         publish_tab = self.works_panel.tab == WorksPanel.PUBLISH
         publishes = {n["parent_id"]: n for n in self.nodes if n["kind"] == "publish"}
         show_omitted = self.tree_panel.show_omitted.isChecked()
@@ -679,16 +706,20 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 {
                     **n,
                     "dcc": normalise_dcc(n.get("type")) or n.get("type"),
-                    "category_label": by_category[n["parent_id"]]["label"]
-                    if node["kind"] == "task"
-                    else "",
+                    "category_label": self._category_label(
+                        by_category[n["parent_id"]], node["kind"], several_tasks
+                    ),
+                    "task_assignees": [
+                        p["id"]
+                        for p in nodes.get(by_category[n["parent_id"]]["parent_id"], {}).get(
+                            "assignees"
+                        )
+                        or []
+                    ],
                     "publish_id": (publish or {}).get("id"),
                     "publish_omitted": publish_omitted,
                 }
             )
-        works.sort(
-            key=lambda w: (str(w.get("category_label", "")), str(w.get("label", "")).lower())
-        )
         for work in works:
             work["open_by"] = self.presence.get(work["id"], [])
         self.works = works
@@ -702,7 +733,18 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.details.show_nothing("")
             return
         self.works_panel.set_message("")
+        self.works_panel.set_context(
+            str((self.api.project or {}).get("actor") or ""), (self.api.dcc or {}).get("name")
+        )
         self.works_panel.set_works(works, select_work)
+
+    def _category_label(self, category: dict[str, Any], node_kind: str, several: bool) -> str:
+        """A work row's category line: ``Animation`` under a task, ``anim / Animation``
+        when the list mixes tasks, "" when one category is selected."""
+        if several:
+            task = self.tree_panel.nodes.get(category.get("parent_id") or "") or {}
+            return f"{task.get('label', '')} / {category.get('label', '')}"
+        return str(category.get("label", "")) if node_kind != "category" else ""
 
     def on_work_selected(self, work: dict[str, Any] | None, select_version: str | None = None):
         """Show ``work``'s versions. They are read on a worker thread without touching
@@ -1162,7 +1204,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if node["kind"] == "category":
             return node
         work = self.works_panel.selected_work()
-        if node["kind"] == "task" and work is not None:
+        if work is not None:  # a task, subprojects or several nodes: the work's category
             return next((n for n in self.nodes if n["id"] == work["parent_id"]), None)
         return None
 

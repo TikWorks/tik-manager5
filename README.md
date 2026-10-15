@@ -79,7 +79,12 @@ tik restore C:\Projects\MyShow Assets/Heroine
 ```
 
 Or do all of it in the hub: right-click the tree (or use the buttons above it) for New
-Subproject, New Task, Edit and Delete; tick Show deleted to restore.
+Subproject, New Task, Edit and Delete; tick Show deleted to restore. Ctrl or Shift picks
+several subprojects: their works are listed together, and + Task makes one task in each of
+them (nothing is made when any of them refuses). With nothing picked, + Task makes a task
+at the project's root. Tick Everything below to list the works of every task under a
+subproject. Each pane has a filter, and the works have Mine, Assigned to me and This DCC
+chips and a sort menu, remembered per project.
 
 ## Run the hub
 

@@ -185,6 +185,9 @@ QPushButton[role="tab"] {{ background: transparent; border: none; border-radius:
                           padding: 6px 4px; margin-right: 14px; color: {muted};
                           font-size: 14px; border-bottom: 2px solid transparent; }}
 QPushButton[role="tab"]:checked {{ color: {text}; border-bottom: 2px solid {accent}; }}
+QPushButton[role="chip"] {{ padding: 3px 10px; border-radius: 11px; color: {muted}; }}
+QPushButton[role="chip"]:checked {{ background: {accent_soft}; color: {text};
+                               border: 1px solid {accent}; }}
 
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {surface_alt}; border: 1px solid {border}; border-radius: 6px;

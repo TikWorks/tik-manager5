@@ -272,26 +272,74 @@ class StructureActions:
             self.reload_and_select(created.get("id"))
             self.set_status(f"Created subproject {dialog.value('name').strip()}")
 
-    def new_task(self: MainWindow, parent: dict[str, Any] | None) -> None:
-        if parent is None or parent["kind"] != "subproject":
-            self.set_status("Pick a subproject to add a task to.", error=True)
+    def new_task(self: MainWindow, parent: Any) -> None:
+        """New Task under a subproject, at the project's root, or (a list) in several
+        subprojects at once: TM4's New Task (Multiple Selection), checked as one batch so
+        a name taken in one of them creates nothing anywhere (TM5-157)."""
+        parents = [p for p in (parent if isinstance(parent, list) else [parent]) if p]
+        parents = [p for p in parents if p["kind"] in ("project", "subproject")]
+        if not parents:
+            self.set_status("Pick a subproject, or nothing for the project root.", error=True)
             return
-        dialog = FormDialog(self, "New Task", self._where(parent), action="Create")
+        several = len(parents) > 1
+        where = (
+            f"In {len(parents)} subprojects: "
+            + ", ".join(self.breadcrumb(p["id"]) for p in parents[:6])
+            + (" ..." if len(parents) > 6 else "")
+            if several
+            else self._where(parents[0])
+        )
+        if not several and parents[0]["kind"] == "project":
+            where += " (the project root)"
+        dialog = FormDialog(
+            self,
+            "New Task" + (f" in {len(parents)} Subprojects" if several else ""),
+            where,
+            action="Create",
+        )
         dialog.add_text("name", "Name", placeholder="model, anim, light...")
-        presets, ticked = _presets(parent.get("type"), self.category_definitions())
+        presets, ticked = _presets(parents[0].get("type"), self.category_definitions())
         dialog._label("Categories")
         picker = CategoryPicker(presets, ticked)
         dialog.add_widget(picker)
         dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
-        dialog.apply = lambda d: self.api.call(
-            "create.task",
-            parent_id=parent["id"],
-            name=d.value("name").strip(),
-            categories=picker.changes()["create"],
-        )
+
+        def apply(d):
+            name = d.value("name").strip()
+            categories = picker.changes()["create"]
+            if not several:
+                return self.api.call(
+                    "create.task", parent_id=parents[0]["id"], name=name, categories=categories
+                )
+            try:
+                made = self.api.call(
+                    "create.tasks",
+                    parent_ids=[p["id"] for p in parents],
+                    name=name,
+                    categories=categories,
+                )
+            except HubError as exc:
+                problems = exc.data.get("problems") or []
+                if not problems:
+                    raise
+                lines = [
+                    f"{self.breadcrumb(p.get('record_id')) or 'the project'}: {p.get('message')}"
+                    for p in problems
+                ]
+                raise HubError(
+                    "Nothing was created. " + "; ".join(lines), exc.type, exc.data
+                ) from exc
+            return (made.get("tasks") or [None])[0]
+
+        dialog.apply = apply
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.reload_and_select((dialog.result_value or {}).get("id"))
-            self.set_status(f"Created task {dialog.value('name').strip()}")
+            name = dialog.value("name").strip()
+            self.set_status(
+                f"Created task {name} in {len(parents)} subprojects"
+                if several
+                else f"Created task {name}"
+            )
 
     def new_category(self: MainWindow, task: dict[str, Any]) -> None:
         dialog = FormDialog(self, "New Category", self._where(task), action="Create")

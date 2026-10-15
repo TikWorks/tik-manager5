@@ -46,6 +46,7 @@ from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
 from tik_manager5.engine.presence import OpenBy
 from tik_manager5.engine.previews import previews_of
 from tik_manager5.engine.publishing import RESOLVE_VIA
+from tik_manager5.engine.task_kinds import task_kinds
 from tik_manager5.engine.thumbnails import SOURCES, current_thumbnail
 from tik_manager5.sidecar.errors import (
     INTERNAL_ERROR,
@@ -1112,6 +1113,38 @@ def _create_subproject(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | N
 
 
 @method(
+    "create.tasks",
+    "Create the same task (name and categories) under several subprojects or the project "
+    "at once (TM4's New Task for a multiple selection). Every parent is checked before "
+    "anything is written: one refusal writes nothing and lists each parent's problem.",
+    (
+        HANDLE,
+        Param("parent_ids", "array", description="subproject or project ids"),
+        Param("name", "string"),
+        Param(
+            "categories",
+            "array",
+            required=False,
+            default=[],
+            description="Category names to create in each task (Model, Rig, ...).",
+        ),
+        OVERRIDE_LOCK,
+    ),
+    result="{tasks: Record[]}",
+)
+def _create_tasks(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    categories = p["categories"]
+    if not all(isinstance(c, str) for c in categories):
+        raise InvalidParams("categories must be strings")
+    if not all(isinstance(i, str) and i for i in p["parent_ids"]):
+        raise InvalidParams("parent_ids must be record ids")
+    project, engine = _engine(api, p)
+    with project.lock, _unlocked(engine, p):
+        made = engine.create_tasks(p["parent_ids"], p["name"], categories)
+        return {"tasks": [record_dict(r) for r in made]}
+
+
+@method(
     "create.task",
     "Create a task under a subproject or project, with its first categories.",
     (
@@ -1856,6 +1889,8 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             hidden[record_id] = answer
             return answer
 
+        kinds = task_kinds(index)
+        assignees = _assignees(index)
         projects = index.records("project")
         owner = engine.projects.structure_owner(projects[0].id) if projects else None
         owner_label = TRACKERS[owner].label if owner in TRACKERS else (owner or "")
@@ -1865,26 +1900,50 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 continue
             if not _readable(engine, record.id):
                 continue
-            nodes.append(
-                {
-                    "id": record.id,
-                    "kind": record.kind,
-                    "parent_id": record.parent_id,
-                    "name": str(record.body.get("name", "")),
-                    "label": index.label(record.id),
-                    "type": _type_of(record, index),
-                    "status": index.status(record.id),
-                    "deleted": deleted,
-                    "conflicts": conflicted.get(record.id, []),
-                    "trackers": _tracker_links(index, record),
-                    "locked_by": _locked_by(index, record, owner, owner_label),
-                    "omitted": omitted_info(index, record.id)
-                    if record.kind in OMIT_KINDS
-                    else None,
-                    "deleted_info": deleted_info(index, record.id) if deleted else None,
-                }
-            )
+            node = {
+                "id": record.id,
+                "kind": record.kind,
+                "parent_id": record.parent_id,
+                "name": str(record.body.get("name", "")),
+                "label": index.label(record.id),
+                "type": _type_of(record, index),
+                "status": index.status(record.id),
+                "deleted": deleted,
+                "conflicts": conflicted.get(record.id, []),
+                "trackers": _tracker_links(index, record),
+                "locked_by": _locked_by(index, record, owner, owner_label),
+                "omitted": omitted_info(index, record.id) if record.kind in OMIT_KINDS else None,
+                "deleted_info": deleted_info(index, record.id) if deleted else None,
+                "created_by": record.created_by,
+            }
+            if record.kind == "task":
+                node["task_kind"] = kinds.get(record.id, "global")
+                node["assignees"] = assignees.get(record.id, [])
+            elif record.kind == "work":
+                # From the index, never a file: hundreds of versions stay one lookup.
+                versions = index.work_versions(record.id)
+                node["version_count"] = len(versions)
+                node["latest_number"] = int(versions[-1].body.get("number", 0)) if versions else 0
+            nodes.append(node)
     return {"nodes": nodes}
+
+
+def _assignees(index) -> dict[str, list[dict[str, str]]]:
+    """``{task id: [{id, name}]}`` from live ``assignment`` records (decision 0007)."""
+    out: dict[str, list[dict[str, str]]] = {}
+    for record in index.records("assignment"):
+        if index.is_deleted(record.id):
+            continue
+        principal_id = str(record.body.get("principal_id") or "")
+        task_id = str(record.body.get("task_id") or record.parent_id or "")
+        if not principal_id or not task_id:
+            continue
+        found = index.find(principal_id)
+        name = str(found.body.get("name") or principal_id) if found else principal_id
+        people = out.setdefault(task_id, [])
+        if all(p["id"] != principal_id for p in people):
+            people.append({"id": principal_id, "name": name})
+    return out
 
 
 def _locked_by(index, record: Record, owner: str | None, label: str) -> str:

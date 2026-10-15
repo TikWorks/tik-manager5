@@ -779,6 +779,7 @@ case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`
 | `create.project` | `handle`, `name: string`, `settings?: object \| null` |
 | `create.subproject` | `handle`, `parent_id: Id` (project or subproject), `name`, `subproject_type` (`asset`, `sequence`, `shot`, ... or a studio type) |
 | `create.task` | `handle`, `parent_id: Id` (subproject or project), `name`, `categories?: string[] = []` (its first categories, in order, e.g. `["Model", "Rig"]`) |
+| `create.tasks` | `handle`, `parent_ids: Id[]` (subprojects or the project), `name`, `categories?: string[] = []`. The same task under each parent; every parent is checked first, and one refusal writes nothing (`BatchRefused`, `data.problems: [{record_id, message}]`). Returns `{tasks: Record[]}` |
 | `create.category` | `handle`, `task_id: Id`, `name` |
 | `create.work` | `handle`, `category_id: Id`, `name` (may be empty; the record's name becomes `<task>_<category>_<name>`), `dcc` (`maya`, `houdini`, `nuke`, `blender`, ...) |
 
@@ -1025,6 +1026,13 @@ TreeNode = {
   locked_by: string      // the tracker label that owns this record's structure ("Kitsu"),
                          // or "" (TM5-145); on the project node, see its trackers'
                          // drives_structure for adding subprojects and tasks
+  created_by: string     // the principal that created the record (a work's creator)
+  // On a task (TM5-157):
+  task_kind?: "asset" | "shot" | "global"   // TM4's task type: the nearest `mode` metadata
+                         // or asset/shot-typed subproject up the tree, else "global"
+  assignees?: {id: string, name: string}[]  // live assignment records (decision 0007)
+  // On a work (TM5-157), from the index, no file calls:
+  version_count?: number, latest_number?: number  // live work versions; 0 when none
 }
 
 TreeTrackerLink = {

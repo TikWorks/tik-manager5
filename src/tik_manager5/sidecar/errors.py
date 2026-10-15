@@ -133,6 +133,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     engine_errors.InvalidMetadata: INVALID_VALUE,
     engine_errors.NotConflicted: INVALID_VALUE,
     engine_errors.InvalidTemplate: INVALID_VALUE,
+    engine_errors.BatchRefused: INVALID_VALUE,
     InvalidSetting: INVALID_VALUE,
     core.ClaimCollision: CLAIM_COLLISION,
     core.ClaimNotOwned: CLAIM_NOT_OWNED,
@@ -181,6 +182,8 @@ def error_for(exc: BaseException) -> dict[str, Any] | None:
             data["code"] = exc.code
         if isinstance(exc, WorkflowError):
             data["problems"] = [p.to_dict() for p in exc.problems]
+        if isinstance(exc, engine_errors.BatchRefused):
+            data["problems"] = [{"record_id": i, "message": why} for i, why in exc.problems]
         if isinstance(exc, core.PointerConflict):
             data["actual"] = exc.actual
         if isinstance(exc, (core.StoreBusy, trackers.TrackerUnavailable)):

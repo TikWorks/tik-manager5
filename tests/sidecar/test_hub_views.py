@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from tik_manager5.engine.errors import BatchRefused
 from tik_manager5.sidecar.api import Dispatcher
-from tik_manager5.sidecar.errors import InvalidParams
+from tik_manager5.sidecar.errors import InvalidParams, error_for
 
 from ..engine.conftest import FakeSceneHandler
 from .conftest import ARDA
@@ -48,8 +49,15 @@ def test_project_tree(api, opened):
         "locked_by": "",
         "omitted": None,
         "deleted_info": None,
+        "created_by": by_id[opened["shot"]["id"]]["created_by"],
     }
+    assert by_id[opened["shot"]["id"]]["created_by"]
     assert by_id[opened["task"]["id"]]["type"] == ""
+    # TM5-157: task kind and assignees on tasks, version counts on works (no file reads).
+    assert by_id[opened["task"]["id"]]["task_kind"] == "shot"
+    assert by_id[opened["task"]["id"]]["assignees"] == []
+    work_node = by_id[opened["work"]["id"]]
+    assert (work_node["version_count"], work_node["latest_number"]) == (1, 1)
     assert by_id[opened["category"]["id"]]["name"] == "Animation"
     assert by_id[opened["work"]["id"]]["type"] == "maya"
     assert by_id[publish_id]["parent_id"] == opened["work"]["id"]
@@ -461,3 +469,18 @@ def test_read_a_versions_previews(api, opened):
     (sequence,) = previews[1]["sequences"]
     assert (sequence["first"], sequence["last"], sequence["exists"]) == (1, 2, True)
     assert sequence["abs_first_file"].endswith("cam.0001.jpg")
+
+
+def test_create_tasks_checks_every_parent_first(api, opened):
+    c = opened["call"]
+    project_id = opened["project"]["id"]
+    shot_id = opened["shot"]["id"]
+    with pytest.raises(BatchRefused) as refused:
+        c("create.tasks", parent_ids=[project_id, shot_id], name="anim")
+    data = error_for(refused.value)["data"]
+    assert data["type"] == "BatchRefused"
+    assert [p["record_id"] for p in data["problems"]] == [shot_id]
+    names = {n["name"] for n in c("project.tree")["nodes"] if n["kind"] == "task"}
+    assert names == {"anim"}  # nothing created at the root either
+    made = c("create.tasks", parent_ids=[project_id, shot_id], name="fx", categories=["FX"])
+    assert [t["parent_id"] for t in made["tasks"]] == [project_id, shot_id]

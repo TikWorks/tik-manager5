@@ -286,6 +286,19 @@ class Engine:
         """Create a task under a project or subproject, with its first categories."""
         return self.projects.create_task(self.principal, parent_id, name, categories)
 
+    def create_tasks(
+        self, parent_ids: Iterable[str], name: str, categories: Iterable[str] = ()
+    ) -> list[Record]:
+        """The same task under each of ``parent_ids`` (TM4's New Task for a multiple
+        selection), all checked before any is written: ``BatchRefused`` writes nothing."""
+        return self.projects.create_tasks(self.principal, parent_ids, name, categories)
+
+    def task_kinds(self) -> dict[str, str]:
+        """Each task's kind, ``asset``, ``shot`` or ``global`` (TM4's task type), by id."""
+        from tik_manager5.engine.task_kinds import task_kinds
+
+        return task_kinds(self.index)
+
     def create_category(self, task_id: str, name: str) -> Record:
         return self.projects.create_category(self.principal, task_id, name)
 

@@ -13,6 +13,7 @@ from typing import Any
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
 from tik_manager5.core.annotations import INGEST_STATES, RESERVED_ANNOTATION_FIELDS, tracker_of
+from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import (
@@ -25,6 +26,7 @@ from tik_manager5.engine.auth import (
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact
 from tik_manager5.engine.errors import (
+    BatchRefused,
     InvalidName,
     NameCollision,
     ParentDeleted,
@@ -214,6 +216,39 @@ class Projects:
         categories: Iterable[str] = (),
     ) -> Record:
         """Create a task and, as TM4 does, its first categories (``Model``, ``Rig``...)."""
+        categories = self._check_task(principal, parent_id, name, categories)
+        return self._write_task(principal, parent_id, name, categories)
+
+    def create_tasks(
+        self,
+        principal: Principal,
+        parent_ids: Iterable[str],
+        name: str,
+        categories: Iterable[str] = (),
+    ) -> list[Record]:
+        """The same task (name and categories) under each of ``parent_ids``: TM4's New
+        Task (Multiple Selection). Every parent is checked before anything is written, so
+        a name taken under one of them refuses the whole batch (``BatchRefused`` lists
+        each parent's problem) instead of stopping halfway as TM4 did."""
+        parent_ids = list(dict.fromkeys(parent_ids))
+        if not parent_ids:
+            raise InvalidName("pick at least one subproject for the task")
+        categories = list(categories)
+        problems: list[tuple[str, str]] = []
+        checked: list[str] = []
+        for parent_id in parent_ids:
+            try:
+                checked = self._check_task(principal, parent_id, name, categories)
+            except (TikError, ValueError) as exc:
+                problems.append((parent_id, str(exc)))
+        if problems:
+            raise BatchRefused(problems)
+        return [self._write_task(principal, p, name, checked) for p in parent_ids]
+
+    def _check_task(
+        self, principal: Principal, parent_id: str, name: str, categories: Iterable[str]
+    ) -> list[str]:
+        """Everything ``create_task`` refuses, checked without writing; the categories."""
         self.ctx.authorize(principal, "create_task", parent_id)
         self._parent(parent_id, ("project", "subproject"))
         self._check_lock(principal, parent_id, "add tasks", linked_only=False)
@@ -229,6 +264,11 @@ class Projects:
                 )
         self._check_collision(name, self._siblings(parent_id, _DIR_SIBLINGS))
         self._check_label(parent_id, "task", name)
+        return categories
+
+    def _write_task(
+        self, principal: Principal, parent_id: str, name: str, categories: list[str]
+    ) -> Record:
         body = {"name": name}
         task = self.ctx.write(Record.new("task", parent_id, principal.id, body))
         for category in categories:

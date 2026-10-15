@@ -1,5 +1,10 @@
 """The left pane: the project's subprojects, tasks and categories, with the buttons that
-create, rename, delete and restore them."""
+create, rename, delete and restore them.
+
+TM5-157: Ctrl and Shift pick several nodes (their works are listed together), a filter
+keeps each match's parents, a task's dot takes its kind's colour (asset, shot, global, as
+TM4's task types), and a task can be made at the project's root or in several subprojects
+at once."""
 
 from __future__ import annotations
 
@@ -8,10 +13,12 @@ from typing import Any
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QPushButton,
     QStyle,
@@ -23,10 +30,11 @@ from PySide6.QtWidgets import (
 )
 
 from tik_manager5_hub import theme
+from tik_manager5_hub.browse import tree_matches
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
 from tik_manager5_hub.views.display import deleted_text, omitted_text, resized
-from tik_manager5_hub.views.icons import subproject_pixmap
+from tik_manager5_hub.views.icons import ICON_COLORS, subproject_pixmap
 
 __all__ = ["TreePanel", "NODE_ROLE", "is_omitted"]
 
@@ -77,7 +85,8 @@ class _NodeDelegate(QStyledItemDelegate):
             icon = subproject_pixmap(node.get("type"), _ICON, dimmed, ratio)
             painter.drawPixmap(cx - _ICON // 2, cy - _ICON // 2, icon)
         elif kind == "task":
-            painter.setBrush(accent)
+            kind_colour = ICON_COLORS.get(str(node.get("task_kind") or ""))
+            painter.setBrush(accent if dimmed or not kind_colour else QColor(kind_colour))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(cx - 4, cy - 4, 8, 8)
         else:
@@ -143,6 +152,8 @@ class TreePanel(QFrame):
     revive_node = Signal(object)
     show_deleted_changed = Signal(bool)
     show_omitted_changed = Signal(bool)
+    #: "Everything below" toggled: a subproject lists the works of every task under it.
+    everything_below_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -176,12 +187,20 @@ class TreePanel(QFrame):
         self.add_subproject_button.clicked.connect(
             lambda: self.new_subproject.emit(self.selected_node() or self.root_node())
         )
-        self.add_task_button.clicked.connect(lambda: self.new_task.emit(self.selected_node()))
+        self.add_task_button.clicked.connect(lambda: self.new_task.emit(self.task_targets()))
         self.edit_button.clicked.connect(lambda: self._emit_selected(self.edit_node))
         self.delete_button.clicked.connect(self._delete_or_restore)
 
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter subprojects, tasks and categories")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(lambda _t: self.apply_filter())
+        layout.addWidget(self.filter)
+
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
+        # Ctrl and Shift pick several (TM4's multi-subproject selection).
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setIndentation(16)
         self.tree.setUniformRowHeights(True)
         self.tree.setItemDelegate(_NodeDelegate(self.tree))
@@ -200,8 +219,15 @@ class TreePanel(QFrame):
         )
         self.show_omitted.toggled.connect(self.show_omitted_changed.emit)
         filters.addWidget(self.show_omitted)
+        self.everything_below = QCheckBox("Everything below")
+        self.everything_below.setToolTip(
+            "A selected subproject lists the works of every task under it, not only its own "
+            "tasks (TM4's Get Tasks Recursively)."
+        )
+        self.everything_below.toggled.connect(self.everything_below_changed.emit)
         filters.addStretch(1)
         layout.addLayout(filters)
+        layout.addWidget(self.everything_below)
         self.conflict_button = QPushButton("")
         set_role(self.conflict_button, "conflicts")
         self.conflict_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -257,12 +283,21 @@ class TreePanel(QFrame):
         for node_id, item in self._items.items():
             kind = self.nodes[node_id]["kind"]
             item.setExpanded(node_id in expanded or (first_fill and kind == "subproject"))
+        self.apply_filter()
         self.tree.blockSignals(False)
         if selected and selected in self._items:
             self.select(selected, emit=False)
         self._update_buttons()
         self.node_selected.emit(self.selected_node())
         self.nodes_changed.emit()
+
+    def apply_filter(self) -> None:
+        """Hide what the filter leaves out; a match keeps its parents, opened."""
+        shown = tree_matches(self.nodes, self.filter.text())
+        for node_id, item in self._items.items():
+            item.setHidden(shown is not None and node_id not in shown)
+            if shown is not None and node_id in shown and item.childCount():
+                item.setExpanded(True)
 
     def set_conflicts(self, summary: str, texts: dict[str, list[str]]) -> None:
         """The line under the tree ("" hides it) and each conflicted node's sentences, shown
@@ -300,8 +335,28 @@ class TreePanel(QFrame):
             self._update_buttons()
 
     def selected_node(self) -> dict[str, Any] | None:
+        """The current node (the one clicked last) when it is selected, else the first."""
+        current = self.tree.currentItem()
+        if current is not None and current.isSelected():
+            return current.data(0, NODE_ROLE)
         items = self.tree.selectedItems()
         return items[0].data(0, NODE_ROLE) if items else None
+
+    def selected_nodes(self) -> list[dict[str, Any]]:
+        """Every selected node, in tree order."""
+        picked = {id(i) for i in self.tree.selectedItems()}
+        return [item.data(0, NODE_ROLE) for item in self._items.values() if id(item) in picked]
+
+    def task_targets(self) -> Any:
+        """Where + Task makes a task: the selected subprojects (a list when several), the
+        selected subproject, or the project root when nothing (or the root) is picked."""
+        picked = [n for n in self.selected_nodes() if n["kind"] == "subproject"]
+        if len(picked) > 1:
+            return picked
+        node = self.selected_node()
+        if node is None:
+            return self.root_node()
+        return node
 
     def path_of(self, node_id: str | None) -> list[dict[str, Any]]:
         """The nodes from the top subproject down to ``node_id``."""
@@ -335,8 +390,11 @@ class TreePanel(QFrame):
         self.add_subproject_button.setEnabled(
             has_project and not owner and (node is None or node["kind"] == "subproject")
         )
+        picked = self.selected_nodes()
         self.add_task_button.setEnabled(
-            has_project and not owner and node is not None and node["kind"] == "subproject"
+            has_project
+            and not owner
+            and (node is None or all(n["kind"] in ("project", "subproject") for n in picked))
         )
         self.add_subproject_button.setToolTip(add_tip)
         self.add_task_button.setToolTip(add_tip)
@@ -361,8 +419,10 @@ class TreePanel(QFrame):
     def _context_menu(self, pos) -> None:
         item = self.tree.itemAt(pos)
         node = item.data(0, NODE_ROLE) if item else None
-        if item is not None:
+        if item is not None and not item.isSelected():
             self.tree.setCurrentItem(item)
+        elif item is None:
+            self.tree.clearSelection()
         menu = self.build_menu(node)
         if not menu.isEmpty():
             menu.exec(self.tree.viewport().mapToGlobal(pos))
@@ -380,8 +440,16 @@ class TreePanel(QFrame):
             target = node or self.root_node()
             action = menu.addAction("New subproject...", lambda: self.new_subproject.emit(target))
             action.setEnabled(not owner)
-        if kind == "subproject":
-            action = menu.addAction("New task...", lambda: self.new_task.emit(node))
+        if kind == "subproject" or (node is None and self.root_node() is not None):
+            several = [n for n in self.selected_nodes() if n["kind"] == "subproject"]
+            if node is None:
+                target: Any = self.root_node()
+                text = "New task at the project root..."
+            elif len(several) > 1 and node in several:
+                target, text = several, f"New task in {len(several)} subprojects..."
+            else:
+                target, text = node, "New task..."
+            action = menu.addAction(text, lambda: self.new_task.emit(target))
             action.setEnabled(not owner)
         if kind == "task":
             action = menu.addAction("New category...", lambda: self.new_category.emit(node))
