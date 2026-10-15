@@ -16,6 +16,10 @@ script editor::
 
 then restart Nuke.
 
+``write_site_folder()`` writes the same two files, whole, into a folder of their own: a
+studio puts that folder on ``NUKE_PATH`` (per Nuke version, so each one can be pinned to
+a Tik Manager build) instead of touching anybody's ``~/.nuke``.
+
 Python 3.9 syntax. Nothing here imports ``nuke``.
 """
 
@@ -35,6 +39,7 @@ __all__ = [
     "remove_block",
     "install",
     "uninstall",
+    "write_site_folder",
 ]
 
 START_MARKER = "# Tik Manager 5 [Start]"
@@ -142,3 +147,22 @@ def uninstall(nuke_dir: Optional[str] = None) -> List[str]:
         if remove_block(path):
             changed.append(path)
     return changed
+
+
+def write_site_folder(
+    folder: str, bridge_path: Optional[str] = None, engine_path: Optional[str] = None
+) -> Tuple[str, str]:
+    """Write ``init.py`` and ``menu.py`` into ``folder``, for ``NUKE_PATH``; return them."""
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    blocks = (
+        ("init.py", init_block(bridge_path or bridge_dir(), _engine_arg(engine_path))),
+        ("menu.py", menu_block()),
+    )
+    written = []
+    for name, block in blocks:
+        path = os.path.join(folder, name)
+        with open(path, "w") as handle:
+            handle.write("\n".join(block) + "\n")
+        written.append(path)
+    return written[0], written[1]

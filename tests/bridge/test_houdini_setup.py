@@ -179,17 +179,19 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
             self.notified += 1
 
     import tik_bridge.dcc_host as dcc_host
+    from tik_bridge import session as session_module
 
     monkeypatch.setattr(dcc_host, "DccHost", FakeHost)
-    monkeypatch.setattr(launch, "_STATE", {"host": None, "hub": None})
+    monkeypatch.setattr(launch.ATTACH, "started", None)
+    monkeypatch.setattr(launch.ATTACH, "hub", None)
     seen = []
 
     def fake_launch_hub(root, runtime_dir, launcher):
         seen.append((root, runtime_dir))
-        launch._STATE["hub"] = types.SimpleNamespace(poll=lambda: None)
+        launch.ATTACH.hub = types.SimpleNamespace(poll=lambda: None)
         return types.SimpleNamespace(ok=True, message="")
 
-    monkeypatch.setattr(launch, "launch_hub", fake_launch_hub)
+    monkeypatch.setattr(session_module, "launch_hub", fake_launch_hub)
     monkeypatch.setenv("TIK_PROJECT_ROOT", str(tmp_path))
     statuses = []
     hou.ui.setStatusMessage = statuses.append
@@ -200,9 +202,9 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
     assert seen == [(str(tmp_path), str(tmp_path / "run"))]
     assert statuses == ["Tik Manager: Opening Tik Manager..."]
     launch.show_hub()  # running: raise it
-    assert launch._STATE["host"].raised == 1
+    assert launch.ATTACH.started.raised == 1
     launch.notify()
-    assert launch._STATE["host"].notified == 1
+    assert launch.ATTACH.started.notified == 1
     assert launch._call_in_main(lambda: 42) == 42
     assert deferred.ran == ["<lambda>"]
 
@@ -210,7 +212,7 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
 def test_run_action_outside_a_project_points_at_the_hub(hou, monkeypatch):
     messages = []
     hou.ui.displayMessage = lambda message, title="": messages.append(message)
-    monkeypatch.setattr(launch, "show_hub", lambda: "hub")
+    monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
     assert launch.run_action("publish") == "hub"
     assert "not a Tik Manager work version" in messages[0]
     with pytest.raises(ValueError):
@@ -223,11 +225,13 @@ def test_new_version_from_the_shelf(hou, monkeypatch, project):
     hou.hipFile.dirty = True
     hou.ui.readInput = lambda *a, **k: (0, "from the shelf")
     hou.ui.setStatusMessage = lambda message: None
-    monkeypatch.setattr(launch, "_STATE", {"host": None, "hub": None})
+    monkeypatch.setattr(launch.ATTACH, "started", None)
     result = launch.run_action("increment_version")
     assert result.ok, result.message
     assert result.work_version.body["notes"] == "from the shelf"
     assert hou.hipFile.path().endswith("_v002.hip")
+    hou.ui.readInput = lambda *a, **k: (1, "")
+    assert launch.run_action("increment_version") is None  # cancelled
 
 
 # -- Tik Import loaders --------------------------------------------------------------------

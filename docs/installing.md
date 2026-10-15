@@ -112,6 +112,23 @@ or a pinned number; LIVE and PROMOTED nodes pick up new versions when the scene 
 The node stores the publish's id, so renaming tasks or works never breaks it. Tik Import
 needs a Houdini whose Python runs Tik Manager (Houdini 20 or newer).
 
+### Nuke
+
+The **Tik Manager** menu and toolbar have the same three tools: **Tik Manager** opens the
+hub attached to this Nuke, **New Version** and **Publish Scene** ask for notes in Nuke's
+own dialog and run without the hub. When a script opens or saves, the script's project
+directory is set to its Tik Manager project, so Read and Write paths can stay relative,
+and an attached hub refreshes.
+
+A studio that installs Nuke plugins through a shared `NUKE_PATH` folder instead of each
+artist's `~/.nuke` writes the two files there with
+`tik_bridge.nuke_setup.write_site_folder(folder)`.
+
+Publishing renders every enabled Write node through the frame range set for the category
+and records each output's colorspace; Read nodes made by **Load** or **Import** carry the
+publish's id, so the hub's scene inventory can update them. Tik Manager in Nuke needs
+Nuke 15 or newer.
+
 ## Running a relay
 
 Only needed when your team shares a project through Dropbox, Google Drive, OneDrive or

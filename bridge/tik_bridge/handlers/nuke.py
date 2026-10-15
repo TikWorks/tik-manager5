@@ -20,8 +20,9 @@ Python 3.9 syntax: this file runs inside Nuke.
 
 from __future__ import annotations
 
+import json
 import os
-from typing import List, Optional, Tuple
+from typing import Any, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
@@ -39,6 +40,10 @@ NUKE_FORMATS = [".nk", ".nknc", ".nkind"]
 STAMP_ID_KNOB = "tik_publish_version_id"
 STAMP_NUMBER_KNOB = "tik_publish_version_number"
 STAMP_TAB_KNOB = "tik_tab"
+#: Knob noting how a stamped node came in (JSON: role, mode, ingestor).
+STAMP_INGEST_KNOB = "tik_ingest_info"
+#: Node classes that read a file through their ``file`` knob (what update repaths).
+FILE_READERS = ("Read", "ReadGeo2", "ReadGeo", "Precomp", "Camera2", "Camera3")
 
 SCRIPT_EXTENSIONS = tuple(NUKE_FORMATS)
 GEO_EXTENSIONS = (".abc", ".fbx", ".obj", ".usd", ".usda", ".usdc", ".usdz")
@@ -62,6 +67,23 @@ def license_formats() -> List[str]:
     if env.get("indie"):
         return [".nkind"]
     return [".nk"]
+
+
+def set_project_directory(project_root: Optional[str]) -> bool:
+    """Point the script's project directory at ``project_root`` (TM4's set project), so
+    relative file paths resolve in the project, leaving the modified flag as it was.
+    False when there is no root or nothing changed."""
+    if not project_root:
+        return False
+    nuke = _nuke()
+    knob = nuke.root().knob("project_directory")
+    value = str(project_root).replace("\\", "/").rstrip("/")
+    if knob is None or knob.value() == value:
+        return False
+    was_modified = nuke.modified()
+    knob.setValue(value)
+    nuke.root().setModified(was_modified)
+    return True
 
 
 class NukeHandler(DccHandler):
@@ -235,6 +257,59 @@ class NukeHandler(DccHandler):
                 except (TypeError, ValueError):
                     number = 0
             yield knob.value() or "", number, node.fullName()
+
+    def _node(self, node):
+        if isinstance(node, str):
+            found = _nuke().toNode(node)
+            if found is None:
+                raise LookupError("There is no node %s in the script." % node)
+            return found
+        return node
+
+    def read_input_paths(self) -> List[str]:
+        """The files this script's own Read, ReadGeo and Precomp nodes read."""
+        paths = []
+        for node in _nuke().allNodes(recurseGroups=True):
+            if node.Class() not in FILE_READERS or node.knob("file") is None:
+                continue
+            value = node["file"].value()
+            if value:
+                paths.append(os.path.abspath(str(value)))
+        return paths
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        self._set_locked_string(
+            self._node(node), STAMP_INGEST_KNOB, "Ingest Info", json.dumps(dict(info))
+        )
+
+    def ingest_info(self, node) -> dict:
+        knob = self._node(node).knob(STAMP_INGEST_KNOB)
+        if knob is None:
+            return {}
+        try:
+            info = json.loads(knob.value() or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    def select_nodes(self, nodes) -> None:
+        nuke = _nuke()
+        for node in nuke.selectedNodes():
+            node.setSelected(False)
+        for node in nodes:
+            self._node(node).setSelected(True)
+
+    def remove_input(self, node) -> None:
+        _nuke().delete(self._node(node))
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Point a Read, ReadGeo or Precomp at ``abs_path`` (its other knobs stay); pasted
+        nodes cannot be repathed."""
+        node = self._node(node)
+        if node.Class() not in FILE_READERS or node.knob("file") is None:
+            return False
+        node["file"].fromUserText(str(abs_path).replace("\\", "/"))
+        return True
 
     # -- ingest (TM4's ingest/source.py and sequence.py) -----------------------------------------
 

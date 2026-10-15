@@ -1,0 +1,169 @@
+"""The hub attached to a DCC: what every DCC's Tik Manager menu runs (Houdini, Nuke, and
+the DCCs after them; Maya's ``maya_setup/launch.py`` came first and keeps its own copy).
+
+"Tik Manager" starts the sidecar inside the DCC (``tik_bridge.dcc_host``) and opens the
+hub attached to it, owned by the DCC's main window, so the hub's Save New Work,
+Increment Version, Publish and Load / Import / Reference act on this DCC. A second click
+brings the open hub to the front. TM4's "New Version" and "Publish Scene" ask for notes
+in the DCC's own dialog and run without the hub when the open scene is a work version.
+
+Each DCC gives :class:`HubAttach` its handler and how to talk in it: run on the main
+thread, show a message, flash a status line, ask for notes.
+
+Python 3.9 syntax.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import Any, Callable, Optional
+
+from tik_bridge import session as _session
+from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
+
+__all__ = ["HubAttach", "main_window_handle"]
+
+NOT_A_WORK_VERSION = (
+    "This scene is not a Tik Manager work version yet. Use Save New Work in Tik Manager to "
+    "save it into a category, or Ingest Version to add it to a work."
+)
+
+
+def main_window_handle(handler) -> Optional[int]:
+    """The DCC's main window HWND on Windows (the hub's owner window), else None."""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        window = handler.main_window()
+        return int(window.winId()) if window is not None else None
+    except Exception as exc:  # the hub then opens as a free window
+        print("Tik Manager: could not find the main window: %s" % exc)
+        return None
+
+
+class HubAttach:
+    """One DCC's hub attachment: its sidecar, the hub process and the shelf actions.
+
+    ``needs`` finishes "Tik Manager needs ..." when the DCC's Python cannot run the
+    engine (``"Houdini 20 or newer"``). ``ask_notes(title, button)`` returns the notes,
+    or None when the artist cancels.
+    """
+
+    def __init__(
+        self,
+        handler_factory: Callable[[], Any],
+        needs: str,
+        call_in_main: Callable[[Callable[[], Any]], Any],
+        tell: Callable[[str], None],
+        flash: Callable[[str], None],
+        ask_notes: Callable[[str, str], Optional[str]],
+    ):
+        self.handler_factory = handler_factory
+        self.needs = needs
+        self.call_in_main = call_in_main
+        self.tell = tell
+        self.flash = flash
+        self.ask_notes = ask_notes
+        self.started = None
+        self.hub = None
+
+    # -- the sidecar and the hub ---------------------------------------------------------
+
+    def host(self):
+        """The sidecar inside this DCC, started on first use; None (after saying why) when
+        the DCC's Python cannot run the engine."""
+        if self.started is not None:
+            return self.started
+        from tik_bridge.dcc_host import DccHost
+
+        try:
+            handler = self.handler_factory()
+            self.started = DccHost(
+                handler, self.call_in_main, window_handle=main_window_handle(handler)
+            ).start()
+        except (ImportError, SyntaxError, EngineUnavailable) as exc:
+            self.tell("Tik Manager needs %s (Python 3.10+): %s" % (self.needs, exc))
+            return None
+        return self.started
+
+    def notify(self) -> None:
+        """Tell an attached hub the scene changed (the scene callbacks call this)."""
+        if self.started is not None:
+            self.started.notify()
+
+    def hub_running(self) -> bool:
+        return self.hub is not None and self.hub.poll() is None
+
+    def _launch(self, args, env) -> None:
+        self.hub = _session.spawn_hub(args, env)
+
+    def project_root(self) -> Optional[str]:
+        return os.environ.get("TIK_PROJECT_ROOT") or find_project_root(
+            self.handler_factory().current_scene()
+        )
+
+    def show_hub(self):
+        """The Tik Manager button: open the hub attached to this DCC, or raise it."""
+        started = self.host()
+        if started is None:
+            return None
+        if self.hub_running():
+            started.request_raise()
+            return None
+        result = _session.launch_hub(
+            self.project_root(), runtime_dir=started.runtime_dir, launcher=self._launch
+        )
+        if result.ok:
+            self.flash("Opening Tik Manager...")
+        else:
+            self.tell(result.message)
+        return result
+
+    # -- TM4's shelf actions ----------------------------------------------------------------
+
+    def session(self) -> Optional[Session]:
+        """A ``Session`` on the open scene's project, or None when it is not in one."""
+        root = self.project_root()
+        if not root:
+            return None
+        try:
+            return Session(open_engine(root), self.handler_factory())
+        except EngineUnavailable as exc:
+            self.tell(str(exc))
+            return None
+
+    def run_action(self, action: str, notes: Optional[str] = None):
+        """TM4's New Version and Publish Scene (and ``open_hub``). ``notes`` skips the
+        dialog."""
+        if action in ("open_hub", "show_hub", "panel"):
+            return self.show_hub()
+        if action == "save":  # earlier builds' Save: TM4 has none; New Version saves
+            action = "increment_version"
+        if action not in ("increment_version", "publish"):
+            raise ValueError("unknown action %r" % action)
+        session = self.session()
+        ctx = session.context() if session is not None else None
+        if ctx is None:
+            self.tell(NOT_A_WORK_VERSION)
+            return self.show_hub()
+        title, button = (
+            ("New Version", "Save")
+            if action == "increment_version"
+            else ("Publish Scene", "Publish")
+        )
+        if notes is None:
+            notes = self.ask_notes("%s: %s v%03d" % (title, ctx.work_name, ctx.number), button)
+            if notes is None:
+                return None
+        if action == "increment_version":
+            result = session.increment_version(notes)
+        else:
+            result = session.publish(notes)
+        if result.ok:
+            self.flash(result.message)
+        else:
+            self.tell("\n".join([result.message] + list(result.details)))
+        self.notify()
+        session.close()
+        return result
