@@ -94,6 +94,9 @@ ACTIONS: dict[str, str] = {
     "omit_own": "write_work_versions",
     "annotate.note": "review",
     "annotate.tag": "review",
+    # Replacing a thumbnail (TM5-151): the version's author, or a reviewer.
+    "thumbnail_own": "write_work_versions",
+    "annotate.thumbnail": "review",
 }
 
 

@@ -136,15 +136,36 @@ class _VersionDelegate(_RowDelegate):
         self._background(painter, option, index)
         rect = option.rect
         thumb_rect = QRect(rect.left() + 8, rect.top() + 6, THUMB_W, THUMB_H)
-        pixmap = thumbnails().get(version.get("thumbnail_path"), THUMB_W, THUMB_H)
+        source = version.get("thumb", version.get("thumbnail_path"))
+        pixmap = thumbnails().get(source, THUMB_W, THUMB_H, fit=True)
+        _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
         if pixmap is not None:
+            # Letterboxed, never cropped (TM5-151): the whole image, in the middle.
+            size = pixmap.deviceIndependentSize().toSize()
+            target = QRect(0, 0, size.width(), size.height())
+            target.moveCenter(thumb_rect.center())
             path = QPainterPath()
             path.addRoundedRect(thumb_rect, 6, 6)
             painter.setClipPath(path)
-            painter.drawPixmap(thumb_rect, pixmap)
+            painter.drawPixmap(target, pixmap)
             painter.setClipping(False)
+        elif version.get("card") and (
+            not source or thumbnails().missing(source, THUMB_W, THUMB_H, True)
+        ):
+            # No image at all: a card naming the file type, as TM4's file works had.
+            painter.setPen(QColor(palette.accent))
+            painter.setFont(self._font(option, 3, bold=True))
+            painter.drawText(
+                thumb_rect.adjusted(0, -8, 0, -8), Qt.AlignmentFlag.AlignCenter, version["card"]
+            )
+            painter.setPen(QColor(palette.muted))
+            painter.setFont(self._font(option, -2))
+            painter.drawText(
+                thumb_rect.adjusted(0, 26, 0, 0),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                version.get("number_text", ""),
+            )
         else:
-            _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
             painter.setPen(QColor(palette.muted))
             painter.setFont(self._font(option, 0))
             painter.drawText(

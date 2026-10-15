@@ -217,8 +217,9 @@ _PREVIEW = _keys(
             "combo",
             "16:9",
             "Thumbnail display ratio",
-            "How the hub frames thumbnails.",
-            ("1:1", "16:9"),
+            "The frame the hub shows a version's thumbnail in. The whole image always shows "
+            '(letterboxed); "as captured" frames it at its own shape.',
+            ("16:9", "4:3", "1:1", "1.85:1", "2:1", "2.39:1", "as captured"),
         ),
         ("resolution", "vector2Int", [1920, 1080], "Resolution", "The playblast's size."),
         ("resolution_percentage", "integer", 100, "Resolution percentage"),

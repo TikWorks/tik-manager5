@@ -798,6 +798,29 @@ class Session:
             work_version=record,
         )
 
+    def capture_thumbnail(self, version_id: str) -> ActionResult:
+        """TM4's Replace Thumbnail from the viewport: capture the DCC's view as the
+        thumbnail of a work or publish version (a new image; the old one is kept)."""
+        import shutil
+        import tempfile
+
+        action = "capture_thumbnail"
+        if not getattr(self.handler, "thumbnails_enabled", True):
+            return ActionResult(action, False, "%s has no view to capture." % self.handler.name)
+        folder = tempfile.mkdtemp(prefix="tik_thumbnail_")
+        try:
+            path = os.path.join(folder, "view.jpg")
+            width, height = self.engine.work_versions.thumbnail_resolution()
+            written = self.handler.thumbnail(path, width, height)
+            if not written:
+                return ActionResult(action, False, "Could not capture the view.")
+            self.engine.replace_thumbnail(version_id, written, "viewport")
+        except Exception as exc:
+            return _failed(action, exc)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        return ActionResult(action, True, "Replaced the thumbnail with the current view.")
+
     # -- metadata -------------------------------------------------------------------------
 
     def metadata(self, record_id: str) -> dict:

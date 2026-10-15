@@ -415,3 +415,25 @@ def test_delete_impact_reason_restore_with_parents_and_purge(api, opened, tmp_pa
     assert done["purged"] == [opened["work"]["id"]] and done["freed"] > 0
     assert not (tmp_path / v1.body["scene_path"]).exists()
     assert c("purge.plan")["items"] == []
+
+
+def test_replace_a_thumbnail_and_read_the_history(api, opened, tmp_path):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    grab = tmp_path / "grab.png"
+    grab.write_bytes(b"\x89PNG")
+    done = c("records.replace_thumbnail", record_id=v1.id, source_path=str(grab), source="screen")
+    assert (
+        done["abs_path"].endswith(".png")
+        and done["path"] == done["annotation"]["body"]["value"]["path"]
+    )
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert detail["thumbnail_path"] == done["abs_path"]
+    history = c("records.thumbnails", record_id=v1.id)["thumbnails"]
+    assert [(h["source"], h["current"], h["exists"]) for h in history] == [
+        ("screen", True, True),
+        ("saved", False, True),
+    ]
+    with pytest.raises(Exception, match="source"):
+        c("records.replace_thumbnail", record_id=v1.id, source_path=str(grab), source="camera")

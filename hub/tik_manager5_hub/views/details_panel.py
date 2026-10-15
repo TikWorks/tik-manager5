@@ -10,8 +10,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QMovie, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -30,11 +30,88 @@ from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.dccs import display_name, has_scene_for, normalise_dcc
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
+from tik_manager5_hub.views.thumbnail_tools import is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
-__all__ = ["DetailsPanel"]
+__all__ = ["DetailsPanel", "ThumbPreview", "parse_ratio"]
 
 PREVIEW_W, PREVIEW_H = 366, 206
+
+
+def parse_ratio(text: Any) -> float | None:
+    """``"16:9"`` -> 1.777...; None for "as captured" or anything unreadable."""
+    try:
+        w, h = (float(v) for v in str(text).split(":"))
+    except ValueError:
+        return None
+    return w / h if w > 0 and h > 0 else None
+
+
+class ThumbPreview(QLabel):
+    """The big thumbnail: letterboxed in a frame of the project's display ratio (TM5-151),
+    an animated GIF or WebP plays while the mouse is over it, a click opens the lightbox."""
+
+    clicked = Signal()
+
+    def __init__(self, path: str | None, fallback: str, ratio: float | None):
+        super().__init__(fallback)
+        self.path, self.ratio = path, ratio
+        self.image = None
+        self.movie: QMovie | None = None
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setFixedHeight(PREVIEW_H)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(1)  # the image scales down with a narrow panel
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click or press Space for the full view")
+        set_role(self, "thumb")
+
+    def set_image(self, pixmap) -> None:
+        if pixmap is not None:
+            self.image = pixmap
+            self.setText("")
+            self.update()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.ratio:
+            self.setFixedHeight(max(90, min(420, round(self.width() / self.ratio))))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        frame = self.movie.currentPixmap() if self.movie is not None else self.image
+        if frame is None or frame.isNull():
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 60))
+        size = (
+            frame.deviceIndependentSize()
+            .toSize()
+            .scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        )
+        target = QRect(0, 0, size.width(), size.height())
+        target.moveCenter(self.rect().center())
+        painter.drawPixmap(target, frame)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        super().enterEvent(event)
+        if self.movie is None and is_animated(self.path):
+            self.movie = QMovie(self.path, parent=self)
+            self.movie.frameChanged.connect(lambda _n: self.update())
+            self.movie.start()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        if self.movie is not None:
+            self.movie.stop()
+            self.movie.deleteLater()
+            self.movie = None
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
 
 
 def _breakable_path(path: str) -> str:
@@ -79,6 +156,8 @@ class DetailsPanel(QFrame):
     snapshot_requested = Signal(object)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
     view_requested = Signal(str)
+    #: The lightbox on the shown version's thumbnail (TM5-151).
+    thumbnail_requested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,8 +179,10 @@ class DetailsPanel(QFrame):
         self.body = QVBoxLayout(self.content)
         self.body.setContentsMargins(16, 16, 16, 16)
         self.body.setSpacing(6)
-        self._preview_label: QLabel | None = None
+        self._preview_label: ThumbPreview | None = None
         self._preview_path: str | None = None
+        #: The project's thumbnail display ratio (W / H), None for "as captured".
+        self.display_ratio: float | None = 16 / 9
         thumbnails().loaded.connect(self._thumbnail_loaded)
         self.show_nothing()
 
@@ -117,27 +198,25 @@ class DetailsPanel(QFrame):
             elif item.layout() is not None:
                 _delete_layout(item.layout())
 
-    def _preview(self, path: str | None, fallback: str) -> None:
-        preview = QLabel()
-        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview.setFixedHeight(PREVIEW_H)
-        preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        preview.setMinimumWidth(1)  # the image scales down with a narrow panel
-        set_role(preview, "thumb")
-        preview.setText(fallback)
+    def _preview(self, version: dict[str, Any]) -> None:
+        path = version.get("thumb", version.get("thumbnail_path"))
+        fallback = version.get("number_text", "")
+        if not path and version.get("card"):
+            fallback = f"{version['card']}\n{fallback}"
+        preview = ThumbPreview(path, fallback, self.display_ratio)
+        preview.clicked.connect(lambda: self.thumbnail_requested.emit(version))
         self._preview_label, self._preview_path = preview, path
-        self._set_preview(thumbnails().get(path, PREVIEW_W, PREVIEW_H))
+        self._set_preview(thumbnails().get(path, PREVIEW_W * 2, PREVIEW_H * 2, fit=True))
         self.body.addWidget(preview)
         self.body.addSpacing(8)
 
     def _set_preview(self, pixmap) -> None:
         if pixmap is not None and self._preview_label is not None:
-            self._preview_label.setPixmap(pixmap)
-            self._preview_label.setScaledContents(True)
+            self._preview_label.set_image(pixmap)
 
     def _thumbnail_loaded(self, path: str) -> None:
         if path and path == self._preview_path:
-            self._set_preview(thumbnails().get(path, PREVIEW_W, PREVIEW_H))
+            self._set_preview(thumbnails().get(path, PREVIEW_W * 2, PREVIEW_H * 2, fit=True))
 
     def _section(self, title: str, button: QPushButton | None = None) -> None:
         row = QHBoxLayout()
@@ -270,7 +349,7 @@ class DetailsPanel(QFrame):
         self._clear()
         record = version.get("record") or {}
         body = record.get("body") or {}
-        self._preview(version.get("thumbnail_path"), version.get("number_text", ""))
+        self._preview(version)
         badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
         self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
         self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
@@ -359,7 +438,7 @@ class DetailsPanel(QFrame):
     def show_publish_version(self, work: dict[str, Any], version: dict[str, Any]) -> None:
         self._clear()
         record = version.get("record") or {}
-        self._preview(version.get("thumbnail_path"), version.get("number_text", ""))
+        self._preview(version)
         badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
         self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
         self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))

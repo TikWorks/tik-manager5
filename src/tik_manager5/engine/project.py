@@ -431,6 +431,8 @@ class Projects:
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
         if field == "relay" and target.kind != "project":
             raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
+        if field == "thumbnail" and target.kind not in VERSION_KINDS:
+            raise WrongKind(f"only a version has a thumbnail; {target_id} is a {target.kind}")
         if field == "scene_sha256" and target.kind != "work_version":
             raise WrongKind(f"only a work version has a scene hash; {target_id} is a {target.kind}")
         if field == "ingest" and target.kind != "submission":
@@ -785,6 +787,14 @@ def _validate_value(field: str, value: Any) -> Any:
     if field == "purged":
         if not isinstance(value, dict) or not isinstance(value.get("files"), list):
             raise ValueError("purged must be an object with the files removed")
+        return json.loads(json.dumps(value, allow_nan=False))
+    if field == "thumbnail":
+        if (
+            not isinstance(value, dict)
+            or not isinstance(value.get("path"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", str(value.get("sha256")))
+        ):
+            raise ValueError("thumbnail must be an object with the image's path and sha256")
         return json.loads(json.dumps(value, allow_nan=False))
     if field == "tag":
         if isinstance(value, str):

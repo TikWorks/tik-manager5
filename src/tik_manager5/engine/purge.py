@@ -134,6 +134,7 @@ def _version_files(engine, record) -> list[PurgeFile]:
                 files.append(PurgeFile(scene, _stat_size(engine, scene), sha))
         if body.get("thumbnail"):
             files.append(PurgeFile(body["thumbnail"], _stat_size(engine, body["thumbnail"]), None))
+        files += _replaced_thumbnails(engine, record)
     else:
         for element in body.get("elements") or []:
             if element.get("path"):
@@ -157,7 +158,18 @@ def _version_files(engine, record) -> list[PurgeFile]:
                     body.get("thumbnail_sha256"),
                 )
             )
+        files += _replaced_thumbnails(engine, record)
     return files
+
+
+def _replaced_thumbnails(engine, record) -> list[PurgeFile]:
+    """Thumbnails that replaced the version's own (TM5-151) go with it."""
+    from tik_manager5.engine.thumbnails import thumbnail_files
+
+    return [
+        PurgeFile(f["path"], f.get("size"), f.get("sha256"))
+        for f in thumbnail_files(engine.index, record)
+    ]
 
 
 def _versions_under(index, record) -> list:

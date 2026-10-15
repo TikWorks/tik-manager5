@@ -18,6 +18,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -45,9 +46,11 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.bundle_dialog import BundleDialog
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
+from tik_manager5_hub.views.display import local_time
 from tik_manager5_hub.views.inventory_dialog import InventoryDialog
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.publish_window import PublishWindow
+from tik_manager5_hub.views.thumbnail_tools import Lightbox, grab_region, prepare_image, save_jpeg
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Poller
 
@@ -639,6 +642,120 @@ class VersionActions:
         self.refresh_versions(version["id"])
         self.set_status(f"Promoted {version['number_text']}")
 
+    # -- thumbnails (TM5-151) --------------------------------------------------------------
+
+    def can_capture_thumbnail(self: MainWindow) -> bool:
+        return bool((self.api.dcc or {}).get("can_capture_thumbnail"))
+
+    def add_thumbnail_menu(self: MainWindow, menu: QMenu, version: dict[str, Any]) -> None:
+        """View Thumbnail and TM4's Replace Thumbnail entries for a version."""
+        menu.addAction("View Thumbnail", lambda: self.view_thumbnail(version))
+        replace = menu.addMenu("Replace Thumbnail")
+        replace.setEnabled(not version.get("deleted"))
+        if self.can_capture_thumbnail():
+            name = display_name(self.api.dcc.get("name"))
+            replace.addAction(
+                f"From the {name} View", lambda: self.replace_thumbnail(version, "viewport")
+            )
+        replace.addAction(
+            "From a Screen Region...", lambda: self.replace_thumbnail(version, "screen")
+        )
+        replace.addAction("From a File...", lambda: self.replace_thumbnail(version, "file"))
+
+    def thumbnail_caption(self: MainWindow, version: dict[str, Any]) -> str:
+        """Who captured the shown thumbnail, when and how."""
+        how = {
+            "saved": "saved with the version",
+            "published": "captured at publish",
+            "viewport": "from the view",
+            "screen": "from a screen region",
+            "file": "from a file",
+        }
+        try:
+            found = self.api.call("records.thumbnails", record_id=version["id"])["thumbnails"]
+        except HubError:
+            return ""
+        current = next((t for t in found if t.get("current")), None)
+        if current is None:
+            return ""
+        earlier = len(found) - 1
+        older = f", {earlier} earlier kept" if earlier else ""
+        return (
+            f"{how.get(current['source'], current['source'])}, by {current['by']}, "
+            f"{local_time(current['at'])}{older}"
+        )
+
+    def view_thumbnail(self: MainWindow, version: dict[str, Any] | None = None) -> Lightbox | None:
+        """The lightbox on ``version`` (the selected one), stepping through the list."""
+        version = version or self.works_panel.selected_version()
+        if version is None:
+            return None
+        view = self.works_panel.versions
+        listed = [view.item(i).data(ITEM_ROLE) for i in range(view.count())]
+        listed = [v for v in listed if v] or [version]
+        work = (self.works_panel.selected_work() or {}).get("label", "")
+        items = [
+            {
+                "path": v.get("thumb", v.get("thumbnail_path")),
+                "title": f"{work} {v.get('number_text', '')}".strip(),
+                "version": v,
+            }
+            for v in listed
+        ]
+        start = next((i for i, v in enumerate(listed) if v["id"] == version["id"]), 0)
+        box = Lightbox(
+            items, start, lambda item: self.thumbnail_caption(item["version"]), parent=self
+        )
+        box.exec()
+        return box
+
+    def replace_thumbnail(self: MainWindow, version: dict[str, Any], source: str) -> bool:
+        """TM4's Replace Thumbnail: from the DCC's view, a screen region or a file. The old
+        image is kept; the new one is copied in beside it."""
+        temporary = None
+        try:
+            if source == "viewport":
+                _ok(self.api.call("dcc.capture_thumbnail", record_id=version["id"]))
+            else:
+                if source == "screen":
+                    image = grab_region(self.window())
+                    if image is None or image.isNull():
+                        return False
+                    path = temporary = save_jpeg(image)
+                else:
+                    chosen, _filter = QFileDialog.getOpenFileName(
+                        self,
+                        "Replace the thumbnail with",
+                        "",
+                        "Images (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.tif *.tiff *.tga)",
+                    )
+                    if not chosen:
+                        return False
+                    try:
+                        path, made = prepare_image(chosen)
+                    except ValueError as exc:
+                        self.set_status(str(exc), error=True)
+                        return False
+                    temporary = path if made else None
+                self.api.call(
+                    "records.replace_thumbnail",
+                    record_id=version["id"],
+                    source_path=path,
+                    source=source,
+                )
+        except HubError as exc:
+            self.fail(exc, "Could not replace the thumbnail")
+            return False
+        finally:
+            if temporary:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
+        self.refresh_versions(version["id"])
+        self.set_status(f"Replaced the thumbnail of {version.get('number_text', '')}")
+        return True
+
     def refresh_versions(self: MainWindow, select: str | None = None) -> None:
         work = self.works_panel.selected_work()
         self.on_work_selected(work, select_version=select)
@@ -829,6 +946,7 @@ class VersionActions:
             menu.addAction("Open folder", lambda: self.reveal_path(version.get("folder") or ""))
         menu.addAction("Edit notes...", lambda: self.edit_notes(version))
         menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
+        self.add_thumbnail_menu(menu, version)
         menu.addSeparator()
         self._add_omit(menu, self.works_panel.selected_work() or {})
         chosen = self.works_panel.selected_versions()

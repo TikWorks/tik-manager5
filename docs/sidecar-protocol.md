@@ -261,6 +261,7 @@ Call first. Params: none. Result:
     name: string, version: string, pid: number, formats: string[],
     can_import: boolean, can_reference: boolean,
     can_save_selection: boolean,    // Export Selection as Work works here (TM5-150)
+    can_capture_thumbnail: boolean, // dcc.capture_thumbnail works here (TM5-151)
     window_handle: number | null    // the DCC's main window (Windows HWND): the hub's owner
   }
 }
@@ -546,6 +547,18 @@ missing: string[], freed: number}`. Removes the files `purge.plan` lists for the
 annotation on each work and publish version (`{at, by, files: [{path, sha256, size}],
 missing}`) and on the deleted record at the top. A purged record can no longer be
 restored (-32602 saying when and by whom).
+
+#### `records.replace_thumbnail`, `records.thumbnails`
+`records.replace_thumbnail` `{handle, record_id, source_path, source?: "viewport" |
+"screen" | "file" = "file"}` → `{path, abs_path, annotation}`. Makes the image at
+`source_path` (a .jpg, .jpeg, .png, .gif or .webp on this machine) a work or publish
+version's thumbnail (TM5-151): it is copied in beside the original under a new name,
+never over it, and a reserved `thumbnail` annotation `{path, sha256, size, source}` names
+it. The version's author replaces it with `write_work_versions`, anyone else needs
+`review`. `records.thumbnails` `{handle, record_id}` → `{thumbnails: {path, abs_path,
+exists, by, at, source, current}[]}`: every thumbnail it had, the current one first and
+the one it was saved with (`source` `saved` or `published`) last. `thumbnail_path` in
+`work_versions.details` and `publish_versions.details` is the current one.
 
 #### `records.omit`, `records.revive`
 `{handle, record_id, reason?: string = ""}` → the `status` annotation `Record`
@@ -1653,6 +1666,12 @@ to the front (`raise: true`), or on timeout.
 #### `dcc.save_new_work`
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Save New
 Work: the open scene becomes v001 of a new work.
+
+#### `dcc.capture_thumbnail`
+`{handle, record_id}` → `DccResult`. TM4's Replace Thumbnail from the viewport (TM5-151):
+the DCC's current view, at the project's thumbnail resolution, becomes the thumbnail of
+the work or publish version `record_id`, as `records.replace_thumbnail` with
+`source: "viewport"`.
 
 #### `dcc.save_selection_as_work`
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Export Selection

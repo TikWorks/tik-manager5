@@ -187,3 +187,16 @@ def test_a_publish_job_reports_its_steps_and_result(host, project):
     assert state["result"]["ok"], state["result"]["message"]
     assert state["result"]["publish_version_id"]
     assert state["job"] == started["job"]
+
+
+def test_capture_the_view_as_a_thumbnail(host, project, handler):
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call("engine.hello")["dcc"]["can_capture_thumbnail"]
+    saved = client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )
+    done = client.call("dcc.capture_thumbnail", handle=handle, record_id=saved["work_version_id"])
+    assert done["ok"], done["message"]
+    history = client.call("records.thumbnails", handle=handle, record_id=saved["work_version_id"])
+    assert [h["source"] for h in history["thumbnails"]] == ["viewport", "saved"]

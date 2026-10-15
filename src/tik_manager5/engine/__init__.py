@@ -569,6 +569,32 @@ class Engine:
         """Edit a work version's or publish version's notes (a note annotation; a log)."""
         return self.projects.add_note(self.principal, record_id, text)
 
+    def replace_thumbnail(
+        self, version_id: str, source_path: str | os.PathLike[str], source: str = "file"
+    ) -> Record:
+        """Make the image at ``source_path`` a work or publish version's thumbnail (TM5-151):
+        copied in beside the original, named by a ``thumbnail`` annotation. ``source`` is
+        ``viewport``, ``screen`` or ``file``. The author, or anyone with ``review``."""
+        from tik_manager5.engine.thumbnails import replace_thumbnail
+
+        return replace_thumbnail(self, version_id, source_path, source)
+
+    def thumbnail_of(self, version_id: str) -> str | None:
+        """The version's thumbnail to show (relative path): the latest replacement, else
+        the one it was saved with."""
+        from tik_manager5.engine.thumbnails import current_thumbnail
+
+        self.authorize("read", version_id)
+        return current_thumbnail(self.index, self.index.get(version_id))
+
+    def thumbnail_history(self, version_id: str) -> list[dict[str, Any]]:
+        """Every thumbnail the version had, current first: ``{path, by, at, source,
+        current}``."""
+        from tik_manager5.engine.thumbnails import thumbnail_history
+
+        self.authorize("read", version_id)
+        return thumbnail_history(self.index, self.index.get(version_id))
+
     def notes_of(self, record_id: str) -> list[dict[str, Any]]:
         return self.projects.notes_of(self.principal, record_id)
 

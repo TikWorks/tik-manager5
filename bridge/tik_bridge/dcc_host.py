@@ -36,6 +36,7 @@ DCC_METHODS = (
     "dcc.wait",
     "dcc.save_new_work",
     "dcc.save_selection_as_work",
+    "dcc.capture_thumbnail",
     "dcc.increment_version",
     "dcc.ingest_version",
     "dcc.publish",
@@ -235,6 +236,7 @@ class DccHost:
             "can_import": hasattr(handler, "import_scene"),
             "can_reference": hasattr(handler, "reference_scene"),
             "can_save_selection": bool(getattr(handler, "can_save_selection", False)),
+            "can_capture_thumbnail": bool(getattr(handler, "thumbnails_enabled", False)),
             "window_handle": self.window_handle,
         }
 
@@ -446,6 +448,13 @@ class DccHost:
                 ),
             ),
             (handle, Param("category_id", "id"), Param("name", "string"), notes, file_format),
+        )
+        add(
+            "dcc.capture_thumbnail",
+            "TM4's Replace Thumbnail from the viewport: the DCC's current view becomes the "
+            "thumbnail of a work or publish version (the old one is kept).",
+            lambda api, p: host.run(p["handle"], lambda s: s.capture_thumbnail(p["record_id"])),
+            (handle, Param("record_id", "id")),
         )
         add(
             "dcc.increment_version",

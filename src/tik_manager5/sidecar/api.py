@@ -45,6 +45,7 @@ from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
 from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
 from tik_manager5.engine.presence import OpenBy
 from tik_manager5.engine.publishing import RESOLVE_VIA
+from tik_manager5.engine.thumbnails import SOURCES, current_thumbnail
 from tik_manager5.sidecar.errors import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
@@ -1256,6 +1257,55 @@ def _records_omit(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
 
 
 @method(
+    "records.replace_thumbnail",
+    "Make an image a work or publish version's thumbnail (TM5-151): copied in beside the "
+    "original, never over it, and named by a thumbnail annotation. The version's author, "
+    "or anyone with review. source says where it came from: viewport, screen or file.",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        Param("source_path", "string"),
+        Param("source", "string", required=False, default="file", enum=SOURCES),
+    ),
+    result="{path, abs_path, annotation: Record}",
+)
+def _records_replace_thumbnail(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        annotation = engine.replace_thumbnail(p["record_id"], p["source_path"], p["source"])
+        path = annotation.body["value"]["path"]
+        return {
+            "path": path,
+            "abs_path": str(engine.ctx.abs_path(path)),
+            "annotation": record_dict(annotation),
+        }
+
+
+@method(
+    "records.thumbnails",
+    "Every thumbnail a work or publish version had, the current one first, with who "
+    "captured it, when and how (saved, published, viewport, screen or file).",
+    (HANDLE, Param("record_id", "id")),
+    result="{thumbnails: {path, abs_path, exists, by, at, source, current}[]}",
+)
+def _records_thumbnails(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        out = []
+        for entry in engine.thumbnail_history(p["record_id"]):
+            found = _project_file(engine, entry["path"], True)
+            out.append(
+                {
+                    **{k: v for k, v in entry.items() if k != "annotation_id"},
+                    "abs_path": found["abs_path"] if found else None,
+                    "exists": bool(found and found["exists"]),
+                }
+            )
+        return {"thumbnails": out}
+
+
+@method(
     "records.delete_impact",
     "What deleting a record hides, before anyone confirms it: the live subprojects, "
     "tasks, categories, works, work versions and publish versions under it.",
@@ -1877,7 +1927,9 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "scene_exists": (scene["exists"] if scene else False)
                     if not check
                     else bool(scene and scene["exists"]),
-                    "thumbnail_path": _existing(engine, work_version.body.get("thumbnail"), check),
+                    "thumbnail_path": _existing(
+                        engine, current_thumbnail(index, work_version), check
+                    ),
                     "status": index.status(work_version.id),
                     "deleted": index.is_deleted(work_version.id),
                     "deleted_info": deleted_info(index, work_version.id),
@@ -1998,7 +2050,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
-                    "thumbnail_path": _existing(engine, body.get("thumbnail"), check),
+                    "thumbnail_path": _existing(engine, current_thumbnail(index, pv), check),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),

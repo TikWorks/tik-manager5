@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -41,6 +42,7 @@ from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
+from tik_manager5_hub.views.thumbs import is_image
 from tik_manager5_hub.views.tracker_sync import (
     INTERVAL_MS,
     OFFLINE_INTERVAL_MS,
@@ -52,6 +54,13 @@ from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
 
 __all__ = ["MainWindow"]
+
+
+def _type_card(path_or_ext: str) -> str:
+    """The file type a row shows when there is no image: "MA", "EXR", "PSD"..."""
+    ext = str(path_or_ext or "").rsplit("/", 1)[-1]
+    ext = ext.rsplit(".", 1)[-1] if "." in ext else ext
+    return ext.upper()[:6]
 
 
 class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
@@ -266,6 +275,11 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.work_version_ingest_requested.connect(self.ingest_work_version)
         self.details.snapshot_requested.connect(self.publish_snapshot)
         self.details.view_requested.connect(self.view_file)
+        self.details.thumbnail_requested.connect(self.view_thumbnail)
+        # Space shows the selected version's thumbnail in full, as TM4's lightbox.
+        space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
+        space.setContext(Qt.ShortcutContext.WidgetShortcut)
+        space.activated.connect(lambda: self.view_thumbnail())
         self.connect_structure_signals()
         return body
 
@@ -301,6 +315,21 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.api, self.settings, on_hub_applied=hub_applied, parent=self, page=page
         )
         dialog.exec()
+        if self.api.is_open:
+            self.load_display_ratio()  # the project's display ratio may have changed
+            self.reload_views_only()
+
+    def load_display_ratio(self) -> None:
+        """The project's thumbnail display ratio (Settings > Preview), for the details."""
+        from tik_manager5_hub.views.details_panel import parse_ratio
+
+        try:
+            resolved = self.api.raw("settings.get", handle=self.api.handle)
+        except Exception:  # noqa: BLE001 - an older sidecar: keep 16:9
+            return
+        for item in resolved.get("items", []):
+            if item.get("section") == "preview" and item.get("key") == "thumbnail_display_ratio":
+                self.details.display_ratio = parse_ratio(item.get("value"))
 
     # -- projects ------------------------------------------------------------------------
 
@@ -479,6 +508,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         name = (projects[0].get("body") or {}).get("name") if projects else None
         self._project_name = name or os.path.basename(os.path.normpath(root))
         self.tree_panel.nodes = {}
+        self.load_display_ratio()
         self._update_project_ui()
         self.nodes = nodes
         self.tree_panel.set_nodes(self.nodes)
@@ -770,6 +800,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if detail.get("conflicts"):
             badges.append(("conflict", "warning", "warning_soft"))
         open_by = self._open_by_names(work, record)
+        body = record.get("body") or {}
+        scene = detail.get("abs_path") or ""
+        image = scene if not body.get("folder") and is_image(scene) else None
         return {
             **detail,
             "id": record["id"],
@@ -778,6 +811,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "number_text": f"v{number:03d}",
             "badges": badges,
             "open_by_names": open_by,
+            # What a row shows: its thumbnail, else a file work's own image (TM5-151),
+            # else a card naming the file type.
+            "thumb": detail.get("thumbnail_path") or image,
+            "card": "FOLDER"
+            if body.get("folder")
+            else _type_card(body.get("file_format") or scene),
         }
 
     def _decorate_publish_version(self, detail: dict[str, Any]) -> dict[str, Any]:
@@ -793,6 +832,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             badges.append(("deleted", "danger", "danger_soft"))
         elements = detail.get("elements") or []
         entry = next((e for e in elements if e.get("entry")), elements[0] if elements else None)
+        image = next(
+            (
+                e["abs_path"]
+                for e in elements
+                if not e.get("bundled") and is_image(e.get("abs_path"))
+            ),
+            None,
+        )
         return {
             **detail,
             "id": record["id"],
@@ -802,6 +849,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "badges": badges,
             "open_by_names": [],
             "folder": (entry or {}).get("abs_path"),
+            "thumb": detail.get("thumbnail_path") or image,
+            "card": _type_card((entry or {}).get("extension") or (entry or {}).get("path") or ""),
             "source_id": body.get("work_version_id"),
             # The LIVE / PROMOTED folders holding this version (TM5-114): it can come in
             # following them.

@@ -136,6 +136,24 @@ def test_export_selection_as_work(maya_window, dialogs):
     assert window.status_text.text().startswith("Exported the selection as anim_Animation_props")
 
 
+def test_replace_a_thumbnail_from_the_maya_view(maya_window, dialogs):
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    version = window.works_panel.selected_version()
+    menu = {a.text(): a for a in window.build_version_menu(version).actions() if a.text()}
+    replace = [a.text() for a in menu["Replace Thumbnail"].menu().actions()]
+    assert replace[0] == "From the Maya View"
+    before = version["thumb"]
+    assert window.replace_thumbnail(version, "viewport")
+    window.settle()
+    after = window.works_panel.selected_version()["thumb"]
+    assert after != before and "_thumbnail_" in after
+    assert window.thumbnail_caption(window.works_panel.selected_version()).startswith(
+        "from the view, by "
+    )
+
+
 def test_ingest_version_into_the_selected_work(maya_window, dialogs):
     window, info, _runtime = maya_window
     window.reveal(info["anim_category_id"], info["anim_work_id"])
