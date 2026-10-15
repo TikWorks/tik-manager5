@@ -122,8 +122,12 @@ class Finding:
     """Something sync noticed and left alone, for a person to decide.
 
     ``code``: ``missing`` (gone from the tracker), ``canceled``, ``deleted_here`` (deleted
-    in TM5, live on the tracker), ``moved`` (another parent on the tracker), ``taken`` (the
-    name is used by another record), ``linked_elsewhere``, ``duplicate``, ``failed``.
+    in TM5, live on the tracker), ``back`` (hidden from a finding earlier, live on the
+    tracker again), ``moved`` (another parent on the tracker), ``taken`` (the name is used
+    by another record), ``linked_elsewhere``, ``duplicate``, ``failed``.
+
+    ``action`` is what a person can do about it (``trackers.findings``): ``hide`` (a
+    missing or cancelled record), ``restore`` (a hidden one live on the tracker), or empty.
     """
 
     code: str
@@ -132,6 +136,16 @@ class Finding:
     tracker_id: str = ""
     record_id: str | None = None
 
+    @property
+    def action(self) -> str:
+        if self.record_id is None:
+            return ""
+        if self.code in ("missing", "canceled"):
+            return "hide"
+        if self.code in ("back", "deleted_here"):
+            return "restore"
+        return ""
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "code": self.code,
@@ -139,6 +153,7 @@ class Finding:
             "message": self.message,
             "tracker_id": self.tracker_id,
             "record_id": self.record_id,
+            "action": self.action,
         }
 
 
@@ -394,14 +409,14 @@ class Sync:
             if kind == "subproject"
             else "",
             metadata=dict(entity.metadata),
+            canceled=entity.canceled,
         )
         if node is not None and entity.canceled:
             self._plan.findings.append(
                 Finding(
                     "canceled",
                     node.path,
-                    f"Cancelled on {self.tracker.label}; it stays in TM5 (delete it here if it "
-                    "is no longer needed).",
+                    f"Cancelled on {self.tracker.label}; it stays in TM5 until it is hidden here.",
                     entity.id,
                     node.record_id,
                 )
@@ -430,6 +445,7 @@ class Sync:
         *,
         subproject_type: str = "",
         metadata: dict[str, Any] | None = None,
+        canceled: bool = False,
     ) -> _Node | None:
         """Find (by link, then by label) or plan the record mirroring one tracker entity."""
         metadata = metadata or {}
@@ -444,6 +460,19 @@ class Sync:
         if linked is not None:
             record = linked.record
             path = self._path_of(record.id)
+            if self._hidden_here(record.id) and linked.hidden:
+                if not canceled and index.is_deleted(record.id):
+                    self._plan.findings.append(
+                        Finding(
+                            "back",
+                            path,
+                            f"Hidden because it was {linked.hidden.get('reason') or 'gone'} on "
+                            f"{label}, and it is live there again; restore it to sync it.",
+                            tracker_id,
+                            record.id,
+                        )
+                    )
+                return None  # hidden on purpose: nothing to say until it is back
             if self._hidden_here(record.id):
                 self._plan.findings.append(
                     Finding(

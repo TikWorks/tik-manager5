@@ -215,6 +215,20 @@ class KitsuTracker:
         ]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
 
+    def change_cursor(self, project_id: str) -> str | None:
+        """Where the project's event log stands (its newest event), to tell whether a sync
+        has anything to pull. None when this Kitsu does not say."""
+        try:
+            events = self._request(
+                "GET", "data/events/last", query={"project_id": project_id, "limit": "1"}
+            )
+        except (TrackerNotFound, _Refused):
+            return None
+        if not isinstance(events, list) or not events or not isinstance(events[0], dict):
+            return ""  # no event yet: an empty cursor still compares
+        newest = events[0]
+        return f"{newest.get('created_at') or ''}/{newest.get('id') or ''}"
+
     def thumbnail(self, project: TrackerProject) -> bytes | None:
         """The project's picture (its Kitsu avatar), or None."""
         if not project.thumbnail_url:

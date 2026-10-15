@@ -40,6 +40,12 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel
 from tik_manager5_hub.views.start_page import StartPage
+from tik_manager5_hub.views.tracker_sync import (
+    INTERVAL_MS,
+    OFFLINE_INTERVAL_MS,
+    TrackerFindingsDialog,
+    chip_text,
+)
 from tik_manager5_hub.views.tree_panel import TreePanel
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
@@ -55,12 +61,19 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         background: Background | None = None,
         *,
         live_updates: bool = True,
+        tracker_sync: bool = True,
     ):
         super().__init__()
         self.api = api
         self.settings = settings
         self.background = background or Background()
         self.live_updates = live_updates
+        #: Sync with the linked tracker on opening a project and every few minutes.
+        self.tracker_sync = tracker_sync
+        self.tracker_status: dict[str, Any] | None = None
+        self._tracker_token = 0
+        self._tracker_timer = QTimer(self, singleShot=True, interval=INTERVAL_MS)
+        self._tracker_timer.timeout.connect(self.sync_tracker)
         self._project_name = ""
         self.nodes: list[dict[str, Any]] = []
         self.works: list[dict[str, Any]] = []
@@ -111,6 +124,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.status_text = QLabel("")
         self.statusBar().addWidget(self.status_dot)
         self.statusBar().addWidget(self.status_text, 1)
+        self.tracker_chip = QPushButton("")
+        self.tracker_chip.setFlat(True)
+        self.tracker_chip.setToolTip("The linked production tracker: what the last sync did")
+        self.tracker_chip.clicked.connect(self.review_tracker)
+        self.tracker_chip.hide()
+        self.statusBar().addPermanentWidget(self.tracker_chip)
         self.statusBar().setSizeGripEnabled(False)
 
         self.start_page.open_folder_requested.connect(self.choose_project)
@@ -449,6 +468,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.restore_selection()
         self.start_live_updates()
         self.refresh_dcc_state()
+        self.tracker_status = None
+        self.show_tracker_status()
+        if self.tracker_sync:
+            self.sync_tracker()
 
     def remember_selection(self) -> None:
         """Note what the open project shows, so it opens there next time."""
@@ -486,6 +509,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def close_project(self) -> None:
         self.remember_selection()
         self.stop_live_updates()
+        self._tracker_token += 1
+        self._tracker_timer.stop()
+        self.tracker_status = None
+        self.show_tracker_status()
         self.api.close_project()
         self.nodes, self.works = [], []
         self._update_project_ui()
@@ -975,9 +1002,72 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self._event_poller.stop()
             self._event_poller = None
 
+    # -- tracker sync --------------------------------------------------------------------
+
+    def sync_tracker(self, force: bool = False) -> None:
+        """Ask the engine to sync with the linked tracker, off the UI thread. It pulls only
+        when the tracker changed; the next check is scheduled when the answer arrives."""
+        self._tracker_timer.stop()
+        if not self.api.is_open:
+            return
+        self._tracker_token += 1
+        token, api, handle = self._tracker_token, self.api, self.api.handle
+
+        def work():
+            return api.call("tracker.auto_sync", handle=handle, force=force)
+
+        def done(status):
+            if token == self._tracker_token:
+                self.set_tracker_status(status)
+
+        def failed(_exc):
+            if token == self._tracker_token:
+                self._schedule_tracker_sync(OFFLINE_INTERVAL_MS)
+
+        self.background.run(work, done, failed)
+
+    def set_tracker_status(self, status: dict[str, Any]) -> None:
+        self.tracker_status = status
+        self.show_tracker_status()
+        if status.get("state") == "not_linked":
+            return
+        if status.get("state") == "synced":
+            self._reload_timer.start()
+        self._schedule_tracker_sync(
+            OFFLINE_INTERVAL_MS if status.get("state") in ("offline", "busy") else INTERVAL_MS
+        )
+
+    def _schedule_tracker_sync(self, interval: int) -> None:
+        if self.tracker_sync and self.api.is_open:
+            self._tracker_timer.start(interval)
+
+    def show_tracker_status(self) -> None:
+        text = chip_text(self.tracker_status)
+        self.tracker_chip.setText(text)
+        self.tracker_chip.setVisible(bool(text))
+        state = (self.tracker_status or {}).get("state")
+        set_role(self.tracker_chip, "danger" if state in ("offline", "login", "failed") else "")
+
+    def review_tracker(self) -> TrackerFindingsDialog | None:
+        """The findings of the last sync, with Hide, Restore and Sync Now."""
+        if not self.tracker_status:
+            return None
+        dialog = TrackerFindingsDialog(self.api, self.tracker_status, parent=self)
+
+        def changed():
+            self.tracker_status = dialog.status
+            self.show_tracker_status()
+            self._reload_timer.start()
+
+        dialog.changed.connect(changed)
+        dialog.open()
+        return dialog
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
         self.remember_selection()
         self.stop_live_updates()
+        self._tracker_token += 1
+        self._tracker_timer.stop()
         self.stop_dcc()
         self.search_results.hide()
         super().closeEvent(event)

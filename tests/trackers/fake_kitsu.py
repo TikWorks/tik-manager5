@@ -67,6 +67,8 @@ class FakeKitsu:
             if person.get("_token"):
                 self.tokens[person["_token"]] = person
         self.requests: list[tuple[str, str]] = []
+        #: Kitsu's event log, newest last: every change below adds one.
+        self.events: list[dict[str, Any]] = [{"id": "e0", "created_at": "2026-09-14T16:00:00"}]
         self.failure: int | None = None
         self.lock = threading.RLock()
         self.server: ThreadingHTTPServer | None = None
@@ -100,7 +102,14 @@ class FakeKitsu:
         return next(s["name"] for s in self.data["task_status"] if s["id"] == status_id)
 
     # Changing the "server" ---------------------------------------------------------------
+    def changed(self) -> None:
+        """Log an event, as Kitsu does on every change (the mutators below call it)."""
+        with self.lock:
+            n = len(self.events)
+            self.events.append({"id": f"e{n}", "created_at": f"2026-09-14T16:{n:02d}:00"})
+
     def rename(self, entity_id: str, name: str) -> None:
+        self.changed()
         with self.lock:
             for key in ("assets", "episodes", "sequences", "shots"):
                 for item in self.data[key]:
@@ -110,12 +119,14 @@ class FakeKitsu:
         raise KeyError(entity_id)
 
     def delete(self, entity_id: str) -> None:
+        self.changed()
         with self.lock:
             for key in ("assets", "episodes", "sequences", "shots", "tasks"):
                 self.data[key] = [i for i in self.data[key] if i["id"] != entity_id]
             self.data["tasks"] = [t for t in self.data["tasks"] if t["entity_id"] != entity_id]
 
     def cancel(self, entity_id: str, canceled: bool = True) -> None:
+        self.changed()
         with self.lock:
             for key in ("assets", "shots", "sequences"):
                 for item in self.data[key]:
@@ -123,6 +134,7 @@ class FakeKitsu:
                         item["canceled"] = canceled
 
     def set_data(self, entity_id: str, **values: Any) -> None:
+        self.changed()
         with self.lock:
             for key in ("assets", "sequences", "shots"):
                 for item in self.data[key]:
@@ -130,6 +142,7 @@ class FakeKitsu:
                         item.setdefault("data", {}).update(values)
 
     def add_shot(self, name: str, sequence: str, **data: Any) -> dict[str, Any]:
+        self.changed()
         with self.lock:
             seq = self.find(sequence, "sequences")
             shot = copy.deepcopy(self.data["shots"][0])
@@ -138,6 +151,7 @@ class FakeKitsu:
             return shot
 
     def add_task(self, entity_name: str, task_type: str) -> dict[str, Any]:
+        self.changed()
         with self.lock:
             entity = self.find(entity_name)
             task = copy.deepcopy(self.data["tasks"][0])
@@ -233,6 +247,9 @@ class FakeKitsu:
             }
         if method == "GET" and parts == ["data", "projects"]:
             return 200, data["projects"]
+        if method == "GET" and parts == ["data", "events", "last"]:
+            limit = int(query.get("limit") or 100)
+            return 200, list(reversed(self.events))[:limit]
         if method == "GET" and parts[:3] == ["pictures", "thumbnails", "projects"]:
             pid = parts[3].rsplit(".", 1)[0] if len(parts) == 4 else ""
             project = next((p for p in data["projects"] if p["id"] == pid), None)

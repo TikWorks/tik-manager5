@@ -1271,7 +1271,31 @@ project again finds them.
 
 #### `tracker.statuses`
 `{handle, tracker?}` → `{statuses: string[]}`: the task statuses an artist may set on
-the linked tracker, for the publish status picker.
+the linked tracker, for the publish status picker. When the tracker cannot be reached the
+statuses the last automatic sync saw are returned with `offline: true` (an error only when
+there were none).
+
+#### `tracker.auto_sync`
+`{handle, tracker?, force?: boolean = false}` → `AutoSyncStatus`
+`{state, tracker, label, message, counts, findings: Finding[], failed: Finding[], statuses,
+offline_since, last: {number, user, host, at, cursor} | null}`. The hub calls it on opening
+a project and every few minutes. It asks the tracker for its change cursor (Kitsu: the
+newest project event; Flow: the newest EventLogEntry id; ftrack: none, so it always pulls)
+and pulls only when the cursor moved since the last sync, or with `force`. Each sync claims
+the next number of the `tracker-sync.<tracker>` claim stream, so one machine syncs at a
+time; the claim keeps the cursor and the statuses, and the highest recorded claim is the
+last good sync. `state` is one of `not_linked`, `login`, `offline` (with `offline_since`,
+when this sidecar first failed to reach it, and the last sync's statuses), `busy` (another
+machine holds the claim; one older than 30 minutes is passed over), `up_to_date`, `synced`
+(something was written) or `failed` (the claim is abandoned). Never fails for the
+tracker's sake. Each finding carries an `action`: `hide`, `restore` or empty.
+
+#### `tracker.resolve_finding`
+`{handle, tracker?, record_id, action: "hide" | "restore", reason?: "canceled" | "missing"
+= "missing"}` → `{done}`. `hide` deletes the record (reversibly) and stamps its tracker
+link with `hidden: {by_sync: true, reason}`, so later syncs stay quiet about it until the
+tracker brings it back (then a `back` finding offers `restore`). `restore` removes the
+stamp and restores the record.
 
 #### `tracker.sync`
 `{handle, tracker?, dry_run?: boolean = true}` → `SyncResult`. Pulls the linked tracker

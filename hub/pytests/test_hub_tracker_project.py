@@ -98,3 +98,51 @@ def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     dialog2.set_tracker_source(browser.chosen)
     dialog2.set_tracker_source(None)
     assert dialog2.name.text() == "" and not dialog2.tracker_clear.isVisibleTo(dialog2)
+
+
+def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kitsu, tmp_path):
+    from tik_manager5_hub.views.tracker_sync import TrackerFindingsDialog
+
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.load()
+    browser.select("Sintel Shorts")
+    browser.use()
+    dialog = NewProjectDialog(window.api, str(tmp_path), parent=window)
+    qtbot.addWidget(dialog)
+    dialog.select_template("Empty Project")
+    dialog.set_tracker_source(browser.chosen)
+    dialog.create()
+
+    kitsu.cancel(kitsu.find("Sword")["id"])
+    window.open_project(dialog.created["project_root"])
+    qtbot.waitUntil(lambda: window.tracker_status is not None, timeout=10000)
+    window.settle()
+    assert window.tracker_status["state"] == "up_to_date"  # cancelling changes nothing here
+    assert window.tracker_chip.text() == "Kitsu: up to date, 1 to review"
+    assert window._tracker_timer.isActive()
+
+    review = window.review_tracker()
+    assert isinstance(review, TrackerFindingsDialog)
+    assert review.select("Assets/Prop/Sword")
+    assert review.hide_button.isEnabled() and not review.restore_button.isEnabled()
+    assert review.resolve("hide")
+    window.reload()
+    assert "Sword" not in {n["label"] for n in window.nodes}
+    assert window.tracker_chip.text() == "Kitsu: up to date"
+
+    kitsu.cancel(kitsu.find("Sword")["id"], canceled=False)
+    assert review.sync_now()
+    assert review.select("Assets/Prop/Sword")
+    assert review.restore_button.isEnabled()
+    assert review.resolve("restore")
+    window.reload()
+    assert "Sword" in {n["label"] for n in window.nodes}
+    review.close()
+
+    kitsu.fail_with(503)
+    window.sync_tracker()
+    qtbot.waitUntil(lambda: window.tracker_status["state"] == "offline", timeout=10000)
+    assert window.tracker_chip.text().startswith("Kitsu offline since ")
+    assert window._tracker_timer.interval() == 2 * 60 * 1000
+    window.close_project()
+    assert not window.tracker_chip.isVisible()

@@ -277,6 +277,31 @@ class FlowTracker:
         found = [_project(p) for p in items]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
 
+    def change_cursor(self, project_id: str) -> str | None:
+        """The id of the project's newest EventLogEntry (ids only grow), to tell whether a
+        sync has anything to pull. None when the site does not answer it."""
+        number = _number(project_id, "Project")
+        if number is None:
+            return None
+        try:
+            answer = self._request(
+                "POST",
+                "entity/event_log_entries/_search",
+                {
+                    "filters": [["project", "is", {"type": "Project", "id": number}]],
+                    "fields": ["id"],
+                    "sort": "-id",
+                    "page": {"number": 1, "size": 1},
+                },
+                content_type=ARRAY_FILTERS,
+            )
+        except (TrackerNotFound, _Refused):
+            return None
+        rows = answer.get("data") if isinstance(answer, dict) else None
+        if not isinstance(rows, list):
+            return None
+        return str(rows[0].get("id")) if rows and isinstance(rows[0], dict) else ""
+
     def thumbnail(self, project: TrackerProject) -> bytes | None:
         """The project's thumbnail, from the signed URL Flow gave with the project."""
         if not project.thumbnail_url:

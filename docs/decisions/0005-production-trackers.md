@@ -151,3 +151,25 @@ Project ("From Production Tracker...") and from `tik tracker new-project FOLDER 
 - Project dates, closed states and pictures are read from Kitsu's, Flow's and ftrack's
   documented fields and tested against the local fakes only.
 
+## Automatic sync (TM5-143)
+
+TM4 synced a tracker-driven project every time it opened, pulling everything each time,
+and silently left out what was cancelled or deleted. TM5's hub calls `tracker.auto_sync`
+when a project opens and then every ten minutes (two while the tracker is unreachable):
+
+- **Change detection.** Kitsu's newest project event and Flow's newest EventLogEntry id are
+  the tracker's own cursor. A sync remembers it; when it has not moved nothing is pulled.
+  ftrack has no cheap cursor yet, so it pulls every time. No clock is compared.
+- **One machine at a time.** Each sync claims the next number of the project's
+  `tracker-sync.<tracker>` claim stream (the store's exclusive create). A held claim makes
+  everyone else `busy`; a sync that fails abandons it, one that dies is passed over after
+  30 minutes. The highest recorded claim is the last good sync, with who ran it, where,
+  the cursor and the tracker's statuses.
+- **Offline is a state.** Unreachable gives `offline` with the time it was first seen, and
+  the publish status picker falls back to the statuses of the last sync.
+- **Findings, not deletes.** Sync still never deletes. The hub's status bar says what the
+  last sync did and how many findings wait; its dialog hides a cancelled or vanished
+  record (a reversible delete, stamped `hidden: {by_sync, reason}` on its link so later
+  syncs stay quiet) and restores it when the tracker brings it back.
+- Tested against the local fakes only: the Kitsu events route and Flow's EventLogEntry
+  search follow their documented APIs.
