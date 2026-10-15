@@ -26,6 +26,7 @@ class FakeHandler(DccHandler):
         self.selected: list = []
         self.removed: list[str] = []
         self.repathed: list[tuple[str, str]] = []
+        self.repathed_to: list[str] = []
         self.input_paths: list[str] = []
 
     def get_dcc_version(self) -> str:
@@ -85,6 +86,7 @@ class FakeHandler(DccHandler):
         if not str(node).endswith("RN"):  # only "references" repath in place
             return False
         self.repathed.append((str(node), os.path.basename(abs_path)))
+        self.repathed_to.append(str(abs_path))
         return True
 
 

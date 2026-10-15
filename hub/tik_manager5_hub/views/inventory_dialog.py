@@ -45,7 +45,8 @@ def how_text(entry: dict[str, Any]) -> str:
 def version_text(entry: dict[str, Any]) -> str:
     number = entry.get("number")
     text = f"v{number:03d}" if isinstance(number, int) and number else "?"
-    return text + ("  (pinned)" if entry.get("follows") == "pinned" else "")
+    follows = str(entry.get("follows") or "pinned")
+    return text + ("  (pinned)" if follows == "pinned" else f"  (follows {follows.upper()})")
 
 
 class InventoryDialog(QDialog):

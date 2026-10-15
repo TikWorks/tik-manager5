@@ -121,6 +121,7 @@ def test_publish_versions_details(api, opened, tmp_path):
         "publish_id": None,
         "live_id": None,
         "promoted_id": None,
+        "stable": {},
         "publish_versions": [],
     }
     pub1 = engine.publish(v1.id, extract, "cache")
@@ -147,6 +148,16 @@ def test_publish_versions_details(api, opened, tmp_path):
         }
     ]
     assert first["thumbnail_path"] is None
+    assert result["stable"] == {}
+
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    assert engine.publishing.refresh_stable_paths(pub1.parent_id) == []
+    stable = c("publish_versions.details", work_id=work_id)["stable"]
+    assert stable["live"]["publish_version_id"] == pub2.id and stable["live"]["number"] == 2
+    assert stable["promoted"]["number"] == 1
+    assert stable["live"]["path"].endswith("LIVE")
+    unchecked = c("publish_versions.details", work_id=work_id, check_files=False)
+    assert unchecked["stable"] == stable
 
 
 def test_publish_versions_details_wrong_kind(opened):

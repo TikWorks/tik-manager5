@@ -194,6 +194,37 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     assert any(t.startswith("model_Model_main v00") for t in shown), shown
 
 
+def test_reference_following_live(maya_window, qtbot):
+    from PySide6.QtWidgets import QComboBox, QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    _drop_deleted()
+    assert window.details.findChild(QComboBox, "follow:cache") is None  # stable paths off
+
+    window.api.call(
+        "settings.set", scope="project", section="publish", key="stable_paths", value="live"
+    )
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    _drop_deleted()
+    follow = window.details.findChild(QComboBox, "follow:cache")
+    assert [follow.itemText(i) for i in range(follow.count())] == ["Pinned to v002", "Follow LIVE"]
+    follow.setCurrentIndex(1)
+    window.details.findChild(QPushButton, "reference:cache").click()
+    window.settle()
+    log = runtime / "maya.log"
+    qtbot.waitUntil(lambda: log.exists() and "reference" in log.read_text(), timeout=10000)
+    line = log.read_text().strip().splitlines()[-1]
+    assert "LIVE" in line and line.endswith("hero.abc"), line
+
+
 def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
     from PySide6.QtWidgets import QDialog, QPushButton
 

@@ -333,6 +333,7 @@ class DccHost:
         ingestor: Optional[str] = None,
         namespace: str = "",
         piece: Optional[str] = None,
+        follow: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Import or reference a publish version's element through an ingestor plugin
         (``Session.ingest``), or, with no publish version, a plain file."""
@@ -341,7 +342,9 @@ class DccHost:
 
         def act() -> ActionResult:
             if publish_version_id:
-                return session.ingest(publish_version_id, mode, element, ingestor, namespace, piece)
+                return session.ingest(
+                    publish_version_id, mode, element, ingestor, namespace, piece, follow
+                )
             try:
                 if mode == "reference":
                     handler.reference_scene(path)
@@ -546,6 +549,7 @@ class DccHost:
                     p["ingestor"],
                     p["namespace"],
                     p["piece"],
+                    p["follow"],
                 ),
                 (
                     handle,
@@ -574,6 +578,15 @@ class DccHost:
                         required=False,
                         nullable=True,
                         description="One piece of a bundle element (default: all of it).",
+                    ),
+                    Param(
+                        "follow",
+                        "string",
+                        required=False,
+                        nullable=True,
+                        description="live or promoted: bring it in from the publish's LIVE "
+                        "or PROMOTED folder so it follows that branch (default: pinned to "
+                        "the version).",
                     ),
                 ),
             )

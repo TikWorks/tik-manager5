@@ -269,6 +269,31 @@ _PREVIEW = _keys(
     ],
 )
 
+_PUBLISH = _keys(
+    "publish",
+    [
+        (
+            "stable_paths",
+            "combo",
+            "none",
+            "Stable paths",
+            "Keep LIVE (and PROMOTED) folders next to the versioned publish folders, for "
+            "programs that only know file paths. Each holds links to the live version's "
+            "files (a USD stub for USD), rewritten whenever live or promoted moves.",
+            ("none", "live", "live_promoted"),
+        ),
+        (
+            "auto_live",
+            "combo",
+            "always",
+            "Move live on publish",
+            "always: every publish becomes live. clean: only a publish with no ignored "
+            "check becomes live; set one live by hand otherwise.",
+            ("always", "clean"),
+        ),
+    ],
+)
+
 #: Every section, in the order the hub's Settings window lists them.
 SECTIONS: dict[str, Section] = {
     s.name: s
@@ -294,6 +319,13 @@ SECTIONS: dict[str, Section] = {
             "Thumbnails and playblasts (TM4's preview settings). DCCs read them when they "
             "save a thumbnail or make a playblast.",
             _PREVIEW,
+        ),
+        Section(
+            "publish",
+            "Publishing",
+            ("project", "studio"),
+            "How publishes become live, and the stable LIVE and PROMOTED folders.",
+            _PUBLISH,
         ),
         Section(
             "categories",

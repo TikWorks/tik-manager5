@@ -946,9 +946,11 @@ class DccActions:
         element: dict[str, Any] | None,
         ingestor: str | None,
         mode: str,
+        follow: str | None = None,
     ) -> None:
         """Bring one element of a publish version into the attached DCC's scene with
-        ``ingestor`` (None: the DCC's best match), and remember the choice for its role."""
+        ``ingestor`` (None: the DCC's best match), and remember the choice for its role.
+        ``follow`` (live / promoted) brings it in from that stable folder (TM5-114)."""
         if not self.api.dcc:
             return
         verb = "Reference" if mode == "reference" else "Import"
@@ -975,6 +977,8 @@ class DccActions:
             params["element"] = element.get("path") or element.get("role")
         if ingestor:
             params["ingestor"] = ingestor
+        if follow:
+            params["follow"] = follow
         self.background.run(lambda: _ok(self.api.call(f"dcc.{mode}", **params)), done, failed)
 
     def ingest_pieces(self: MainWindow, version: dict[str, Any], element: dict[str, Any]) -> None:

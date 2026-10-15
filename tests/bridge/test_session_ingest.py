@@ -303,3 +303,32 @@ def test_a_bundle_folder_only_goes_to_ingestors_for_all_its_pieces():
     mixed = rank_ingestors(entries, "preview", "pub/v001/preview", folder=[".jpg", ".exr"])
     assert [e["name"] for e in mixed] == ["any"]
     assert [e["name"] for e in rank_ingestors(entries, "x", "f", folder=[])] == ["any"]
+
+
+def test_a_reference_can_follow_live(published, handler):
+    session, pv = published
+    engine = session.engine
+    missing = session.ingest(pv.id, "reference", element="alembic", follow="live")
+    assert not missing.ok and "no LIVE folder" in missing.message
+
+    engine.set_setting("publish", "stable_paths", "live")
+    # Turned on after the publish: the first follow writes the LIVE folder.
+    result = session.ingest(pv.id, "reference", element="alembic", follow="live")
+    assert result.ok, result.message
+    assert Path(SEEN[0][4]).name == "hero.abc"
+    assert handler.ingest_notes["heroRN"]["follows"] == "live"
+    (entry,) = session.inventory()
+    assert entry["follows"] == "live"
+
+    v2 = _publish_model_again(session)
+    assert session.inventory()[0]["out_of_date"]
+    result = session.update_input(pv.id)
+    assert result.ok, result.message
+    assert Path(handler.repathed_to[-1]).parent.name == "LIVE"
+    assert handler.stamps["heroRN"] == (v2.id, 2)
+
+
+def test_follow_must_name_a_branch(published):
+    session, pv = published
+    result = session.ingest(pv.id, "reference", element="alembic", follow="latest")
+    assert not result.ok and "live or promoted" in result.message

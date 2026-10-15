@@ -1383,9 +1383,15 @@ class Session:
         ingestor: Optional[str] = None,
         namespace: str = "",
         piece: Optional[str] = None,
+        follow: Optional[str] = None,
     ) -> ActionResult:
         """Bring one element of a publish version into the open scene (TM4's Import and
         Reference) through an ingestor plugin, and stamp it.
+
+        ``follow`` (``"live"`` or ``"promoted"``) brings the element in from the publish's
+        LIVE or PROMOTED folder instead of its version folder, so a reference follows
+        the branch on reload (``publish.stable_paths``); the stamp names the version the
+        folder holds now.
 
         ``piece`` names one piece of a bundle (one camera's playblast, one texture set):
         only that piece comes in, matched to an ingestor by its own extension, with the
@@ -1402,6 +1408,12 @@ class Session:
         except LookupError as exc:
             return ActionResult(mode, False, str(exc), error=exc)
         record, entry, abs_path, source = found
+        if follow:
+            try:
+                record, abs_path = self._stable_element(record, entry, follow)
+            except LookupError as exc:
+                return ActionResult(mode, False, str(exc), error=exc)
+            publish_version_id = record.id
         number = int(record.body.get("number", 0))
         role = str(entry.get("role") or "")
         name = os.path.basename(abs_path)
@@ -1472,6 +1484,8 @@ class Session:
         info = {"role": role, "mode": mode, "ingestor": chosen["name"]}
         if piece:
             info["piece"] = piece
+        if follow:
+            info["follows"] = follow
         for node in self._stamped(publish_version_id):
             if node not in before:
                 self._note_ingest(node, info)
@@ -1488,6 +1502,31 @@ class Session:
                 "piece": piece or None,
             },
         )
+
+    def _stable_element(self, record, entry, branch: str):
+        """``(publish version the branch folder holds, the element's path in it)``."""
+        from tik_manager5.engine import stable_paths as sp
+
+        if branch not in sp.BRANCH_FOLDERS:
+            raise LookupError("follow must be live or promoted, not %r." % branch)
+        publishing = self.engine.publishing
+        folder = publishing.stable_dir(record.parent_id)
+        info = sp.read_stable(folder, branch)
+        if info is None and not publishing.refresh_stable_paths(record.parent_id):
+            # Stable paths were turned on after this publish last moved: write them now.
+            info = sp.read_stable(folder, branch)
+        if info is None:
+            raise LookupError(
+                "This publish has no %s folder: set Stable paths in Settings > Publishing."
+                % sp.BRANCH_FOLDERS[branch]
+            )
+        held = (info.get("elements") or {}).get(str(entry.get("role") or ""))
+        holder = self.engine.index.find(str(info.get("publish_version_id") or ""))
+        if not held or holder is None:
+            raise LookupError(
+                "The %s folder has no %s element." % (sp.BRANCH_FOLDERS[branch], entry.get("role"))
+            )
+        return holder, os.path.join(str(folder), sp.BRANCH_FOLDERS[branch], held["path"])
 
     def _stamped(self, publish_version_id: str) -> List[Any]:
         """The scene nodes stamped with ``publish_version_id``."""
@@ -1531,7 +1570,7 @@ class Session:
             "mode": str(info.get("mode") or ""),
             "role": str(info.get("role") or ""),
             "ingestor": str(info.get("ingestor") or ""),
-            "follows": "pinned",
+            "follows": str(info.get("follows") or "pinned"),
             "known": False,
             "out_of_date": False,
             "live_id": None,
@@ -1589,6 +1628,14 @@ class Session:
             target, entry, abs_path, source = self._element(to, role)
         except LookupError as exc:
             return ActionResult("update", False, str(exc), error=exc)
+        follows = info.get("follows") or None
+        if follows and to == self._branch_target(record, follows):
+            # It follows LIVE or PROMOTED: reload from the branch folder, which already
+            # holds ``to``.
+            try:
+                _held, abs_path = self._stable_element(target, entry, follows)
+            except LookupError as exc:
+                return ActionResult("update", False, str(exc), error=exc)
         if piece:
             pieces = entry.get("pieces") if isinstance(entry.get("pieces"), Mapping) else {}
             if piece not in pieces:
@@ -1608,7 +1655,10 @@ class Session:
         except Exception as exc:  # the DCC's own error, shown in the hub
             return ActionResult("update", False, str(exc) or type(exc).__name__, error=exc)
         if rest:
-            again = self.ingest(to, mode, role, info.get("ingestor") or None, piece=piece)
+            following = follows if follows and to == self._branch_target(record, follows) else None
+            again = self.ingest(
+                to, mode, role, info.get("ingestor") or None, piece=piece, follow=following
+            )
             if not again.ok:
                 return ActionResult(
                     "update",
@@ -1620,6 +1670,15 @@ class Session:
         return ActionResult(
             "update", True, "%s is now v%03d." % (source["work_name"] or "The input", number)
         )
+
+    def _branch_target(self, record, branch: str) -> Optional[str]:
+        """The publish version a branch folder of ``record``'s publish holds now."""
+        from tik_manager5.engine import stable_paths as sp
+
+        if record is None or branch not in sp.BRANCH_FOLDERS:
+            return None
+        info = sp.read_stable(self.engine.publishing.stable_dir(record.parent_id), branch)
+        return str(info.get("publish_version_id")) if info else None
 
     def select_input(self, publish_version_id: str) -> ActionResult:
         """Select what ``publish_version_id`` brought into the scene."""

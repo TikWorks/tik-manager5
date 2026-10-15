@@ -1632,6 +1632,7 @@ def _element_dict(
         ),
     ),
     result="{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null, "
+    "stable: {[branch]: {publish_version_id, number, path}}, "
     "publish_versions: PublishVersionDetail[]}",
 )
 def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
@@ -1648,12 +1649,14 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                 "publish_id": None,
                 "live_id": None,
                 "promoted_id": None,
+                "stable": {},
                 "publish_versions": [],
             }
         live = engine.resolve(publish.id)
         promoted = engine.resolve(publish.id, via="promoted")
         found = index.publish_versions(publish.id, include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
+        stable = _stable_folders(engine, publish.id, check, {"live": live, "promoted": promoted})
         for pv in found:
             body = pv.body
             elements = [
@@ -1679,8 +1682,37 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         "publish_id": publish.id,
         "live_id": None if live is None else live.id,
         "promoted_id": None if promoted is None else promoted.id,
+        "stable": stable,
         "publish_versions": out,
     }
+
+
+def _stable_folders(engine, publish_id: str, check: bool, pointed) -> dict[str, Any]:
+    """The LIVE and PROMOTED folders (TM5-114): what each holds and where. With ``check``
+    read from their ``stable.json``; without, what the setting and pointers say they
+    hold, with no file system call."""
+    from tik_manager5.engine import stable_paths
+
+    folder = engine.publishing.stable_dir(publish_id)
+    wanted = stable_paths.branches_for(
+        engine.publishing.ctx.shared_setting("publish", "stable_paths")
+    )
+    out = {}
+    for branch, name in stable_paths.BRANCH_FOLDERS.items():
+        if check:
+            info = stable_paths.read_stable(folder, branch)
+        elif branch in wanted and pointed.get(branch) is not None:
+            record = pointed[branch]
+            info = {"publish_version_id": record.id, "number": record.body.get("number")}
+        else:
+            info = None
+        if info is not None:
+            out[branch] = {
+                "publish_version_id": info.get("publish_version_id"),
+                "number": info.get("number"),
+                "path": str(folder / name),
+            }
+    return out
 
 
 def _open_by_dict(seen: OpenBy, index) -> dict[str, Any]:

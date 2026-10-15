@@ -348,9 +348,19 @@ class Publishing:
             Record.new("publish_version", publish.id, principal.id, body, id=publish_version_id)
         )
         self.ctx.store.promote_claim(publish.id, ticket.number, ticket.owner_token, record.id)
-        streams.advance_pointer(
-            self.ctx.store, live_pointer(publish.id), record.id, ticket.number, self._number_of
+        ignored = any(v.get("ignored") for v in checked)
+        held = (
+            ignored
+            and self.ctx.shared_setting("publish", "auto_live") == "clean"
+            and self.ctx.store.read_pointer(live_pointer(publish.id)) is not None
         )
+        if held:
+            LOG.info("v%03d ignored a check: live stays where it is", ticket.number)
+        else:
+            streams.advance_pointer(
+                self.ctx.store, live_pointer(publish.id), record.id, ticket.number, self._number_of
+            )
+        self.refresh_stable_paths(publish.id)
         return record
 
     def publish(
@@ -497,13 +507,60 @@ class Publishing:
     def promote(self, publish_version_id: str, principal: Principal) -> Record:
         """Point ``promoted/<publish_id>`` at this publish version (TM4's Promote)."""
         self.ctx.authorize(principal, "promote_publish_version", publish_version_id)
-        return self._point_at(promoted_pointer, publish_version_id)
+        record = self._point_at(promoted_pointer, publish_version_id)
+        self.refresh_stable_paths(record.parent_id or "")
+        return record
 
     def set_live(self, publish_version_id: str, principal: Principal) -> Record:
         """Point ``live/<publish_id>`` at this publish version, forward or back (TM4's
         Set Live). The next publish moves it forward to the new publish version again."""
         self.ctx.authorize(principal, "set_live_publish_version", publish_version_id)
-        return self._point_at(live_pointer, publish_version_id)
+        record = self._point_at(live_pointer, publish_version_id)
+        self.refresh_stable_paths(record.parent_id or "")
+        return record
+
+    def stable_dir(self, publish_id: str) -> Path:
+        """The publish's folder, where ``v<NNN>``, ``LIVE`` and ``PROMOTED`` live."""
+        publish = self.ctx.get(publish_id, "publish")
+        work = self.ctx.get(publish.parent_id or "", "work")
+        return self.ctx.abs_path(naming.publish_dir(*self.ctx.work_path_names(work)))
+
+    def refresh_stable_paths(self, publish_id: str) -> list[str]:
+        """Rewrite the publish's LIVE and PROMOTED folders from its pointers, as the
+        project's ``publish.stable_paths`` asks (removing ones it no longer asks for).
+        Returns the problems; never raises, since the pointers are the truth and the next
+        move tries again."""
+        from tik_manager5.engine import stable_paths as sp
+
+        problems: list[str] = []
+        try:
+            wanted = sp.branches_for(self.ctx.shared_setting("publish", "stable_paths"))
+            folder = self.stable_dir(publish_id)
+            publish = self.ctx.get(publish_id, "publish")
+        except Exception as exc:
+            return [f"stable paths: {exc}"]
+        for branch, pointer in (("live", live_pointer), ("promoted", promoted_pointer)):
+            try:
+                if branch not in wanted:
+                    sp.remove_stable_folder(folder, branch)
+                    continue
+                record = self._pointed(pointer(publish_id), publish_id)
+                if record is None and branch == "live":  # as resolve: the highest one
+                    found = self.ctx.index.publish_versions(publish_id)
+                    record = max(found, key=lambda r: int(r.body["number"]), default=None)
+                if record is None:
+                    sp.remove_stable_folder(folder, branch)
+                    continue
+                current = sp.read_stable(folder, branch)
+                if current and current.get("publish_version_id") == record.id:
+                    continue
+                sp.write_stable_folder(
+                    folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
+                )
+            except Exception as exc:  # a file held open (Windows), a share gone away
+                LOG.warning("could not refresh %s of %s: %s", branch, publish_id, exc)
+                problems.append(f"{sp.BRANCH_FOLDERS[branch]}: {exc}")
+        return problems
 
     def _point_at(self, pointer: Callable[[str], str], publish_version_id: str) -> Record:
         record = self.ctx.get(publish_version_id, "publish_version")

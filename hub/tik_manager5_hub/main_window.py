@@ -589,12 +589,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                     include_deleted=include_deleted,
                     check_files=False,
                 )["work_versions"]
-            return api.call(
+            found = api.call(
                 "publish_versions.details",
                 work_id=work["id"],
                 include_deleted=include_deleted,
                 check_files=False,
-            )["publish_versions"]
+            )
+            stable = found.get("stable") or {}
+            return [{**v, "stable": stable} for v in found["publish_versions"]]
 
         def show(found):
             if token != self._versions_token:
@@ -695,6 +697,13 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "open_by_names": [],
             "folder": (entry or {}).get("abs_path"),
             "source_id": body.get("work_version_id"),
+            # The LIVE / PROMOTED folders holding this version (TM5-114): it can come in
+            # following them.
+            "follows": [
+                branch
+                for branch, held in (detail.get("stable") or {}).items()
+                if held.get("publish_version_id") == record["id"]
+            ],
         }
 
     def _check_files(self, version: dict[str, Any]) -> None:

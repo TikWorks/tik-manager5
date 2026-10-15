@@ -874,8 +874,12 @@ Errors: `WrongKind` if `work_id` is not a work.
 #### `publish_versions.details`
 `{handle, work_id, include_deleted?: boolean = false, check_files?: boolean = true}` →
 `{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null,
+stable: {[branch]: {publish_version_id, number, path}},
 publish_versions: PublishVersionDetail[]}` ordered by number: the publish
-versions of the work's publish. Before the first publish every field is null
+versions of the work's publish. `stable` names the LIVE and PROMOTED folders on disk
+(setting `publish.stable_paths`) and the publish version each holds, read from their
+`stable.json`; with `check_files: false` it says what the setting and the pointers ask
+for, with no file system call. Before the first publish every field is null
 and the list is empty. `check_files: false` works as in `work_versions.details`:
 element `exists` is null. Errors: `WrongKind` if `work_id` is not a work.
 
@@ -1486,7 +1490,7 @@ version in the DCC. Without `force`, unsaved changes refuse it.
 
 #### `dcc.import`, `dcc.reference`
 `{handle, path?, publish_version_id?, element?, ingestor?, namespace?: string = "",
-piece?: string | null}` →
+piece?: string | null, follow?: "live" | "promoted" | null}` →
 `DccResult`. With `publish_version_id`, one of its elements comes in through an
 ingestor plugin: `element` is the element's role or project-relative path (default:
 the entry element) and `ingestor` the plugin's name (default: the best match, by role,
@@ -1496,7 +1500,9 @@ work's as `source_metadata`, and must stamp what it brought in, so the next work
 version lists the publish version among its inputs. `ingested` says
 `{ingestor, role, path, piece}`. `piece` names one piece of a bundle element (its
 `pieces`): only that piece comes in, its ingestor matched by the piece's extension and
-the request's `sequential` set from it; without it a bundle comes in as its folder. With
+the request's `sequential` set from it; without it a bundle comes in as its folder. `follow` brings the element in from the
+publish's LIVE or PROMOTED folder (`publish.stable_paths`), so the scene's path stays
+the same while the branch moves; it fails when that folder does not exist. With
 no ingestor plugins loaded, the DCC handler brings the
 element in. Without `publish_version_id`, `path` is imported or referenced as a plain
 file.
@@ -1507,14 +1513,15 @@ its input stamps, one `Input` per publish version: `{publish_version_id, number,
 mode, role, ingestor, follows, known, out_of_date, live_id, live_number, latest_number,
 versions: [{id, number}], work_name, category, label}`. `mode`, `role` and `ingestor`
 say how it came in (empty for stamps written before TM5 noted them); `follows` is
-`"pinned"` until stable LIVE and PRO paths exist; `known` is false for a publish version
+`"live"` or `"promoted"` for an input brought in with `follow`, else `"pinned"`; `known` is false for a publish version
 this project does not have.
 
 #### `dcc.update_input`
 `{handle, publish_version_id, to?: Id | null}` → `DccResult`. Moves what
 `publish_version_id` brought in to `to` (default: its publish's live publish version). A
 reference or a cache that reads a file is repathed in place, so edits on it stay, and
-restamped; anything else is removed and brought in again with the same element role,
+restamped (an input that follows LIVE or PROMOTED keeps its branch path when `to` is
+what the branch folder holds); anything else is removed and brought in again with the same element role,
 mode and ingestor.
 
 #### `dcc.select_input`, `dcc.remove_input`

@@ -61,7 +61,7 @@ class DetailsPanel(QFrame):
     edit_notes_requested = Signal(object)
     import_requested = Signal(object, bool)
     #: Bring one element in: (publish version, element, ingestor name, "import" or "reference").
-    ingest_requested = Signal(object, object, str, str)
+    ingest_requested = Signal(object, object, str, str, object)
     #: Bring in chosen pieces of a bundle element: (publish version, element).
     bundle_requested = Signal(object, object)
     set_live_requested = Signal(object)
@@ -166,6 +166,17 @@ class DetailsPanel(QFrame):
         if self.preferred.get(role) in names:
             choice.setCurrentIndex(names.index(self.preferred[role]))
         row.addWidget(choice, 1)
+        follow = None
+        if version.get("follows"):
+            follow = QComboBox()
+            follow.setObjectName(f"follow:{role}")
+            follow.setToolTip(
+                "Pinned keeps this version. Following LIVE or PROMOTED brings it in from "
+                "that folder, so the scene moves with the branch."
+            )
+            follow.addItem(f"Pinned to {version.get('number_text', '')}", None)
+            for branch in version["follows"]:
+                follow.addItem(f"Follow {branch.upper()}", branch)
         buttons = {}
         for mode in ("import", "reference"):
             button = QPushButton(mode.title())
@@ -174,7 +185,11 @@ class DetailsPanel(QFrame):
             button.setEnabled(not version.get("deleted"))
             button.clicked.connect(
                 lambda _=False, m=mode: self.ingest_requested.emit(
-                    version, element, choice.currentData()["name"], m
+                    version,
+                    element,
+                    choice.currentData()["name"],
+                    m,
+                    follow.currentData() if follow is not None else None,
                 )
             )
             row.addWidget(button)
@@ -195,8 +210,16 @@ class DetailsPanel(QFrame):
         modes()
         if ranked:
             self.body.addLayout(row)
+            if follow is not None:  # its own line: the panel stays narrow
+                line = QHBoxLayout()
+                line.setContentsMargins(12, 0, 0, 4)
+                line.addWidget(follow)
+                line.addStretch(1)
+                self.body.addLayout(line)
         else:  # only its pieces can come in
             _delete_layout(row)
+            if follow is not None:
+                follow.deleteLater()
         if element.get("pieces"):
             line = QHBoxLayout()
             line.setContentsMargins(12, 0, 0, 4)

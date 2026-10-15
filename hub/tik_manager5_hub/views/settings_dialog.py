@@ -1,7 +1,7 @@
 """Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
 
 The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
-Categories, Metadata) for the open project, and Studio (the same three) for the studio
+Publishing, Categories, Metadata) for the open project, and Studio (the same four) for the studio
 folder. Each value shows where it comes from: set on this page, inherited from the studio,
 or the built-in default. Editing a value sets it on this page; Reset drops this page's
 value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
@@ -902,7 +902,7 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
-            for name in ("preview", "categories", "metadata"):
+            for name in ("preview", "publish", "categories", "metadata"):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
                     continue
