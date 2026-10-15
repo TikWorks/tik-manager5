@@ -8,8 +8,15 @@ with an overridden 3D View context) at a multiple of the thumbnail size, then
 loaded back, scaled down and saved; every render setting it touches is put
 back afterwards (TM4's ``keep_scene_settings``, trimmed to what is touched).
 
-Blender has no Qt, so ``main_window`` is None. The panel is a Blender-native
-sidebar panel (``tik_bridge.blender_setup``); see there.
+Blender has no Qt; ``main_window`` gives Blender's own window on Windows (so the
+hub can stay in front of it), else None. The menu and sidebar panel are
+Blender-native (``tik_bridge.blender_setup``); see there.
+
+Operators change their options between Blender versions (``export_textures``
+became ``export_textures_mode`` in 5.0, USD orientation options came in 4.2):
+``call_operator`` passes only the options the running Blender has, so the
+export and import methods here, and the plugins that call them, work from 3.1
+to 5.x.
 
 Input stamps are two custom properties, ``tik_publish_version_id`` and
 ``tik_publish_version_number``:
@@ -29,20 +36,36 @@ Python 3.9 syntax: this file runs inside Blender.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
-from typing import Optional, Tuple
+import sys
+from typing import Any, Iterator, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
-__all__ = ["BlenderHandler", "STAMP_ID_PROP", "STAMP_NUMBER_PROP", "THUMBNAIL_SUPERSAMPLE"]
+__all__ = [
+    "BlenderHandler",
+    "STAMP_ID_PROP",
+    "STAMP_INGEST_PROP",
+    "STAMP_NUMBER_PROP",
+    "THUMBNAIL_SUPERSAMPLE",
+    "call_operator",
+    "selected",
+]
 
 STAMP_ID_PROP = "tik_publish_version_id"
 STAMP_NUMBER_PROP = "tik_publish_version_number"
+#: How a stamped datablock came in (role, mode, ingestor), for the scene inventory.
+STAMP_INGEST_PROP = "tik_ingest"
+
+USD_EXTENSIONS = (".usd", ".usda", ".usdc", ".usdz")
 
 #: TM4 rendered the thumbnail 10x larger and scaled it down; 4x is enough for 220px.
 THUMBNAIL_SUPERSAMPLE = 4
 
 _IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
+#: Preview format -> Blender's image file format.
+_PREVIEW_FORMATS = {"jpg": "JPEG", "png": "PNG", "exr": "OPEN_EXR"}
 
 
 def _bpy():
@@ -67,6 +90,15 @@ def override_context():
                         return context
                 return context
     return context
+
+
+def _view_3d():
+    """The first 3D Viewport area of any window, or None."""
+    for window in _bpy().context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                return area
+    return None
 
 
 @contextlib.contextmanager
@@ -164,6 +196,58 @@ class BlenderHandler(DccHandler):
             bpy.data.images.remove(image)
         return True
 
+    # -- preview (TM4's extension/preview.py) -------------------------------------------------
+
+    def cameras(self) -> List[str]:
+        """The names of the scene's cameras."""
+        return [o.name for o in _bpy().context.scene.objects if o.type == "CAMERA"]
+
+    def playblast(self, pattern: str, camera: str, frames, size, file_format: str) -> None:
+        """Render the viewport through ``camera`` over ``frames`` (``(start, end)``) to
+        ``pattern`` (``.../cam.####``; Blender adds the extension). Everything it changes
+        (the scene's camera and range, the render settings, the viewport's view) is put
+        back afterwards, also when the render fails."""
+        bpy = _bpy()
+        scene = bpy.context.scene
+        render = scene.render
+        image_settings = render.image_settings
+        area = _view_3d()
+        if area is None:
+            raise RuntimeError("there is no 3D Viewport to render the preview from")
+        view = area.spaces.active.region_3d
+        width, height = size
+        with (
+            _kept(scene, "camera", "frame_start", "frame_end"),
+            _kept(
+                render,
+                "resolution_x",
+                "resolution_y",
+                "resolution_percentage",
+                "filepath",
+                "use_file_extension",
+            ),
+            _kept(image_settings, "media_type", "file_format", "color_mode"),
+            _kept(view, "view_perspective"),
+        ):
+            scene.camera = bpy.data.objects[camera]
+            scene.frame_start, scene.frame_end = int(frames[0]), int(frames[1])
+            if hasattr(image_settings, "media_type"):  # Blender 5.0+
+                image_settings.media_type = "IMAGE"
+            image_settings.file_format = _PREVIEW_FORMATS[file_format]
+            image_settings.color_mode = "RGB"
+            render.filepath = pattern
+            render.use_file_extension = True
+            render.resolution_x, render.resolution_y = int(width), int(height)
+            render.resolution_percentage = 100
+            view.view_perspective = "CAMERA"
+            temp_override = getattr(bpy.context, "temp_override", None)
+            region = next((r for r in area.regions if r.type == "WINDOW"), None)
+            if temp_override is None:  # Blender < 3.2
+                bpy.ops.render.opengl(animation=True, view_context=True)
+            else:
+                with temp_override(area=area, region=region):
+                    bpy.ops.render.opengl(animation=True, view_context=True)
+
     # -- timeline --------------------------------------------------------------------------
 
     def get_ranges(self) -> Optional[FrameRanges]:
@@ -213,7 +297,9 @@ class BlenderHandler(DccHandler):
         return float(_bpy().context.scene.frame_current)
 
     def main_window(self):
-        return None  # Blender has no Qt main window
+        """Blender has no Qt window; on Windows its own main window, so the hub stays in
+        front of it."""
+        return _ghost_window()
 
     # -- input stamps ----------------------------------------------------------------------------
 
@@ -238,7 +324,74 @@ class BlenderHandler(DccHandler):
                     number = 0
                 yield str(publish_version_id), number, block
 
-    # -- ingest (TM4's ingest/source.py and alembic.py) -----------------------------------------
+    # -- the scene inventory ---------------------------------------------------------------------
+
+    def read_input_paths(self) -> List[str]:
+        """The files this file links (direct libraries) and its caches read, absolute."""
+        data = _bpy().data
+        paths = []
+        for library in data.libraries:
+            if getattr(library, "parent", None) is None:
+                paths.append(_abspath(library.filepath))
+        for cache in getattr(data, "cache_files", ()):
+            if getattr(cache, "library", None) is None and cache.filepath:
+                paths.append(_abspath(cache.filepath))
+        return paths
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        node[STAMP_INGEST_PROP] = json.dumps(dict(info))
+
+    def ingest_info(self, node) -> dict:
+        try:
+            info = json.loads(node.get(STAMP_INGEST_PROP) or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    def input_objects(self, node) -> list:
+        """The objects a stamped datablock brought in: a Library's linked objects, or a
+        collection's objects (nested ones too)."""
+        if _is_library(node):
+            return [o for o in _bpy().data.objects if getattr(o, "library", None) is node]
+        found = getattr(node, "all_objects", None)
+        return list(found if found is not None else node.objects)
+
+    def select_nodes(self, nodes) -> None:
+        objects = []
+        for node in nodes:
+            objects.extend(o for o in self.input_objects(node) if o not in objects)
+        select_objects(objects)
+
+    def remove_input(self, node) -> None:
+        """Unlink a library (its linked data goes with it), or delete a collection and the
+        objects in it."""
+        data = _bpy().data
+        if _is_library(node):
+            data.libraries.remove(node)
+            return
+        for obj in self.input_objects(node):
+            data.objects.remove(obj, do_unlink=True)
+        for child in list(getattr(node, "children_recursive", ())):
+            data.collections.remove(child)
+        data.collections.remove(node)
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Point a linked library, or the Alembic / USD cache an import reads, at
+        ``abs_path`` and reload it; the artist's overrides and modifiers stay. Appended
+        and FBX imports cannot be repathed."""
+        path = str(abs_path).replace("\\", "/")
+        if _is_library(node):
+            node.filepath = path
+            node.reload()
+            return True
+        caches = cache_files(self.input_objects(node))
+        if not caches:
+            return False
+        for cache in caches:
+            cache.filepath = path
+        return True
+
+    # -- ingest (TM4's ingest/) ---------------------------------------------------------------
 
     def _new_collection(self, abs_path: str):
         bpy = _bpy()
@@ -273,12 +426,12 @@ class BlenderHandler(DccHandler):
                 collection.objects.link(obj)
         return collection
 
-    def import_alembic(self, abs_path: str, set_frame_range: bool = False):
-        """Import an Alembic (TM4) and gather its new objects into a new collection."""
+    def _import_into_collection(self, abs_path: str, operator: str, **options):
+        """Run an import operator and gather the objects it made into a new collection
+        named after the file (TM4 left them loose in the scene)."""
         bpy = _bpy()
         before = set(bpy.data.objects)
-        with _viewport_context():
-            bpy.ops.wm.alembic_import(filepath=str(abs_path), set_frame_range=set_frame_range)
+        call_operator(operator, filepath=str(abs_path), **options)
         collection = self._new_collection(abs_path)
         for obj in bpy.data.objects:
             if obj in before:
@@ -288,11 +441,32 @@ class BlenderHandler(DccHandler):
             collection.objects.link(obj)
         return collection
 
+    def import_alembic(self, abs_path: str, set_frame_range: bool = False):
+        """Import an Alembic (TM4); the scene's frame range stays."""
+        return self._import_into_collection(
+            abs_path, "wm.alembic_import", set_frame_range=set_frame_range, as_background_job=False
+        )
+
+    def import_fbx(self, abs_path: str):
+        """Import an FBX with its custom normals and animation (TM4 passed ``bake_anim``,
+        which the FBX importer does not have)."""
+        return self._import_into_collection(
+            abs_path, "import_scene.fbx", use_custom_normals=True, use_anim=True
+        )
+
+    def import_usd(self, abs_path: str):
+        """Import a USD file with its preview materials; the scene's frame range stays
+        (Blender's default changes it)."""
+        return self._import_into_collection(
+            abs_path, "wm.usd_import", import_usd_preview=True, set_frame_range=False
+        )
+
     def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "reference"):
         """Bring a published file in and stamp it. Returns the stamped datablocks.
 
         ``.blend``: linked (``mode="reference"``, stamps the Library) or appended
-        (``"import"``, stamps the new collection). ``.abc`` is always imported.
+        (``"import"``, stamps the new collection). Alembic, FBX and USD are always
+        imported into a new collection, which is stamped.
         """
         if mode not in ("reference", "import"):
             raise ValueError("mode must be 'reference' or 'import', not %r" % mode)
@@ -303,7 +477,219 @@ class BlenderHandler(DccHandler):
             )
         elif ext == ".abc":
             block = self.import_alembic(abs_path)
+        elif ext == ".fbx":
+            block = self.import_fbx(abs_path)
+        elif ext in USD_EXTENSIONS:
+            block = self.import_usd(abs_path)
         else:
             raise ValueError("Blender cannot ingest %r files" % ext)
         self.write_input_stamp(block, publish_version_id, number)
         return [block]
+
+    # -- export (the extractors call these) ---------------------------------------------------
+
+    def export_alembic(self, abs_path: str, objects, frames=None) -> None:
+        """Write ``objects`` to an Alembic; ``frames`` is ``(start, end, samples)`` or None
+        for the current frame."""
+        scene = _bpy().context.scene
+        start, end, samples = frames or (scene.frame_current, scene.frame_current, 1)
+        with selected(objects):
+            call_operator(
+                "wm.alembic_export",
+                filepath=str(abs_path),
+                selected=True,
+                start=int(start),
+                end=int(end),
+                xsamples=int(samples),
+                gsamples=int(samples),
+                uvs=True,
+                normals=True,
+                as_background_job=False,
+            )
+
+    def export_fbx(self, abs_path: str, objects, frames=None) -> None:
+        """Write ``objects`` to an FBX; ``frames`` ``(start, end)`` bakes their animation.
+        The FBX exporter bakes the scene's range, so it is set for the export and put
+        back (TM4 passed range arguments the exporter does not have)."""
+        scene = _bpy().context.scene
+        with selected(objects), _kept(scene, "frame_start", "frame_end"):
+            if frames:
+                scene.frame_start, scene.frame_end = int(frames[0]), int(frames[1])
+            call_operator(
+                "export_scene.fbx",
+                filepath=str(abs_path),
+                use_selection=True,
+                apply_unit_scale=True,
+                bake_space_transform=True,
+                bake_anim=bool(frames),
+                bake_anim_use_all_bones=True,
+                bake_anim_force_startend_keying=True,
+            )
+
+    def export_usd(self, abs_path: str, objects, frames=None) -> None:
+        """Write ``objects`` to USD with materials, UVs and hair; ``frames`` ``(start,
+        end)`` writes animation over that range (the scene's range, put back after)."""
+        scene = _bpy().context.scene
+        with selected(objects), _kept(scene, "frame_start", "frame_end"):
+            if frames:
+                scene.frame_start, scene.frame_end = int(frames[0]), int(frames[1])
+            call_operator(
+                "wm.usd_export",
+                filepath=str(abs_path),
+                selected_objects_only=True,
+                export_animation=bool(frames),
+                export_uvmaps=True,
+                export_hair=True,
+                export_materials=True,
+                export_mesh_colors=True,
+                # Before Blender 5.0 a flag; 4.3 added the mode that replaced it.
+                export_textures=True,
+                export_textures_mode="NEW",
+                convert_orientation=True,
+                export_global_up_selection="Y",
+            )
+
+    def save_copy(self, abs_path: str) -> None:
+        """Save a copy of the open file, relative paths remapped to the copy's folder; the
+        open file keeps its name and its unsaved changes."""
+        call_operator(
+            "wm.save_as_mainfile",
+            viewport=False,
+            filepath=str(abs_path),
+            copy=True,
+            relative_remap=True,
+        )
+
+
+# -- helpers the handler and the plugins share --------------------------------------------------
+
+
+def _abspath(path: str, library=None) -> str:
+    bpy = _bpy()
+    found = (
+        bpy.path.abspath(path, library=library) if library is not None else bpy.path.abspath(path)
+    )
+    return os.path.normpath(os.path.abspath(found))
+
+
+def _is_library(node) -> bool:
+    return hasattr(node, "filepath") and hasattr(node, "reload")
+
+
+def operator_options(operator: str) -> Optional[set]:
+    """The option names Blender's ``operator`` (``"wm.usd_export"``) takes, or None when
+    it cannot say."""
+    group, name = operator.split(".")
+    op = getattr(getattr(_bpy().ops, group), name)
+    try:
+        return set(op.get_rna_type().properties.keys())
+    except Exception:  # an operator without RNA info: pass everything through
+        return None
+
+
+def call_operator(operator: str, viewport: bool = True, **options) -> None:
+    """Run ``bpy.ops.<operator>`` with the ``options`` this Blender knows (the names
+    change between versions: ``export_textures`` became ``export_textures_mode`` in 5.0),
+    inside a 3D View override. A cancelled operator raises ``RuntimeError``."""
+    known = operator_options(operator)
+    if known is not None:
+        options = {k: v for k, v in options.items() if k in known}
+    group, name = operator.split(".")
+    op = getattr(getattr(_bpy().ops, group), name)
+    if viewport:
+        with _viewport_context():
+            result = op(**options)
+    else:
+        result = op(**options)
+    if result is not None and "FINISHED" not in set(result):
+        raise RuntimeError("Blender's %s did not finish (%s)" % (operator, ", ".join(result)))
+
+
+def _view_layer_objects() -> list:
+    bpy = _bpy()
+    layer = getattr(bpy.context, "view_layer", None)
+    return list(layer.objects) if layer is not None else list(bpy.context.scene.objects)
+
+
+def select_objects(objects) -> None:
+    """Select exactly ``objects`` (the first becomes active); objects outside the view
+    layer are skipped."""
+    for obj in _view_layer_objects():
+        _select(obj, False)
+    for obj in objects:
+        _select(obj, True)
+    layer = getattr(_bpy().context, "view_layer", None)
+    if objects and layer is not None:
+        layer.objects.active = objects[0]
+
+
+def _select(obj, state: bool) -> None:
+    try:
+        obj.select_set(state)
+    except RuntimeError:  # not in the view layer
+        pass
+
+
+@contextlib.contextmanager
+def selected(objects) -> Iterator[None]:
+    """Select ``objects`` for the block, then put the artist's selection back."""
+    bpy = _bpy()
+    layer = getattr(bpy.context, "view_layer", None)
+    before = [o for o in _view_layer_objects() if o.select_get()]
+    active = layer.objects.active if layer is not None else None
+    select_objects(list(objects))
+    try:
+        yield
+    finally:
+        select_objects(before)
+        if layer is not None:
+            layer.objects.active = active
+
+
+def cache_files(objects) -> list:
+    """The Alembic / USD cache files ``objects`` read through their Mesh Sequence Cache
+    modifiers and Transform Cache constraints."""
+    found = []
+    for obj in objects:
+        users = list(getattr(obj, "modifiers", ())) + list(getattr(obj, "constraints", ()))
+        for user in users:
+            cache = getattr(user, "cache_file", None)
+            if cache is not None and cache not in found:
+                found.append(cache)
+    return found
+
+
+def _ghost_window():
+    """Blender's main window on Windows (a ``GHOST_WindowClass`` window of this process),
+    wrapped so ``winId()`` gives its HWND; None elsewhere or when it is not found."""
+    if not sys.platform.startswith("win"):
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    pid = os.getpid()
+    found = []
+
+    def visit(hwnd, _param):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            name = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, name, 64)
+            if name.value == "GHOST_WindowClass":
+                found.append(hwnd)
+                return False
+        return True
+
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(visit)
+    user32.EnumWindows(callback, 0)
+    return _Window(found[0]) if found else None
+
+
+class _Window:
+    def __init__(self, hwnd):
+        self.hwnd = hwnd
+
+    def winId(self):  # noqa: N802 - Qt's name, read by hub_attach.main_window_handle
+        return int(self.hwnd)

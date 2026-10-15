@@ -129,6 +129,22 @@ and records each output's colorspace; Read nodes made by **Load** or **Import** 
 publish's id, so the hub's scene inventory can update them. Tik Manager in Nuke needs
 Nuke 15 or newer.
 
+### Blender
+
+The **Tik Manager** menu in the top bar, and the **Tik** tab of the 3D View sidebar, have
+the same three tools; the sidebar also shows where the open file sits in the project.
+**New Version** and **Publish Scene** ask for notes in a Blender dialog. Blender's Python
+needs no PySide: the hub is its own program, and its requests run on Blender's main
+thread through a timer, so the hub drives Blender while you keep working. On Windows the
+hub stays in front of Blender's window.
+
+Publishing writes the source `.blend` (as a copy, relative paths remapped), Alembic, FBX
+and USD of the objects a category chooses (object or collection names; empty means
+every visible object), and a viewport preview per camera. Ingest links or appends
+`.blend` files and imports Alembic, FBX and USD into a collection named after the file;
+linked libraries and Alembic caches update in place from the scene inventory. Tik
+Manager in Blender needs Blender 3.1 or newer.
+
 ## Running a relay
 
 Only needed when your team shares a project through Dropbox, Google Drive, OneDrive or
