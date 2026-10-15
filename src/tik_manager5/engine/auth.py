@@ -82,6 +82,9 @@ ACTIONS: dict[str, str] = {
     # A save over a work version records its new scene hash (TM5-106).
     "annotate.scene_sha256": "write_work_versions",
     "annotate.status": "review",
+    # Omitting (a status annotation, TM5-147) a work or publish you made yourself; a lead
+    # omits anyone's with ``review``.
+    "omit_own": "write_work_versions",
     "annotate.note": "review",
     "annotate.tag": "review",
 }

@@ -25,15 +25,20 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub import theme
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
-from tik_manager5_hub.views.display import resized
+from tik_manager5_hub.views.display import omitted_text, resized
 from tik_manager5_hub.views.icons import subproject_pixmap
 
-__all__ = ["TreePanel", "NODE_ROLE"]
+__all__ = ["TreePanel", "NODE_ROLE", "is_omitted"]
 
 NODE_ROLE = Qt.ItemDataRole.UserRole + 1
 STRUCTURE_KINDS = ("subproject", "task", "category")
 #: Subproject icons' size in the tree, in logical pixels.
 _ICON = 16
+
+
+def is_omitted(node: dict[str, Any] | None) -> bool:
+    """Omitted (TM5-147): TM4's soft hide, a status, separate from deleted."""
+    return bool(node) and node.get("status") == "omitted"
 
 
 class _NodeDelegate(QStyledItemDelegate):
@@ -57,12 +62,13 @@ class _NodeDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = option.rect
         deleted = bool(node.get("deleted"))
-        accent = QColor(palette.stale if deleted else palette.accent)
+        dimmed = deleted or is_omitted(node)
+        accent = QColor(palette.stale if dimmed else palette.accent)
         cx, cy = rect.left() + 10, rect.center().y()
         kind = node.get("kind")
         if kind == "subproject":
             ratio = opt.widget.devicePixelRatioF() if opt.widget else 1.0
-            icon = subproject_pixmap(node.get("type"), _ICON, deleted, ratio)
+            icon = subproject_pixmap(node.get("type"), _ICON, dimmed, ratio)
             painter.drawPixmap(cx - _ICON // 2, cy - _ICON // 2, icon)
         elif kind == "task":
             painter.setBrush(accent)
@@ -75,10 +81,10 @@ class _NodeDelegate(QStyledItemDelegate):
 
         x = rect.left() + 24
         font = QFont(option.font)
-        if deleted:
+        if dimmed:
             font.setStrikeOut(True)
         painter.setFont(font)
-        painter.setPen(QColor(palette.muted if deleted else palette.text))
+        painter.setPen(QColor(palette.muted if dimmed else palette.text))
         label = str(node.get("label") or node.get("name") or "")
         metrics = painter.fontMetrics()
         width = metrics.horizontalAdvance(label)
@@ -90,6 +96,8 @@ class _NodeDelegate(QStyledItemDelegate):
         extra = node.get("type") if kind == "subproject" else ""
         if deleted:
             extra = (extra + "  deleted").strip()
+        if is_omitted(node):
+            extra = (extra + "  omitted").strip()
         if node.get("conflicts"):
             extra = (extra + "  conflict").strip()
         if extra:
@@ -124,7 +132,11 @@ class TreePanel(QFrame):
     nodes_changed = Signal()
     delete_node = Signal(object)
     restore_node = Signal(object)
+    #: Omit or Revive a task (TM5-147).
+    omit_node = Signal(object)
+    revive_node = Signal(object)
     show_deleted_changed = Signal(bool)
+    show_omitted_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -172,9 +184,18 @@ class TreePanel(QFrame):
         self.tree.itemSelectionChanged.connect(self._on_selection)
         layout.addWidget(self.tree, 1)
 
+        filters = QHBoxLayout()
         self.show_deleted = QCheckBox("Show deleted")
         self.show_deleted.toggled.connect(self.show_deleted_changed.emit)
-        layout.addWidget(self.show_deleted)
+        filters.addWidget(self.show_deleted)
+        self.show_omitted = QCheckBox("Show omitted")
+        self.show_omitted.setToolTip(
+            "Omitted tasks, works and publishes, struck through, with who omitted them and why."
+        )
+        self.show_omitted.toggled.connect(self.show_omitted_changed.emit)
+        filters.addWidget(self.show_omitted)
+        filters.addStretch(1)
+        layout.addLayout(filters)
         self.conflict_button = QPushButton("")
         set_role(self.conflict_button, "conflicts")
         self.conflict_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -210,9 +231,14 @@ class TreePanel(QFrame):
             key = n["id"] if n["kind"] == "category" else str(n.get("label", "")).lower()
             return (rank, key)
 
+        show_omitted = self.show_omitted.isChecked()
+
         def add(parent_item, parent_id):
             for node in sorted(children.get(parent_id, []), key=order):
+                if is_omitted(node) and not show_omitted:
+                    continue
                 item = QTreeWidgetItem([str(node.get("label", ""))])
+                item.setToolTip(0, omitted_text(node.get("omitted")))
                 item.setData(0, NODE_ROLE, node)
                 if parent_item is None:
                     self.tree.addTopLevelItem(item)
@@ -240,14 +266,16 @@ class TreePanel(QFrame):
         self.conflict_button.setToolTip("Click to go to the next one." if summary else "")
         for node_id, item in self._items.items():
             node = self.nodes[node_id]
+            omitted = omitted_text(node.get("omitted"))
             if not node.get("conflicts"):
-                item.setToolTip(0, "")
+                item.setToolTip(0, omitted)
                 continue
             lines = texts.get(node_id) or [
                 f"Two people changed its {field_name(f)} at the same time."
                 for f in sorted(set(node["conflicts"]))
             ]
-            item.setToolTip(0, "\n".join([*lines, "", CONFLICT_HINT]))
+            head = [omitted, ""] if omitted else []
+            item.setToolTip(0, "\n".join([*head, *lines, "", CONFLICT_HINT]))
 
     def select(self, node_id: str, emit: bool = True) -> None:
         item = self._items.get(node_id)
@@ -360,6 +388,12 @@ class TreePanel(QFrame):
         if node is not None:
             menu.addSeparator()
             menu.addAction("Edit...", lambda: self.edit_node.emit(node))
+            if kind == "task" and not node.get("deleted"):
+                if is_omitted(node):
+                    action = menu.addAction("Revive", lambda: self.revive_node.emit(node))
+                    action.setToolTip(omitted_text(node.get("omitted")))
+                else:
+                    menu.addAction("Omit...", lambda: self.omit_node.emit(node))
             if kind in ("project", "subproject", "task") and not node.get("deleted"):
                 menu.addAction("Edit Metadata...", lambda: self.edit_metadata.emit(node))
             if node.get("deleted"):

@@ -14,6 +14,7 @@ __all__ = [
     "human_size",
     "initials",
     "local_time",
+    "omitted_text",
     "open_by_text",
     "resized",
     "version_meta",
@@ -57,6 +58,18 @@ def local_time(iso: str | None, *, now: datetime | None = None) -> str:
     if when.year == now.year:
         return when.strftime("%d %b %H:%M").lstrip("0")
     return when.strftime("%d %b %Y").lstrip("0")
+
+
+def omitted_text(info: dict[str, Any] | None) -> str:
+    """ "Omitted by anil on 12 Oct 21:49: cut from the edit", or "" when not omitted."""
+    if not info:
+        return ""
+    text = f"Omitted by {info.get('by') or '?'}"
+    when = local_time(info.get("at"))
+    if when:
+        text += f" today at {when}" if " " not in when else f" on {when}"
+    reason = str(info.get("reason") or "")
+    return f"{text}: {reason}" if reason else text
 
 
 def human_size(size: Any) -> str:

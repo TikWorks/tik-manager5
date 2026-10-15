@@ -80,6 +80,9 @@ class EngineContext:
 
     def authorize(self, principal: Principal, action: str, target_id: str | None) -> None:
         authorize(principal, action, target_id, self.policy)
+        from tik_manager5.engine.omit import check_open
+
+        check_open(self, action, target_id)
 
     def write(self, record: Record) -> Record:
         """Write a record once, append its ``record.created`` event and index it.

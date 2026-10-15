@@ -64,3 +64,25 @@ def test_delete_and_restore_by_path(tmp_path, capsys):
     assert _run(capsys, "restore", root, "Assets/Hero/model")[0] == 0
     assert _run(capsys, "restore", root, "Assets/Hero/model/Rig")[0] == 0
     assert _labels(root, "Assets", "Hero", "model") == ["Model", "Rig"]
+
+
+def test_omit_and_revive_by_path(tmp_path, capsys):
+    root = _show(tmp_path, capsys)
+    engine = Engine.open(root, Principal("arda"), host="ws")
+    task = next(r for r in engine.index.records("task"))
+    (category, _rig) = engine.children(task.id, "category")
+    work = engine.create_work(category.id, "main", "maya")
+    code, out, _ = _run(capsys, "omit", root, "Assets/Hero/model", "--reason", "cut")
+    assert code == 0 and "Omitted task 'model'" in out
+    code, out, _ = _run(capsys, "omit", root, f"Assets/Hero/model/Model/{work.body['name']}")
+    assert code == 0 and "Omitted work 'model_Model_main'" in out
+    code, _, err = _run(
+        capsys, "omit", root, "Assets/Hero/model/Model/model_Model_main", "--publish"
+    )
+    assert code == 1 and "has no publish yet" in err
+    code, out, _ = _run(capsys, "revive", root, "Assets/Hero/model")
+    assert code == 0 and "Revived task 'model'" in out
+    code, _, err = _run(capsys, "revive", root, "Assets/Hero/model")
+    assert code == 1 and "is not omitted" in err
+    engine.refresh()
+    assert engine.omitted(task.id) is None and engine.omitted(work.id)["by"]

@@ -46,7 +46,7 @@ from tik_manager5_hub.views.tracker_sync import (
     TrackerFindingsDialog,
     chip_text,
 )
-from tik_manager5_hub.views.tree_panel import TreePanel
+from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
 
@@ -237,6 +237,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
         self.tree_panel.show_deleted_changed.connect(lambda _on: self.reload())
+        self.tree_panel.show_omitted_changed.connect(lambda _on: self.reload())
         self.works_panel.tab_changed.connect(lambda _t: self.on_node_selected(self.current_node))
         self.works_panel.work_selected.connect(self.on_work_selected)
         self.works_panel.version_selected.connect(self.on_version_selected)
@@ -608,12 +609,19 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             return
         by_category = {c["id"]: c for c in categories}
         publish_tab = self.works_panel.tab == WorksPanel.PUBLISH
-        has_publish = {n["parent_id"] for n in self.nodes if n["kind"] == "publish"}
+        publishes = {n["parent_id"]: n for n in self.nodes if n["kind"] == "publish"}
+        show_omitted = self.tree_panel.show_omitted.isChecked()
         works = []
         for n in self.nodes:
             if n["kind"] != "work" or n["parent_id"] not in by_category:
                 continue
-            if publish_tab and n["id"] not in has_publish:
+            publish = publishes.get(n["id"])
+            if publish_tab and publish is None:
+                continue
+            # Omitted (TM5-147): hidden unless Show omitted; on the Publish tab the work's
+            # publish can be omitted on its own.
+            publish_omitted = (publish or {}).get("omitted") if publish_tab else None
+            if not show_omitted and (is_omitted(n) or publish_omitted):
                 continue
             works.append(
                 {
@@ -622,6 +630,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                     "category_label": by_category[n["parent_id"]]["label"]
                     if node["kind"] == "task"
                     else "",
+                    "publish_id": (publish or {}).get("id"),
+                    "publish_omitted": publish_omitted,
                 }
             )
         works.sort(

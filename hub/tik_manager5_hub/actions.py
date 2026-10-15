@@ -198,6 +198,8 @@ class StructureActions:
         tree.nodes_changed.connect(self.load_conflicts)
         tree.delete_node.connect(self.delete_node)
         tree.restore_node.connect(self.restore_node)
+        tree.omit_node.connect(lambda node: self.omit_record(node, "task"))
+        tree.revive_node.connect(lambda node: self.revive_record(node, "task"))
 
     def _where(self: MainWindow, node: dict[str, Any] | None) -> str:
         crumbs = self.breadcrumb(node["id"]) if node and node["kind"] != "project" else ""
@@ -415,6 +417,37 @@ class StructureActions:
         self.reload_and_select(node["id"])
         self.set_status(f"Restored {node.get('label', '')}")
 
+    def omit_record(self: MainWindow, target: dict[str, Any], kind: str, label: str = "") -> bool:
+        """Omit a task, work or publish (TM5-147), asking why. ``target`` has its ``id``."""
+        label = label or str(target.get("label", ""))
+        dialog = FormDialog(
+            self,
+            f"Omit {kind}",
+            f"Omit {label}? It is struck through and hidden until Show omitted; its files "
+            "and history stay, and Revive brings it back.",
+            action="Omit",
+        )
+        dialog.add_text("reason", "Why", "")
+        dialog.apply = lambda d: self.api.call(
+            "records.omit", record_id=target["id"], reason=d.value("reason").strip()
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        self.reload()
+        self.set_status(f"Omitted {label}")
+        return True
+
+    def revive_record(self: MainWindow, target: dict[str, Any], kind: str, label: str = "") -> bool:
+        label = label or str(target.get("label", ""))
+        try:
+            self.api.call("records.revive", record_id=target["id"])
+        except HubError as exc:
+            self.fail(exc, f"Could not revive {label}")
+            return False
+        self.reload()
+        self.set_status(f"Revived {label}")
+        return True
+
     def reload_and_select(self: MainWindow, node_id: str | None) -> None:
         self.reload()
         if node_id:
@@ -555,6 +588,29 @@ class VersionActions:
         self.set_status(f"{'Restored' if version.get('deleted') else 'Deleted'} {what}")
 
     def work_context_menu(self: MainWindow, work: dict[str, Any], pos) -> None:
+        self.build_work_menu(work).exec(pos)
+
+    def _add_omit(self: MainWindow, menu: QMenu, work: dict[str, Any]) -> None:
+        """Omit or Revive the work, or on the Publish tab its publish (TM5-147)."""
+        if work.get("deleted"):
+            return
+        label = str(work.get("label", ""))
+        if self.works_panel.tab == WorksPanel.PUBLISH and work.get("publish_id"):
+            target = {"id": work["publish_id"]}
+            if work.get("publish_omitted"):
+                menu.addAction(
+                    "Revive Publish", lambda: self.revive_record(target, "publish", label)
+                )
+            else:
+                menu.addAction(
+                    "Omit Publish...", lambda: self.omit_record(target, "publish", label)
+                )
+        elif work.get("status") == "omitted":
+            menu.addAction("Revive Work", lambda: self.revive_record(work, "work"))
+        else:
+            menu.addAction("Omit Work...", lambda: self.omit_record(work, "work"))
+
+    def build_work_menu(self: MainWindow, work: dict[str, Any]) -> QMenu:
         menu = QMenu(self)
         if work.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict(work))
@@ -566,11 +622,12 @@ class VersionActions:
             )
             menu.addSeparator()
         menu.addAction("Rename...", lambda: self.rename_work(work))
+        self._add_omit(menu, work)
         if work.get("deleted"):
             menu.addAction("Restore", lambda: self._work_state(work, "restore"))
         else:
             menu.addAction("Delete...", lambda: self._work_state(work, "delete"))
-        menu.exec(pos)
+        return menu
 
     def rename_work(self: MainWindow, work: dict[str, Any]) -> None:
         dialog = FormDialog(
@@ -604,6 +661,9 @@ class VersionActions:
         self.set_status(f"{'Deleted' if verb == 'delete' else 'Restored'} {work.get('label', '')}")
 
     def version_context_menu(self: MainWindow, version: dict[str, Any], pos) -> None:
+        self.build_version_menu(version).exec(pos)
+
+    def build_version_menu(self: MainWindow, version: dict[str, Any]) -> QMenu:
         menu = QMenu(self)
         deleted = bool(version.get("deleted"))
         if version.get("conflicts"):
@@ -651,11 +711,12 @@ class VersionActions:
         menu.addAction("Edit notes...", lambda: self.edit_notes(version))
         menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
         menu.addSeparator()
+        self._add_omit(menu, self.works_panel.selected_work() or {})
         menu.addAction(
             "Restore" if deleted else "Delete...",
             lambda: self._delete_or_restore_version(version),
         )
-        menu.exec(pos)
+        return menu
 
     def work_from_file(self: MainWindow, paths: list[str] | None = None) -> None:
         """TM4's Save File as Work, Save Folder as Work and Direct Publish (TM5-107): one

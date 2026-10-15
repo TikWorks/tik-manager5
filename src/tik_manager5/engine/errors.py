@@ -17,6 +17,7 @@ __all__ = [
     "NotConflicted",
     "InvalidTemplate",
     "StructureLocked",
+    "Omitted",
 ]
 
 
@@ -47,6 +48,15 @@ class StructureLocked(PermissionDenied):
     def __init__(self, message: str, tracker: str = ""):
         super().__init__(message)
         self.tracker = tracker
+
+
+class Omitted(PermissionDenied):
+    """The task, work or publish was omitted and the project closes omitted items
+    (``publish.omitted_closes``): revive it first (TM5-147)."""
+
+    def __init__(self, message: str, record_id: str = ""):
+        super().__init__(message)
+        self.record_id = record_id
 
 
 class WrongKind(TikError, ValueError):

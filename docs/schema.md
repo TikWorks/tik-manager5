@@ -66,6 +66,14 @@ annotation records, one per change. The latest change wins, judged by what
 each writer had seen (decision 0003). The rule lives in `tik_manager5.core.annotations`
 (`resolve_annotations`); `ProjectIndex` and `LocalCache` both call it.
 
+Omitting (TM4's soft hide, TM5-147) is a `status` annotation `"omitted"` on a task, work
+or publish; reviving writes `status` null. It is separate from `deleted`, so restoring
+never revives. The reason is a `note` "Omitted: <reason>" written right after it by the
+same person. The author of a work omits it (and its publish) with `write_work_versions`
+(action `omit_own`); a task, or anyone else's work, needs `review`. With the setting
+`publish.omitted_closes` the engine refuses new works, work versions and publishes under
+an omitted task or work, or on an omitted publish (`Omitted`, a `PermissionDenied`).
+
 1. **Actor.** An annotation's actor is the `actor` of the `record.created`
    event that names it. An annotation no event names yet (found only by a
    scan) has actor `<created_by>@<host>`. The engine writes through a store

@@ -504,6 +504,21 @@ Use after `records.children` to fill a tree in one call.
 → `{records: Record[], truncated: boolean}`. Records the principal may not read
 are silently left out. Linear scan: fine for Phase 1 project sizes.
 
+#### `records.omit`, `records.revive`
+`{handle, record_id, reason?: string = ""}` → the `status` annotation `Record`
+(`"omitted"`); `records.revive` `{handle, record_id}` writes `status` null. TM4's soft
+hide for a task, a work or a publish (`WrongKind` for anything else), separate from
+`deleted`: restoring never revives. The reason is a note "Omitted: <reason>". The author
+of a work (or of the work a publish is of) omits it with `write_work_versions`; anyone
+else, and any task, needs `review`. Reviving something not omitted is -32602.
+`project.tree` reports `omitted: {by, at, reason}` on each task, work and publish.
+
+With the project or studio setting `publish.omitted_closes`, the engine refuses new works,
+work versions and publishes under an omitted task or work, or on an omitted publish:
+`PermissionDenied` (-32001, `data.type` `Omitted`) with a sentence such as "The task anim
+was omitted by arda on 2026-10-15 (cut): revive it to save new work versions." Without
+it, omitting only marks and hides.
+
 ### work_versions
 
 #### `work_versions.list`
@@ -900,6 +915,8 @@ TreeNode = {
   status: string | null, deleted: boolean,
   conflicts: string[],   // fields edited concurrently (see conflicts.list), e.g. ["label"]
   trackers: TreeTrackerLink[]  // production tracker links (see trackers below); [] for works and publishes
+  omitted: {by: string, at: string, reason: string} | null
+                         // on a task, work or publish that is omitted (records.omit)
   locked_by: string      // the tracker label that owns this record's structure ("Kitsu"),
                          // or "" (TM5-145); on the project node, see its trackers'
                          // drives_structure for adding subprojects and tasks

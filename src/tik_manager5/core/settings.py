@@ -299,6 +299,15 @@ _PUBLISH = _keys(
             ("always", "clean"),
         ),
         (
+            "omitted_closes",
+            "boolean",
+            False,
+            "Omitted items are closed",
+            "Refuse new works, work versions and publishes under an omitted task or work, or"
+            " on an omitted publish, with a sentence saying who omitted it. Off: omitting"
+            " only marks and hides it.",
+        ),
+        (
             "tracker_statuses",
             "string",
             "",

@@ -31,6 +31,7 @@ from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import (
     dcc_badge,
+    omitted_text,
     open_by_text,
     resized,
     version_meta,
@@ -92,7 +93,8 @@ class _WorkDelegate(_RowDelegate):
         painter.setFont(self._font(option, -2, bold=True))
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
         x = badge.right() + 10
-        deleted = bool(work.get("deleted"))
+        omitted = work.get("status") == "omitted" or bool(work.get("publish_omitted"))
+        deleted = bool(work.get("deleted")) or omitted
         name_font = self._font(option, 0, bold=True)
         name_font.setStrikeOut(deleted)
         painter.setFont(name_font)
@@ -106,6 +108,8 @@ class _WorkDelegate(_RowDelegate):
         line = display_name(work.get("dcc"))
         if work.get("category_label"):
             line = f"{work['category_label']}  ·  {line}"
+        if omitted:
+            line = f"{line}  ·  {'publish ' if work.get('publish_omitted') else ''}omitted"
         painter.setPen(QColor(palette.muted))
         painter.drawText(QRect(x, rect.top() + 26, rect.width(), 18), 0, line)
         who = open_by_text(work.get("open_by") or [])
@@ -351,6 +355,7 @@ class WorksPanel(QFrame):
         for work in works:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, work)
+            item.setToolTip(omitted_text(work.get("publish_omitted") or work.get("omitted")))
             self.works.addItem(item)
             if work["id"] == current:
                 chosen = item

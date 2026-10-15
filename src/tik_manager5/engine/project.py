@@ -31,6 +31,7 @@ from tik_manager5.engine.errors import (
     WrongKind,
 )
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.engine.omit import OMIT_KINDS, OMITTED, REASON_PREFIX
 from tik_manager5.relay.client import check_url
 
 __all__ = ["Projects", "STRUCTURE_KINDS", "VERSION_KINDS"]
@@ -354,6 +355,7 @@ class Projects:
         value: Any,
         *,
         reserved: bool = False,
+        action: str | None = None,
     ) -> Record:
         """Write one annotation. It supersedes what this index sees for (target, field).
 
@@ -361,6 +363,7 @@ class Projects:
         lists every actor's latest annotation of the field (docs/schema.md "Annotations").
         Notes are a log and supersede nothing. Reserved fields (``ingest``) are written only
         by their own module (``tik_manager5.inbox``), which passes ``reserved=True``.
+        ``action`` replaces the one the field needs (omitting your own work, ``omit``).
         """
         if field in RESERVED_ANNOTATION_FIELDS and not reserved:
             raise ValueError(f"{field} is written by its own commands, not as an annotation")
@@ -384,7 +387,7 @@ class Projects:
             publish_kinds = ("publish", "publish_version")
             published = target is not None and target.kind in publish_kinds
             action = "annotate.tracker_publish" if published else "annotate.tracker"
-        else:
+        elif action is None:
             action = f"annotate.{field}"
         self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
@@ -589,6 +592,37 @@ class Projects:
         """Undo a delete. Refused while the work (or anything above it) is deleted."""
         self._of_kind(record_id, VERSION_KINDS)
         return self.revive(principal, record_id)
+
+    # Omit and revive (TM5-147) ---------------------------------------------
+    def _omit_action(self, principal: Principal, target: Record) -> str:
+        """``omit_own`` for a work (or its publish) the principal made; a lead's otherwise."""
+        work = target
+        if target.kind == "publish":
+            work = self.ctx.index.find(target.parent_id or "") or target
+        mine = principal.id in (target.created_by, work.created_by)
+        return "omit_own" if target.kind != "task" and mine else "annotate.status"
+
+    def omit(self, principal: Principal, target_id: str, reason: str = "") -> Record:
+        """Omit a task, work or publish: a ``status`` annotation, with the reason as a note.
+        It stays readable and listed for whoever shows omitted items; ``revive`` undoes it."""
+        target = self._of_kind(target_id, OMIT_KINDS)
+        action = self._omit_action(principal, target)
+        if not isinstance(reason, str):
+            raise ValueError("the reason must be a string")
+        record = self.annotate(principal, target_id, "status", OMITTED, action=action)
+        if reason.strip():
+            self.annotate(
+                principal, target_id, "note", REASON_PREFIX + reason.strip(), action=action
+            )
+        return record
+
+    def revive_omitted(self, principal: Principal, target_id: str) -> Record:
+        target = self._of_kind(target_id, OMIT_KINDS)
+        if self.ctx.index.status(target_id) != OMITTED:
+            raise ValueError(f"{target.kind} {self.ctx.index.label(target_id)!r} is not omitted")
+        return self.annotate(
+            principal, target_id, "status", None, action=self._omit_action(principal, target)
+        )
 
     def add_note(self, principal: Principal, record_id: str, text: str) -> Record:
         """Edit the notes of a work version or publish version: a ``note`` annotation. Notes

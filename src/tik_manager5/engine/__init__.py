@@ -479,6 +479,23 @@ class Engine:
     def restore_work(self, work_id: str) -> Record:
         return self.projects.restore_work(self.principal, work_id)
 
+    def omit(self, record_id: str, reason: str = "") -> Record:
+        """Omit a task, work or publish (TM5-147): TM4's soft hide, a ``status`` annotation.
+        The author of a work omits it with ``write_work_versions``; anyone else needs
+        ``review``. ``reason`` is kept as a note."""
+        return self.projects.omit(self.principal, record_id, reason)
+
+    def revive(self, record_id: str) -> Record:
+        """Undo ``omit``. Deleting and restoring are separate (``delete``, ``restore``)."""
+        return self.projects.revive_omitted(self.principal, record_id)
+
+    def omitted(self, record_id: str) -> dict[str, Any] | None:
+        """``{by, at, reason}`` when the record is omitted, else None."""
+        from tik_manager5.engine.omit import omitted_info
+
+        self.authorize("read", record_id)
+        return omitted_info(self.index, record_id)
+
     def delete_version(self, record_id: str) -> Record:
         """Delete a work version or publish version (an annotation; files stay)."""
         return self.projects.delete_version(self.principal, record_id)

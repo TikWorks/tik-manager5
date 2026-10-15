@@ -41,6 +41,7 @@ from tik_manager5.core.records import Record
 from tik_manager5.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
 from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
 from tik_manager5.engine.presence import OpenBy
 from tik_manager5.engine.publishing import RESOLVE_VIA
 from tik_manager5.sidecar.errors import (
@@ -1212,6 +1213,37 @@ def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] |
         return record_dict(engine.set_subproject_type(p["subproject_id"], p["subproject_type"]))
 
 
+@method(
+    "records.omit",
+    "Omit a task, work or publish (TM4's soft hide): a status annotation, with the reason "
+    "as a note. The author of a work omits it with write_work_versions; anyone else needs "
+    "review. With publish.omitted_closes the engine then refuses new works, work versions "
+    "and publishes there (PermissionDenied, type Omitted).",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        Param("reason", "string", required=False, default=""),
+    ),
+    result="Record (the status annotation)",
+)
+def _records_omit(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.omit(p["record_id"], p["reason"]))
+
+
+@method(
+    "records.revive",
+    "Revive an omitted task, work or publish: a status annotation with value null.",
+    (HANDLE, Param("record_id", "id")),
+    result="Record (the status annotation)",
+)
+def _records_revive(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(engine.revive(p["record_id"]))
+
+
 # works.*, versions and notes --------------------------------------------------
 @method(
     "works.create_from_file",
@@ -1614,6 +1646,9 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "conflicts": conflicted.get(record.id, []),
                     "trackers": _tracker_links(index, record),
                     "locked_by": _locked_by(index, record, owner, owner_label),
+                    "omitted": omitted_info(index, record.id)
+                    if record.kind in OMIT_KINDS
+                    else None,
                 }
             )
     return {"nodes": nodes}

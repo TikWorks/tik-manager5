@@ -46,6 +46,7 @@ def test_project_tree(api, opened):
         "conflicts": [],
         "trackers": [],
         "locked_by": "",
+        "omitted": None,
     }
     assert by_id[opened["task"]["id"]]["type"] == ""
     assert by_id[opened["category"]["id"]]["name"] == "Animation"
@@ -361,3 +362,22 @@ def test_publish_versions_dependencies(api, opened):
     assert used["id"] == pub1.id and used["out_of_date"] and up["out_of_date"] == 1
     down = c("publish_versions.dependencies", record_id=work_id, direction="down")
     assert down["root"]["kind"] == "publish" and down["root"]["children"] == []
+
+
+def test_omit_and_revive(api, opened):
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    record = c("records.omit", record_id=work_id, reason="a duplicate")
+    assert record["body"]["value"] == "omitted"
+    node = next(n for n in c("project.tree")["nodes"] if n["id"] == work_id)
+    assert node["status"] == "omitted"
+    assert (node["omitted"]["by"], node["omitted"]["reason"]) == ("arda", "a duplicate")
+    engine = api.project(opened["handle"]).engine
+    engine.set_setting("publish", "omitted_closes", True)
+    with pytest.raises(Exception, match="revive it to save new work versions"):
+        engine.new_work_version(work_id, FakeSceneHandler())
+    c("records.revive", record_id=work_id)
+    node = next(n for n in c("project.tree")["nodes"] if n["id"] == work_id)
+    assert node["status"] is None and node["omitted"] is None
+    with pytest.raises(Exception, match="expected a task or work or publish"):
+        c("records.omit", record_id=opened["category"]["id"])
