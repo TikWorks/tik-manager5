@@ -1,4 +1,4 @@
-"""Find Maya, Houdini, Nuke and Blender on this computer.
+"""Find Maya, Houdini, Nuke, Blender and 3ds Max on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -6,8 +6,9 @@ Where it looks, in order (duplicates of one executable are reported once):
 2. the usual install folders:
 
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
-     ``Nuke*``, ``Blender Foundation\\Blender*``, plus the install folders the registry
-     lists (Autodesk and SideFX keys, and the uninstall entries);
+     ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``, plus the
+     install folders the registry lists (Autodesk and SideFX keys, and the uninstall
+     entries); 3ds Max runs on Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
      ``/Applications/Nuke*``, ``/Applications/Blender*.app`` (and ``~/Applications``);
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
@@ -31,8 +32,14 @@ from pathlib import Path, PurePosixPath
 
 __all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
 
-DCCS = ("maya", "houdini", "nuke", "blender")
-DISPLAY = {"maya": "Maya", "houdini": "Houdini", "nuke": "Nuke", "blender": "Blender"}
+DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax")
+DISPLAY = {
+    "maya": "Maya",
+    "houdini": "Houdini",
+    "nuke": "Nuke",
+    "blender": "Blender",
+    "3dsmax": "3ds Max",
+}
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
 MIN_PYTHON = (3, 11)
 
@@ -42,6 +49,7 @@ _VERSION_DIR = {
     "houdini": re.compile(r"^(?:houdini\s?|hfs)(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
     "nuke": re.compile(r"^nuke(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
     "blender": re.compile(r"^blender[- ]?(\d+\.\d+)", re.IGNORECASE),
+    "3dsmax": re.compile(r"^3ds\s?max\s?(\d{4})", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -50,6 +58,7 @@ _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
 _MAYA_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _HOUDINI_PYTHON = {"19.0": "3.7", "19.5": "3.9", "20.0": "3.10", "20.5": "3.11", "21.0": "3.11"}
 _NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
+_MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
     "2.93": "3.9",
     **{f"3.{n}": "3.10" for n in range(7)},
@@ -248,6 +257,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             ],
             "nuke": ["Nuke*/Nuke*.exe"],
             "blender": ["Blender Foundation/Blender*/blender.exe"],
+            "3dsmax": ["Autodesk/3ds Max */3dsmax.exe"],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -262,6 +272,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             ],
             "nuke": ["Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
             "blender": ["Blender*.app/Contents/MacOS/Blender"],
+            "3dsmax": [],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -272,6 +283,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "houdini": ["/opt/hfs*/bin/houdinifx", "/opt/hfs*/bin/houdini"],
             "nuke": ["/usr/local/Nuke*/Nuke*", "/opt/Nuke*/Nuke*"],
             "blender": ["/opt/blender*/blender", "/snap/blender/current/blender"],
+            "3dsmax": [],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -287,6 +299,7 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "houdini": ["bin/houdinifx.exe", "bin/houdini.exe"],
         "nuke": [],
         "blender": ["blender.exe"],
+        "3dsmax": ["3dsmax.exe"],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -300,6 +313,7 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "houdini": ["houdinifx", "houdini"],
         "nuke": ["Nuke", "nuke"],
         "blender": ["blender"],
+        "3dsmax": ["3dsmax"] if host.system == "windows" else [],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -380,6 +394,8 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         ]
     if dcc == "nuke":
         return [exe.parent, exe.parent / "lib", exe.parent.parent / framework]
+    if dcc == "3dsmax":
+        return [install_dir, install_dir / "Python"]
     data = [
         exe.parent / version,
         exe.parent.parent / "Resources" / version,
@@ -404,6 +420,7 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "houdini": (_HOUDINI_PYTHON, ".".join(version.split(".")[:2])),
         "nuke": (_NUKE_PYTHON, version.split(".")[0]),
         "blender": (_BLENDER_PYTHON, ".".join(version.split(".")[:2])),
+        "3dsmax": (_MAX_PYTHON, version),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -416,6 +433,7 @@ _UNINSTALL_NAMES = {
     "houdini": re.compile(r"^Houdini", re.IGNORECASE),
     "nuke": re.compile(r"^Nuke\s?\d", re.IGNORECASE),
     "blender": re.compile(r"^Blender", re.IGNORECASE),
+    "3dsmax": re.compile(r"^Autodesk 3ds Max \d{4}", re.IGNORECASE),
 }
 
 
@@ -452,6 +470,11 @@ def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows onl
             found = value(
                 hklm, rf"SOFTWARE\Autodesk\Maya\{sub}\Setup\InstallPath", "MAYA_INSTALL_LOCATION"
             )
+            if found:
+                folders.append(Path(found))
+    elif dcc == "3dsmax":
+        for sub in subkeys(hklm, r"SOFTWARE\Autodesk\3dsMax"):
+            found = value(hklm, rf"SOFTWARE\Autodesk\3dsMax\{sub}", "Installdir")
             if found:
                 folders.append(Path(found))
     elif dcc == "houdini":

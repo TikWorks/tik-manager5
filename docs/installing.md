@@ -25,7 +25,7 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke and Blender on the computer;
+     Houdini, Nuke, Blender and 3ds Max on the computer;
    - **Open Tik Manager Hub** starts the hub.
 
 Start Maya (or another DCC), choose **Tik Manager > Panel** and click **Save New Work**:
@@ -72,7 +72,8 @@ It installs to `~/.local/share/tik-manager5`, adds `tik` and `tik-hub` to `~/.lo
 ## The DCCs
 
 `tik dcc list` shows what was found: each DCC's version, the Python it embeds and whether that
-Python can run Tik Manager (3.11 or newer: Maya 2025+, Houdini 20.5+, Nuke 16+, Blender 4.1+),
+Python can run Tik Manager (3.11 or newer: Maya 2025+, Houdini 20.5+, Nuke 16+, Blender 4.1+,
+3ds Max 2025+),
 and whether the integration is installed.
 
 ```
@@ -85,7 +86,7 @@ tik dcc install --all --uninstall
 It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
-`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE` or `TIK_BLENDER_EXE` (the hub reads the same variables).
+`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE` or `TIK_3DSMAX_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -94,6 +95,7 @@ What it writes, all in your own user folders:
 | Houdini | `packages/tik_bridge.json` in each version's user folder (`houdini20.5`) |
 | Nuke | a marked block in `~/.nuke/init.py` and `menu.py`; the rest of those files is left alone |
 | Blender | the `tik_manager5` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it |
+| 3ds Max | `scripts/startup/tik_manager5.ms` and `tik_manager5_startup.py` in each version's user folder (`%LOCALAPPDATA%\Autodesk\3dsMax\2025 - 64bit\ENU\scripts`) |
 
 Restart the DCC afterwards.
 
@@ -144,6 +146,22 @@ every visible object), and a viewport preview per camera. Ingest links or append
 `.blend` files and imports Alembic, FBX and USD into a collection named after the file;
 linked libraries and Alembic caches update in place from the scene inventory. Tik
 Manager in Blender needs Blender 3.1 or newer.
+
+### 3ds Max
+
+The **Tik Manager** menu in the main menu bar has the same three tools (3ds Max 2025 and
+newer build it through the new menu system, 2024 through the old one); each is also a
+macro in the **Tik Manager** category of **Customize User Interface**, so it can go on a
+toolbar or a hotkey. **New Version** and **Publish Scene** ask for notes in a 3ds Max
+dialog. The hub's requests run on 3ds Max's main thread, and the hub stays in front of
+its window. Opening, saving, resetting or starting a new scene refreshes an attached hub.
+
+Publishing writes the source `.max` (as a copy), Alembic, FBX, USD and an STL bundle of
+the objects a category chooses (object or layer names; empty means every visible
+object), and a viewport preview per camera. Ingest merges or XRefs `.max` files and
+imports Alembic, FBX, USD and STL into a layer named after the file; XRef scenes and
+Alembic caches update in place from the scene inventory. Tik Manager in 3ds Max needs
+3ds Max 2024 or newer.
 
 ## Running a relay
 

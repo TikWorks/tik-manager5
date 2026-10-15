@@ -10,6 +10,9 @@ running:
   (TM4's block included) is left alone.
 - Blender: the ``tik_manager5`` add-on in each version's ``scripts/addons`` plus a small
   ``scripts/startup`` module that enables it, so nothing has to be ticked.
+- 3ds Max (Windows): ``scripts/startup/tik_manager5.ms`` and the
+  ``scripts/tik_manager5_startup.py`` it runs, in each version's user folder
+  (``%LOCALAPPDATA%\\Autodesk\\3dsMax\\2025 - 64bit\\ENU``).
 
 Running it again rewrites the same files. Removing takes out only what it wrote.
 """
@@ -42,6 +45,9 @@ __all__ = [
 
 _VERSION_DIR = re.compile(r"^\d+\.\d+$")
 _HOUDINI_PREF = re.compile(r"^houdini(\d+\.\d+)$")
+_MAX_PREF = re.compile(r"^(\d{4}) - 64bit$")
+#: The bridge module of each DCC's setup (``3dsmax`` is not a Python name).
+_SETUP_MODULES = {"3dsmax": "max_setup"}
 
 
 @dataclass
@@ -121,7 +127,7 @@ def engine_path_for_dccs() -> str:
 def _setup_module(bridge: Path, dcc: str) -> ModuleType:
     if str(bridge) not in sys.path:
         sys.path.insert(0, str(bridge))
-    return importlib.import_module(f"tik_bridge.{dcc}_setup")
+    return importlib.import_module("tik_bridge." + _SETUP_MODULES.get(dcc, f"{dcc}_setup"))
 
 
 # User folders -------------------------------------------------------------------
@@ -178,6 +184,21 @@ def nuke_dir(host: Host) -> Path:
     return host.home / ".nuke"
 
 
+def max_user_dir(host: Host) -> Path:
+    """``%LOCALAPPDATA%\\Autodesk\\3dsMax``: one ``<year> - 64bit`` folder per version."""
+    local = host.env.get("LOCALAPPDATA")
+    base = Path(local) if local else host.home / "AppData" / "Local"
+    return base / "Autodesk" / "3dsMax"
+
+
+def max_scripts_dirs(host: Host, version: str) -> list[Path]:
+    """The ``scripts`` folders of a 3ds Max version: one per language folder it has
+    (``ENU``, ``DEU``...), ``ENU`` when it has none yet."""
+    folder = max_user_dir(host) / f"{version} - 64bit"
+    languages = [p for p in _dirs(folder) if len(p.name) == 3 and p.name.isalpha()]
+    return [p / "scripts" for p in languages] or [folder / "ENU" / "scripts"]
+
+
 def _dirs(base: Path) -> list[Path]:
     try:
         return sorted(p for p in base.iterdir() if p.is_dir())
@@ -194,6 +215,18 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
         return [Target(dcc, name, maya_app_dir(host) / "modules")]
     if dcc == "nuke":
         return [Target(dcc, name, nuke_dir(host))]
+    if dcc == "3dsmax":
+        if host.system != "windows":
+            return []
+        versions = {i.pref_version for i in mine if i.pref_version}
+        versions |= {
+            m.group(1) for p in _dirs(max_user_dir(host)) if (m := _MAX_PREF.match(p.name))
+        }
+        return [
+            Target(dcc, f"{name} {v}" + ("" if f.parent.name == "ENU" else f" {f.parent.name}"), f)
+            for v in sorted(versions)
+            for f in max_scripts_dirs(host, v)
+        ]
     if dcc == "houdini":
         versions = {i.pref_version for i in mine if i.pref_version} | _existing_houdini_versions(
             host
@@ -248,6 +281,8 @@ def _install_one(target: Target, bridge: Path, engine_path: str) -> Action:
             paths = [setup.install_package(folder, str(bridge), engine_path)]
         elif target.dcc == "nuke":
             paths = list(setup.install(folder, str(bridge), engine_path))
+        elif target.dcc == "3dsmax":
+            paths = list(setup.install(folder, str(bridge), engine_path))
         else:
             paths = [
                 setup.install_addon(str(target.folder / "addons"), str(bridge), engine_path),
@@ -288,6 +323,15 @@ def _uninstall_one(target: Target, bridge: Path | None) -> Action:
             if package.is_file():
                 package.unlink()
                 removed.append(str(package))
+        elif target.dcc == "3dsmax":
+            removed = []
+            for path in (
+                folder / "startup" / "tik_manager5.ms",
+                folder / "tik_manager5_startup.py",
+            ):
+                if path.is_file():
+                    path.unlink()
+                    removed.append(str(path))
         elif target.dcc == "nuke":
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
@@ -320,6 +364,11 @@ def is_installed(host: Host, install: DccInstall) -> bool:
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
     if not install.pref_version:
         return False
+    if install.dcc == "3dsmax":
+        return any(
+            (f / "startup" / "tik_manager5.ms").is_file()
+            for f in max_scripts_dirs(host, install.pref_version)
+        )
     if install.dcc == "houdini":
         return (
             houdini_pref_dir(host, install.pref_version) / "packages" / "tik_bridge.json"

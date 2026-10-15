@@ -40,7 +40,9 @@ __all__ = [
     "viewer_for",
 ]
 
-KNOWN_DCCS = ("maya", "houdini", "nuke", "blender")
+KNOWN_DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax")
+#: Other names works carry for a DCC (TM4 wrote "Max" for 3ds Max).
+_ALIASES = {"max": "3dsmax", "3ds max": "3dsmax", "3ds_max": "3dsmax"}
 
 DISPLAY_NAMES = {
     "maya": "Maya",
@@ -62,6 +64,7 @@ _EXTENSIONS = {
     ".nk": "nuke",
     ".nknc": "nuke",
     ".blend": "blender",
+    ".max": "3dsmax",
 }
 
 
@@ -78,6 +81,8 @@ def dcc_for_file(path: str) -> str | None:
 def normalise_dcc(dcc: str | None, scene_path: str | None = None) -> str | None:
     """A work's ``dcc`` as one of the known names (TM4 wrote "Maya", "houdini_fx")."""
     name = (dcc or "").strip().lower()
+    if name in _ALIASES:
+        return _ALIASES[name]
     for known in KNOWN_DCCS:
         if name.startswith(known):
             return known
@@ -172,6 +177,7 @@ class DccResolver:
                     r"{r}\Blender Foundation\Blender*\blender.exe",
                     r"{r}\Blender*\blender.exe",
                 ],
+                "3dsmax": [r"{r}\Autodesk\3ds Max *\3dsmax.exe"],
             }.get(dcc, [])
             return [p.format(r=root) for root in roots for p in per_root]
         if self.platform == "darwin":
@@ -235,9 +241,13 @@ def split_executable_key(key: str) -> tuple[str, str]:
 
 def version_in_path(path: str) -> str:
     """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
-    20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2. "" when it names none."""
+    20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025.
+    "" when it names none."""
     parts = re.split(r"[\\/]", path)
     for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
+        year = re.match(r"3ds\s?max\s?(\d{4})", part, re.IGNORECASE)
+        if year:
+            return year.group(1)
         match = re.search(r"(\d+(?:\.\d+)*(?:v\d+)?)", part)
         if match and part.lower().startswith(("maya", "houdini", "hfs", "nuke", "blender")):
             return match.group(1)
