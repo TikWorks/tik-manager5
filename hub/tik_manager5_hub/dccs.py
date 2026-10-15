@@ -40,9 +40,23 @@ __all__ = [
     "viewer_for",
 ]
 
-KNOWN_DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "krita", "photoshop")
+KNOWN_DCCS = (
+    "maya",
+    "houdini",
+    "nuke",
+    "blender",
+    "3dsmax",
+    "krita",
+    "photoshop",
+    "substance",
+)
 #: Other names works carry for a DCC (TM4 wrote "Max" for 3ds Max).
-_ALIASES = {"max": "3dsmax", "3ds max": "3dsmax", "3ds_max": "3dsmax"}
+_ALIASES = {
+    "max": "3dsmax",
+    "3ds max": "3dsmax",
+    "3ds_max": "3dsmax",
+    "substance_painter": "substance",
+}
 
 DISPLAY_NAMES = {
     "maya": "Maya",
@@ -53,7 +67,7 @@ DISPLAY_NAMES = {
     "krita": "Krita",
     "katana": "Katana",
     "photoshop": "Photoshop",
-    "substance": "Substance",
+    "substance": "Substance 3D Painter",
 }
 
 _EXTENSIONS = {
@@ -69,6 +83,7 @@ _EXTENSIONS = {
     ".kra": "krita",
     ".psd": "photoshop",
     ".psb": "photoshop",
+    ".spp": "substance",
 }
 
 
@@ -184,6 +199,9 @@ class DccResolver:
                 "3dsmax": [r"{r}\Autodesk\3ds Max *\3dsmax.exe"],
                 "photoshop": [r"{r}\Adobe\Adobe Photoshop *\Photoshop.exe"],
                 "krita": [r"{r}\Krita*\bin\krita.exe"],
+                "substance": [
+                    r"{r}\Adobe\Adobe Substance 3D Painter*\Adobe Substance 3D Painter.exe"
+                ],
             }.get(dcc, [])
             return [p.format(r=root) for root in roots for p in per_root]
         if self.platform == "darwin":
@@ -202,6 +220,10 @@ class DccResolver:
                     "Adobe Photoshop *"
                 ],
                 "krita": ["/Applications/krita.app/Contents/MacOS/krita"],
+                "substance": [
+                    "/Applications/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.app/"
+                    "Contents/MacOS/Adobe Substance 3D Painter"
+                ],
             }.get(dcc, [])
         return {
             "maya": ["/usr/autodesk/maya*/bin/maya"],
@@ -209,6 +231,7 @@ class DccResolver:
             "nuke": ["/usr/local/Nuke*/Nuke*", "/opt/Nuke*/Nuke*"],
             "blender": ["/opt/blender*/blender", "/usr/bin/blender", "/snap/bin/blender"],
             "krita": ["/usr/bin/krita", "/opt/krita*/bin/krita"],
+            "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
         }.get(dcc, [])
 
     def installed(self, dcc: str) -> list[str]:

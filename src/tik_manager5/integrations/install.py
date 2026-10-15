@@ -16,6 +16,9 @@ running:
 - Krita: the ``tik_manager5`` Python plugin in ``pykrita`` (``%APPDATA%\\krita``,
   ``~/.local/share/krita``, ``~/Library/Application Support/krita``), switched on in
   ``kritarc`` so nothing has to be ticked in the Python Plugin Manager.
+- Substance 3D Painter: ``tik_manager5.py`` in its ``python/startup`` folder
+  (``Documents/Adobe/Adobe Substance 3D Painter``, or the first folder of
+  ``SUBSTANCE_PAINTER_PLUGINS_PATH``), which adds the Tik Manager menu.
 - Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
   talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
   the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
@@ -230,6 +233,16 @@ def kritarc_path(host: Host) -> Path:
     return (Path(xdg) if xdg else host.home / ".config") / "kritarc"
 
 
+def substance_dir(host: Host) -> Path:
+    """Substance 3D Painter's user Python folder (it holds ``startup``)."""
+    override = host.env.get("SUBSTANCE_PAINTER_PLUGINS_PATH", "")
+    first = next((p for p in override.split(os.pathsep) if p.strip()), "")
+    if first:
+        return Path(first)
+    documents = host.windows_documents if host.system == "windows" else host.home / "Documents"
+    return documents / "Adobe" / "Adobe Substance 3D Painter" / "python"
+
+
 def photoshop_dir(host: Host) -> Path:
     """Tik Manager's Photoshop folder: the panel, its ``.ccx`` and the host launcher."""
     if host.system == "windows":
@@ -263,6 +276,9 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
     if dcc == "photoshop":
         folder = photoshop_dir(host)
         return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
+    if dcc == "substance":
+        folder = substance_dir(host)
+        return [Target(dcc, name, folder / "startup")] if mine or folder.is_dir() else []
     if dcc == "3dsmax":
         if host.system != "windows":
             return []
@@ -333,6 +349,8 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "krita":
             paths = setup.install(folder, str(bridge), engine_path, str(kritarc_path(host)))
+        elif target.dcc == "substance":
+            paths = setup.install(folder, str(bridge), engine_path)
         elif target.dcc == "photoshop":
             paths = list(setup.install(folder, str(bridge), engine_path))
             if PHOTOSHOP_REGISTER.get("enabled"):
@@ -401,6 +419,14 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
                 lines = kritarc.read_text(encoding="utf-8").splitlines()
                 kept = [line for line in lines if not line.startswith("enable_tik_manager5=")]
                 kritarc.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        elif target.dcc == "substance":
+            removed = []
+            path = folder / "tik_manager5.py"
+            if path.is_file() and path.read_text(errors="replace").startswith(
+                "# Tik Manager 5 for Substance 3D Painter"
+            ):
+                path.unlink()
+                removed.append(str(path))
         elif target.dcc == "photoshop":
             removed = []
             for name in ("plugin", "tik_manager5.ccx", "tik_photoshop.vbs"):
@@ -456,6 +482,8 @@ def is_installed(host: Host, install: DccInstall) -> bool:
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
     if install.dcc == "photoshop":
         return (photoshop_dir(host) / "plugin" / "tik.json").is_file()
+    if install.dcc == "substance":
+        return (substance_dir(host) / "startup" / "tik_manager5.py").is_file()
     if install.dcc == "krita":
         return (krita_dir(host) / "pykrita" / "tik_manager5" / "__init__.py").is_file()
     if not install.pref_version:

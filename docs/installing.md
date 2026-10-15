@@ -25,8 +25,8 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender, 3ds Max and Krita on the computer, and the Tik Manager 5
-     panel to Photoshop;
+     Houdini, Nuke, Blender, 3ds Max, Krita and Substance 3D Painter on the computer,
+     and the Tik Manager 5 panel to Photoshop;
    - **Open Tik Manager Hub** starts the hub.
 
 Start Maya (or another DCC), choose **Tik Manager > Panel** and click **Save New Work**:
@@ -88,7 +88,8 @@ tik dcc install --all --uninstall
 It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
-`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE` or `TIK_PHOTOSHOP_EXE` (the hub reads the same variables).
+`TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE`,
+`TIK_PHOTOSHOP_EXE` or `TIK_SUBSTANCE_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -99,6 +100,7 @@ What it writes, all in your own user folders:
 | Blender | the `tik_manager5` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it |
 | 3ds Max | `scripts/startup/tik_manager5.ms` and `tik_manager5_startup.py` in each version's user folder (`%LOCALAPPDATA%\Autodesk\3dsMax\2025 - 64bit\ENU\scripts`) |
 | Krita | the `tik_manager5` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc` |
+| Substance 3D Painter | `tik_manager5.py` in `Documents\Adobe\Adobe Substance 3D Painter\python\startup` (`~/Documents/...` on macOS and Linux), or in the first folder of `SUBSTANCE_PAINTER_PLUGINS_PATH` when it is set |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -182,6 +184,25 @@ image, `.kra` or `.psd` in as a layer: Reference adds a file layer that the scen
 inventory updates in place, Import copies the pixels into a paint layer in the
 document's color space. Missing Files stops a publish whose file layers lost their
 files. Tik Manager in Krita needs Krita 5.2 or newer.
+
+### Substance 3D Painter
+
+The **Tik Manager** menu in Substance Painter's menu bar has the same three tools; **New
+Version** and **Publish** ask for notes in a Substance Painter dialog. Unlike Tik Manager
+4, no Tik Manager window loads inside Substance Painter, and there is no path to edit by
+hand: the installer writes the startup script with the paths filled in.
+
+Publishing writes the source `.spp` (a copy: the open project keeps its name) and a
+texture bundle: every texture set exported through an export preset. The preset, its
+shelf (`starter_assets` by default, or your own), the file format, bit depth, resolution
+and dilation are settings a studio can set for every publish; an empty resolution keeps
+each texture set's own. Texture Sets stops a publish with nothing to export.
+
+Ingest brings a published mesh (fbx, abc, obj, gltf, usd and more) in: with no project
+open it starts one from the mesh (UV tiles, as Tik Manager 4 did); with a project open it
+replaces the project's mesh and keeps the painting, and the scene inventory updates the
+mesh to a newer publish the same way. A published image comes in as a project resource,
+on the shelf. Tik Manager in Substance Painter needs one whose Python is 3.10 or newer.
 
 ### Photoshop
 

@@ -20,7 +20,7 @@ __all__ = [
 
 def handler_for(dcc: str) -> DccHandler:
     """A handler instance for ``dcc`` (maya, houdini, nuke, blender, 3dsmax, krita,
-    photoshop, standalone)."""
+    photoshop, substance, standalone)."""
     key = dcc.strip().lower()
     if key == "maya":
         from tik_bridge.handlers.maya import MayaHandler
@@ -50,6 +50,10 @@ def handler_for(dcc: str) -> DccHandler:
         from tik_bridge.handlers.photoshop import PhotoshopHandler
 
         return PhotoshopHandler()
+    if key in ("substance", "substance_painter"):
+        from tik_bridge.handlers.substance import SubstanceHandler
+
+        return SubstanceHandler()
     if key == "standalone":
         from tik_bridge.handlers.standalone import StandaloneHandler
 
