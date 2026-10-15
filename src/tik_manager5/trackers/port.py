@@ -42,6 +42,9 @@ __all__ = [
     "TrackerNotLinked",
     "TrackerUser",
     "TrackerProject",
+    "CLOSED_STATUSES",
+    "fetch_image",
+    "iso_date",
     "TrackerEntity",
     "TrackerTask",
     "TrackerSnapshot",
@@ -83,14 +86,70 @@ class TrackerUser:
         return {"id": self.id, "name": self.name, "login": self.login}
 
 
+#: Project statuses that mean the project is over: the project browser hides them first.
+CLOSED_STATUSES = ("closed", "archived", "inactive", "hidden", "done", "complete", "completed")
+
+
 @dataclass(frozen=True)
 class TrackerProject:
+    """A tracker project, as the project browser lists it. ``start`` and ``end`` are ISO
+    dates (``2026-10-01``) or empty; ``thumbnail_url`` is what the adapter's ``thumbnail``
+    fetches (empty: no picture)."""
+
     id: str
     name: str
     status: str = ""
+    start: str = ""
+    end: str = ""
+    thumbnail_url: str = ""
+    #: Project settings in TM4's metadata names (``fps``, ``resolution`` as text), which a
+    #: project made from this one starts with.
+    metadata: Mapping[str, Any] = field(default_factory=dict, compare=False)
+
+    @property
+    def closed(self) -> bool:
+        return self.status.strip().casefold() in CLOSED_STATUSES
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "name": self.name, "status": self.status}
+        return {
+            "id": self.id,
+            "name": self.name,
+            "status": self.status,
+            "start": self.start,
+            "end": self.end,
+            "thumbnail": bool(self.thumbnail_url),
+            "closed": self.closed,
+            "metadata": dict(self.metadata),
+        }
+
+
+def iso_date(value: Any) -> str:
+    """A tracker's date or date-time (``2026-10-01T00:00:00``, ``2026-10-01``) as
+    ``2026-10-01``; empty when it is not one."""
+    text = str(value or "").strip()[:10]
+    if len(text) == 10 and text[4] == "-" and text[7] == "-" and text.replace("-", "").isdigit():
+        return text
+    return ""
+
+
+#: The largest thumbnail fetched; anything bigger is not a thumbnail.
+THUMBNAIL_LIMIT = 4 * 1024 * 1024
+
+
+def fetch_image(opener, url: str, headers: Mapping[str, str], timeout: float) -> bytes | None:
+    """GET an image for the project browser. None on any failure: a missing picture never
+    stops anyone picking a project."""
+    import urllib.request
+
+    request = urllib.request.Request(url, headers=dict(headers), method="GET")
+    try:
+        with opener(request, timeout=timeout) as response:
+            raw = response.read(THUMBNAIL_LIMIT + 1)
+    except Exception:  # noqa: BLE001 - network, HTTP or TLS: no picture
+        return None
+    if not raw or len(raw) > THUMBNAIL_LIMIT:
+        return None
+    return bytes(raw)
 
 
 @dataclass(frozen=True)

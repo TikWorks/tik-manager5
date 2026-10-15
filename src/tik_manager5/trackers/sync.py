@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tik_manager5.core import metadata as md
+from tik_manager5.core import settings as st
 from tik_manager5.core.annotations import tracker_field
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
@@ -50,7 +51,16 @@ from tik_manager5.engine.errors import InvalidName
 from tik_manager5.trackers.links import ProjectLink, RecordLink, project_record, record_links
 from tik_manager5.trackers.port import TrackerEntity, TrackerPort, TrackerSnapshot, TrackerTask
 
-__all__ = ["ROOTS", "Change", "Finding", "SyncPlan", "SyncResult", "Sync", "safe_name"]
+__all__ = [
+    "ROOTS",
+    "Change",
+    "Finding",
+    "SyncPlan",
+    "SyncResult",
+    "Sync",
+    "safe_name",
+    "set_metadata",
+]
 
 #: The two top subprojects TM4 makes for a tracker project: (link id, name, subproject type).
 ROOTS = {"assets": ("Assets", "asset"), "shots": ("Shots", "shot")}
@@ -74,7 +84,9 @@ def safe_name(name: str, fallback: str) -> str:
 @dataclass
 class Change:
     """One thing sync writes. ``op`` is ``create`` (a new record), ``link`` (adopt a record
-    with the same label) or ``update`` (rename and/or metadata of a linked record)."""
+    with the same label), ``update`` (rename and/or metadata of a linked record) or
+    ``define`` (a project category definition for a task type nothing defines yet; ``kind``
+    is ``category_definition`` and ``metadata`` the definition)."""
 
     op: str
     kind: str
@@ -141,7 +153,7 @@ class SyncPlan:
     pulled: dict[str, int] = field(default_factory=dict)
 
     def counts(self) -> dict[str, int]:
-        out = {"create": 0, "link": 0, "update": 0}
+        out = {"create": 0, "link": 0, "update": 0, "define": 0}
         for change in self.changes:
             out[change.op] = out.get(change.op, 0) + 1
         return out
@@ -292,8 +304,56 @@ class Sync:
         for shot in shots:
             if shot.parent_id not in sequence_ids:
                 task_of(shot, roots.get("shots"))
+        self._plan_definitions(snapshot)
         self._report_missing(snapshot)
         return self._plan
+
+    def _plan_definitions(self, snapshot: TrackerSnapshot) -> None:
+        """A ``define`` change for each task type no scope defines: a project category of
+        type asset or shot by where the task type occurs (any when both), so New Task offers
+        it and publishes know it. Studio definitions stay as they are: a project definition
+        only adds. Planned on every sync, so a task type added on the tracker later is
+        defined too."""
+        try:
+            defined = self.engine.settings().section("categories")
+        except (TikError, ValueError, OSError):
+            return  # unreadable settings: categories still sync, undefined
+        known = {naming.collision_key(n) for n in defined}
+        kind_of = {e.id: e.entity for e in snapshot.entities}
+        where: dict[str, set[str]] = {}
+        names: dict[str, str] = {}
+        for task in sorted(snapshot.tasks, key=lambda t: (t.order, t.name.casefold(), t.id)):
+            entity = kind_of.get(task.entity_id)
+            if entity is None:
+                continue
+            name = safe_name(task.name, task.id)
+            key = naming.collision_key(name)
+            if key in known:
+                continue
+            names.setdefault(key, name)
+            where.setdefault(key, set()).add("asset" if entity == "asset" else "shot")
+        for key, name in names.items():
+            try:
+                naming.check_name(name, "category name")
+            except InvalidName:
+                continue
+            found = where[key]
+            kind = next(iter(found)) if len(found) == 1 else ""
+            shown = f"{kind} tasks" if kind else "any task"
+            self._plan.changes.append(
+                Change(
+                    "define",
+                    "category_definition",
+                    "task_type",
+                    name,
+                    name,
+                    f"categories/{name}",
+                    f"Define category {name!r} for {shown} (a {self.tracker.label} task type "
+                    "nothing defines yet)",
+                    self._next_key(),
+                    metadata={"type": kind},
+                )
+            )
 
     def _hidden_here(self, record_id: str) -> bool:
         """Deleted, or under a deleted record."""
@@ -622,6 +682,15 @@ class Sync:
         ids: dict[str, str] = {}
         failed_keys: set[str] = set()
         for change in plan.changes:
+            if change.op == "define":
+                try:
+                    st.check_value("categories", change.name, dict(change.metadata), "project")
+                    engine.set_setting("categories", change.name, dict(change.metadata))
+                except (TikError, ValueError) as exc:
+                    result.failed.append(Finding("failed", change.path, str(exc), change.name))
+                    continue
+                result.applied.append(change)
+                continue
             parent = change.parent
             if parent is not None and parent.startswith("new:"):
                 if parent in failed_keys or parent not in ids:
@@ -648,7 +717,7 @@ class Sync:
             result.applied.append(change)
             for key, value in change.metadata.items():
                 try:
-                    _set_metadata(engine, record_id, key, value)
+                    set_metadata(engine, record_id, key, value)
                 except (TikError, ValueError) as exc:
                     result.failed.append(
                         Finding(
@@ -684,7 +753,7 @@ class Sync:
         return record_id
 
 
-def _set_metadata(engine: Engine, record_id: str, key: str, value: Any) -> None:
+def set_metadata(engine: Engine, record_id: str, key: str, value: Any) -> None:
     """Kitsu keeps numbers as numbers or as text (``"24"``); read either by the key's type."""
     if isinstance(value, str):
         engine.set_metadata_text(record_id, key, value)

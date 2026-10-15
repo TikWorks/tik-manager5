@@ -49,6 +49,8 @@ from tik_manager5.trackers.port import (
     TrackerTask,
     TrackerUnavailable,
     TrackerUser,
+    fetch_image,
+    iso_date,
 )
 
 __all__ = ["FtrackTracker", "METADATA_PAIRING", "CANCELED_STATUSES"]
@@ -209,9 +211,25 @@ class FtrackTracker:
 
     def projects(self) -> list[TrackerProject]:
         found = [
-            _project(p) for p in self._query("select id, name, full_name, status from Project")
+            _project(p)
+            for p in self._query(
+                "select id, name, full_name, status, start_date, end_date, thumbnail_id "
+                "from Project"
+            )
         ]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
+
+    def thumbnail(self, project: TrackerProject) -> bytes | None:
+        """The project's thumbnail component, fetched with the API key."""
+        if not project.thumbnail_url:
+            return None
+        try:
+            user, key = self._key()
+        except TrackerError:
+            return None
+        headers = {"ftrack-user": user, "ftrack-api-key": key, "User-Agent": "tik-manager5"}
+        url = f"{self.url}/{project.thumbnail_url}"
+        return fetch_image(self._open, url, headers, self.timeout)
 
     def project(self, project_id: str) -> TrackerProject:
         found = self._query(
@@ -418,9 +436,20 @@ def _int(value: Any) -> int:
 def _project(item: dict[str, Any]) -> TrackerProject:
     state = str(item.get("status") or "")
     shown = {"active": "Open", "hidden": "Closed"}.get(state.casefold(), state.capitalize())
+    thumbnail = str(item.get("thumbnail_id") or "")
     return TrackerProject(
-        str(item["id"]), str(item.get("full_name") or item.get("name") or "").strip(), shown
+        str(item["id"]),
+        str(item.get("full_name") or item.get("name") or "").strip(),
+        shown,
+        iso_date(_date_value(item.get("start_date"))),
+        iso_date(_date_value(item.get("end_date"))),
+        f"component/thumbnail?id={thumbnail}&size=300" if thumbnail else "",
     )
+
+
+def _date_value(value: Any) -> Any:
+    """ftrack sends dates as ``{"__type__": "datetime", "value": "..."}``."""
+    return value.get("value") if isinstance(value, dict) else value
 
 
 def _metadata(attributes: Any) -> dict[str, Any]:

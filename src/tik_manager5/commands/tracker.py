@@ -51,7 +51,7 @@ from tik_manager5.trackers.credentials import Credentials, config_path, save_cre
 from tik_manager5.trackers.push import push_pending, push_publish_version
 from tik_manager5.trackers.sync import Sync, SyncResult
 
-_OPS = {"create": "+", "link": "=", "update": "~"}
+_OPS = {"create": "+", "link": "=", "update": "~", "define": "*"}
 
 
 def register(subparsers) -> None:
@@ -102,7 +102,31 @@ def register(subparsers) -> None:
     tracker_arg(projects)
     projects.add_argument("--url", required=True)
     projects.add_argument("--json", action="store_true", help="print JSON")
+    projects.add_argument("--all", action="store_true", help="also list closed projects")
     projects.set_defaults(func=run_projects)
+
+    new = actions.add_parser(
+        "new-project",
+        help="make a project from a tracker project: named after it, linked and synced",
+        description="TM4's create-from-tracker: <projects_folder>/<tracker project name>, "
+        "linked to the tracker project and synced, with a category defined for each task "
+        "type nothing defines yet.",
+    )
+    tracker_arg(new)
+    new.add_argument("projects_folder", help="the folder the new project folder goes in")
+    new.add_argument("--url", required=True, help="e.g. https://kitsu.example.com")
+    new.add_argument("--project", required=True, help="the tracker project's name or id")
+    new.add_argument("--name", help="the TM5 project's name (default: the tracker project's)")
+    new.add_argument(
+        "--template",
+        metavar="NAME",
+        help="also lay out a structure template first (see `tik templates list`)",
+    )
+    new.add_argument("--status", default="", help="the status a publish moves the task to")
+    new.add_argument("--no-push", action="store_true", help="never comment on publishes")
+    new.add_argument("--json", action="store_true", help="print JSON")
+    user_arg(new)
+    new.set_defaults(func=run_new_project)
 
     link = actions.add_parser("link", help="link this project to a tracker project")
     add_project_arguments(link)
@@ -212,13 +236,63 @@ def run_projects(args: argparse.Namespace) -> int:
         found = port.projects()
     except TrackerError as exc:
         raise _fail(exc) from None
+    shown = found if args.all else [p for p in found if not p.closed]
     if args.json:
-        print(json.dumps([p.to_dict() for p in found], indent=2, ensure_ascii=False))
+        print(json.dumps([p.to_dict() for p in shown], indent=2, ensure_ascii=False))
         return 0
-    for project in found:
+    for project in shown:
         state = f"  ({project.status})" if project.status else ""
-        print(f"{project.name}{state}  {project.id}")
+        dates = f"  {project.start or '?'} to {project.end or '?'}" if project.start else ""
+        print(f"{project.name}{state}{dates}  {project.id}")
+    hidden = len(found) - len(shown)
+    if hidden:
+        print(f"({hidden} closed project{'s' if hidden != 1 else ''} hidden; --all lists them)")
     return 0
+
+
+def run_new_project(args: argparse.Namespace) -> int:
+    import socket
+    from pathlib import Path
+
+    from tik_manager5.commands._common import METADATA_DIR, cli_principal
+    from tik_manager5.engine import Engine
+    from tik_manager5.engine.new_project import check_new_project
+    from tik_manager5.engine.templates import apply_template, find_templates
+    from tik_manager5.trackers.create import find_project, start_from_tracker
+
+    label = tracker_info(args.tracker).label
+    try:
+        template = find_templates().get(args.template) if args.template else None
+        port = open_tracker(args.tracker, args.url)
+        port.connect()
+        found = find_project(port, args.project)
+        check = check_new_project(args.projects_folder, args.name or found.name)
+        if not check.ok:
+            raise CommandError(check.problem or "cannot create the project")
+        root = Path(check.project_root or "")
+        meta = root / METADATA_DIR
+        meta.mkdir(parents=True, exist_ok=True)
+        engine = Engine.open(
+            root, cli_principal(args.user), metadata_root=meta, host=socket.gethostname()
+        )
+        settings = {}
+        if template is not None:
+            settings = {"template": {"id": template.id, "name": template.name}}
+        project = engine.create_project(check.name, settings)
+        if template is not None:
+            apply_template(engine, project.id, template)
+        result = start_from_tracker(
+            engine, port, found, push_on_publish=not args.no_push, publish_status=args.status
+        )
+    except (TikError, ValueError) as exc:
+        raise _fail(exc) from None
+    if args.json:
+        out = {"project_root": str(root), "project": project.to_dict(), "sync": result.to_dict()}
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+    else:
+        print(f"Created project {check.name!r} in {root} from {label} project {found.name!r}")
+        print(format_sync(result))
+    return 1 if result.failed else 0
 
 
 def run_link(args: argparse.Namespace) -> int:
@@ -279,6 +353,7 @@ def format_sync(result: SyncResult) -> str:
         counts = plan.counts()
         lines.append(
             f"{head}: {counts['create']} new, {counts['link']} linked, {counts['update']} updated"
+            + (f", {counts['define']} categories defined" if counts["define"] else "")
         )
         for change in plan.changes:
             lines.append(

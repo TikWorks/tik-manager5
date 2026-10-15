@@ -119,18 +119,32 @@ class _Dialog(QDialog):
 class NewProjectDialog(_Dialog):
     """``created`` holds ``project.create``'s answer after Create Project."""
 
-    def __init__(self, api, parent_folder: str = "", parent=None):
+    def __init__(self, api, parent_folder: str = "", parent=None, background=None):
         super().__init__(parent, "New Project", "Create Project")
         self.api = api
+        self.background = background
         self.created: dict[str, Any] | None = None
         self.templates: list[dict[str, Any]] = []
+        #: ``{tracker, label, url, project}`` when the project is made from a tracker one.
+        self.tracker_source: dict[str, Any] | None = None
         self.setMinimumWidth(760)
         self.body.addWidget(
             _muted(
                 "A project is a folder named after it. Pick the structure it starts with: "
-                "TM4's templates, or your studio's."
+                "TM4's templates, or your studio's. Or start it from a production tracker "
+                "project, which names, links and syncs it."
             )
         )
+        source = QHBoxLayout()
+        self.tracker_label = _muted("", wrap=True)
+        self.tracker_button = QPushButton("From Production Tracker...")
+        self.tracker_button.clicked.connect(self.pick_tracker_project)
+        self.tracker_clear = QPushButton("Clear")
+        self.tracker_clear.clicked.connect(lambda: self.set_tracker_source(None))
+        source.addWidget(self.tracker_button)
+        source.addWidget(self.tracker_label, 1)
+        source.addWidget(self.tracker_clear)
+        self.body.addLayout(source)
         self.body.addWidget(_section("Project name"))
         self.name = QLineEdit()
         self.name.setPlaceholderText("e.g. Spring Short")
@@ -210,7 +224,51 @@ class NewProjectDialog(_Dialog):
         self.parent_folder.textChanged.connect(self.recheck)
         self.ok_button.clicked.connect(self.create)
         self._load_templates()
+        self.set_tracker_source(None)
         self.recheck()
+
+    # -- production tracker --------------------------------------------------------------
+
+    def pick_tracker_project(self) -> None:
+        from tik_manager5_hub.views.tracker_browser import TrackerProjectBrowser
+
+        last = self.tracker_source or {}
+        browser = TrackerProjectBrowser(
+            self.api,
+            last.get("tracker", "kitsu"),
+            last.get("url", ""),
+            background=self.background,
+            parent=self,
+        )
+        if last.get("url"):
+            browser.load()
+        if browser.exec() == QDialog.DialogCode.Accepted and browser.chosen:
+            self.set_tracker_source(browser.chosen)
+
+    def set_tracker_source(self, chosen: dict[str, Any] | None) -> None:
+        """Start from ``chosen`` (the browser's pick): the name and empty settings take the
+        tracker project's; None goes back to a plain project."""
+        before = self.tracker_source
+        self.tracker_source = chosen
+        self.tracker_clear.setVisible(chosen is not None)
+        if chosen is None:
+            self.tracker_label.setText("")
+            if before is not None and self.name.text() == before["project"]["name"]:
+                self.name.clear()
+            return
+        project = chosen["project"]
+        self.tracker_label.setText(
+            f"{chosen.get('label', chosen['tracker'])} project {project['name']!r}: linked and "
+            "synced when it is created. Its task types become categories."
+        )
+        if not self.name.text().strip() or (
+            before is not None and self.name.text() == before["project"]["name"]
+        ):
+            self.name.setText(project["name"])
+        for key, value in (project.get("metadata") or {}).items():
+            edit = self.settings.get(key)
+            if edit is not None and not edit.text().strip():
+                edit.setText(str(value))
 
     # -- templates -----------------------------------------------------------------------
 
@@ -338,6 +396,13 @@ class NewProjectDialog(_Dialog):
                 name=self.name.text().strip(),
                 template=template["id"] if template else None,
                 metadata=metadata,
+                tracker=None
+                if self.tracker_source is None
+                else {
+                    "tracker": self.tracker_source["tracker"],
+                    "url": self.tracker_source["url"],
+                    "project_id": self.tracker_source["project"]["id"],
+                },
             )
         except HubError as exc:
             self.show_problem(exc.message)

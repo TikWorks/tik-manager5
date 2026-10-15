@@ -56,6 +56,8 @@ from tik_manager5.trackers.port import (
     TrackerTask,
     TrackerUnavailable,
     TrackerUser,
+    fetch_image,
+    iso_date,
 )
 
 __all__ = ["FlowTracker", "METADATA_PAIRING", "CANCELED_STATUSES"]
@@ -265,15 +267,22 @@ class FlowTracker:
         return self._user
 
     def projects(self) -> list[TrackerProject]:
-        found = [
-            _project(p)
-            for p in self._search(
-                "projects",
-                [["is_template", "is", False]],
-                ["name", "sg_status", "archived"],
+        base = ["name", "sg_status", "archived", "image"]
+        try:  # sites without project dates refuse them: ask again without
+            items = self._search(
+                "projects", [["is_template", "is", False]], [*base, "start_date", "end_date"]
             )
-        ]
+        except _Refused:
+            items = self._search("projects", [["is_template", "is", False]], base)
+        found = [_project(p) for p in items]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
+
+    def thumbnail(self, project: TrackerProject) -> bytes | None:
+        """The project's thumbnail, from the signed URL Flow gave with the project."""
+        if not project.thumbnail_url:
+            return None
+        headers = {"User-Agent": f"tik-manager5/{__version__}"}
+        return fetch_image(self._open, project.thumbnail_url, headers, self.timeout)
 
     def project(self, project_id: str) -> TrackerProject:
         number = _number(project_id, "Project")
@@ -496,8 +505,17 @@ def _int(value: Any) -> int:
 
 
 def _project(item: dict[str, Any]) -> TrackerProject:
+    """A Flow project. ``image`` is a signed URL to its thumbnail (no login needed)."""
     status = "Closed" if item.get("archived") else str(item.get("sg_status") or "")
-    return TrackerProject(str(item["id"]), str(item.get("name") or "").strip(), status)
+    image = item.get("image")
+    return TrackerProject(
+        str(item["id"]),
+        str(item.get("name") or "").strip(),
+        status,
+        iso_date(item.get("start_date")),
+        iso_date(item.get("end_date")),
+        image if isinstance(image, str) and image.startswith("http") else "",
+    )
 
 
 def _metadata(item: dict[str, Any]) -> dict[str, Any]:

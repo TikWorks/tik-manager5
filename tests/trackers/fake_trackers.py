@@ -203,7 +203,15 @@ _CONDITION = re.compile(r'^([\w.]+)\s+is\s+"((?:[^"\\]|\\.)*)"$')
 #: Attributes a projection may name, per entity type (the fake's schema).
 _FTRACK_SCHEMA = {
     "User": {"id", "username", "first_name", "last_name", "email"},
-    "Project": {"id", "name", "full_name", "status"},
+    "Project": {
+        "id",
+        "name",
+        "full_name",
+        "status",
+        "start_date",
+        "end_date",
+        "thumbnail_id",
+    },
     "Status": {"id", "name", "sort"},
     "Type": {"id", "name", "sort"},
     "AssetType": {"id", "name", "short"},
@@ -603,7 +611,7 @@ _FLOW_BY_COLLECTION = {collection: kind for kind, (collection, _) in _FLOW_TYPES
 
 #: Fields each entity has (the fake's schema); anything else is refused.
 _FLOW_FIELDS = {
-    "Project": {"name", "sg_status", "archived", "is_template"},
+    "Project": {"name", "sg_status", "archived", "is_template", "image"},
     "HumanUser": {"name", "login", "email"},
     "Episode": {"code", "project", "sg_status_list"},
     "Sequence": {"code", "project", "episode", "sg_status_list"},

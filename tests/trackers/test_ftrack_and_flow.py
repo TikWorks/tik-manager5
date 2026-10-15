@@ -32,7 +32,7 @@ from .fake_trackers import (
     FakeFtrack,
 )
 from .test_push import _publish
-from .test_sync import TREE, count_records, find, paths
+from .test_sync import DEFINED, TREE, count_records, find, paths
 
 
 @dataclass
@@ -111,8 +111,8 @@ def test_dry_run_previews_tm4s_layout_and_writes_nothing(linked_to, tracked):
     before = count_records(linked_to)
     plan = _sync(linked_to, tracked.name).plan()
     assert count_records(linked_to) == before
-    assert [c.path for c in plan.changes] == TREE
-    assert plan.counts() == {"create": len(TREE), "link": 0, "update": 0}
+    assert [c.path for c in plan.changes if c.op != "define"] == TREE
+    assert plan.counts() == {"create": len(TREE), "link": 0, "update": 0, "define": len(DEFINED)}
     hero = next(c for c in plan.changes if c.path == "Assets/Character/Hero")
     assert hero.detail == f"New task from {tracked.label} asset 'Hero'"
     (canceled,) = plan.findings
@@ -123,7 +123,7 @@ def test_dry_run_previews_tm4s_layout_and_writes_nothing(linked_to, tracked):
 
 def test_apply_links_every_record_and_resync_changes_nothing(linked_to, tracked, root):
     result = _apply(linked_to, tracked.name)
-    assert result.failed == [] and len(result.applied) == len(TREE)
+    assert result.failed == [] and len(result.applied) == len(TREE) + len(DEFINED)
     assert paths(linked_to) == TREE
     hero = find(linked_to, "Assets/Character/Hero")
     link = record_link(linked_to.index, hero, tracked.name)
@@ -292,15 +292,23 @@ def test_the_cli_journey(tmp_path, capsys, monkeypatch, tracked, tracker_config)
     code, out, _ = _run(capsys, "tracker", "sync", root, "--dry-run")
     assert code == 0
     lines = out.splitlines()
-    assert lines[1] == "Would change: 27 new, 0 linked, 0 updated"
+    assert lines[1] == "Would change: 27 new, 0 linked, 0 updated, 5 categories defined"
     assert (
         f"  + task       Assets/Character/Hero  (New task from {tracked.label} asset 'Hero')"
         in lines
     )
     code, out, _ = _run(capsys, "tracker", "sync", root)
-    assert code == 0 and out.splitlines()[1] == "Changed: 27 new, 0 linked, 0 updated"
+    assert (
+        code == 0
+        and out.splitlines()[1] == "Changed: 27 new, 0 linked, 0 updated, 5 categories defined"
+    )
     code, out, _ = _run(capsys, "tracker", "sync", root, "--json")
-    assert code == 0 and json.loads(out)["counts"] == {"create": 0, "link": 0, "update": 0}
+    assert code == 0 and json.loads(out)["counts"] == {
+        "create": 0,
+        "link": 0,
+        "update": 0,
+        "define": 0,
+    }
 
     code, out, _ = _run(capsys, "tracker", "status", root, "--check")
     assert code == 0
@@ -369,12 +377,12 @@ def test_the_sidecar_journey(root, tracked, tracker_config):
     assert (preview["dry_run"], preview["label"], len(preview["changes"])) == (
         True,
         tracked.label,
-        len(TREE),
+        len(TREE) + len(DEFINED),
     )
     applied = rpc.call(
         "tracker.sync", {"handle": handle, "tracker": tracked.name, "dry_run": False}
     )
-    assert applied["applied"] == len(TREE) and applied["failed"] == []
+    assert applied["applied"] == len(TREE) + len(DEFINED) and applied["failed"] == []
     tree = rpc.call("project.tree", {"handle": handle})
     nodes = tree["nodes"] if isinstance(tree, dict) else tree
     hero = next(n for n in nodes if n.get("label") == "Hero")

@@ -363,6 +363,7 @@ PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {
 | `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts set nothing |
 | `template?` | string \| null | a template `id` or `name` from `project.templates`. Null or absent: no structure |
 | `principal?` | string \| Principal \| null = sidecar default | who creates it |
+| `tracker?` | object \| null | `{tracker, url, project_id, push_on_publish?, publish_status?}`: make it from a tracker project (TM5-142). It is looked up before anything is written; after the project (and template) the project is linked to it, takes its `fps` and `resolution` where nothing set them, and is synced once. The answer's `sync` is that sync's result (`tracker.sync`'s shape), else null |
 
 Needs no open project. Runs `project.check_new`, reads every metadata text by TM4's
 definitions and finds and checks the template, and only then makes the folder and the
@@ -1238,7 +1239,16 @@ given; -32016 when refused.
 
 #### `tracker.projects`
 `{tracker?, url}` → `{user: TrackerUser, projects: TrackerProject[]}`: the projects the
-saved login sees, to pick one to link.
+saved login sees, to pick one to link. A `TrackerProject` is `{id, name, status, start, end,
+thumbnail, closed, metadata}`: ISO dates or empty, `thumbnail` whether it has a picture,
+`closed` for statuses such as Closed, Archived or Hidden (the hub's browser hides those
+first), and `metadata` the settings a project made from it starts with (Kitsu: `fps`,
+`resolution`).
+
+#### `tracker.thumbnail`
+`{tracker?, url, project_id}` → `{data: string | null}`: the project's picture as base64,
+fetched with the login from the projects `tracker.projects` listed last. Null when it has
+none or it cannot be fetched; a missing picture is never an error.
 
 #### `tracker.link`
 | param | type | |

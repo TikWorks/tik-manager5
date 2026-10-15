@@ -304,7 +304,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         """TM4's New Project: make the folder from a structure template, then open it."""
         from tik_manager5_hub.views.new_project import NewProjectDialog
 
-        dialog = NewProjectDialog(self.api, self.settings.projects_root, parent=self)
+        dialog = NewProjectDialog(
+            self.api, self.settings.projects_root, parent=self, background=self.background
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.created:
             root = dialog.created["project_root"]
             self.open_project(root)

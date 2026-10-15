@@ -28,6 +28,24 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+
+def _png() -> bytes:
+    """A 2x1 grey PNG, small enough to read here and real enough for Qt to show."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 2, 1, 8, 0, 0, 0, 0)
+    pixels = zlib.compress(b"\x00\x80\x80")
+    chunks = chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunks
+
+
+#: What a project's avatar answers with.
+PICTURE = _png()
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "kitsu" / "sintel_shorts.json"
 
 LOGIN = "arda@studio.test"
@@ -215,6 +233,12 @@ class FakeKitsu:
             }
         if method == "GET" and parts == ["data", "projects"]:
             return 200, data["projects"]
+        if method == "GET" and parts[:3] == ["pictures", "thumbnails", "projects"]:
+            pid = parts[3].rsplit(".", 1)[0] if len(parts) == 4 else ""
+            project = next((p for p in data["projects"] if p["id"] == pid), None)
+            if project is None or not project.get("has_avatar"):
+                return 404, {"message": "No picture"}
+            return 200, PICTURE
         if method == "GET" and parts == ["data", "project-status"]:
             return 200, data["project_status"]
         if method == "GET" and parts == ["data", "task-status"]:
@@ -315,9 +339,10 @@ class _Handler(BaseHTTPRequestHandler):
             status, payload = self.server_state.answer(method, split.path, query, body, token)
         except Exception as exc:  # a fake's bug or a bad control call: say so, keep serving
             status, payload = 500, {"message": f"fake Kitsu error: {exc!r}"}
-        out = json.dumps(payload).encode("utf-8")
+        picture = isinstance(payload, bytes)
+        out = payload if picture else json.dumps(payload).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "image/png" if picture else "application/json")
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)

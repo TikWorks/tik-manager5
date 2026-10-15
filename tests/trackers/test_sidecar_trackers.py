@@ -103,7 +103,7 @@ def test_hub_journey(rpc, handle, fake, tracker_config):
     ]
 
     applied = rpc.call("tracker.sync", {"handle": handle, "dry_run": False})
-    assert (applied["dry_run"], applied["applied"], applied["failed"]) == (False, 27, [])
+    assert (applied["dry_run"], applied["applied"], applied["failed"]) == (False, 32, [])
     nodes = rpc.call("project.tree", {"handle": handle})["nodes"]
     hero = next(n for n in nodes if n["label"] == "Hero")
     assert hero["trackers"] == [

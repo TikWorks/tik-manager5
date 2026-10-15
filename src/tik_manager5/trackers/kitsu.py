@@ -48,6 +48,8 @@ from tik_manager5.trackers.port import (
     TrackerTask,
     TrackerUnavailable,
     TrackerUser,
+    fetch_image,
+    iso_date,
 )
 
 __all__ = ["KitsuTracker", "METADATA_PAIRING"]
@@ -207,19 +209,30 @@ class KitsuTracker:
             s.get("id"): str(s.get("name") or "") for s in self._get_list("data/project-status")
         }
         found = [
-            TrackerProject(
-                str(p["id"]), str(p.get("name") or ""), statuses.get(p.get("project_status_id"), "")
-            )
+            _project(p, statuses.get(p.get("project_status_id"), ""))
             for p in self._get_list("data/projects")
             if p.get("id")
         ]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
 
+    def thumbnail(self, project: TrackerProject) -> bytes | None:
+        """The project's picture (its Kitsu avatar), or None."""
+        if not project.thumbnail_url:
+            return None
+        if not self._token:
+            try:
+                self._login()
+            except TrackerError:
+                return None
+        headers = {"Authorization": f"Bearer {self._token}", "User-Agent": "tik-manager5"}
+        url = f"{self.api}/{project.thumbnail_url}"
+        return fetch_image(self._open, url, headers, self.timeout)
+
     def project(self, project_id: str) -> TrackerProject:
         found = self._request("GET", f"data/projects/{_part(project_id)}")
         if not isinstance(found, dict) or not found.get("id"):
             raise TrackerNotFound(f"Kitsu has no project {project_id}")
-        return TrackerProject(str(found["id"]), str(found.get("name") or ""))
+        return _project(found, "")
 
     def pull(self, project_id: str) -> TrackerSnapshot:
         project = self.project(project_id)
@@ -384,4 +397,18 @@ def _entity(item: dict[str, Any], entity: str, parent_id: Any) -> TrackerEntity:
         str(parent_id) if parent_id else None,
         bool(item.get("canceled")),
         _metadata(item.get("data")),
+    )
+
+
+def _project(item: dict[str, Any], status: str) -> TrackerProject:
+    """A Kitsu project: its dates, and its avatar as the thumbnail when it has one."""
+    pid = str(item["id"])
+    return TrackerProject(
+        pid,
+        str(item.get("name") or ""),
+        status,
+        iso_date(item.get("start_date")),
+        iso_date(item.get("end_date")),
+        f"pictures/thumbnails/projects/{_part(pid)}.png" if item.get("has_avatar") else "",
+        {k: str(item[k]) for k in ("fps", "resolution") if item.get(k) not in (None, "")},
     )

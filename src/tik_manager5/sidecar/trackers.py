@@ -8,6 +8,8 @@ writing records holds it. Logins go to the user's tracker config file
 
 from __future__ import annotations
 
+import base64
+import threading
 from typing import Any
 
 from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, record_dict
@@ -109,7 +111,35 @@ def _tracker_login(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 def _tracker_projects(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     port = open_tracker(p["tracker"], p["url"])
     user = port.connect()
-    return {"user": user.to_dict(), "projects": [x.to_dict() for x in port.projects()]}
+    found = port.projects()
+    with _LISTED_LOCK:
+        _LISTED[(p["tracker"], port.url)] = (port, {x.id: x for x in found})
+    return {"user": user.to_dict(), "projects": [x.to_dict() for x in found]}
+
+
+#: (tracker, url) -> the port and the projects tracker.projects last listed, so
+#: tracker.thumbnail fetches a picture without listing again.
+_LISTED: dict[tuple[str, str], tuple[Any, dict[str, Any]]] = {}
+_LISTED_LOCK = threading.Lock()
+
+
+@method(
+    "tracker.thumbnail",
+    "A tracker project's picture for the project browser, as base64 (null when it has "
+    "none or it cannot be fetched: a missing picture is never an error). Uses the "
+    "projects tracker.projects listed last.",
+    (TRACKER, URL, Param("project_id", "string", description="The tracker project's id.")),
+    result="{data: string | null}",
+)
+def _tracker_thumbnail(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.trackers.credentials import normalize_url
+
+    with _LISTED_LOCK:
+        listed = _LISTED.get((p["tracker"], normalize_url(p["url"])))
+    project = listed[1].get(p["project_id"]) if listed else None
+    thumbnail = getattr(listed[0], "thumbnail", None) if listed else None
+    raw = thumbnail(project) if project is not None and thumbnail is not None else None
+    return {"data": base64.b64encode(raw).decode("ascii") if raw else None}
 
 
 @method(

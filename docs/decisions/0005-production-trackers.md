@@ -129,3 +129,25 @@ result.
 - Flow and ftrack adapters (done: `docs/decisions/0008-ftrack-and-flow.md`), and SyncSketch.
 - Pushing previews (TM4 uploads a preview with the comment).
 - A two-way status view.
+
+## New Project from a tracker (TM5-142)
+
+TM4 made a project straight from a Kitsu or ShotGrid project. TM5 does it from the hub's New
+Project ("From Production Tracker...") and from `tik tracker new-project FOLDER --url URL
+--project NAME`:
+
+- The browser lists the tracker's projects with status and dates, as a list or as
+  thumbnails, with a search box. Closed projects are hidden until "Show closed" is ticked.
+  Pictures load on worker threads through `tracker.thumbnail` and are cached next to the
+  hub's settings, so the dialog never waits on them.
+- The project folder is named after the tracker project, linked to it, given its fps and
+  resolution (Kitsu) where nothing set them, and synced once.
+- Every sync (not only the first) plans `define` changes: a project category definition for
+  each task type no scope defines, of type asset or shot by where the task type occurs (any
+  when both). Studio and project definitions are never changed, only added to.
+- Binding the new project to its studio waits for the studio work (TM5-122). Mapping a
+  tracker task type name onto a differently named TM category (Kitsu "Modeling" to TM4
+  "Model") is not done: the category keeps the tracker's name, as in TM4.
+- Project dates, closed states and pictures are read from Kitsu's, Flow's and ftrack's
+  documented fields and tested against the local fakes only.
+
