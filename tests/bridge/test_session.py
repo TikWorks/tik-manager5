@@ -141,12 +141,46 @@ def test_publish_scene_copy(session, project, handler):
     assert publish.parent_id == session.context().work_id
 
 
-def test_publish_saves_unsaved_changes_first(session, project, handler):
+def test_publish_saves_unsaved_changes_as_a_new_work_version(session, project, handler):
+    # TM5-106: never overwrite the work version a publish points at; seal a new one.
+    first = start(session, project).work_version
+    handler.modified = True
+    result = session.publish("lighting fixes")
+    assert result.ok
+    assert result.details == [
+        "The scene had unsaved changes; saved the scene as v002 to publish from."
+    ]
+    assert result.message.endswith("from work version v002. v002 holds the unsaved changes.")
+    sealed = session.context()
+    assert sealed.number == 2 and sealed.work_version_id != first.id
+    engine = project["engine"]
+    assert engine.get(sealed.work_version_id).body["notes"] == "lighting fixes"
+    body = result.publish_version.body
+    assert body["work_version_id"] == sealed.work_version_id
+    assert body["work_version_sha256"] == engine.get(sealed.work_version_id).body["scene_sha256"]
+
+
+def test_publish_from_a_scene_changed_on_disk_seals_a_new_version(session, project, handler):
+    start(session, project)
+    ctx = session.context()
+    scene = Path(project["engine"].project_root) / ctx.scene_path
+    scene.write_text("saved by the DCC's own Save, behind Tik Manager's back")
+    result = session.publish()
+    assert result.ok, result.message
+    assert result.details[0] == (
+        "The file of v001 changed after it was saved; saved the scene as v002 to publish from."
+    )
+    assert result.publish_version.body["work_version_id"] == session.context().work_version_id
+
+
+def test_a_save_over_keeps_the_work_version_sealed(session, project, handler):
     start(session, project)
     handler.modified = True
+    assert session.save().ok  # in place: v001 is unpublished and its own
+    assert not project["engine"].scene_changed(session.context().work_version_id)
     result = session.publish()
-    assert result.ok
-    assert result.details == ["Saved v001."]
+    assert result.ok and result.details == []  # no extra work version
+    assert session.context().number == 1
 
 
 def test_publish_without_context(session):
@@ -624,6 +658,9 @@ def _workflow_plugins():
 
         def check(self, context):
             WF_CALLS.append("ngons")
+            if WF_STATE.get("ngons_fix"):  # a fix changed the open scene
+                context.dcc.content = "triangulated"
+                context.dcc.modified = True
             if WF_STATE.get("ngons_fail"):
                 return plugins.ValidationResult.failed("Two meshes have ngons.", items=["a"])
             return plugins.ValidationResult.ok("No ngons.")
@@ -803,3 +840,21 @@ def test_extracted_elements_name_their_extractor_and_keep_colliding_roles(tmp_pa
     assert [role for role, _path in out] == ["preview", "usd.preview", "scene"]
     assert out[0].meta == {"extractor": "playblast"}
     assert out[1].meta == {"bundled": False, "extractor": "usd"}
+
+
+def test_a_validator_fix_is_saved_before_extracting(wf_session, project):
+    # TM5-106: the fix lands in a new work version and the publish points at it.
+    WF_STATE["ngons_fix"] = True
+    result = wf_session.publish("fixed ngons")
+    assert result.ok, (result.message, result.details)
+    assert (
+        "The validators' fixes changed the scene; saved the scene as v002 to publish from."
+        in result.details
+    )
+    assert result.message.endswith("from work version v002. v002 holds the validators' fixes.")
+    sealed = project["engine"].get(result.publish_version.body["work_version_id"])
+    assert sealed.body["number"] == 2 and sealed.body["notes"] == "fixed ngons"
+    # The scene extractor saw the fixed scene.
+    root = Path(project["engine"].project_root)
+    (scene,) = [e for e in result.publish_version.body["elements"] if e["role"] == "scene"]
+    assert (root / scene["path"]).read_text() == "triangulated"

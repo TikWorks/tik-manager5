@@ -109,7 +109,10 @@ def test_save_new_work_then_increment_then_publish(maya_window, dialogs, qtbot, 
     assert window.works_panel.tab == WorksPanel.PUBLISH
     published = window.works_panel.selected_version()
     assert published["kind"] == "publish_version" and published["number"] == 1
+    # The fix changed the scene, so it was saved as v003 and published from (TM5-106).
+    assert "saved the scene as v003 to publish from" in " ".join(publish_window.result["details"])
     shown = [label.text() for label in window.details.findChildren(QLabel)]
+    assert "Work version v003" in shown
     assert "Forbidden Nodes: passed" in shown
     assert any(t.startswith("Turtle Nodes: failed, ignored: Turtle is stripped") for t in shown)
 

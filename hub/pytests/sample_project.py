@@ -829,6 +829,8 @@ class ForbiddenNodes(Validator):
 
     def fix(self, context, result):
         (RUNTIME / "cleaned").write_text("yes")
+        if context.dcc is not None:  # deleting nodes leaves the scene modified, as in Maya
+            context.dcc.modified = True
         return self.check(context)
 
     def select(self, context, result):

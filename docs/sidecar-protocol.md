@@ -1480,7 +1480,10 @@ version.
 settings?: {[plugin: string]: object} | null}` → `DccResult`. `skip` names optional
 extracts the artist switched off (a required one runs anyway, and says so); `settings` are
 the artist's values per extract for this publish, on top of the category's. Validates,
-extracts and publishes the open work version. `ignore` names the failed checks the
+extracts and publishes the open work version. The publish comes only from a sealed work
+version (TM5-106): unsaved changes, a scene file saved over outside Tik Manager, or a
+scene check's fix are first saved as a new work version with the publish's notes, and
+`details` says so; the publish version then points at that one. `ignore` names the failed checks the
 artist chose to ignore, each with the reason; an ignore without a reason refuses the
 publish. Every check's result, ignored ones with their reason, is recorded on the
 publish version (`validations`, decision 0012); the engine refuses the commit when a

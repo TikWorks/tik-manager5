@@ -55,6 +55,12 @@ class PublishError(TikError):
     """A publish version package is malformed: missing file, duplicate role, stray file."""
 
 
+class SceneChanged(PublishError):
+    """The work version's scene file is not what was saved (TM5-106): it changed after the
+    save, so a publish from it would point at the wrong contents. Save a new work version
+    and publish from that."""
+
+
 class SourceFileError(TikError, ValueError):
     """New Work from File was given something that is not a readable file with an extension."""
 

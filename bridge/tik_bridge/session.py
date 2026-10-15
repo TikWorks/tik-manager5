@@ -421,6 +421,7 @@ class Session:
         self._checked: dict = {}
         #: The running (or last) publish's step events, for the publish window.
         self.progress: List[dict] = []
+        self._sealed: List[str] = []
         self._publish_options: dict = {"skip": [], "settings": {}}
         #: The publish element open read-only (``open_read_only``), while it is open.
         self._read_only: Optional[dict] = None
@@ -801,7 +802,10 @@ class Session:
         settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
-        publish. Unsaved changes are saved first (maybe as Increment Version).
+        publish. A publish always comes from a sealed work version (TM5-106): unsaved
+        changes, a scene file changed outside Tik Manager, or a validator's fix are saved
+        as a new work version first (with the publish notes), and the publish comes from
+        that one, so its backlink is exact.
 
         ``ignore`` is ``{validator: reason}``: the failed validators the artist chose to
         ignore, and why. The engine refuses an ignore without a reason, and records every
@@ -827,15 +831,10 @@ class Session:
             )
         ignore = list(reasons)
         details = []
-        if self.handler.is_modified():
-            saved = self.save(notes)
-            if not saved.ok:
-                saved.action = "publish"
-                return saved
-            details.append(saved.message)
-            ctx = self.context()
-            if ctx is None:
-                return ActionResult("publish", False, "The saved scene could not be found again.")
+        self._sealed = []
+        ctx, failed = self._seal(ctx, notes, details)
+        if failed is not None:
+            return failed
         runner = self._plugin_runner()
         try:
             workflow_runner = _as_workflow_runner(runner)
@@ -848,11 +847,48 @@ class Session:
         except Exception as exc:
             result = _failed("publish", exc)
         result.details = details + list(self.plugin_errors) + result.details
+        if result.ok and self._sealed:
+            result.message = " ".join([result.message] + self._sealed)
         if result.ok:
             # What the engine's publish hooks said (a production tracker comment, say).
             for line in getattr(self.engine, "publish_messages", None) or []:
                 result.details.append(str(line))
         return result
+
+    def _seal(self, ctx, notes, out, fixed=False):
+        """``(context, None)`` of a work version the publish may come from: ``ctx`` when
+        the scene is what it saved, else a new work version saved now. ``fixed``: the
+        validators ran since the last check, so only their changes in the open scene are
+        looked for (the file is not hashed again). ``(None, failed result)`` when the
+        save failed."""
+        if self.handler.is_modified():
+            why = (
+                "The validators' fixes changed the scene"
+                if fixed
+                else "The scene had unsaved changes"
+            )
+            held = "the validators' fixes" if fixed else "the unsaved changes"
+        elif fixed:
+            return ctx, None
+        else:
+            try:
+                changed = bool(self.engine.scene_changed(ctx.work_version_id))
+            except Exception as exc:  # the engine's commit checks again
+                LOG.debug("could not compare the scene of v%03d: %s", ctx.number, exc)
+                changed = False
+            if not changed:
+                return ctx, None
+            why = "The file of v%03d changed after it was saved" % ctx.number
+            held = "the scene as it is on disk"
+        saved = self._increment_version(ctx, notes, action="publish")
+        if not saved.ok:
+            return None, saved
+        sealed = self.context()
+        if sealed is None:
+            return None, ActionResult("publish", False, "The saved scene could not be found again.")
+        out.append("%s; saved the scene as v%03d to publish from." % (why, sealed.number))
+        self._sealed.append("v%03d holds %s." % (sealed.number, held))
+        return sealed, None
 
     def _plugin_runner(self):
         """The publish runner for this DCC: entry-point plugins, then Tik Manager's own
@@ -1082,9 +1118,15 @@ class Session:
         workflow = self._workflow_for(runner, ctx, context, out)
         workflow = _tailored(workflow, runner, self._publish_options, out)
         tickets = []
+        current = [ctx]
 
         def prepare():
-            ticket = self.engine.prepare_publish(ctx.work_version_id)
+            # The scene checks (and their fixes) have run: publish from what they left.
+            sealed, failed = self._seal(current[0], notes, out, fixed=True)
+            if failed is not None:
+                raise _PublishStopped(failed)
+            current[0] = sealed
+            ticket = self.engine.prepare_publish(sealed.work_version_id)
             tickets.append(ticket)
             return ticket.directory, ticket.number
 
@@ -1099,10 +1141,13 @@ class Session:
                 scene_hash=self._scene_hash(ctx),
                 progress=self.progress.append,
             )
+        except _PublishStopped as stop:
+            return stop.result
         except BaseException as exc:
             for ticket in tickets:
                 self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
             raise
+        ctx = current[0]
         for step in result.steps:
             if step.kind == "validator" and step.validation is not None:
                 if step.target == "scene" or step.state == "failed":
@@ -1292,6 +1337,9 @@ class Session:
             out.append("%s: %s" % (getattr(item, "plugin", "?"), getattr(item, "message", "")))
         if not report.passed:
             return ActionResult("publish", False, "Validation failed; nothing was published.")
+        ctx, failed = self._seal(ctx, notes, out, fixed=True)
+        if failed is not None:
+            return failed
         ticket = self.engine.prepare_publish(ctx.work_version_id)
         context = dataclasses.replace(context, publish_version=ticket.number)
         try:
@@ -2217,6 +2265,14 @@ def _tailored(workflow, runner, options, out):
     ):
         raise ValueError("Every extract is switched off; switch one on to publish.")
     return dataclasses.replace(workflow, steps=tuple(steps))
+
+
+class _PublishStopped(Exception):
+    """A publish stopped before any number was claimed; ``result`` says why."""
+
+    def __init__(self, result):
+        super().__init__(result.message)
+        self.result = result
 
 
 def _as_elements(items) -> list:

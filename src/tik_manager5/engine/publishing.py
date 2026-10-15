@@ -45,7 +45,7 @@ from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.errors import PublishError, WrongKind
+from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
 from tik_manager5.engine.gates import check_validations
 from tik_manager5.engine.sequences import describe_folder
 from tik_manager5.store.port import Claim
@@ -205,6 +205,23 @@ def _tree_digest(files: Mapping[str, Sequence[Any]]) -> str:
         tree.update(rel.encode("utf-8") + b"\0")
         tree.update(str(files[rel][0]).encode("ascii") + b"\n")
     return tree.hexdigest()
+
+
+def recorded_scene_sha256(ctx: EngineContext, work_version: Record) -> str | None:
+    """The scene hash a work version was sealed with (TM5-106): the latest save over it
+    (a ``scene_sha256`` annotation), else the one recorded when it was made. None for
+    work versions saved before hashes were recorded."""
+    value = ctx.index.value(work_version.id, "scene_sha256")
+    return str(value) if value else (work_version.body.get("scene_sha256") or None)
+
+
+def current_scene_sha256(ctx: EngineContext, work_version: Record) -> str | None:
+    """The hash of the work version's scene file as it is on disk now; None if unread."""
+    try:
+        path = ctx.abs_path(work_version.body["scene_path"])
+        return hash_file(path)[0] if path.is_file() else None
+    except (KeyError, OSError, ValueError):
+        return None
 
 
 #: Roles that are previews of a publish (a playblast, a turntable) unless the element's
@@ -408,6 +425,18 @@ class Publishing:
         work_version = self.ctx.get(ticket.work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
 
+        # Publish only from a sealed work version (TM5-106): its scene file must still be
+        # what was saved, or the publish version's backlink would lie.
+        scene_sha = None
+        if submission is None:
+            scene_sha = current_scene_sha256(self.ctx, work_version)
+            recorded = recorded_scene_sha256(self.ctx, work_version)
+            if recorded and scene_sha != recorded:
+                number = int(work_version.body.get("number", 0))
+                raise SceneChanged(
+                    f"the scene file of work version v{number:03d} changed after it was "
+                    "saved; save a new work version and publish from it"
+                )
         entries, trees = self._hash_elements(ticket, elements)
         roles = [e["role"] for e in entries]
         if entry_role not in roles:
@@ -429,6 +458,8 @@ class Publishing:
             "dcc": work.body.get("dcc", ""),
             "dcc_version": work_version.body.get("dcc_version", ""),
         }
+        if scene_sha:
+            body["work_version_sha256"] = scene_sha
         if workflow is not None:
             body["workflow"] = _workflow_provenance(workflow)
         if validations is not None or checked:

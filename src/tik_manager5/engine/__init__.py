@@ -504,7 +504,22 @@ class Engine:
         )
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:
-        return self.work_versions.save(work_version_id, self.principal, handler)
+        """Save over a work version (its author's, unpublished). The new scene hash goes in
+        a ``scene_sha256`` annotation, so the work version stays sealed (TM5-106)."""
+        from tik_manager5.engine.publishing import current_scene_sha256
+
+        record = self.work_versions.save(work_version_id, self.principal, handler)
+        sha = current_scene_sha256(self.ctx, record)
+        if sha:
+            self.projects.annotate(
+                self.principal, work_version_id, "scene_sha256", sha, reserved=True
+            )
+        return record
+
+    def scene_changed(self, work_version_id: str) -> bool:
+        """True when the work version's scene file is not what was saved: publish from a
+        new work version instead (``commit_publish`` refuses this one)."""
+        return self.work_versions.scene_changed(work_version_id, self.principal)
 
     def open_work_version(self, work_version_id: str) -> OpenContext:
         return self.work_versions.open_work_version(work_version_id, self.principal)

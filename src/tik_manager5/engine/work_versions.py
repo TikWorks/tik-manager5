@@ -29,7 +29,7 @@ from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import DccMismatch
-from tik_manager5.engine.publishing import inputs_from_paths
+from tik_manager5.engine.publishing import current_scene_sha256, hash_file, inputs_from_paths
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -148,6 +148,7 @@ class WorkVersions:
                 f"{self.ctx.project_root}; v{number:03d} is left abandoned"
             ) from None
         actual_format = Path(scene_path).suffix or ext
+        scene_sha = _scene_sha(self.ctx.abs_path(scene_path))
 
         thumbnail = self._thumbnail(handler, names, number)
         inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
@@ -176,6 +177,8 @@ class WorkVersions:
             "inputs": inputs,
             "workstation": socket.gethostname(),
         }
+        if scene_sha:
+            body["scene_sha256"] = scene_sha  # what this work version is (TM5-106)
         if source is not None:
             body["from_publish_version"] = source.id
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
@@ -219,6 +222,17 @@ class WorkVersions:
             )
         handler.save(str(self.ctx.abs_path(work_version.body["scene_path"])))
         return work_version
+
+    def scene_changed(self, work_version_id: str, principal: Principal) -> bool:
+        """True when the work version's scene file is not what was last saved through Tik
+        Manager (the DCC saved over it on its own, or someone replaced it). A publish from
+        it is refused until a new work version is saved. False when no hash was recorded."""
+        from tik_manager5.engine.publishing import recorded_scene_sha256
+
+        self.ctx.authorize(principal, "read", work_version_id)
+        work_version = self.ctx.get(work_version_id, "work_version")
+        recorded = recorded_scene_sha256(self.ctx, work_version)
+        return bool(recorded) and current_scene_sha256(self.ctx, work_version) != recorded
 
     def is_frozen(self, work_version_id: str, principal: Principal | None = None) -> bool:
         """True once any publish version (deleted ones too) was made from the work version."""
@@ -299,3 +313,12 @@ class WorkVersions:
                 streams.abandoned_claims(self.ctx.store, wid, recorded, stale_after=stale_after)
             )
         return out
+
+
+def _scene_sha(path: Path) -> str | None:
+    """The saved scene's sha256; None when it cannot be read (a hash never fails a save)."""
+    try:
+        return hash_file(path)[0] if path.is_file() else None
+    except OSError as exc:
+        LOG.warning("could not hash %s: %s", path, exc)
+        return None

@@ -6,6 +6,7 @@ Publish records are created by ``tik_manager5.engine.publishing`` on a work's fi
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -331,6 +332,8 @@ class Projects:
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
         if field == "relay" and target.kind != "project":
             raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
+        if field == "scene_sha256" and target.kind != "work_version":
+            raise WrongKind(f"only a work version has a scene hash; {target_id} is a {target.kind}")
         if field == "ingest" and target.kind != "submission":
             raise WrongKind(
                 f"only a submission has an ingest state; {target_id} is a {target.kind}"
@@ -565,6 +568,10 @@ def _check_tracker_value(field: str, value: Any) -> Any:
 
 
 def _validate_value(field: str, value: Any) -> Any:
+    if field == "scene_sha256":
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("scene_sha256 must be a sha256 hex digest")
+        return value
     if field == "deleted":
         if not isinstance(value, bool):
             raise ValueError("deleted must be true or false")

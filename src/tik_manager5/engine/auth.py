@@ -78,6 +78,8 @@ ACTIONS: dict[str, str] = {
     "annotate.tracker_publish": "publish",
     # A submission's state in the inbox: validating, accepting or rejecting it.
     "annotate.ingest": "publish",
+    # A save over a work version records its new scene hash (TM5-106).
+    "annotate.scene_sha256": "write_work_versions",
     "annotate.status": "review",
     "annotate.note": "review",
     "annotate.tag": "review",
