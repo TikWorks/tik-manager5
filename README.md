@@ -37,7 +37,7 @@ assigned to them, and their publishes wait in the studio's inbox until accepted
 
 | Path | What it is | License |
 |---|---|---|
-| `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.10+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
+| `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.9+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
 | `hub/` | The desktop hub (PySide6, Python 3.11+): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Runs the engine in its own process, or drives a DCC through that DCC's sidecar. | Proprietary, see `hub/LICENSE` |
 | `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | Proprietary, see `relay/LICENSE` |

@@ -56,7 +56,7 @@ def _ask_notes(title: str, button: str):
 
 ATTACH = HubAttach(
     NukeHandler,
-    "Nuke 15 or newer",
+    "Nuke 14 or newer",
     call_in_main=_call_in_main,
     tell=_tell,
     flash=_flash,

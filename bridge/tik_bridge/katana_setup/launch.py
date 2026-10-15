@@ -49,7 +49,7 @@ class _Attach(HubAttach):
 
 ATTACH = _Attach(
     KatanaHandler,
-    "Katana 7 or newer",
+    "Katana 6 or newer",
     call_in_main=MAIN.call,
     tell=_tell,
     flash=_flash,

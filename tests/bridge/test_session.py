@@ -439,11 +439,14 @@ def test_find_project_root(tmp_path):
 
 
 def test_remote_engine_explains(monkeypatch):
-    with pytest.raises(EngineUnavailable, match="Python 3.10"):
+    """TM5-156: Python 3.9 DCCs run the engine in process; older ones are told why not."""
+    with pytest.raises(EngineUnavailable, match="needs Python 3.9"):
         RemoteEngine()
-    monkeypatch.setattr(session_mod, "_python", lambda: (3, 9))
-    with pytest.raises(EngineUnavailable, match="runs Python 3.9"):
+    monkeypatch.setattr(session_mod, "_python", lambda: (3, 7))
+    with pytest.raises(EngineUnavailable, match="runs Python 3.7"):
         open_engine("/nowhere")
+    monkeypatch.setattr(session_mod, "_python", lambda: (3, 9))
+    assert open_engine("/nowhere").project_root is not None  # in process
 
 
 def test_standalone_handler_session(project, tmp_path):

@@ -10,6 +10,7 @@ import types
 import pytest
 
 from tik_bridge.plugins import builtin_folders
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.plugins import PluginContext, PluginRegistry, load_plugin_folders
 
 VALIDATORS = {
@@ -56,7 +57,7 @@ class FakeCmds(types.ModuleType):
         if kwargs.get("long"):
             return names
         shorts = [n.rsplit("|", 1)[-1] for n in names]
-        return [n if shorts.count(s) > 1 else s for n, s in zip(names, shorts, strict=True)]
+        return [n if shorts.count(s) > 1 else s for n, s in zip_equal(names, shorts)]
 
     def nodeType(self, node):  # noqa: N802
         return self.types[node]

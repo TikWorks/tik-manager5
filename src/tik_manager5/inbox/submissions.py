@@ -41,6 +41,7 @@ from typing import Any
 from tik_manager5.core.annotations import INGEST_STATES
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.ids import is_id, new_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine
 from tik_manager5.engine.errors import WrongKind
@@ -228,7 +229,7 @@ def submit(
     base.mkdir(parents=True, exist_ok=False)
     try:
         elements = []
-        for item, name in zip(files, names, strict=True):
+        for item, name in zip_equal(files, names):
             target = base / PACKAGE_DIR / item.role / name
             target.parent.mkdir(parents=True, exist_ok=True)
             if move:

@@ -30,9 +30,9 @@ Metadata (TM4's ``fps``, ``start_frame``, ``end_frame``, ``resolution``, resolve
 what differs in ``details`` (TM4's metadata pre-checks, which warn); ``publish`` hands it
 to the plugins as ``context.metadata``.
 
-The engine needs Python 3.10. DCCs that ship 3.9 or older will talk to the
-engine through the sidecar (``RemoteEngine``); that transport is not built yet,
-so ``open_engine`` raises ``EngineUnavailable`` there with a clear message.
+The engine runs in process on Python 3.9 or newer (TM5-156), so every DCC from
+Maya 2023, Houdini 19.5 and Nuke 14 on runs every action. Older DCC Pythons get
+``EngineUnavailable`` from ``open_engine`` with a clear message (``RemoteEngine``).
 
 Presence: opening a work version, starting a new work and incrementing the
 version write this user's presence note for the work (``Engine.open_presence``).
@@ -78,7 +78,7 @@ __all__ = [
 
 LOG = logging.getLogger(__name__)
 
-ENGINE_MIN_PYTHON = (3, 10)
+ENGINE_MIN_PYTHON = (3, 9)
 METADATA_DIR = ".tik"
 HUB_ENV = "TIK_HUB_COMMAND"
 
@@ -92,24 +92,21 @@ class EngineUnavailable(RuntimeError):
 
 
 class RemoteEngine:
-    """The engine, reached through the sidecar (JSON-RPC over localhost HTTP).
+    """What a DCC older than the engine's floor gets: a clear refusal.
 
-    DCCs on Python 3.9 or older cannot import the engine in process. They will
-    start or find the sidecar, read its port and bearer token from the
-    per-user launch file (decision 0001, section 3), and call the same methods
-    ``Session`` calls on ``Engine``: ``get``, ``children``, ``label``,
-    ``new_work_version``, ``save``, ``prepare_publish``, ``commit_publish``...
-    The scene handler stays in the DCC: the sidecar would ask the bridge to
-    save to the path it generated.
-
-    Not implemented yet.
+    The engine runs in process in every DCC on Python 3.9 or newer (TM5-156): Maya 2023,
+    Houdini 19.5, Nuke 14, Blender 2.93, 3ds Max 2023 and everything since, which is the
+    3-4 years of back versions Tik Manager supports. In process, every action (publish,
+    checks, ingest, people and access) works the same as in the newest DCC, with no
+    second process to start or keep alive. Older DCCs (Python 3.7: Maya 2022, Houdini
+    19.0, Nuke 13) can still use the hub on its own to browse and open files.
     """
 
     def __init__(self, endpoint: str = "", token: str = ""):
         raise EngineUnavailable(
-            "Tik Manager's engine needs Python %d.%d+ and this DCC runs Python %d.%d. "
-            "The sidecar connection for older DCC Pythons is not built yet."
-            % (ENGINE_MIN_PYTHON + _python())
+            "Tik Manager's engine needs Python %d.%d+ (Maya 2023, Houdini 19.5, Nuke 14 or "
+            "newer) and this application runs Python %d.%d. Open the Tik Manager hub on its "
+            "own to browse the project." % (ENGINE_MIN_PYTHON + _python())
         )
 
 
@@ -129,7 +126,7 @@ def find_hub_command(home: Optional[str] = None) -> Optional[List[str]]:
     return [python, os.path.normpath(script)] if python else None
 
 
-#: The hub's own floor (PySide6 needs it; the engine alone runs on 3.10).
+#: The hub's own floor (PySide6 needs it; the engine alone runs on 3.9).
 HUB_MIN_PYTHON = (3, 11)
 
 
@@ -272,7 +269,7 @@ def open_engine(
     """An in-process ``Engine`` on the project's ``FileStore``.
 
     ``user`` defaults to ``TIK_USER`` or the login name; the store actor is
-    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.10.
+    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.9.
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason

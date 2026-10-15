@@ -39,7 +39,7 @@ class DccSpec:
     #: Other names a work's ``dcc`` carries for it, lower case.
     aliases: tuple[str, ...] = ()
     #: The oldest Python its integration runs in (``"3.10"``).
-    min_python: str = "3.10"
+    min_python: str = "3.9"
     #: ``module:Class`` of the bridge handler.
     handler: str = ""
 

@@ -85,7 +85,7 @@ class HubAttach:
                 handler, self.call_in_main, window_handle=main_window_handle(handler)
             ).start()
         except (ImportError, SyntaxError, EngineUnavailable) as exc:
-            self.tell("Tik Manager needs %s (Python 3.10+): %s" % (self.needs, exc))
+            self.tell("Tik Manager needs %s (Python 3.9+): %s" % (self.needs, exc))
             return None
         return self.started
 

@@ -74,8 +74,8 @@ It installs to `~/.local/share/tik-manager5`, adds `tik` and `tik-hub` to `~/.lo
 ## The DCCs
 
 `tik dcc list` shows what was found: each DCC's version, the Python it embeds and whether that
-Python can run Tik Manager (3.11 or newer: Maya 2025+, Houdini 20.5+, Nuke 16+, Blender 4.1+,
-3ds Max 2025+;
+Python can run Tik Manager (3.9 or newer: Maya 2023+, Houdini 19.5+, Nuke 14+, Blender 2.93+,
+3ds Max 2023+; the engine runs inside the DCC itself, TM5-156;
 Photoshop needs no Python: 2023 or newer runs the panel),
 and whether the integration is installed.
 
@@ -206,7 +206,7 @@ Ingest brings a published mesh (fbx, abc, obj, gltf, usd and more) in: with no p
 open it starts one from the mesh (UV tiles, as Tik Manager 4 did); with a project open it
 replaces the project's mesh and keeps the painting, and the scene inventory updates the
 mesh to a newer publish the same way. A published image comes in as a project resource,
-on the shelf. Tik Manager in Substance Painter needs one whose Python is 3.10 or newer.
+on the shelf. Tik Manager in Substance Painter needs one whose Python is 3.9 or newer.
 
 ### Mari
 
@@ -239,7 +239,7 @@ unsaved state). Ingest brings published Alembic in through an Importomatic (one 
 per asset, as Tik Manager 4 did), USD through a `UsdIn` node and a `.katana` into a group
 of its own. Each node is stamped, so the scene inventory lists it and points an Alembic
 or USD reader at a newer publish in place. Missing Files stops a publish whose readers
-lost their files. Tik Manager in Katana needs Katana 7 or newer (Python 3.10).
+lost their files. Tik Manager in Katana needs Katana 6 or newer (Python 3.9).
 
 ### Gaffer
 
@@ -453,7 +453,7 @@ something is wrong (see `tik verify --help`).
 | `bridge/` | the DCC integration (`tik_bridge`) |
 | `hub/` | the hub (`run_hub.py` and `tik_manager5_hub`), run by `python/` |
 | `bin/` | `tik` and `tik-hub` (`tik.cmd` and `tik-hub.cmd` on Windows) |
-| `wheels/` | the engine wheel, for installing into another Python 3.10+ with pip |
+| `wheels/` | the engine wheel, for installing into another Python 3.9+ with pip |
 
 On macOS all of it is in `TikManager.app/Contents/Resources/tik`, and
 `TikManager.app/Contents/MacOS/TikManager` starts the hub with that Python. On Windows the

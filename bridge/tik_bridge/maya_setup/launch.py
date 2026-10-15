@@ -66,7 +66,7 @@ def host():
             window_handle=_main_window_handle(handler),
         ).start()
     except (ImportError, SyntaxError, EngineUnavailable) as exc:
-        _tell("Tik Manager needs Maya 2024 or newer (Python 3.10+): %s" % exc)
+        _tell("Tik Manager needs Maya 2023 or newer (Python 3.9+): %s" % exc)
         return None
     _STATE["host"] = started
     _watch_scene(started)

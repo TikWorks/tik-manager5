@@ -12,7 +12,7 @@ Scene calls run on the DCC's main thread through ``call_in_main`` (Maya:
 open: it returns when the scene changes (``notify``) or when the shelf asks the hub to come
 to the front (``request_raise``).
 
-Needs the engine, so Python 3.10+ at run time; Python 3.9 syntax like the rest of the
+Needs the engine, so Python 3.9+ at run time (TM5-156); Python 3.9 syntax like the rest of the
 bridge (``tik_manager5.sidecar`` is imported when the host starts, not at import).
 """
 

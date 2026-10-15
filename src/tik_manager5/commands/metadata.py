@@ -22,6 +22,7 @@ from tik_manager5.commands._common import CommandError, add_project_arguments
 from tik_manager5.commands.create import _open
 from tik_manager5.commands.edit import _find
 from tik_manager5.core.errors import TikError
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine, ResolvedMetadata
 
@@ -86,7 +87,7 @@ def format_metadata(engine: Engine, record: Record, resolved: ResolvedMetadata) 
     width = max(len(i.key) for i in resolved)
     texts = [i.text for i in resolved]
     value_width = min(max(len(t) for t in texts), 30)
-    for item, text in zip(resolved, texts, strict=True):
+    for item, text in zip_equal(resolved, texts):
         if item.overridden:
             origin = "set here"
             if item.inherited_from is not None:

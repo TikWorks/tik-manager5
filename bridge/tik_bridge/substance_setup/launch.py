@@ -52,7 +52,7 @@ class _Attach(HubAttach):
 
 ATTACH = _Attach(
     SubstanceHandler,
-    "a Substance 3D Painter whose Python is 3.10 or newer",
+    "a Substance 3D Painter whose Python is 3.9 or newer",
     call_in_main=MAIN.call,
     tell=_tell,
     flash=_flash,

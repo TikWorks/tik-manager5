@@ -95,7 +95,7 @@ class _Attach(HubAttach):
 
 ATTACH = _Attach(
     BlenderHandler,
-    "Blender 3.1 or newer",
+    "Blender 2.93 or newer",
     call_in_main=call_in_main,
     tell=_tell,
     flash=_flash,
