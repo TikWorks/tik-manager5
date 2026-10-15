@@ -153,11 +153,13 @@ def construct_work_name(task_name: str, category_name: str, name: str = "") -> s
     return "_".join(parts)
 
 
-def work_version_file_name(work_name: str, number: int, file_format: str) -> str:
-    """``<work name>_v<NNN><ext>``."""
+def work_version_file_name(work_name: str, number: int, file_format: str | None) -> str:
+    """``<work name>_v<NNN><ext>``; ``<work name>_v<NNN>`` for a folder work version
+    (``file_format`` None, TM5-107)."""
     if number < 1:
         raise ValueError("work version numbers start at 1")
-    return f"{sanitize_component(work_name)}_v{number:03d}{normalize_extension(file_format)}"
+    ext = "" if file_format is None else normalize_extension(file_format)
+    return f"{sanitize_component(work_name)}_v{number:03d}{ext}"
 
 
 def _category_parts(
@@ -181,10 +183,10 @@ def work_file_path(
     dcc: str,
     work_name: str,
     number: int,
-    file_format: str,
+    file_format: str | None,
 ) -> str:
     """``<subprojects...>/<task>/<category>/<dcc>/<work>/<work>_v<NNN>.<ext>`` (TM4's layout),
-    relative to the project root."""
+    relative to the project root; no extension for a folder (``file_format`` None)."""
     parts = _category_parts(subproject_names, task_name, category_name)
     parts.append(sanitize_component(dcc))
     parts.append(work_dir_component(work_name))

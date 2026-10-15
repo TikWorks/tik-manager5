@@ -17,9 +17,11 @@ from __future__ import annotations
 import logging
 import os
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 from tik_manager5.core.dcc import SceneHandler
 from tik_manager5.core.errors import IncrementVersionRequired, TikError
@@ -29,7 +31,12 @@ from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import DccMismatch
-from tik_manager5.engine.publishing import current_scene_sha256, hash_file, inputs_from_paths
+from tik_manager5.engine.publishing import (
+    current_scene_sha256,
+    hash_file,
+    hash_tree,
+    inputs_from_paths,
+)
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -97,8 +104,13 @@ class WorkVersions:
         *,
         file_format: str | None = None,
         from_publish_version: str | None = None,
+        delivery: Mapping[str, Any] | None = None,
     ) -> Record:
         """Save the open scene as the next work version of ``work_id`` and return its record.
+
+        A handler with ``folder = True`` saves a folder (a folder work, TM5-107): the work
+        version is ``<work>_v<NNN>/`` and records each file's sha256 and size. ``delivery``
+        (``{source_path, vendor, received}``) records where a copied-in file came from.
 
         ``from_publish_version`` (work from publish, TM5-115): the open scene is that
         publish version's source. The record says so, lists it among its inputs, and
@@ -120,10 +132,13 @@ class WorkVersions:
         work_dcc = work.body.get("dcc", "")
         if naming.collision_key(handler.name) != naming.collision_key(work_dcc):
             raise DccMismatch(f"work {work.body.get('name')!r} is {work_dcc}, not {handler.name}")
+        folder = bool(getattr(handler, "folder", False))
         formats = list(handler.formats)
-        ext = naming.normalize_extension(file_format or (formats[0] if formats else ""))
-        if formats and ext not in {naming.normalize_extension(f) for f in formats}:
-            raise ValueError(f"{handler.name} cannot save {ext}; it saves {formats}")
+        ext: str | None = None
+        if not folder:
+            ext = naming.normalize_extension(file_format or (formats[0] if formats else ""))
+            if formats and ext not in {naming.normalize_extension(f) for f in formats}:
+                raise ValueError(f"{handler.name} cannot save {ext}; it saves {formats}")
 
         subprojects, task_name, category_name, dcc, work_name = self.ctx.work_path_names(work)
         names = (subprojects, task_name, category_name, dcc, work_name)
@@ -147,8 +162,8 @@ class WorkVersions:
                 f"{handler.name} wrote {written}, outside the project root "
                 f"{self.ctx.project_root}; v{number:03d} is left abandoned"
             ) from None
-        actual_format = Path(scene_path).suffix or ext
-        scene_sha = _scene_sha(self.ctx.abs_path(scene_path))
+        actual_format = "" if folder else (Path(scene_path).suffix or ext)
+        scene_sha, scene_files = _scene_hashes(self.ctx.abs_path(scene_path), handler)
 
         thumbnail = self._thumbnail(handler, names, number)
         inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
@@ -179,6 +194,11 @@ class WorkVersions:
         }
         if scene_sha:
             body["scene_sha256"] = scene_sha  # what this work version is (TM5-106)
+        if folder:
+            body["folder"] = True
+            body["scene_files"] = scene_files or {}  # {relative path: [sha256, size]}
+        if delivery:
+            body["delivery"] = dict(delivery)
         if source is not None:
             body["from_publish_version"] = source.id
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
@@ -315,10 +335,18 @@ class WorkVersions:
         return out
 
 
-def _scene_sha(path: Path) -> str | None:
-    """The saved scene's sha256; None when it cannot be read (a hash never fails a save)."""
+def _scene_hashes(path: Path, handler: Any) -> tuple[str | None, dict[str, list] | None]:
+    """``(sha256, per-file hashes of a folder)`` of the saved scene. A handler that
+    verified its copy (``copied_sha256``) saves reading the files again. A hash never
+    fails a save: unreadable is ``(None, None)``."""
+    known = getattr(handler, "copied_sha256", None)
+    if known:
+        return str(known), getattr(handler, "copied_files", None)
     try:
-        return hash_file(path)[0] if path.is_file() else None
+        if path.is_dir():
+            sha, _size, files = hash_tree(path)
+            return sha, files
+        return (hash_file(path)[0], None) if path.is_file() else (None, None)
     except OSError as exc:
         LOG.warning("could not hash %s: %s", path, exc)
-        return None
+        return None, None

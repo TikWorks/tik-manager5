@@ -163,12 +163,15 @@ class FormDialog(QDialog):
         self.body.addWidget(box)
         return box
 
-    def add_file(self, key: str, label: str, caption: str = "Choose a file") -> QLineEdit:
+    def add_file(
+        self, key: str, label: str, caption: str = "Choose a file", *, folders: bool = False
+    ) -> QLineEdit:
+        """A path field with Browse... (and Folder... when ``folders``)."""
         self._label(label)
         row = QHBoxLayout()
         edit = QLineEdit()
         edit.textChanged.connect(self.recheck)
-        browse = QPushButton("Browse...")
+        browse = QPushButton("File..." if folders else "Browse...")
 
         def pick():
             path, _ = QFileDialog.getOpenFileName(self, caption, edit.text())
@@ -178,6 +181,16 @@ class FormDialog(QDialog):
         browse.clicked.connect(pick)
         row.addWidget(edit, 1)
         row.addWidget(browse)
+        if folders:
+            folder = QPushButton("Folder...")
+
+            def pick_folder():
+                path = QFileDialog.getExistingDirectory(self, "Choose a folder", edit.text())
+                if path:
+                    edit.setText(path)
+
+            folder.clicked.connect(pick_folder)
+            row.addWidget(folder)
         self.fields[key] = edit
         self.body.addLayout(row)
         return edit

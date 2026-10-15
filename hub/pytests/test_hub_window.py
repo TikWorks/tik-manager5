@@ -9,6 +9,12 @@ def _node(window, kind, label):
     return next(n for n in window.nodes if n["kind"] == kind and n["label"] == label)
 
 
+def _drop_deleted():
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def _items(view):
     from tik_manager5_hub.views.works_panel import ITEM_ROLE
 
@@ -357,3 +363,53 @@ def test_play_preview_offers_each_camera_video_first(window, project):
     assert play.text() == "Play preview" and play.menu() is None
     play.click()
     assert played[-1].endswith("hero_preview.mov")
+
+
+def test_dropped_files_and_folders_become_works_and_publish(window, project, dialogs, tmp_path):
+    # TM5-107: drop a delivery on the works; each item becomes a work and a snapshot.
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    plate = tmp_path / "SH010 plate"
+    plate.mkdir()
+    for frame in (1001, 1002):
+        (plate / f"plate.{frame}.exr").write_bytes(b"exr")
+    brief = tmp_path / "client brief.pdf"
+    brief.write_bytes(b"%PDF")
+    dialogs.answers = [{"vendor": "ACME Scans", "notes": "Turnover 1", "publish": True}]
+    window.works_panel.paths_dropped.emit([str(plate), str(brief)])
+    window.settle()
+    (dialog,) = dialogs.seen
+    assert dialog.windowTitle() == "New Works from 2 Files"
+    assert "SH010 plate  →  SH010_plate" in dialog.value("files")
+    assert window.status_text.text() == "Published 2 works from the dropped files."
+    published = window.works_panel.selected_version()
+    assert published["kind"] == "publish_version"
+    labels = [w["label"] for w in _items(window.works_panel.works)]
+    assert {"anim_Animation_SH010_plate", "anim_Animation_client_brief"} <= set(labels)
+
+
+def test_publish_snapshot_from_the_details(window, project, dialogs):
+    from PySide6.QtWidgets import QPushButton
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    _drop_deleted()
+    version = window.works_panel.selected_version()
+    dialogs.answers = [{"notes": ""}, {"notes": "Animation as it is"}]
+    window.details.findChild(QPushButton, "publish_snapshot").click()  # no notes: refused
+    assert not dialogs.seen[0].ok_button.isEnabled()
+    window.details.findChild(QPushButton, "publish_snapshot").click()
+    window.settle()
+    published = window.works_panel.selected_version()
+    assert window.works_panel.tab == WorksPanel.PUBLISH
+    assert published["kind"] == "publish_version"
+    assert (
+        published["record"]["body"]["snapshot"]["source"] == version["record"]["body"]["scene_path"]
+    )
+    assert window.status_text.text().endswith(f"as a snapshot of v{version['number']:03d}.")

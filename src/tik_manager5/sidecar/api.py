@@ -1196,14 +1196,19 @@ def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] |
 # works.*, versions and notes --------------------------------------------------
 @method(
     "works.create_from_file",
-    "TM4's New Work from File: copy a file in as v001 of a new work in a category (or as "
-    "the next work version of the live work with that name and DCC). The DCC comes from "
-    "the extension unless given; a file no DCC opens makes a standalone work.",
+    "TM4's New Work from File and Save Folder as Work: copy a file or a folder in, verified "
+    "by sha256, as v001 of a new work in a category (or as the next work version of the "
+    "live work with that name and DCC). The DCC comes from the extension unless given; a "
+    "folder or a file no DCC opens makes a standalone work.",
     (
         HANDLE,
         Param("category_id", "id"),
         Param("name", "string", description="What the artist typed; may be empty."),
-        Param("file_path", "string", description="Absolute path of the file to copy in."),
+        Param(
+            "file_path",
+            "string",
+            description="Absolute path of the file or folder to copy in.",
+        ),
         Param(
             "dcc",
             "string",
@@ -1212,6 +1217,7 @@ def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] |
             description="maya, houdini, nuke, blender, standalone, ...; null: from the extension.",
         ),
         Param("notes", "string", required=False, default=""),
+        Param("vendor", "string", required=False, default=""),
     ),
     result="{work: Record, work_version: Record, created: boolean}",
 )
@@ -1219,9 +1225,85 @@ def _works_create_from_file(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any
     project, engine = _engine(api, p)
     with project.lock:
         work, work_version, created = engine.create_work_from_file(
-            p["category_id"], p["name"], p["file_path"], dcc=p["dcc"], notes=p["notes"]
+            p["category_id"],
+            p["name"],
+            p["file_path"],
+            dcc=p["dcc"],
+            notes=p["notes"],
+            vendor=p["vendor"],
         )
     return {"work": work.to_dict(), "work_version": work_version.to_dict(), "created": created}
+
+
+@method(
+    "works.direct_publish",
+    "TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by "
+    "sha256) and its snapshot publish in one step, through the category's validators that "
+    "need no DCC and the publish gates. Notes are required.",
+    (
+        HANDLE,
+        Param("category_id", "id"),
+        Param("name", "string", description="What the artist typed; may be empty."),
+        Param("file_path", "string", description="Absolute path of the file or folder."),
+        Param("notes", "string"),
+        Param("dcc", "string", required=False, nullable=True),
+        Param("vendor", "string", required=False, default=""),
+    ),
+    result="{work: Record, work_version: Record, publish_version: Record, validations}",
+)
+def _works_direct_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.gates import check_validations
+    from tik_manager5.engine.works import STANDALONE, dcc_for_file
+    from tik_manager5.standalone import validate_file
+
+    project, engine = _engine(api, p)
+    if not str(p["notes"]).strip():
+        raise ValueError("say what this delivery is: a direct publish needs notes")
+    # Check the delivery before anything is copied, so a refused one leaves nothing behind.
+    source = Path(p["file_path"])
+    dcc = p["dcc"] or (STANDALONE if source.is_dir() else dcc_for_file(source))
+    validations = validate_file(engine, p["category_id"], source, dcc=dcc, name=p["name"])
+    if validations is not None:
+        required = engine.category_definition_of(p["category_id"]).get("validations") or []
+        check_validations(validations, required)
+    with project.lock:
+        work, work_version, _created = engine.create_work_from_file(
+            p["category_id"],
+            p["name"],
+            p["file_path"],
+            dcc=p["dcc"],
+            notes=p["notes"],
+            vendor=p["vendor"],
+        )
+        record = engine.publish_snapshot(work_version.id, p["notes"], validations)
+    return {
+        "work": work.to_dict(),
+        "work_version": work_version.to_dict(),
+        "publish_version": record.to_dict(),
+        "validations": validations,
+    }
+
+
+@method(
+    "publish_versions.snapshot",
+    "TM4's Publish Snapshot: publish a work version's file or folder as it is, with no "
+    "DCC, through the category's validators that need no DCC and the publish gates. "
+    "Notes are required.",
+    (HANDLE, Param("work_version_id", "id"), Param("notes", "string")),
+    result="{publish_version: Record, validations: object[] | null}",
+)
+def _publish_versions_snapshot(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    return _snapshot(project, engine, p["work_version_id"], p["notes"])
+
+
+def _snapshot(project, engine: Engine, work_version_id: str, notes: str) -> dict[str, Any]:
+    from tik_manager5.standalone import standalone_validations
+
+    validations = standalone_validations(engine, work_version_id)
+    with project.lock:
+        record = engine.publish_snapshot(work_version_id, notes, validations)
+    return {"publish_version": record.to_dict(), "validations": validations}
 
 
 @method(
@@ -1575,7 +1657,12 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
         for work_version in found:
-            scene = _project_file(engine, work_version.body.get("scene_path"), check)
+            scene = _project_file(
+                engine,
+                work_version.body.get("scene_path"),
+                check,
+                folder=bool(work_version.body.get("folder")),  # a folder work (TM5-107)
+            )
             out.append(
                 {
                     "record": work_version.to_dict(),

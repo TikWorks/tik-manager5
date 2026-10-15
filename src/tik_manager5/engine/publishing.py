@@ -219,7 +219,7 @@ def current_scene_sha256(ctx: EngineContext, work_version: Record) -> str | None
     """The hash of the work version's scene file as it is on disk now; None if unread."""
     try:
         path = ctx.abs_path(work_version.body["scene_path"])
-        return hash_file(path)[0] if path.is_file() else None
+        return hash_file(path)[0] if path.exists() else None
     except (KeyError, OSError, ValueError):
         return None
 
@@ -391,8 +391,12 @@ class Publishing:
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
         thumbnail: str | os.PathLike[str] | None = None,
+        snapshot: Mapping[str, Any] | None = None,
     ) -> Record:
         """Hash the package, write its manifest and publish version record, move ``live``.
+
+        ``snapshot`` marks a publish of a work version as it is (TM5-107): ``{source,
+        delivery?}``, recorded as ``body.snapshot``.
 
         Every element keeps what it is (TM5-167): ``extension``, the ``extractor`` that
         made it (from its meta), ``preview`` for a playblast or turntable, and for a
@@ -460,6 +464,8 @@ class Publishing:
         }
         if scene_sha:
             body["work_version_sha256"] = scene_sha
+        if snapshot is not None:
+            body["snapshot"] = dict(snapshot)
         if workflow is not None:
             body["workflow"] = _workflow_provenance(workflow)
         if validations is not None or checked:
@@ -515,6 +521,7 @@ class Publishing:
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
         thumbnail: str | os.PathLike[str] | None = None,
+        snapshot: Mapping[str, Any] | None = None,
     ) -> Record:
         """``prepare_publish`` then ``commit_publish``; returns the publish version.
 
@@ -536,6 +543,7 @@ class Publishing:
                 validations=validations,
                 required=required,
                 thumbnail=thumbnail,
+                snapshot=snapshot,
             )
         except BaseException as exc:
             if not self._has_record(ticket):

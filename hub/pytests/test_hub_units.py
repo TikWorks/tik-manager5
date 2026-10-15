@@ -212,3 +212,32 @@ def test_element_text_says_what_made_it():
     assert element_text({"preview": True, "extractor": "preview", "bundled": True, "files": 2}) == (
         "Preview, 2 files"
     )
+
+
+def test_dropped_names_and_paths(tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl
+
+    from tik_manager5_hub.actions import work_name_for
+    from tik_manager5_hub.views.works_panel import dropped_paths
+
+    folder = tmp_path / "SH010 plate"
+    folder.mkdir()
+    assert work_name_for(str(folder)) == "SH010_plate"
+    assert work_name_for("/in/client brief v2.pdf") == "client_brief_v2"
+    assert work_name_for("/in/---.pdf") == "file"
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(folder)), QUrl("https://example.com/a.png")])
+    assert dropped_paths(mime) == [str(folder)]
+    assert dropped_paths(QMimeData()) == []
+
+
+def test_delivery_text():
+    from tik_manager5_hub.views.details_panel import delivery_text
+
+    body = {
+        "delivery": {"source_path": "/in/SH010_plate", "vendor": "ACME"},
+        "scene_files": {"a": 1},
+    }
+    assert delivery_text(body) == "Delivered by ACME: SH010_plate, 1 file"
+    assert delivery_text({"delivery": {"source_path": "/in/x.pdf"}}) == "Copied in from x.pdf"
+    assert delivery_text({}) == ""

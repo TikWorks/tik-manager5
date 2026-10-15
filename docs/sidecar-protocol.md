@@ -727,26 +727,50 @@ moves or is deleted) and emits a `record.created` event, so other hubs see it th
 `events.poll`. `WrongKind` (-32007) when an id is not of the kind the method names.
 
 #### `works.create_from_file`
-TM4's New Work from File (`create_work_from_path`).
+TM4's New Work from File (`create_work_from_path`) and Save Folder as Work.
 
 | param | type | |
 |---|---|---|
 | `handle` | string | |
 | `category_id` | Id | |
 | `name` | string | what the artist typed; may be empty. The work is named `<task>_<category>_<name>` |
-| `file_path` | string | absolute path of an existing file on this machine; it is copied, never moved |
-| `dcc?` | string \| null = null | `maya`, `houdini`, `nuke`, `blender`, `standalone`, ...; null: from the extension (`.ma .mb` Maya, `.hip .hipnc .hiplc` Houdini, `.nk .nknc` Nuke, `.blend` Blender, anything else `standalone`) |
+| `file_path` | string | absolute path of an existing file or folder on this machine; it is copied, never moved |
+| `dcc?` | string \| null = null | `maya`, `houdini`, `nuke`, `blender`, `standalone`, ...; null: from the extension (`.ma .mb` Maya, `.hip .hipnc .hiplc` Houdini, `.nk .nknc` Nuke, `.blend` Blender, anything else and folders `standalone`) |
 | `notes?` | string = `""` | the work version's notes |
+| `vendor?` | string = `""` | who delivered it, recorded in the work version's `delivery` |
 
 → `{work: Record, work_version: Record, created: boolean}`. The file is copied to the
 generated path in TM4's layout (`<subprojects>/<task>/<category>/<dcc>/<work>/<work>_v001.<ext>`)
 through the normal save flow (claimed number, record, `latest` pointer, event). As in
 TM4, when a live work with that name and DCC already exists, the file becomes its next
-work version and `created` is false. Errors: `SourceFileError` (-32007) when the path is
-missing, a folder, unreadable or has no extension (nothing is written); `InvalidName`
+work version and `created` is false. A folder becomes a folder work version
+(`<work>_v001/`, `folder: true`, each file's sha256 and size in `scene_files`). Every copy
+is checked against its source by sha256 (TM5-107), the work version records `delivery`
+(`{source_path, vendor?, received}`), and an image file (or a folder's first image) is the
+thumbnail. Errors: `SourceFileError` (-32007) when the path is missing, unreadable, an
+empty folder, a file with no extension, or the copy does not match (nothing is recorded); `InvalidName`
 for a typed name the name rules refuse; `ParentDeleted` when the category or anything
 above it is deleted; `NameCollision` when a deleted work still owns that folder (restore
 it instead). Needs `write_work_versions`.
+
+#### `works.direct_publish`
+`{handle, category_id, name, file_path, notes, dcc?: string | null, vendor?: string = ""}` →
+`{work, work_version, publish_version: Record, validations: object[] | null}`. TM4's Direct
+Publish: `works.create_from_file`, then `publish_versions.snapshot` of the new work version.
+Notes are required (checked before anything is copied). Needs `write_work_versions` and
+`publish`.
+
+#### `publish_versions.snapshot`
+`{handle, work_version_id, notes}` → `{publish_version: Record, validations: object[] |
+null}`. TM4's Publish Snapshot: the work version's file or folder, as it is, becomes a
+publish version with one `snapshot` element (a folder records its sequences and pieces like
+any bundle), copied and compared with the work version's `scene_sha256` before the commit;
+`body.snapshot` records `{source, delivery?}`. The category's validators run first in the
+hub's process with no DCC (plugins written for `standalone` or any DCC, given the file
+through `get_scene_file()`); one that needs a DCC is recorded `unavailable`, and the
+engine's publish gates decide. Notes are required. Errors: `SceneChanged`
+(`PUBLISH_ERROR`) when the file changed since its save, `PublishGateError` when a required
+validator failed. Needs `publish`.
 
 #### `works.rename`, `works.delete`, `works.restore`
 | method | params | |

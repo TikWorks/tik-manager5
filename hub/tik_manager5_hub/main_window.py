@@ -206,7 +206,11 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.work_from_file_button = self.works_panel.add_action(QPushButton("+ Work from File"))
         self.save_new_work_button.clicked.connect(self.save_new_work)
         self.ingest_button.clicked.connect(self.ingest_version)
-        self.work_from_file_button.clicked.connect(self.work_from_file)
+        self.work_from_file_button.setToolTip(
+            "Copy a file or folder in as a work (or drop files and folders on the works)"
+        )
+        self.work_from_file_button.clicked.connect(lambda: self.work_from_file())
+        self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
         self.tree_panel.show_deleted_changed.connect(lambda _on: self.reload())
@@ -227,6 +231,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.work_from_publish_requested.connect(self.work_from_publish)
         self.details.read_only_requested.connect(self.open_read_only)
         self.details.work_version_ingest_requested.connect(self.ingest_work_version)
+        self.details.snapshot_requested.connect(self.publish_snapshot)
         self.details.view_requested.connect(self.view_file)
         self.connect_structure_signals()
         return body

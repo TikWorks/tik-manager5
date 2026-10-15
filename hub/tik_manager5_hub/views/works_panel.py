@@ -206,12 +206,15 @@ class WorksPanel(QFrame):
     tab_changed = Signal(int)
     work_menu = Signal(object, object)
     version_menu = Signal(object, object)
+    #: Files or folders dropped from the OS (TM5-107): local paths.
+    paths_dropped = Signal(list)
 
     WORKS, PUBLISH = 0, 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
         set_role(self, "panel")
+        self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(6)
@@ -291,6 +294,25 @@ class WorksPanel(QFrame):
         self.versions.customContextMenuRequested.connect(
             lambda pos: self._menu(self.versions, self.version_menu, pos)
         )
+
+    # -- drops ---------------------------------------------------------------------------
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if dropped_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        paths = dropped_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.paths_dropped.emit(paths)
 
     # -- state ---------------------------------------------------------------------------
 
@@ -387,3 +409,10 @@ class WorksPanel(QFrame):
             return
         view.setCurrentItem(item)
         signal.emit(item.data(ITEM_ROLE), view.viewport().mapToGlobal(pos))
+
+
+def dropped_paths(mime) -> list[str]:
+    """The local files and folders in a drop, in the order given."""
+    if mime is None or not mime.hasUrls():
+        return []
+    return [url.toLocalFile() for url in mime.urls() if url.isLocalFile() and url.toLocalFile()]

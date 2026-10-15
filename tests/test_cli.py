@@ -153,6 +153,30 @@ def test_verify_detects_tampered_and_missing_package_files(project, capsys):
     assert out.rstrip().endswith("FAILED")
 
 
+def test_verify_checks_published_work_versions_file_by_file(project, tmp_path, capsys):
+    # TM5-106/107: a published folder work version must still be what was published.
+    from .integration.scenario import open_engine
+
+    root, ids = project
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    for frame in (1001, 1002):
+        (plates / f"plate.{frame}.exr").write_bytes(b"exr%d" % frame)
+    eng = open_engine(root)
+    _work, wv, _pv = eng.direct_publish(ids["anim_category"], "plate", plates, "Plate v1")
+    # A work version changed after its save but never published is a note.
+    first = eng.get(ids["model_v1"])
+    (root / first.body["scene_path"]).write_text("saved by the DCC")
+    code, out, _ = _run(capsys, "verify", root)
+    assert code == 0, out
+    assert f"work version v001 ({first.id}): changed after it was saved" in out
+    # A published one that changed is a problem, naming the file.
+    (root / wv.body["scene_path"] / "plate.1002.exr").write_bytes(b"repainted")
+    code, out, _ = _run(capsys, "verify", root)
+    assert code == 1
+    assert "changed after it was published: plate.1002.exr" in out
+
+
 def test_verify_detects_bad_pointers(project, capsys):
     root, ids = project
     store = _store(root)

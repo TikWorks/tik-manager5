@@ -10,6 +10,7 @@ Publish Scene, Load, Import, Reference).
 from __future__ import annotations
 
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt
@@ -455,11 +456,15 @@ class VersionActions:
             return
         scene = version.get("abs_path") or ""
         dcc = normalise_dcc(work.get("dcc"), scene)
-        if not scene or not os.path.isfile(scene):
+        if not scene or not os.path.exists(scene):
             self.set_status("The scene file is missing on disk.", error=True)
             return
         if not dcc or dcc == "standalone":
-            self.reveal_path(scene)
+            # A file in the viewer set for its type; a folder work in the file browser.
+            if os.path.isfile(scene):
+                self.view_file(scene)
+            else:
+                self.reveal_path(scene)
             return
         body = (version.get("record") or {}).get("body") or {}
         exe = DccResolver(self.settings.dcc_executables).resolve(dcc, body.get("dcc_version"))
@@ -616,6 +621,8 @@ class VersionActions:
                         f"{mode.title()} (unprotected)...",
                         lambda m=mode: self.ingest_work_version(version, m),
                     ).setEnabled(not deleted)
+            snapshot = menu.addAction("Publish Snapshot...", lambda: self.publish_snapshot(version))
+            snapshot.setEnabled(not deleted and version.get("scene_exists") is not False)
             menu.addAction("Open folder", lambda: self.reveal_path(version.get("abs_path") or ""))
             menu.addAction(
                 "Copy path",
@@ -644,47 +651,165 @@ class VersionActions:
         )
         menu.exec(pos)
 
-    def work_from_file(self: MainWindow) -> None:
+    def work_from_file(self: MainWindow, paths: list[str] | None = None) -> None:
+        """TM4's Save File as Work, Save Folder as Work and Direct Publish (TM5-107): one
+        dialog for a picked path or for every file and folder dropped on the works. Each
+        is copied in (verified by sha256) as its own work, one after the other in the
+        background; with Publish it now, each becomes a snapshot publish too."""
         category = self.selected_category()
         if category is None:
             self.set_status("Pick a category first.", error=True)
             return
+        paths = [p for p in (paths or []) if p]
+        many = len(paths) > 1
+        where = self.breadcrumb(category["id"])
         dialog = FormDialog(
             self,
-            "New Work from File",
-            f"Copies the file in as v001 of a new work in {self.breadcrumb(category['id'])}.",
+            f"New Works from {len(paths)} Files" if many else "New Work from File",
+            (
+                f"Copies each in as v001 of its own work in {where}, named after it."
+                if many
+                else f"Copies the file or folder in as v001 of a new work in {where}."
+            ),
             action="Create",
         )
-        dialog.add_file("file", "File")
-        dialog.add_text("name", "Name", placeholder="main, blocking, proxy...")
+        if many:
+            names = [f"{os.path.basename(p.rstrip('/'))}  →  {work_name_for(p)}" for p in paths]
+            shown = names[:8] + ([f"and {len(names) - 8} more"] if len(names) > 8 else [])
+            dialog.add_hint("files", "\n".join(shown))
+        else:
+            dialog.add_file("file", "File or folder", folders=True).setText(
+                paths[0] if paths else ""
+            )
+            dialog.add_text("name", "Name", placeholder="main, plate, reference...")
+            if paths:
+                dialog.fields["name"].setText(work_name_for(paths[0]))
+        dialog.add_choice("dcc", "Application", DCC_CHOICES)
+        dialog.add_text("vendor", "Delivered by", placeholder="Vendor or client (optional)")
         dialog.add_notes("notes", "Notes")
+        dialog.add_check("publish", "Publish it now as a snapshot (Direct Publish)")
 
         def validate(d):
-            path = d.value("file").strip()
-            if not path:
-                return "Pick a file."
-            if not os.path.isfile(path):
-                return "That file does not exist."
+            chosen = paths if many else [d.value("file").strip()]
+            if not chosen[0]:
+                return "Pick a file or a folder."
+            missing = [p for p in chosen if not os.path.exists(p)]
+            if missing:
+                return f"{os.path.basename(missing[0])} does not exist."
+            if d.value("publish") and not d.value("notes").strip():
+                return "Say what it is in the notes: a publish needs them."
             return ""
 
+        def apply(values):
+            chosen = paths if many else [values.value("file").strip()]
+            method = "works.direct_publish" if values.value("publish") else "works.create_from_file"
+            results = []
+            for number, path in enumerate(chosen, 1):
+                if many:
+                    text = f"Copying {number} of {len(chosen)}..."
+                    self.background.on_ui(lambda t=text: dialog.ok_button.setText(t))
+                name = values.value("name").strip() if not many else work_name_for(path)
+                try:
+                    results.append(
+                        self.api.call(
+                            method,
+                            category_id=category["id"],
+                            name=name,
+                            file_path=path,
+                            dcc=values.value("dcc"),
+                            notes=values.value("notes").strip(),
+                            vendor=values.value("vendor").strip(),
+                        )
+                    )
+                except HubError as exc:
+                    done = f" The first {len(results)} were added." if results else ""
+                    raise HubError(
+                        f"{os.path.basename(path)}: {exc.message}{done}", exc.type, exc.data
+                    ) from exc
+            return results
+
         dialog.validate = validate
-        dialog.apply = lambda d: self.api.call(
-            "works.create_from_file",
-            category_id=category["id"],
-            name=d.value("name").strip(),
-            file_path=d.value("file").strip(),
-            notes=d.value("notes").strip(),
-        )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            result = dialog.result_value or {}
-            work = result.get("work") or {}
-            version = result.get("work_version") or {}
-            self.reveal_work(work.get("id"), version.get("id"))
+        dialog.apply = apply
+        dialog.background = self.background
+        dialog.busy_text = "Copying in..."
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        results = dialog.result_value or []
+        if not results:
+            return
+        last = results[-1]
+        work = last.get("work") or {}
+        published = last.get("publish_version")
+        if published:
+            self.reveal_work(work.get("id"), published.get("id"), tab=WorksPanel.PUBLISH)
+        else:
+            self.reveal_work(work.get("id"), (last.get("work_version") or {}).get("id"))
+        name = work.get("body", {}).get("name", "the work")
+        if many:
+            verb = "Published" if published else "Added"
+            self.set_status(f"{verb} {len(results)} works from the dropped files.")
+        elif published:
+            number = published.get("body", {}).get("number", 0)
+            self.set_status(f"Published {name} v{number:03d} as a snapshot.")
+        else:
             self.set_status(
-                f"Created {work.get('body', {}).get('name', 'the work')}"
-                if result.get("created")
-                else "Added the file as the next version of the work with that name"
+                f"Created {name}"
+                if last.get("created")
+                else "Added it as the next version of the work with that name"
             )
+
+    def publish_snapshot(self: MainWindow, version: dict[str, Any]) -> None:
+        """TM4's Publish Snapshot: the work version's file or folder, as it is, becomes a
+        publish version. Asks for notes and says what will happen first."""
+        work = self.works_panel.selected_work() or {}
+        path = version.get("abs_path") or ""
+        number = int(version.get("number") or 0)
+        dialog = FormDialog(
+            self,
+            "Publish Snapshot",
+            f"Publishes {os.path.basename(path)} (work version v{number:03d}) as it is: no "
+            "application opens it. The category's checks that need no application run "
+            "first, and the copy is compared with the work version before it is recorded.",
+            action="Publish",
+        )
+        dialog.add_notes("notes", "Notes", placeholder="What is this publish?")
+        dialog.validate = lambda d: "" if d.value("notes").strip() else "Notes are required."
+        dialog.apply = lambda values: self.api.call(
+            "publish_versions.snapshot",
+            work_version_id=version["id"],
+            notes=values.value("notes").strip(),
+        )
+        dialog.background = self.background
+        dialog.busy_text = "Publishing..."
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        record = (dialog.result_value or {}).get("publish_version") or {}
+        self.reveal_work(work.get("id") or version.get("work_id"), record.get("id"), tab=1)
+        self.set_status(
+            f"Published {work.get('label') or 'the work'} "
+            f"v{record.get('body', {}).get('number', 0):03d} as a snapshot of v{number:03d}."
+        )
+
+
+#: The Application choices of New Work from File: from the extension, or a named one.
+DCC_CHOICES = (
+    ("From the file", None),
+    ("Standalone (no application)", "standalone"),
+    ("Maya", "maya"),
+    ("Houdini", "houdini"),
+    ("Nuke", "nuke"),
+    ("Blender", "blender"),
+    ("3ds Max", "3dsmax"),
+)
+
+
+def work_name_for(path: str) -> str:
+    """The work name a dropped file or folder gets: its name without the extension, in the
+    characters work names allow (``SH010 plate.exr`` -> ``SH010_plate``)."""
+    base = os.path.basename(str(path).rstrip("/\\"))
+    stem = base if os.path.isdir(path) else os.path.splitext(base)[0]
+    name = re.sub(r"[^A-Za-z0-9]+", "_", stem).strip("_")
+    return name or "file"
 
 
 class DccActions:

@@ -373,14 +373,54 @@ class Engine:
         file_path: str | os.PathLike[str],
         dcc: str | None = None,
         notes: str = "",
+        vendor: str = "",
     ) -> tuple[Record, Record, bool]:
-        """TM4's New Work from File: copy a file in as v001 of a new work (or the next work
-        version of the live work of that name and DCC). Returns ``(work, work_version,
-        created)``. The DCC comes from the extension unless given; other files are
-        ``standalone``."""
+        """TM4's New Work from File and Save Folder as Work: copy a file or a folder in as
+        v001 of a new work (or the next work version of the live work of that name and
+        DCC), verified by sha256. Returns ``(work, work_version, created)``. The DCC comes
+        from the extension unless given; other files and folders are ``standalone``."""
         return self.works.create_from_file(
-            self.principal, category_id, name, file_path, dcc=dcc, notes=notes
+            self.principal, category_id, name, file_path, dcc=dcc, notes=notes, vendor=vendor
         )
+
+    def publish_snapshot(
+        self,
+        work_version_id: str,
+        notes: str,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+    ) -> Record:
+        """TM4's Publish Snapshot: publish the work version's file or folder as it is, with
+        no DCC. Notes are required; the category's publish gates apply."""
+        record = self.works.publish_snapshot(
+            self.principal,
+            self.publishing,
+            work_version_id,
+            notes,
+            validations=validations,
+            required=self._required(validations, work_version_id),
+        )
+        self._after_publish(record)
+        return record
+
+    def direct_publish(
+        self,
+        category_id: str,
+        name: str,
+        file_path: str | os.PathLike[str],
+        notes: str,
+        dcc: str | None = None,
+        vendor: str = "",
+        validations: Iterable[Mapping[str, Any]] | None = None,
+    ) -> tuple[Record, Record, Record]:
+        """TM4's Direct Publish: a file or folder becomes a work version and its snapshot
+        publish in one step. Returns ``(work, work_version, publish_version)``. Notes are
+        checked before anything is copied."""
+        if not isinstance(notes, str) or not notes.strip():
+            raise ValueError("say what this delivery is: a direct publish needs notes")
+        work, work_version, _created = self.create_work_from_file(
+            category_id, name, file_path, dcc=dcc, notes=notes, vendor=vendor
+        )
+        return work, work_version, self.publish_snapshot(work_version.id, notes, validations)
 
     def rename_work(self, work_id: str, label: str) -> Record:
         """A label annotation; the work's folder and files keep their names."""
@@ -613,6 +653,14 @@ class Engine:
         )
         self._after_publish(record)
         return record
+
+    def category_definition_of(self, category_id: str) -> dict[str, Any]:
+        """The definition of a category (its type, ``validations`` and ``extracts``); {}
+        for a category nobody defined."""
+        category = self.ctx.get(category_id, "category")
+        name = self.ctx.category_path_names(category)[2]
+        found = self.settings().section("categories").get(name)
+        return dict(found) if isinstance(found, Mapping) else {}
 
     def category_definition(self, work_version_id: str) -> dict[str, Any]:
         """The definition of the category a work version is published under (its type,

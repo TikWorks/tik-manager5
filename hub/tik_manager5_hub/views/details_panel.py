@@ -75,6 +75,8 @@ class DetailsPanel(QFrame):
     read_only_requested = Signal(object)
     #: Import or Reference a work version, unprotected: (work version, mode) (TM5-166).
     work_version_ingest_requested = Signal(object, str)
+    #: Publish a work version's file or folder as it is (TM5-107).
+    snapshot_requested = Signal(object)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
     view_requested = Signal(str)
 
@@ -276,7 +278,8 @@ class DetailsPanel(QFrame):
 
         buttons = QHBoxLayout()
         dcc = work.get("dcc") or ""
-        open_button = QPushButton(f"Open in {display_name(dcc)}" if dcc else "Open")
+        named = dcc and normalise_dcc(dcc) not in (None, "standalone")
+        open_button = QPushButton(f"Open in {display_name(dcc)}" if named else "Open")
         set_role(open_button, "primary")
         open_button.setEnabled(bool(version.get("scene_exists")) and not version.get("deleted"))
         open_button.clicked.connect(lambda: self.open_requested.emit(version))
@@ -287,6 +290,19 @@ class DetailsPanel(QFrame):
         buttons.addWidget(open_button, 2)
         buttons.addWidget(folder_button, 1)
         self.body.addLayout(buttons)
+        snapshot = QPushButton("Publish Snapshot...")
+        snapshot.setObjectName("publish_snapshot")
+        set_role(snapshot, "small")
+        snapshot.setToolTip("Publish this file or folder as it is, with no application")
+        snapshot.setEnabled(version.get("scene_exists") is not False and not version.get("deleted"))
+        snapshot.clicked.connect(lambda: self.snapshot_requested.emit(version))
+        line = QHBoxLayout()
+        line.addWidget(snapshot)
+        line.addStretch(1)
+        self.body.addLayout(line)
+        delivered = delivery_text(body)
+        if delivered:
+            self.body.addWidget(_label(delivered, "muted"))
         if (
             self.dcc is not None
             and dcc
@@ -417,9 +433,13 @@ class DetailsPanel(QFrame):
             role = _label(str(element.get("role", "")), "badge", wrap=False)
             row.addWidget(role)
             name = os.path.basename(str(element.get("path", "")))
-            row.addWidget(
-                _label(name + ("  (entry)" if element.get("entry") else ""), wrap=False), 1
-            )
+            text = name + ("  (entry)" if element.get("entry") else "")
+            shown = _label(text, wrap=False)
+            # A long name is cut at the panel's edge, never widening it; hover shows it all.
+            shown.setMinimumWidth(1)
+            shown.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            shown.setToolTip(text)
+            row.addWidget(shown, 1)
             row.addWidget(_label(human_size(element.get("size")), "muted", wrap=False))
             path = str(element.get("abs_path") or "")
             view = QPushButton("View")
@@ -528,6 +548,22 @@ def preview_targets(version: dict[str, Any]) -> list[tuple[str, str]]:
             if first:
                 images.append((f"{seq.get('pattern')} ({role}, images)", os.path.join(root, first)))
     return videos + images
+
+
+def delivery_text(body: dict[str, Any]) -> str:
+    """``Delivered by ACME Scans: SH010_plate, 6 files`` for a work version copied in from
+    outside the project (TM5-107); empty otherwise."""
+    delivery = body.get("delivery") or {}
+    source = str(delivery.get("source_path") or "")
+    if not source:
+        return ""
+    vendor = delivery.get("vendor")
+    text = f"Delivered by {vendor}: " if vendor else "Copied in from "
+    text += os.path.basename(source.rstrip("/\\")) or source
+    files = len(body.get("scene_files") or {})
+    if files:
+        text += f", {files} file{'s' if files != 1 else ''}"
+    return text
 
 
 def element_text(element: dict[str, Any]) -> str:
