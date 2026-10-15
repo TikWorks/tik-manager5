@@ -25,8 +25,8 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari and Katana on the
-     computer,
+     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana and Gaffer
+     on the computer,
      and the Tik Manager 5 panel to Photoshop;
    - **Open Tik Manager Hub** starts the hub.
 
@@ -90,7 +90,7 @@ It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
 `TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE`,
-`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE` or `TIK_KATANA_EXE` (the hub reads the same variables).
+`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE`, `TIK_KATANA_EXE` or `TIK_GAFFER_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -104,6 +104,7 @@ What it writes, all in your own user folders:
 | Substance 3D Painter | `tik_manager5.py` in `Documents\Adobe\Adobe Substance 3D Painter\python\startup` (`~/Documents/...` on macOS and Linux), or in the first folder of `SUBSTANCE_PAINTER_PLUGINS_PATH` when it is set |
 | Mari | `tik_manager5.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux) |
 | Katana | a marked block in `~/.katana/init.py` (the rest of the file is left alone) and the `Shelves/tik_manager5` shelf |
+| Gaffer | `gui/tik_manager5.py` in `~/gaffer/startup`, which every Gaffer version reads |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -239,6 +240,20 @@ per asset, as Tik Manager 4 did), USD through a `UsdIn` node and a `.katana` int
 of its own. Each node is stamped, so the scene inventory lists it and points an Alembic
 or USD reader at a newer publish in place. Missing Files stops a publish whose readers
 lost their files. Tik Manager in Katana needs Katana 7 or newer (Python 3.10).
+
+### Gaffer
+
+The **Tik Manager** menu in every script window has the same three tools; **New Version**
+and **Publish** ask for notes in a dialog and work on the script of the window you used.
+Tik Manager 4 had you copy a file into Gaffer's install folder (lost with every Gaffer
+upgrade); the installer writes it into your own startup folder instead.
+
+Publishing writes the source `.gfr` (a copy: the script keeps its name and unsaved
+state). Ingest brings published scenes (Alembic, USD, SCC, VDB) in through a
+`SceneReader`, images through an `ImageReader` and a `.gfr` into a Box of its own. Each
+node is stamped, so the scene inventory lists it and points a reader at a newer publish
+in place. Missing Files stops a publish whose readers lost their files. Tik Manager in
+Gaffer needs Gaffer 1.3 or newer (Python 3.10).
 
 ### Photoshop
 

@@ -23,6 +23,8 @@ running:
   ``~/Mari/Scripts``), which adds the Tik Manager menu.
 - Katana: a marked block in ``~/.katana/init.py`` and the ``Shelves/tik_manager5`` shelf;
   the rest of ``init.py`` (TM4's block included) is left alone.
+- Gaffer: ``gui/tik_manager5.py`` in the user's startup folder (``~/gaffer/startup``),
+  which every Gaffer version reads.
 - Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
   talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
   the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
@@ -259,6 +261,11 @@ def katana_dir(host: Host) -> Path:
     return host.home / ".katana"
 
 
+def gaffer_startup_dir(host: Host) -> Path:
+    """Gaffer's user startup folder (``~/gaffer/startup``), read by every version."""
+    return host.home / "gaffer" / "startup"
+
+
 def photoshop_dir(host: Host) -> Path:
     """Tik Manager's Photoshop folder: the panel, its ``.ccx`` and the host launcher."""
     if host.system == "windows":
@@ -292,6 +299,9 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
     if dcc == "photoshop":
         folder = photoshop_dir(host)
         return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
+    if dcc == "gaffer":
+        folder = gaffer_startup_dir(host)
+        return [Target(dcc, name, folder)] if mine or folder.parent.is_dir() else []
     if dcc == "katana":
         folder = katana_dir(host)
         return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
@@ -371,7 +381,7 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "krita":
             paths = setup.install(folder, str(bridge), engine_path, str(kritarc_path(host)))
-        elif target.dcc in ("substance", "mari", "katana"):
+        elif target.dcc in ("substance", "mari", "katana", "gaffer"):
             paths = setup.install(folder, str(bridge), engine_path)
         elif target.dcc == "photoshop":
             paths = list(setup.install(folder, str(bridge), engine_path))
@@ -441,9 +451,9 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
                 lines = kritarc.read_text(encoding="utf-8").splitlines()
                 kept = [line for line in lines if not line.startswith("enable_tik_manager5=")]
                 kritarc.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        elif target.dcc in ("substance", "mari"):
+        elif target.dcc in ("substance", "mari", "gaffer"):
             removed = []
-            path = folder / "tik_manager5.py"
+            path = folder / ("gui" if target.dcc == "gaffer" else "") / "tik_manager5.py"
             if path.is_file() and path.read_text(errors="replace").startswith(
                 "# Tik Manager 5 for "
             ):
@@ -508,6 +518,8 @@ def is_installed(host: Host, install: DccInstall) -> bool:
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
     if install.dcc == "photoshop":
         return (photoshop_dir(host) / "plugin" / "tik.json").is_file()
+    if install.dcc == "gaffer":
+        return (gaffer_startup_dir(host) / "gui" / "tik_manager5.py").is_file()
     if install.dcc == "katana":
         return (katana_dir(host) / "Shelves" / "tik_manager5").is_dir()
     if install.dcc == "mari":

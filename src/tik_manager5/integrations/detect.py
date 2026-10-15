@@ -1,5 +1,5 @@
 """Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop, Substance 3D Painter,
-Mari and Katana on this computer.
+Mari, Katana and Gaffer on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -9,7 +9,7 @@ Where it looks, in order (duplicates of one executable are reported once):
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
      ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
      ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
-     ``Mari*``, ``Katana*``, plus the install folders the registry lists (Autodesk,
+     ``Mari*``, ``Katana*``, ``gaffer-*``, plus the install folders the registry lists (Autodesk,
      SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
      ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
@@ -18,7 +18,8 @@ Where it looks, in order (duplicates of one executable are reported once):
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
      ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap,
      ``/opt/krita*``, ``/opt/Adobe/Adobe_Substance_3D_Painter*``, ``/opt/Mari*``,
-     ``/usr/local/Mari*``, ``/opt/Katana*``;
+     ``/usr/local/Mari*``, ``/opt/Katana*``,
+     ``/opt/gaffer-*``;
 
 3. ``PATH``.
 
@@ -51,6 +52,7 @@ DCCS = (
     "substance",
     "mari",
     "katana",
+    "gaffer",
 )
 DISPLAY = {
     "maya": "Maya",
@@ -63,6 +65,7 @@ DISPLAY = {
     "substance": "Substance 3D Painter",
     "mari": "Mari",
     "katana": "Katana",
+    "gaffer": "Gaffer",
 }
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
 MIN_PYTHON = (3, 11)
@@ -81,6 +84,7 @@ _VERSION_DIR = {
     "substance": re.compile(r"^adobe substance 3d painter[- ]?(\d+(?:\.\d+)*)", re.IGNORECASE),
     "mari": re.compile(r"^mari\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
     "katana": re.compile(r"^katana\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
+    "gaffer": re.compile(r"^gaffer-(\d+\.\d+(?:\.\d+)*)", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -91,6 +95,7 @@ _HOUDINI_PYTHON = {"19.0": "3.7", "19.5": "3.9", "20.0": "3.10", "20.5": "3.11",
 _NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
 _KRITA_PYTHON = {"5.1": "3.8", "5.2": "3.10"}
 _MARI_PYTHON = {"5.0": "3.7", "6.0": "3.9", "7.0": "3.10"}
+_GAFFER_PYTHON = {"1.3": "3.10", "1.4": "3.10", "1.5": "3.11"}
 _KATANA_PYTHON = {"5.0": "3.7", "6.0": "3.9", "6.5": "3.9", "7.0": "3.10", "8.0": "3.11"}
 _MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
@@ -300,6 +305,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "substance": ["Adobe/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.exe"],
             "mari": ["Mari*/Bundle/bin/Mari*.exe"],
             "katana": ["Katana*/bin/katanaBin.exe"],
+            "gaffer": ["gaffer-*/bin/gaffer.cmd"],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -325,6 +331,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             ],
             "mari": ["Mari*/Mari*.app/Contents/MacOS/Mari*"],
             "katana": [],
+            "gaffer": ["gaffer-*/bin/gaffer"],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -341,6 +348,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
             "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
             "katana": ["/opt/Katana*/katana", "/usr/local/Katana*/katana"],
+            "gaffer": ["/opt/gaffer-*/bin/gaffer", "/usr/local/gaffer-*/bin/gaffer"],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -362,6 +370,7 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "substance": ["Adobe Substance 3D Painter.exe"],
         "mari": [],
         "katana": ["bin/katanaBin.exe"],
+        "gaffer": ["bin/gaffer.cmd"],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -381,6 +390,7 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "substance": [],
         "mari": ["mari"],
         "katana": ["katana"],
+        "gaffer": ["gaffer"],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -465,6 +475,8 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [install_dir, install_dir / "Python"]
     if dcc == "photoshop":
         return []
+    if dcc == "gaffer":
+        return [install_dir / "bin", install_dir / "lib"]
     if dcc == "katana":
         return [install_dir / "bin", install_dir / "bin" / "python", install_dir / "lib"]
     if dcc == "mari":
@@ -507,6 +519,7 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "substance": ({}, version),
         "mari": (_MARI_PYTHON, version.split("v")[0]),
         "katana": (_KATANA_PYTHON, version.split("v")[0]),
+        "gaffer": (_GAFFER_PYTHON, ".".join(version.split(".")[:2])),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -525,6 +538,7 @@ _UNINSTALL_NAMES = {
     "substance": re.compile(r"^Adobe Substance 3D Painter", re.IGNORECASE),
     "mari": re.compile(r"^Mari\s?\d", re.IGNORECASE),
     "katana": re.compile(r"^Katana\s?\d", re.IGNORECASE),
+    "gaffer": re.compile(r"^Gaffer", re.IGNORECASE),
 }
 
 

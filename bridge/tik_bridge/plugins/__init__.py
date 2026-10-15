@@ -38,6 +38,7 @@ DCC_MODULES = {
     "substance": "substance_painter",
     "mari": "mari",
     "katana": "Katana",
+    "gaffer": "Gaffer",
     # Photoshop runs no Python: its plugins run in Tik Manager's Photoshop host.
     "photoshop": "tik_bridge.photoshop_link",
 }

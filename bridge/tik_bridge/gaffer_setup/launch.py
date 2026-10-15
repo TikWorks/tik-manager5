@@ -1,0 +1,75 @@
+"""What Gaffer's Tik Manager menu runs (``tik_bridge.hub_attach``).
+
+"Tik Manager" opens the hub attached to this Gaffer, owned by the script's window; TM4's
+"New Version" and "Publish" ask for notes in a dialog and run without the hub when the
+script is a work version. TM4 loaded its Qt UI into Gaffer; here the hub is its own
+program.
+
+The hub's requests arrive on the sidecar's server thread and Gaffer's graph may only be
+changed on the UI thread, so they go through :class:`QtMainThread`.
+
+Python 3.9 syntax.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from tik_bridge.handlers.gaffer import GafferHandler
+from tik_bridge.hub_attach import HubAttach
+from tik_bridge.main_thread import QtMainThread
+
+__all__ = ["ATTACH", "MAIN", "MENU_ACTIONS", "menu_action", "notify"]
+
+MAIN = QtMainThread()
+
+
+def _tell(message: str) -> None:
+    from tik_bridge import qt
+
+    qt.QtWidgets.QMessageBox.information(GafferHandler().main_window(), "Tik Manager", message)
+
+
+def _flash(message: str) -> None:
+    print("Tik Manager: " + message)
+
+
+def _ask_notes(title: str, button: str) -> Optional[str]:
+    """Notes from a dialog owned by the script's window; None when cancelled."""
+    from tik_bridge import qt
+
+    text, ok = qt.QtWidgets.QInputDialog.getText(GafferHandler().main_window(), title, "Notes:")
+    return str(text) if ok else None
+
+
+class _Attach(HubAttach):
+    def host(self):
+        MAIN.install()  # on the UI thread: the menu's click
+        return super().host()
+
+
+ATTACH = _Attach(
+    GafferHandler,
+    "Gaffer 1.3 or newer",
+    call_in_main=MAIN.call,
+    tell=_tell,
+    flash=_flash,
+    ask_notes=_ask_notes,
+)
+
+#: The menu's actions: (name, label, what HubAttach runs).
+MENU_ACTIONS = (
+    ("show_hub", "Tik Manager", "open_hub"),
+    ("new_version", "New Version", "increment_version"),
+    ("publish", "Publish", "publish"),
+)
+
+
+def notify(*_args) -> None:
+    """The scripts' signals call this: a script was saved or loaded."""
+    ATTACH.notify()
+
+
+def menu_action(name: str):
+    action = {n: run for n, _label, run in MENU_ACTIONS}[name]
+    return ATTACH.run_action(action)
