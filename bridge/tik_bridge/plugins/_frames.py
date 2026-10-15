@@ -7,9 +7,11 @@ the same key as a setting (``start_frame``...) override it. Here:
 * ``start_frame``/``end_frame`` default to ``None`` in the declared settings, and a ``None``
   is read from the DCC's timeline (the ``ranges`` callable each DCC passes in:
   ``[animation start, min, max, animation end]``) when the extractor runs;
-* :func:`category_settings` gives a category's settings with metadata applied to every key
-  the artist or studio left at its default (TM4's metadata override, without overwriting a
-  value somebody chose).
+* :func:`category_settings` gives a category's settings with metadata applied to every
+  setting bound to a metadata key (``Setting(from_metadata="start_frame")``, TM5-169) that
+  nobody set. TM4 applied any metadata key with a setting's name; only declared bindings
+  apply here. The publish runner has usually applied them already (with their sources);
+  this covers a context built without it.
 
 Python 3.9 syntax: this runs inside DCCs.
 """
@@ -21,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 from tik_manager5.plugins.api import PluginContext, PluginFailure
+from tik_manager5.plugins.settings import Setting
 
 #: Frame-range keys whose ``None`` default means "the timeline's animation range".
 FRAME_KEYS = ("start_frame", "end_frame")
@@ -99,9 +102,14 @@ def category_settings(
         values = dict(merged.get(group) or {})
         base = dict(defaults.get(group) or {})
     metadata = context.metadata or {}
+    schema = extractor.settings_schema()
+    if group is not None:
+        schema = schema.get(group) if isinstance(schema.get(group), Mapping) else {}
     for key in list(values):
-        if key in metadata and values[key] == base.get(key):
-            values[key] = metadata[key]
+        spec = schema.get(key)
+        bound = getattr(spec, "from_metadata", "") if isinstance(spec, Setting) else ""
+        if bound and metadata.get(bound) is not None and values[key] == base.get(key):
+            values[key] = metadata[bound]
     if any(values.get(k, 0) is None for k in FRAME_KEYS):
         _fill(values, ranges())
     return values

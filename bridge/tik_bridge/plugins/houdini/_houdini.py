@@ -189,10 +189,18 @@ def frames_for(extractor: Any, context: PluginContext, groups: Mapping[str, Any]
 def range_group(with_sub_steps: bool) -> Dict[str, Any]:
     group: Dict[str, Any] = {
         "start_frame": Setting(
-            None, type="float", label="Start Frame", help="Empty: the playbar's start."
+            None,
+            type="float",
+            label="Start Frame",
+            help="Empty: the playbar's start.",
+            from_metadata="start_frame",
         ),
         "end_frame": Setting(
-            None, type="float", label="End Frame", help="Empty: the playbar's end."
+            None,
+            type="float",
+            label="End Frame",
+            help="Empty: the playbar's end.",
+            from_metadata="end_frame",
         ),
     }
     if with_sub_steps:

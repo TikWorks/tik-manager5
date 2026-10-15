@@ -56,10 +56,18 @@ class Render(Extractor):
     uses_publish_version = False
     settings = {
         "start_frame": Setting(
-            None, type="float", label="Start Frame", help="Empty: the script's first frame."
+            None,
+            type="float",
+            label="Start Frame",
+            help="Empty: the script's first frame.",
+            from_metadata="start_frame",
         ),
         "end_frame": Setting(
-            None, type="float", label="End Frame", help="Empty: the script's last frame."
+            None,
+            type="float",
+            label="End Frame",
+            help="Empty: the script's last frame.",
+            from_metadata="end_frame",
         ),
         "file_format": Setting(
             "exr",

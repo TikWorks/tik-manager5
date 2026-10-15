@@ -1259,7 +1259,9 @@ CatalogPlugin = {
   scope: string, ignorable: boolean, optional: boolean, extensions: string[],
   dccs: string[],                                  // the DCCs that have it
   dcc_extensions: {[dcc: string]: string[]},       // what it writes in each of them
-  settings: {[key: string]: {default, type, label, choices: any[], help} | {group: {...}}}
+  settings: {[key: string]: {default, type, label, choices: any[], help,
+                             from_metadata?: string}   // the metadata key that feeds it
+                           | {group: {...}}}
 }
 ```
 
@@ -1775,7 +1777,10 @@ PublishPlan = {
   modified: boolean, scene_hash: string | null,
   validations: Check[],                  // state "idle" (or "unavailable")
   extracts: {plugin, label, optional, description, outputs: string[],
-             settings: CatalogPlugin["settings"], values: object}[],
+             settings: CatalogPlugin["settings"], values: object,
+             sources: {[dotted_key: string]: {source: "studio" | "project" | "workflow"
+                       | "category" | "metadata" | "artist", key?: string, from?: string}}}[],
+                                         // where each value came from (TM5-169)
   trackers: {tracker, label, task_id, task, status, statuses: string[], default}[],
                                          // the tracker task the publish posts to, its
                                          // status at the last sync, what the artist may

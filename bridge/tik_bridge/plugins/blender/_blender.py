@@ -59,9 +59,19 @@ def category_settings(
 def range_group(with_sub_steps: bool = False) -> Dict[str, Any]:
     group: Dict[str, Any] = {
         "start_frame": Setting(
-            None, type="float", label="Start Frame", help="Empty: the scene's start."
+            None,
+            type="float",
+            label="Start Frame",
+            help="Empty: the scene's start.",
+            from_metadata="start_frame",
         ),
-        "end_frame": Setting(None, type="float", label="End Frame", help="Empty: the scene's end."),
+        "end_frame": Setting(
+            None,
+            type="float",
+            label="End Frame",
+            help="Empty: the scene's end.",
+            from_metadata="end_frame",
+        ),
     }
     if with_sub_steps:
         group["sub_steps"] = Setting(1, type="int", label="Sub Steps", help="Samples per frame.")

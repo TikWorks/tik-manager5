@@ -31,6 +31,7 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
         "publish",
         "categories",
         "metadata",
+        "plugins",
     ]
 
     with pytest.raises(InvalidParams, match="no studio folder"):

@@ -188,7 +188,7 @@ class _SettingsForm(QGroupBox):
         self.form.addRow(self.note)
         self.editors: dict[tuple[str, ...], tuple[QWidget, dict]] = {}
 
-    def show_plugin(self, plugin: dict | None, category: str, values: dict) -> None:
+    def show_plugin(self, plugin: dict | None, category: str | None, values: dict) -> None:
         while self.form.rowCount() > 1:
             self.form.removeRow(1)
         self.editors = {}
@@ -197,17 +197,25 @@ class _SettingsForm(QGroupBox):
             return
         settings = plugin.get("settings") or {}
         fields: list[tuple[tuple[str, ...], dict]] = []
+        # No category (the Plugin Settings page): every group's fields, labelled by group.
+        group_label = category is None
         for key, spec in settings.items():
             if "group" in spec:
                 # TM4 kept per-category options in groups named after the category.
-                if key.casefold() == category.casefold():
+                if group_label or key.casefold() == category.casefold():
                     fields += [((key, k), s) for k, s in spec["group"].items() if "group" not in s]
             else:
                 fields.append(((key,), spec))
         if not fields:
-            self.note.setText(f"{plugin['label']} has no settings for {category}.")
+            self.note.setText(
+                f"{plugin['label']} has no settings" + ("." if group_label else f" for {category}.")
+            )
             return
-        self.note.setText(f"{plugin['label']} for {category}. Empty fields keep the default.")
+        self.note.setText(
+            f"{plugin['label']}"
+            + ("" if group_label else f" for {category}")
+            + ". Empty fields keep the default."
+        )
         for path, spec in fields:
             current = values
             for part in path:
@@ -215,9 +223,22 @@ class _SettingsForm(QGroupBox):
             editor = self._editor(spec, current if current != {} else None)
             self.editors[path] = (editor, spec)
             label = spec.get("label") or path[-1]
+            if group_label and len(path) > 1:
+                label = f"{path[0]}: {label}"
             if spec.get("help"):
                 editor.setToolTip(spec["help"])
-            self.form.addRow(label, editor)
+            field: QWidget = editor
+            if spec.get("source"):
+                # Where the value comes from (TM5-169): "from SH010's start_frame".
+                field = QWidget()
+                row = QHBoxLayout(field)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.addWidget(editor, 1)
+                source = QLabel(spec["source"])
+                source.setObjectName("source")
+                set_role(source, "muted")
+                row.addWidget(source)
+            self.form.addRow(label, field)
 
     def _editor(self, spec: dict, value: Any) -> QWidget:
         kind = spec.get("type")

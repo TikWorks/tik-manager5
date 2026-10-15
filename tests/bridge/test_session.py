@@ -235,6 +235,7 @@ class _Ctx:
     elements: tuple = ()
     metadata: dict = dataclasses.field(default_factory=dict)
     preview: dict = dataclasses.field(default_factory=dict)
+    metadata_from: dict = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
@@ -721,9 +722,18 @@ def _workflow_plugins():
     class Cache(plugins.Extractor):
         name = "cache_wf"
         role = "alembic"
+        settings = {
+            "Animation": {
+                "start_frame": plugins.Setting(None, type="float", from_metadata="start_frame"),
+                "sub_steps": plugins.Setting(1, type="int"),
+            },
+            # Not bound: a "resolution" metadata key must never reach it (TM5-169).
+            "resolution": plugins.Setting("", type="str"),
+        }
 
         def extract(self, output_dir, context):
             WF_CALLS.append("cache")
+            WF_STATE["cache_settings"] = dict(context.settings)
             if WF_STATE.get("cache_fail"):
                 raise plugins.PluginFailure("Alembic export failed.")
             path = Path(output_dir) / f"cache_v{context.publish_version:03d}.abc"
@@ -1014,3 +1024,39 @@ def test_the_context_knows_the_latest_version_and_ingest_records_its_source(
     ingested = session.ingest_version(first.parent_id).work_version
     source = ingested.body["ingested_from"]
     assert source["path"] == str(outside) and len(source["sha256"]) == 64 and source["host"]
+
+
+def test_plugin_settings_stack_with_their_sources_in_the_provenance(wf_session, project):
+    """TM5-169: the project's plugins settings, metadata bound by declaration, and the
+    artist's edit for this publish, each recorded with where it came from."""
+    engine = project["engine"]
+    engine.set_setting("plugins", "cache_wf", {"Animation": {"sub_steps": 2}, "nope": 1})
+    engine.set_metadata(project["shot"].id, "start_frame", 1001)
+    engine.set_metadata(project["shot"].id, "resolution", [1920, 1080])
+    plan = wf_session.publish_plan()
+    cache = next(e for e in plan["extracts"] if e["plugin"] == "cache_wf")
+    assert cache["values"]["Animation"] == {"start_frame": 1001, "sub_steps": 2}
+    assert cache["sources"]["Animation.start_frame"] == {
+        "source": "metadata",
+        "key": "start_frame",
+        "from": "SH010",
+    }
+    assert cache["sources"]["Animation.sub_steps"] == {"source": "project"}
+
+    result = wf_session.publish("abc", settings={"cache_wf": {"Animation": {"sub_steps": 4}}})
+    assert result.ok, (result.message, result.details)
+    used = WF_STATE["cache_settings"]
+    assert used["Animation"] == {"start_frame": 1001, "sub_steps": 4}
+    assert used["resolution"] == ""  # same name as the metadata key, but not bound
+    assert "Setting not used: cache_wf: project: unknown setting 'nope' ignored" in result.details
+    steps = {s["id"]: s for s in result.publish_version.body["workflow"]["steps"]}
+    assert steps["cache_wf"]["settings"] == {
+        "Animation.start_frame": {
+            "value": 1001,
+            "source": "metadata",
+            "key": "start_frame",
+            "from": "SH010",
+        },
+        "Animation.sub_steps": {"value": 4, "source": "artist"},
+    }
+    assert "settings" not in steps["ngons_wf"]  # nothing set: the plugin's defaults

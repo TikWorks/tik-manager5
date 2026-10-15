@@ -29,10 +29,18 @@ STATIC_CATEGORIES = ("Model", "LookDev", "Assembly")
 def _animated() -> Dict[str, Any]:
     return {
         "start_frame": Setting(
-            None, type="float", label="Start Frame", help="Empty: the timeline's start."
+            None,
+            type="float",
+            label="Start Frame",
+            help="Empty: the timeline's start.",
+            from_metadata="start_frame",
         ),
         "end_frame": Setting(
-            None, type="float", label="End Frame", help="Empty: the timeline's end."
+            None,
+            type="float",
+            label="End Frame",
+            help="Empty: the timeline's end.",
+            from_metadata="end_frame",
         ),
         "sub_steps": Setting(1, type="int", label="Sub Steps", help="Samples per frame."),
         "euler_filter": Setting(False, type="bool", label="Euler Filter"),

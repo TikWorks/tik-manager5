@@ -273,7 +273,7 @@ def test_unknown_studio_settings_are_warned(registry, tmp_path):
             validators=[],
             extractors=["cache"],
         )
-    assert result.warnings == ["cache: unknown setting 'fps' ignored"]
+    assert result.warnings == ["cache: project: unknown setting 'fps' ignored"]
 
 
 class RecordingTransport(FilesystemTransport):

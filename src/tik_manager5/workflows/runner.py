@@ -60,7 +60,12 @@ from tik_manager5.plugins.runner import (
     ValidationReport,
     extract_with,
 )
-from tik_manager5.plugins.settings import SettingsWarning, merge_settings
+from tik_manager5.plugins.settings import (
+    METADATA,
+    ResolvedPluginSettings,
+    SettingsWarning,
+    resolve_settings,
+)
 from tik_manager5.workflows.bind import BoundStep, BoundWorkflow, bind_workflow, default_workflow
 from tik_manager5.workflows.model import Condition, Workflow, WorkflowError
 from tik_manager5.workflows.runs import RunDir, hash_path
@@ -107,6 +112,9 @@ class StepResult:
     cached: bool = False
     inputs_hash: str | None = None
     ignored: bool = False
+    #: The settings the step ran with and where each came from (TM5-169):
+    #: ``ResolvedPluginSettings.to_dict()``; None when it never started.
+    settings: dict[str, Any] | None = None
 
     @property
     def blocks(self) -> bool:
@@ -242,6 +250,13 @@ class WorkflowRunResult:
             entry["state"] = result.state if result is not None else "blocked"
             if result is not None and result.cached:
                 entry["cached"] = True
+            if result is not None and result.settings and result.settings.get("sources"):
+                # Values somebody set (studio, project, category, metadata, the artist),
+                # each with its source; the rest are the plugin's defaults.
+                entry["settings"] = {
+                    key: {"value": _dotted(result.settings["values"], key), **source}
+                    for key, source in sorted(result.settings["sources"].items())
+                }
             steps.append(entry)
         workflow = self.workflow.workflow
         return {
@@ -360,6 +375,7 @@ class WorkflowRunner(PublishRunner):
             dcc_handler=runner.dcc_handler,
             transport=runner.transport,
             studio_settings=runner.studio_settings,
+            plugin_settings=runner.plugin_settings,
         )
 
     # -- workflows ---------------------------------------------------------------
@@ -390,7 +406,9 @@ class WorkflowRunner(PublishRunner):
             if condition is not None:
                 try:
                     plugin = step.info.plugin()
-                    settings = self._merged(plugin, step, None)
+                    settings = self._merged(
+                        plugin, step, None, context, bound.workflow.builtin
+                    ).values
                 except Exception as exc:
                     will_run, reason = False, f"the plugin could not start: {exc}"
                 else:
@@ -551,7 +569,8 @@ class WorkflowRunner(PublishRunner):
 
         try:
             plugin = step.info.plugin()
-            settings = self._merged(plugin, step, notes)
+            resolved = self._merged(plugin, step, notes, context, bound.workflow.builtin)
+            settings = resolved.values
         except Exception as exc:
             message = f"{step.info.label} could not start: {exc}"
             detail = traceback.format_exc()
@@ -606,10 +625,12 @@ class WorkflowRunner(PublishRunner):
             if inputs_hash is not None:
                 reused = self._reuse(run, step, inputs_hash, output, hashes)
                 if reused is not None:
+                    reused.settings = resolved.to_dict()
                     return reused
 
         outcome = self.host.run_step(step, plugin, step_context)
         outcome.inputs_hash = inputs_hash
+        outcome.settings = resolved.to_dict()
         if outcome.state == "failed" and outcome.validation is not None:
             outcome.ignored = outcome.validation.ignorable and bool(
                 {step.id, step.info.name} & ignore
@@ -622,28 +643,36 @@ class WorkflowRunner(PublishRunner):
 
     # -- settings and conditions -------------------------------------------------------
 
-    def _merged(self, plugin: Plugin, step: BoundStep, notes: list[str] | None) -> dict[str, Any]:
-        schema = plugin.settings_schema()
-        merged = merge_settings(
+    def _merged(
+        self,
+        plugin: Plugin,
+        step: BoundStep,
+        notes: list[str] | None,
+        context: PluginContext | None = None,
+        builtin: bool = True,
+    ) -> ResolvedPluginSettings:
+        """The plugin's settings for this step, nearest last: its defaults, the studio's
+        and the project's ``plugins`` settings, the step's own (the category's, or the
+        workflow file's), the metadata bound to a setting, then what the artist set for
+        this publish (TM5-169). Each value keeps its source."""
+        layers = [
+            *self.settings_layers(plugin.name),
+            ("category" if builtin else "workflow", step.step.settings),
+            (METADATA, None),
+            ("artist", getattr(step.step, "run_settings", None)),
+        ]
+        resolved = resolve_settings(
             plugin.default_settings(),
-            self.studio_settings.get(plugin.name),
-            schema=schema,
-            plugin=plugin.name,
-            warn=False,
+            plugin.settings_schema(),
+            layers,
+            metadata=(context.metadata if context is not None else None),
+            metadata_from=(context.metadata_from if context is not None else None),
         )
-        problems = list(merged.warnings)
-        values = merged.values
-        if step.step.settings:
-            again = merge_settings(
-                values, step.step.settings, schema=schema, plugin=plugin.name, warn=False
-            )
-            values = again.values
-            problems.extend(f"step {step.id!r}: {p}" for p in again.warnings)
-        for problem in problems:
+        for problem in resolved.warnings:
             warnings.warn(f"plugin {plugin.name!r}: {problem}", SettingsWarning, stacklevel=4)
             if notes is not None:
                 notes.append(f"{plugin.name}: {problem}")
-        return values
+        return resolved
 
     def _condition_value(
         self, condition: Condition, context: PluginContext, settings: Mapping[str, Any]
@@ -846,3 +875,13 @@ def _relative(path: Path, directory: Path | None) -> str:
 
 def _jsonable(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
+
+
+def _dotted(values: Mapping[str, Any], key: str) -> Any:
+    """``values["Animation"]["start_frame"]`` for ``"Animation.start_frame"``."""
+    current: Any = values
+    for part in key.split("."):
+        if not isinstance(current, Mapping):
+            return None
+        current = current.get(part)
+    return current

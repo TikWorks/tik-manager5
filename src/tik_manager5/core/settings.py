@@ -25,6 +25,7 @@ This module needs no index: names, declarations and value checks only.
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -507,6 +508,15 @@ SECTIONS: dict[str, Section] = {
             "with, and its choices.",
             definitions=True,
         ),
+        Section(
+            "plugins",
+            "Plugin Settings",
+            ("project", "studio"),
+            "Each validator's and extractor's settings for every publish here: the "
+            "studio's, then the project's on top. A category's own settings, metadata a "
+            "setting follows, and the artist's edit in the Publish window come after.",
+            definitions=True,
+        ),
     )
 }
 
@@ -561,6 +571,8 @@ def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
         key = md.check_key(key)
         if section_name == "categories":
             return _check_category(key, value)
+        if section_name == "plugins":
+            return _check_plugin_settings(key, value)
         return _check_metadata_definition(key, value)
     definition = sec.key(key)
     if definition is None:
@@ -614,6 +626,18 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
         if cleaned:
             out["settings"] = cleaned
     return out
+
+
+def _check_plugin_settings(name: str, value: Any) -> dict[str, Any]:
+    """One plugin's settings: ``{setting: value}``, groups as nested objects. Which keys
+    the plugin declares is checked when it runs (an unknown one is reported, not used),
+    since the plugin may not be installed where the setting is written."""
+    if not isinstance(value, Mapping) or not all(isinstance(k, str) and k for k in value):
+        raise InvalidSetting(f"plugin {name}: give an object of setting: value")
+    try:
+        return json.loads(json.dumps(dict(value)))
+    except (TypeError, ValueError):
+        raise InvalidSetting(f"plugin {name}: values must be JSON (text, numbers, lists)") from None
 
 
 def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:

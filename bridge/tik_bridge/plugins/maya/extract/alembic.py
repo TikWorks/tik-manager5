@@ -28,10 +28,18 @@ BASE_FLAGS = "-uvWrite -worldSpace -writeUVSets -renderableOnly -writeVisibility
 def _range(with_sub_steps: bool) -> Dict[str, Any]:
     group: Dict[str, Any] = {
         "start_frame": Setting(
-            None, type="float", label="Start Frame", help="Empty: the timeline's start."
+            None,
+            type="float",
+            label="Start Frame",
+            help="Empty: the timeline's start.",
+            from_metadata="start_frame",
         ),
         "end_frame": Setting(
-            None, type="float", label="End Frame", help="Empty: the timeline's end."
+            None,
+            type="float",
+            label="End Frame",
+            help="Empty: the timeline's end.",
+            from_metadata="end_frame",
         ),
     }
     if with_sub_steps:

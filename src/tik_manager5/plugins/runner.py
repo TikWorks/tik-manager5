@@ -37,7 +37,12 @@ from tik_manager5.plugins.api import (
 )
 from tik_manager5.plugins.dcc import DccHandler, FilesystemTransport, Transport
 from tik_manager5.plugins.registry import PluginRegistry
-from tik_manager5.plugins.settings import SettingsWarning, merge_settings
+from tik_manager5.plugins.settings import (
+    METADATA,
+    SettingsWarning,
+    merge_settings,
+    resolve_settings,
+)
 
 __all__ = [
     "ValidationReport",
@@ -114,6 +119,9 @@ class PublishRunner:
     """Run the publish plugins of one DCC.
 
     ``studio_settings`` is the project's override, ``{plugin_name: {key: value}}``.
+    ``plugin_settings`` are the scoped layers under it, nearest last:
+    ``[("studio", {plugin: {...}}), ("project", {plugin: {...}})]`` (TM5-169). The
+    record's metadata goes on top of them, through each setting's ``from_metadata``.
     """
 
     def __init__(
@@ -124,12 +132,23 @@ class PublishRunner:
         dcc_handler: DccHandler | None = None,
         transport: Transport | None = None,
         studio_settings: Mapping[str, Mapping[str, Any]] | None = None,
+        plugin_settings: Sequence[tuple[str, Mapping[str, Mapping[str, Any]]]] = (),
     ) -> None:
         self.registry = registry
         self.dcc = dcc
         self.dcc_handler = dcc_handler
         self.transport = transport or FilesystemTransport()
         self.studio_settings = dict(studio_settings or {})
+        self.plugin_settings = [(str(s), dict(v or {})) for s, v in plugin_settings]
+
+    def settings_layers(self, plugin_name: str) -> list[tuple[str, Mapping[str, Any] | None]]:
+        """The scoped settings of one plugin, farthest first, then the metadata layer."""
+        layers: list[tuple[str, Mapping[str, Any] | None]] = [
+            (source, values.get(plugin_name)) for source, values in self.plugin_settings
+        ]
+        if self.studio_settings:
+            layers.append(("project", self.studio_settings.get(plugin_name)))
+        return layers
 
     # -- public --------------------------------------------------------------
 
@@ -271,12 +290,12 @@ class PublishRunner:
     def _configure(
         self, plugin: Plugin, context: PluginContext, notes: list[str] | None
     ) -> PluginContext:
-        merged = merge_settings(
+        merged = resolve_settings(
             plugin.default_settings(),
-            self.studio_settings.get(plugin.name),
-            schema=plugin.settings_schema(),
-            plugin=plugin.name,
-            warn=False,
+            plugin.settings_schema(),
+            [*self.settings_layers(plugin.name), (METADATA, None)],
+            metadata=context.metadata,
+            metadata_from=context.metadata_from,
         )
         for problem in merged.warnings:
             warnings.warn(f"plugin {plugin.name!r}: {problem}", SettingsWarning, stacklevel=4)

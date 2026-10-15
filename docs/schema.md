@@ -273,8 +273,21 @@ the built-in default.
   studio) holds `fps`, `frame_range` and `dcc_version`, each `warn`, `block` or `off`: the
   pre-flight's policies (TM5-153, see Metadata). `categories` and `metadata` hold definitions, merged name by name across the scopes:
   a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
-  enum}` (TM4's types). The user's own file holds `general` (`studio_folder`,
-  `user_templates`) and `viewers`.
+  enum}` (TM4's types). `plugins` (Plugin Settings, project and studio, TM5-169) holds
+  one definition per plugin name, `{setting: value}` with groups as nested objects; the
+  project's entry goes on top of the studio's setting by setting, never replacing it whole.
+  The user's own file holds `general` (`studio_folder`, `user_templates`) and `viewers`.
+- A publish resolves each plugin's settings in this order, nearest last: the plugin's
+  default, the studio's `plugins` entry, the project's, the step's own (the category's
+  `settings`, or a workflow file's), the metadata a setting follows, then the artist's
+  value for this publish (the Publish window). Metadata reaches a setting only through a
+  declared binding, `Setting(None, from_metadata="start_frame")`: TM4 applied any metadata
+  key with a setting's name, so a `resolution` key could change a texture size by
+  accident. Each step of a publish version's `workflow` provenance lists the values that
+  were not the plugin's default under `settings`, each with its `source` (`studio`,
+  `project`, `category`, `workflow`, `metadata` with the metadata `key` and the record it
+  came `from`, or `artist`). A setting a plugin does not declare, or of the wrong type, is
+  not used and the publish says so.
 - The studio record lives in the studio folder's own store, `<studio folder>/.tik-studio`, and
   has a fixed id so concurrent first writers create one record.
 

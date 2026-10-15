@@ -47,14 +47,25 @@ class Preview(Extractor):
     settings = {
         "cameras": Setting([], type="list", label="Cameras", help="Empty: every camera."),
         "start_frame": Setting(
-            None, type="float", label="Start Frame", help="Empty: the scene's start."
+            None,
+            type="float",
+            label="Start Frame",
+            help="Empty: the scene's start.",
+            from_metadata="start_frame",
         ),
-        "end_frame": Setting(None, type="float", label="End Frame", help="Empty: the scene's end."),
+        "end_frame": Setting(
+            None,
+            type="float",
+            label="End Frame",
+            help="Empty: the scene's end.",
+            from_metadata="end_frame",
+        ),
         "resolution": Setting(
             list(_preview.DEFAULT_RESOLUTION),
             type="vector2Int",
             label="Resolution",
             help="Kept at 1920x1080: the task's metadata, then the project's preview size.",
+            from_metadata="resolution",
         ),
         "file_format": Setting("jpg", type="str", label="Format", choices=FORMATS),
         "convert": Setting(

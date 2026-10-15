@@ -1009,6 +1009,7 @@ class Session:
             category=ctx.category,
             name=ctx.work_name,
             metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
         )
         try:
@@ -1076,6 +1077,7 @@ class Session:
                 category=ctx.category,
                 name=ctx.work_name,
                 metadata=self.metadata(ctx.work_id),
+                metadata_from=self.metadata_from(ctx.work_id),
                 preview=self.preview_settings(),
             )
             values = self._preview_values(runner, plugin, ctx, context)
@@ -1127,6 +1129,27 @@ class Session:
         except Exception as exc:
             LOG.debug("could not read the metadata of %s: %s", record_id, exc)
             return {}
+
+    def metadata_from(self, record_id: str) -> dict:
+        """Which record set each metadata key a record sees (``{"start_frame": "SH010"}``),
+        for the settings' sources (TM5-169). Empty when it cannot be read."""
+        try:
+            return {
+                item.key: str(item.source.label or item.source.kind)
+                for item in self.engine.metadata(record_id)
+            }
+        except Exception as exc:
+            LOG.debug("could not read the metadata sources of %s: %s", record_id, exc)
+            return {}
+
+    def plugin_layers(self) -> list:
+        """The studio's and the project's ``plugins`` settings, as the runner's layers
+        (TM5-169). Empty when they cannot be read: plugins then use their defaults."""
+        try:
+            return self.engine.settings().plugin_layers()
+        except Exception as exc:
+            LOG.debug("could not read the plugin settings: %s", exc)
+            return []
 
     def preview_settings(self) -> dict:
         """The project's preview settings (resolution, HUDs, ffmpeg...). Empty when they
@@ -1298,6 +1321,8 @@ class Session:
         None when no plugin runs here (the publish copies the scene file)."""
         root = str(self.engine.project_root)
         if self._runner_checked and self._runner_root in (None, root):
+            if self._runner is not None:  # settings may have changed since it loaded
+                self._runner.plugin_settings = self.plugin_layers()
             return self._runner
         self._runner_checked = True
         self._runner_root = root
@@ -1332,6 +1357,7 @@ class Session:
         if not registry.plugins("extractor", dcc):
             registry.register(SceneCopy, origin="builtin")
         self._runner = WorkflowRunner(registry, dcc, dcc_handler=self.handler)
+        self._runner.plugin_settings = self.plugin_layers()
         return self._runner
 
     # -- checks --------------------------------------------------------------------------
@@ -1371,6 +1397,7 @@ class Session:
                 category=ctx.category,
                 name=ctx.work_name,
                 metadata=self.metadata(ctx.work_id),
+                metadata_from=self.metadata_from(ctx.work_id),
                 preview=self.preview_settings(),
             )
         overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
@@ -1514,10 +1541,12 @@ class Session:
             category=ctx.category,
             name=ctx.work_name,
             metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
         )
         workflow = self._workflow_for(runner, ctx, context, out)
-        workflow = _tailored(workflow, runner, self._publish_options, out)
+        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        workflow = _tailored(workflow, runner, self._publish_options, out, overrides)
         tickets = []
         current = [ctx]
 
@@ -1549,6 +1578,8 @@ class Session:
                 self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
             raise
         ctx = current[0]
+        # A setting a plugin does not have, or of the wrong type, was not used: say so.
+        out.extend("Setting not used: %s" % w for w in result.warnings)
         for step in result.steps:
             if step.kind == "validator" and step.validation is not None:
                 if step.target == "scene" or step.state == "failed":
@@ -1657,6 +1688,7 @@ class Session:
             category=ctx.category,
             name=ctx.work_name,
             metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
         )
         workflow = self._workflow_for(runner, ctx, context, out)
@@ -1689,9 +1721,12 @@ class Session:
                 continue
             info = registry.get("extractor", step.plugin, runner.dcc)
             plugin = info.plugin()
-            values = runner._merged(plugin, _StepView(step), None)
-            if overrides.get(step.plugin):
-                values = dict(values, **overrides[step.plugin])
+            if overrides.get(step.plugin) and not step.settings:
+                step = dataclasses.replace(step, settings=dict(overrides[step.plugin]))
+            resolved = runner._merged(
+                plugin, _StepView(step), None, context, getattr(workflow, "builtin", True)
+            )
+            values = resolved.values
             extracts.append(
                 {
                     "plugin": step.plugin,
@@ -1704,6 +1739,8 @@ class Session:
                     ],
                     "settings": _schema(plugin.settings_schema()),
                     "values": _jsonable(values),
+                    # Where each value that is not the plugin's default came from.
+                    "sources": _jsonable(resolved.sources),
                 }
             )
         return dict(
@@ -1743,6 +1780,7 @@ class Session:
             category=ctx.category,
             name=ctx.work_name,
             metadata=self.metadata(ctx.work_id),
+            metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
         )
         # Validate before claiming, so a failed check does not burn a publish version number.
@@ -2655,13 +2693,19 @@ class _StepView:
         self.id = step.id
 
 
-def _tailored(workflow, runner, options, out):
-    """``workflow`` without the optional extracts the artist switched off and with the
-    artist's settings for this publish on its steps. Only a built-in (straight line)
-    workflow is changed; a studio's workflow file runs as written."""
+def _tailored(workflow, runner, options, out, overrides=None):
+    """``workflow`` without the optional extracts the artist switched off, with the
+    category's own plugin settings on its steps (``overrides``: the default workflow has
+    none of its own) and the artist's settings for this publish as each step's
+    ``run_settings`` (applied last and recorded as the artist's, TM5-169). Only a
+    built-in (straight line) workflow is changed; a studio's workflow file runs as
+    written."""
     skip = set(options.get("skip") or ())
     chosen = options.get("settings") or {}
-    if workflow is None or not getattr(workflow, "builtin", False) or not (skip or chosen):
+    overrides = overrides or {}
+    if workflow is None or not getattr(workflow, "builtin", False):
+        return workflow
+    if not (skip or chosen or overrides):
         return workflow
     steps = []
     for step in workflow.steps:
@@ -2678,10 +2722,10 @@ def _tailored(workflow, runner, options, out):
                 out.append("%s: skipped (switched off for this publish)." % step.plugin)
                 continue
             out.append("%s cannot be switched off; it ran." % step.plugin)
+        if overrides.get(step.plugin) and not step.settings:
+            step = dataclasses.replace(step, settings=dict(overrides[step.plugin]))
         if chosen.get(step.plugin):
-            merged = dict(step.settings or {})
-            merged.update(chosen[step.plugin])
-            step = dataclasses.replace(step, settings=merged)
+            step = dataclasses.replace(step, run_settings=dict(chosen[step.plugin]))
         steps.append(step)
     if any(s.kind == "extractor" for s in workflow.steps) and not any(
         s.kind == "extractor" for s in steps

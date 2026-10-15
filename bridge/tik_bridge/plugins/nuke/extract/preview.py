@@ -53,16 +53,25 @@ class Preview(Extractor):
             [], type="list", label="Sources", help="Empty: what the active Viewer shows."
         ),
         "start_frame": Setting(
-            None, type="float", label="Start Frame", help="Empty: the script's first frame."
+            None,
+            type="float",
+            label="Start Frame",
+            help="Empty: the script's first frame.",
+            from_metadata="start_frame",
         ),
         "end_frame": Setting(
-            None, type="float", label="End Frame", help="Empty: the script's last frame."
+            None,
+            type="float",
+            label="End Frame",
+            help="Empty: the script's last frame.",
+            from_metadata="end_frame",
         ),
         "resolution": Setting(
             list(DEFAULT_RESOLUTION),
             type="vector2Int",
             label="Resolution",
             help="Kept at 1920x1080: the task's metadata, then the project's preview size.",
+            from_metadata="resolution",
         ),
         "convert": Setting(
             None,

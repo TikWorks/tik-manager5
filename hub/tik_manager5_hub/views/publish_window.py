@@ -578,8 +578,10 @@ class PublishWindow(QDialog):
         extract = self.extracts.item(rows[0].row(), 1).data(Qt.ItemDataRole.UserRole + 1)
         self._shown_extract = extract["plugin"]
         plugin = {"label": extract["label"], "settings": extract.get("settings") or {}}
-        # The fields show this category's values as their defaults.
+        # The fields show this category's values as their defaults, and where each value
+        # that is not the plugin's own default came from (TM5-169).
         _with_defaults(plugin["settings"], extract.get("values") or {})
+        _with_sources(plugin["settings"], extract.get("sources") or {})
         self.form.show_plugin(
             plugin, self.plan.get("category", ""), self._extract_values.get(extract["plugin"], {})
         )
@@ -609,3 +611,31 @@ def _with_defaults(schema: dict[str, Any], values: dict[str, Any]) -> None:
             _with_defaults(spec["group"], values.get(key) or {})
         elif key in values:
             spec["default"] = values[key]
+
+
+def source_text(source: dict[str, Any]) -> str:
+    """``from SH010's start_frame`` for a value's source (TM5-169)."""
+    kind = source.get("source")
+    if kind == "metadata":
+        where = source.get("from") or "the metadata"
+        return f"from {where}'s {source.get('key', '')}".rstrip()
+    return {
+        "studio": "studio setting",
+        "project": "project setting",
+        "category": "category setting",
+        "workflow": "workflow setting",
+        "artist": "set for this publish",
+    }.get(str(kind), str(kind or ""))
+
+
+def _with_sources(schema: dict[str, Any], sources: dict[str, Any], prefix: str = "") -> None:
+    """Put each value's source on its field (``spec["source"]``), and say which metadata
+    a bound setting follows when nothing sets it yet."""
+    for key, spec in schema.items():
+        dotted = f"{prefix}{key}"
+        if "group" in spec:
+            _with_sources(spec["group"], sources, f"{dotted}.")
+        elif dotted in sources:
+            spec["source"] = source_text(sources[dotted])
+        elif spec.get("from_metadata"):
+            spec["source"] = f"follows {spec['from_metadata']} metadata"

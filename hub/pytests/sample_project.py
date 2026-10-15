@@ -896,7 +896,16 @@ class Alembic(Extractor):
     label = "Alembic"
     dcc = "maya"
     extensions = (".abc",)
-    settings = {"Animation": {"sub_steps": Setting(1, type="int", label="Sub Steps")}}
+    # As the real one: the frame range follows the start_frame / end_frame metadata.
+    settings = {
+        "Animation": {
+            "start_frame": Setting(
+                None, type="float", label="Start Frame", from_metadata="start_frame"
+            ),
+            "end_frame": Setting(None, type="float", label="End Frame", from_metadata="end_frame"),
+            "sub_steps": Setting(1, type="int", label="Sub Steps"),
+        }
+    }
 
     def extract(self, output_dir, context):
         steps = context.settings.get("Animation", {}).get("sub_steps", 1)

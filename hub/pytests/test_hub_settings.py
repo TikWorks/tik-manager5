@@ -107,6 +107,7 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
         "Publishing",
         "Categories",
         "Metadata",
+        "Plugin Settings",
     ]
 
     # A studio category for asset tasks, and the project archives Temp.
@@ -313,3 +314,21 @@ def test_category_settings_for_one_plugin(qtbot, opened):
     fields[("Animation", "start_frame")].setText("1001")
     value = editor.value()
     assert value["settings"] == {"alembic": {"Animation": {"sub_steps": 4, "start_frame": 1001.0}}}
+
+
+def test_plugin_settings_page_sets_a_plugin_for_the_project(qtbot, opened):
+    """TM5-169: Project > Plugin Settings, one plugin at a time; a bound setting says
+    which metadata it follows."""
+    dialog = _dialog(qtbot, opened, "project/plugins")
+    assert "Plugin Settings" in _nav(dialog)["Project  ·  Demo Show"]
+    page = dialog.pages["project/plugins"]
+    page.select("alembic")
+    fields = {path: widget for path, (widget, _spec) in page.form.editors.items()}
+    assert ("Fx", "sub_steps") in fields and ("Animation", "sub_steps") in fields
+    sources = [label.text() for label in page.form.findChildren(QLabel, "source")]
+    assert "follows start_frame metadata" in sources
+    fields[("Animation", "sub_steps")].setText("3")
+    fields[("Animation", "sub_steps")].editingFinished.emit()
+    assert dialog.apply()
+    item = _item(opened, "plugins", "alembic")
+    assert item["scopes"] == {"project": {"Animation": {"sub_steps": 3}}}

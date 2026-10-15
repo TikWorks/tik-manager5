@@ -95,6 +95,8 @@ def schema_dict(schema: Mapping[str, Any]) -> dict[str, Any]:
                 "label": item.label or key.replace("_", " ").capitalize(),
                 "choices": list(item.choices),
                 "help": item.help,
+                # The metadata key it follows when the record's metadata sets it (TM5-169).
+                "from_metadata": item.from_metadata,
             }
         elif isinstance(item, Mapping):
             out[key] = {"group": schema_dict(item)}

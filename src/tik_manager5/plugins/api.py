@@ -195,6 +195,9 @@ class PluginContext:
     #: The project's preview settings (``preview`` section of ``tik_manager5.core.settings``:
     #: resolution, HUDs, viewport, conversion), for extractors that make previews.
     preview: Mapping[str, Any] = field(default_factory=dict)
+    #: Which record set each ``metadata`` key (``{"start_frame": "SH010"}``), so the
+    #: Publish window and the publish's provenance can say where a value came from.
+    metadata_from: Mapping[str, str] = field(default_factory=dict)
 
     def with_settings(self, settings: Mapping[str, Any]) -> PluginContext:
         return replace(self, settings=dict(settings))

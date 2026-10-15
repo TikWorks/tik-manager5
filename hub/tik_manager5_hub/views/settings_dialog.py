@@ -32,6 +32,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -58,7 +60,11 @@ from tik_manager5_hub.dccs import (
 )
 from tik_manager5_hub.settings import THEMES, HubSettings
 from tik_manager5_hub.theme import set_role
-from tik_manager5_hub.views.category_publish import CategoryPublishDialog, summary
+from tik_manager5_hub.views.category_publish import (
+    CategoryPublishDialog,
+    _SettingsForm,
+    summary,
+)
 
 __all__ = ["SettingsDialog"]
 
@@ -239,6 +245,110 @@ class _Page(QScrollArea):
 
     def finish(self) -> None:
         self.layout_.addStretch(1)
+
+
+class _PluginsPage(_Page):
+    """Plugin Settings at one scope (TM5-169): pick a validator or extractor, set its
+    values for every publish of the studio or the project. Empty fields inherit (the
+    placeholder shows what), and a setting bound to metadata says which key it follows."""
+
+    def __init__(self, dialog: SettingsDialog, scope: str, section: dict, items: dict, where=""):
+        super().__init__(section["label"], section.get("help", ""), where)
+        self.dialog, self.scope, self.section = dialog, scope, section["name"]
+        self.items = {k: v for (s, k), v in items.items() if s == self.section}
+        self.catalog_plugins: list[dict[str, Any]] = []
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.plugins = QListWidget()
+        self.plugins.setMinimumWidth(220)
+        self.plugins.currentItemChanged.connect(lambda _c, _p: self._show())
+        row.addWidget(self.plugins)
+        self.form = _SettingsForm()
+        row.addWidget(self.form, 1)
+        self.add(body, 1)
+        self.shown: str | None = None
+        self.loaded = False
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        super().showEvent(event)
+        self.load()
+
+    def load(self) -> None:
+        """List the catalog's plugins that have settings (read once, when first shown)."""
+        if self.loaded:
+            return
+        self.loaded = True
+        catalog = self.dialog.catalog() or {}
+        self.catalog_plugins = [p for p in catalog.get("plugins") or [] if p.get("settings")]
+        for plugin in self.catalog_plugins:
+            set_here = self.scope in (self.items.get(plugin["name"], {}).get("scopes") or {})
+            text = f"{plugin['label']}  ·  {plugin['kind']}" + ("  ·  set" if set_here else "")
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, plugin["name"])
+            self.plugins.addItem(item)
+        if self.plugins.count():
+            self.plugins.setCurrentRow(0)
+
+    def select(self, name: str) -> None:
+        self.load()
+        for row in range(self.plugins.count()):
+            if self.plugins.item(row).data(Qt.ItemDataRole.UserRole) == name:
+                self.plugins.setCurrentRow(row)
+
+    def _values(self, name: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(this scope's values, what it inherits) for one plugin."""
+        item = self.items.get(name, {"scopes": {}, "default": None})
+        pending = self.dialog.pending_value(self.scope, self.section, name)
+        here = (item.get("scopes") or {}).get(self.scope) or {}
+        if pending is not _NOTHING:
+            here = pending or {}
+        return dict(here), dict(inherited(item, self.scope)[0] or {})
+
+    def _show(self) -> None:
+        current = self.plugins.currentItem()
+        name = current.data(Qt.ItemDataRole.UserRole) if current else None
+        self.shown = name
+        plugin = next((p for p in self.catalog_plugins if p["name"] == name), None)
+        if plugin is None:
+            self.form.show_plugin(None, None, {})
+            return
+        here, above = self._values(name)
+        spec = {"label": plugin["label"], "settings": _deep_copy(plugin.get("settings") or {})}
+        _inherit(spec["settings"], above)
+        self.form.show_plugin(spec, None, here)
+        for editor, _spec in self.form.editors.values():
+            if isinstance(editor, QComboBox):
+                editor.currentIndexChanged.connect(lambda _i: self._edited())
+            else:
+                editor.editingFinished.connect(self._edited)
+
+    def _edited(self) -> None:
+        if self.shown is None:
+            return
+        values = self.form.values()
+        self.dialog.stage(self.scope, self.section, self.shown, values or None)
+
+
+def _deep_copy(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _deep_copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_deep_copy(v) for v in value]
+    return value
+
+
+def _inherit(schema: dict[str, Any], values: dict[str, Any]) -> None:
+    """Show inherited ``values`` (the studio's, on the project page) as the defaults, and
+    a bound setting's metadata key in its tooltip."""
+    for key, spec in schema.items():
+        if "group" in spec:
+            _inherit(spec["group"], values.get(key) or {})
+            continue
+        if key in values:
+            spec["default"] = values[key]
+        if spec.get("from_metadata"):
+            spec["source"] = f"follows {spec['from_metadata']} metadata"
 
 
 def _unused_here(definition: dict[str, Any], dcc: str | None) -> str:
@@ -926,11 +1036,13 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
-            for name in ("preview", "checks", "publish", "categories", "metadata"):
+            for name in ("preview", "checks", "publish", "categories", "metadata", "plugins"):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
                     continue
                 cls = _DefinitionsPage if section["definitions"] else _KeysPage
+                if name == "plugins":
+                    cls = _PluginsPage
                 self._add_page(
                     group,
                     f"{scope}/{name}",

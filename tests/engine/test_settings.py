@@ -262,6 +262,7 @@ def test_resolve_without_a_project(studio_dir):
         "publish",
         "categories",
         "metadata",
+        "plugins",
     ]
 
 
@@ -271,3 +272,21 @@ def test_engine_without_studio(backend, tmp_path, studio_dir):
     engine.create_project("Demo")
     assert engine.studio() is None
     assert engine.settings().where["studio"] is None
+
+
+def test_plugin_settings_layer_studio_under_project(studio_dir, engine, shot):
+    """TM5-169: one ``plugins`` entry per plugin, at the studio and the project; the
+    runner gets them as layers so each value keeps its scope."""
+    studio = engine.studio()
+    studio.max_age = 0
+    studio.set("plugins", "alembic", {"Animation": {"sub_steps": 2}})
+    engine.set_setting("plugins", "alembic", {"Fx": {"sub_steps": 4}})
+    engine.set_setting("plugins", "fbx", {"bake_step": 2})
+    assert engine.settings().plugin_layers() == [
+        ("studio", {"alembic": {"Animation": {"sub_steps": 2}}}),
+        ("project", {"alembic": {"Fx": {"sub_steps": 4}}, "fbx": {"bake_step": 2}}),
+    ]
+    with pytest.raises(st.InvalidSetting, match="setting: value"):
+        engine.set_setting("plugins", "alembic", ["not", "an", "object"])
+    with pytest.raises(st.InvalidSetting, match="set for the project or studio"):
+        st.check_value("plugins", "alembic", {}, "user")
