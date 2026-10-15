@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
-from tik_manager5_hub.dccs import display_name
+from tik_manager5_hub.dccs import display_name, has_scene_for, normalise_dcc
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
 from tik_manager5_hub.views.thumbs import thumbnails
@@ -67,6 +67,8 @@ class DetailsPanel(QFrame):
     set_live_requested = Signal(object)
     #: Show what a version used and who uses its work's publish (TM5-30).
     dependencies_requested = Signal(object)
+    #: Open a publish version's source and save it as a new work version (TM5-115).
+    work_from_publish_requested = Signal(object)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
     view_requested = Signal(str)
 
@@ -300,7 +302,11 @@ class DetailsPanel(QFrame):
         self.body.addWidget(path)
         if scene and not version.get("scene_exists"):
             self.body.addWidget(_label("The scene file is missing on disk.", "danger"))
-        if body.get("derived_from"):
+        if body.get("from_publish_version"):
+            self.body.addWidget(
+                _label("Saved from a publish version (Work from Publish).", "muted")
+            )
+        elif body.get("derived_from"):
             self.body.addWidget(_label("Saved from another version (a fork).", "muted"))
         self._inputs(version)
         self.body.addStretch(1)
@@ -341,6 +347,24 @@ class DetailsPanel(QFrame):
         reveal.clicked.connect(lambda: self.reveal_requested.emit(folder))
         buttons.addWidget(reveal, 1)
         self.body.addLayout(buttons)
+        if (
+            self.dcc is not None
+            and normalise_dcc(work.get("dcc")) == normalise_dcc(self.dcc.get("name"))
+            and has_scene_for(version, self.dcc)
+        ):
+            name = display_name(self.dcc.get("name"))
+            again = QPushButton("Work from This Publish...")
+            again.setObjectName("work_from_publish")
+            again.setToolTip(
+                f"Open the published scene in {name} and save it at once as a new work "
+                "version, so the published file is never edited"
+            )
+            again.setEnabled(not version.get("deleted"))
+            again.clicked.connect(lambda: self.work_from_publish_requested.emit(version))
+            line = QHBoxLayout()
+            line.addWidget(again)
+            line.addStretch(1)
+            self.body.addLayout(line)
 
         edit = QPushButton("Edit notes")
         edit.clicked.connect(lambda: self.edit_notes_requested.emit(version))

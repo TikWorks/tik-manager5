@@ -489,10 +489,18 @@ class Engine:
         derived_from: str | OpenContext | None = None,
         *,
         file_format: str | None = None,
+        from_publish_version: str | None = None,
     ) -> Record:
-        """Save the open scene as the next work version (TM4's Increment Version)."""
+        """Save the open scene as the next work version (TM4's Increment Version).
+        ``from_publish_version``: the scene is that publish version's source (TM5-115)."""
         return self.work_versions.new_work_version(
-            work_id, self.principal, handler, notes, derived_from, file_format=file_format
+            work_id,
+            self.principal,
+            handler,
+            notes,
+            derived_from,
+            file_format=file_format,
+            from_publish_version=from_publish_version,
         )
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:

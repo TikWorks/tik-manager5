@@ -224,6 +224,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.bundle_requested.connect(self.ingest_pieces)
         self.details.set_live_requested.connect(self.set_live)
         self.details.dependencies_requested.connect(self.show_dependencies)
+        self.details.work_from_publish_requested.connect(self.work_from_publish)
         self.details.view_requested.connect(self.view_file)
         self.connect_structure_signals()
         return body

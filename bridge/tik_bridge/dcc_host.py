@@ -45,6 +45,7 @@ DCC_METHODS = (
     "dcc.fix",
     "dcc.select",
     "dcc.load",
+    "dcc.work_from_publish",
     "dcc.import",
     "dcc.reference",
     "dcc.ingestors",
@@ -532,6 +533,32 @@ class DccHost:
             (
                 handle,
                 Param("work_version_id", "id"),
+                Param("force", "boolean", required=False, default=False),
+            ),
+        )
+        add(
+            "dcc.work_from_publish",
+            "TM4's Load on a publish: open a publish version's source scene and save it at "
+            "once as a new work version (of work_id, else work `name` in category_id, else "
+            "the publishing work), so nobody edits a published file.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: s.work_from_publish(
+                    p["publish_version_id"],
+                    work_id=p["work_id"],
+                    category_id=p["category_id"],
+                    name=p["name"],
+                    notes=p["notes"],
+                    force=p["force"],
+                ),
+            ),
+            (
+                handle,
+                Param("publish_version_id", "id"),
+                Param("work_id", "id", required=False, nullable=True),
+                Param("category_id", "id", required=False, nullable=True),
+                Param("name", "string", required=False, nullable=True),
+                Param("notes", "string", required=False, default=""),
                 Param("force", "boolean", required=False, default=False),
             ),
         )

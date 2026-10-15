@@ -96,12 +96,25 @@ class WorkVersions:
         derived_from: str | OpenContext | None = None,
         *,
         file_format: str | None = None,
+        from_publish_version: str | None = None,
     ) -> Record:
-        """Save the open scene as the next work version of ``work_id`` and return its record."""
+        """Save the open scene as the next work version of ``work_id`` and return its record.
+
+        ``from_publish_version`` (work from publish, TM5-115): the open scene is that
+        publish version's source. The record says so, lists it among its inputs, and
+        derives from the work version it was published from unless ``derived_from`` says
+        otherwise."""
         self.ctx.authorize(principal, "new_work_version", work_id)
         work = self.ctx.get(work_id, "work")
         if isinstance(derived_from, OpenContext):
             derived_from = derived_from.work_version_id
+        source = None
+        if from_publish_version is not None:
+            self.ctx.authorize(principal, "read", from_publish_version)
+            source = self.ctx.get(from_publish_version, "publish_version")
+            if derived_from is None:
+                origin = source.body.get("work_version_id")
+                derived_from = origin if origin and self.ctx.index.find(origin) else None
         if derived_from is not None:
             self.ctx.get(derived_from, "work_version")
         work_dcc = work.body.get("dcc", "")
@@ -138,6 +151,8 @@ class WorkVersions:
 
         thumbnail = self._thumbnail(handler, names, number)
         inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
+        if source is not None:
+            inputs = list(dict.fromkeys([source.id, *inputs]))
         # Files the scene reads with no stamp (referenced by hand) still count, found by
         # their path among the publish versions' elements.
         read_paths = getattr(handler, "read_input_paths", None)
@@ -161,6 +176,8 @@ class WorkVersions:
             "inputs": inputs,
             "workstation": socket.gethostname(),
         }
+        if source is not None:
+            body["from_publish_version"] = source.id
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
         self.ctx.store.promote_claim(work_id, number, token, record.id)
         streams.advance_pointer(

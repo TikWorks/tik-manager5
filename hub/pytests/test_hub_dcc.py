@@ -225,6 +225,37 @@ def test_reference_following_live(maya_window, qtbot):
     assert "LIVE" in line and line.endswith("hero.abc"), line
 
 
+def test_work_from_publish_saves_a_new_work_version(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    window, info, runtime = maya_window
+    # The model publishes only caches: nothing to open as a scene, so nothing offered.
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    _drop_deleted()
+    assert window.details.findChild(QPushButton, "work_from_publish") is None
+
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    _drop_deleted()
+    published = window.works_panel.selected_version()
+    dialogs.answers = [{"into": "new", "name": "retake", "notes": "New cameras"}]
+    window.details.findChild(QPushButton, "work_from_publish").click()
+    window.settle()
+    (dialog,) = dialogs.seen
+    assert dialog.windowTitle() == "Work from Publish", dialog.problem.text()
+    qtbot.waitUntil(lambda: "retake" in window.dcc_bar.scene.text(), timeout=10000)
+    work = window.works_panel.selected_work()
+    assert work["label"] == "anim_Layout_retake"
+    newest = window.works_panel.selected_version()
+    body = newest["record"]["body"]
+    assert body["from_publish_version"] == published["id"]
+    assert body["inputs"][0] == published["id"]
+    assert body["notes"] == "New cameras"
+
+
 def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
     from PySide6.QtWidgets import QDialog, QPushButton
 

@@ -1518,6 +1518,17 @@ next version of `work_id`.
 `{handle, work_version_id, force?: boolean = false}` → `DccResult`. Opens the work
 version in the DCC. Without `force`, unsaved changes refuse it.
 
+#### `dcc.work_from_publish`
+`{handle, publish_version_id, work_id?, category_id?, name?, notes?: string = "",
+force?: boolean = false}` → `DccResult`. TM4's Load on a publish (TM5-115): opens the
+publish version's source scene (its `source` element, else the entry or any element in
+one of the DCC's scene formats) and saves it at once as the next work version of
+`work_id`, else of work `name` in `category_id` (made when missing), else of the
+publishing work. The work version records `from_publish_version`, lists the publish
+version first among its `inputs` and derives from the work version it was published from.
+Opening and saving are one call on the DCC's main thread; when the save fails the scene
+that was open before is opened again. Without `force`, unsaved changes refuse it.
+
 #### `dcc.import`, `dcc.reference`
 `{handle, path?, publish_version_id?, element?, ingestor?, namespace?: string = "",
 piece?: string | null, follow?: "live" | "promoted" | null}` →

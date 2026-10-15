@@ -31,6 +31,7 @@ from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
     DccResolver,
     display_name,
+    has_scene_for,
     normalise_dcc,
     open_in_dcc,
     open_with_viewer,
@@ -43,7 +44,7 @@ from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.inventory_dialog import InventoryDialog
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.publish_window import PublishWindow
-from tik_manager5_hub.views.works_panel import WorksPanel
+from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Poller
 
 if TYPE_CHECKING:
@@ -617,6 +618,9 @@ class VersionActions:
                 menu.addAction("Import", lambda: self.import_publish(version, False))
                 menu.addAction("Reference", lambda: self.import_publish(version, True))
                 menu.addSeparator()
+            if self.can_work_from_publish(version):
+                menu.addAction("Work from Publish...", lambda: self.work_from_publish(version))
+                menu.addSeparator()
             live = menu.addAction("Set live", lambda: self.set_live(version))
             live.setEnabled(not version.get("is_live") and not deleted)
             promote = menu.addAction("Promote", lambda: self.promote(version))
@@ -919,6 +923,89 @@ class DccActions:
             done,
             failed,
         )
+
+    def can_work_from_publish(self: MainWindow, version: dict[str, Any] | None) -> bool:
+        """A publish version can become a new work version in the attached DCC when the
+        publishing work is that DCC's."""
+        work = self.works_panel.selected_work() or {}
+        return bool(
+            version
+            and version.get("kind") == "publish_version"
+            and not version.get("deleted")
+            and self.api.dcc
+            and normalise_dcc(work.get("dcc")) == normalise_dcc(self.api.dcc.get("name"))
+            and has_scene_for(version, self.api.dcc)
+        )
+
+    def work_from_publish(self: MainWindow, version: dict[str, Any]) -> None:
+        """TM4's Load on a publish: open its source scene and save it at once as a new work
+        version, here or in another work of the category (TM5-115)."""
+        if not self.can_work_from_publish(version):
+            return
+        work = self.works_panel.selected_work() or {}
+        self.refresh_dcc_state()
+        name = display_name(self.api.dcc.get("name"))
+        force = False
+        if (self.dcc_state or {}).get("modified"):
+            if not confirm(
+                self,
+                "Work from Publish",
+                f"Open {work.get('label', '')} publish {version['number_text']} in {name}?",
+                "The open scene has unsaved changes. They are lost. Save them first with "
+                "Increment Version to keep them.",
+                action="Discard and Open",
+                danger=True,
+            ):
+                return
+            force = True
+        dcc = normalise_dcc(work.get("dcc"))
+        targets = [(f"{work.get('label', '')} (the publishing work)", work["id"])]
+        for i in range(self.works_panel.works.count()):
+            other = self.works_panel.works.item(i).data(ITEM_ROLE) or {}
+            if other.get("id") != work["id"] and normalise_dcc(other.get("dcc")) == dcc:
+                targets.append((str(other.get("label", "")), other["id"]))
+        targets.append(("A new work in this category", "new"))
+        dialog = FormDialog(
+            self,
+            "Work from Publish",
+            f"{self.breadcrumb(work['parent_id'])} / {work.get('label', '')} "
+            f"publish {version['number_text']}",
+            action="Open and Save",
+        )
+        dialog.background = self.background
+        dialog.busy_text = f"{name} is working..."
+        dialog.add_hint(
+            "hint",
+            f"Opens the published scene in {name} and saves it straight away as a new work "
+            "version, so the published file is never edited.",
+        )
+        dialog.add_choice("into", "Save into", targets, work["id"])
+        dialog.add_text("name", "New work name", placeholder="fix, retake, variant...")
+        dialog.add_notes(
+            "notes", "Notes", placeholder=f"Work from publish {version['number_text']}"
+        )
+
+        def problem(d) -> str:
+            if d.value("into") == "new" and not d.value("name").strip():
+                return "Name the new work."
+            return ""
+
+        def apply(d):
+            params: dict[str, Any] = {
+                "publish_version_id": version["id"],
+                "notes": d.value("notes").strip(),
+                "force": force,
+            }
+            if d.value("into") == "new":
+                params.update(category_id=work["parent_id"], name=d.value("name").strip())
+            else:
+                params["work_id"] = d.value("into")
+            return _ok(self.api.call("dcc.work_from_publish", **params))
+
+        dialog.validate = problem
+        dialog.apply = apply
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._after_scene_action(dialog.result_value or {}, "Saved from the publish")
 
     def import_publish(self: MainWindow, version: dict[str, Any], reference: bool) -> None:
         """Import or Reference the publish version's entry element, with the ingestor last

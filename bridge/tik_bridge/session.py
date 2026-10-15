@@ -1362,6 +1362,102 @@ class Session:
         self._track(opened.work_id, opened.work_version_id)
         return ActionResult("open", True, "Opened v%03d." % opened.number)
 
+    def work_from_publish(
+        self,
+        publish_version_id: str,
+        work_id: Optional[str] = None,
+        category_id: Optional[str] = None,
+        name: Optional[str] = None,
+        notes: str = "",
+        force: bool = False,
+    ) -> ActionResult:
+        """TM4's Load on a publish: open a publish version's source scene and save it at
+        once as a new work version, so nobody edits a published file (TM5-115).
+
+        The new work version goes to ``work_id``, else to work ``name`` in
+        ``category_id`` (made when missing), else to the publishing work. It records the
+        publish version (``from_publish_version`` and its inputs) and derives from the
+        work version it was published from. Opening and saving are one call on the DCC's
+        main thread; should the save fail, the scene that was open before comes back so
+        the published file is never left as the current scene."""
+        action = "work_from_publish"
+        try:
+            record, element, abs_path, source = self._source_scene(publish_version_id)
+            if work_id:
+                target = self.engine.index.get(work_id)
+            elif category_id and name:
+                target = self._find_work(category_id, name)
+                if target is None:
+                    target = self.engine.create_work(category_id, name, self.handler.name)
+            else:
+                target = self.engine.index.get(source["work_id"])
+        except Exception as exc:
+            return _failed(action, exc)
+        number = int(record.body.get("number", 0))
+        if not notes:
+            notes = "Work from %s publish v%03d." % (source["work_name"], number)
+        previous = None
+        try:
+            previous = self.handler.current_scene()
+        except Exception:  # an untitled scene, or a handler that cannot say
+            previous = None
+        try:
+            self.handler.open(abs_path, force=force)
+        except Exception as exc:
+            return _failed(action, exc)
+        try:
+            saved = self.engine.new_work_version(
+                target.id,
+                self.handler,
+                notes,
+                file_format=os.path.splitext(abs_path)[1] or None,
+                from_publish_version=record.id,
+            )
+        except Exception as exc:
+            message = str(exc) or type(exc).__name__
+            try:
+                if previous and os.path.normcase(previous) != os.path.normcase(abs_path):
+                    self.handler.open(previous, force=True)
+                    message += " The scene you had open is back."
+                else:
+                    message += " Do not save: the open scene is the published file."
+            except Exception:
+                message += " Do not save: the open scene is the published file."
+            return ActionResult(action, False, message, error=exc)
+        self._track(saved.parent_id, saved.id)
+        return ActionResult(
+            action,
+            True,
+            "Saved %s v%03d from publish v%03d."
+            % (target.body.get("name", ""), saved.body["number"], number),
+            work_version=saved,
+        )
+
+    def _source_scene(self, publish_version_id: str):
+        """The element of a publish version this DCC can open as a scene: its ``source``
+        element, else the entry or any element in one of the DCC's scene formats."""
+        record, _entry, _path, source = self._element(publish_version_id, None)
+        formats = {str(f).lower().lstrip(".") for f in self.handler.formats or ()}
+        elements = [e for e in record.body.get("elements") or [] if isinstance(e, Mapping)]
+        entry = record.body.get("entry")
+
+        def openable(e) -> bool:
+            ext = os.path.splitext(str(e.get("path", "")))[1].lower().lstrip(".")
+            return not e.get("bundled") and (not formats or ext in formats)
+
+        ranked = (
+            [e for e in elements if e.get("role") == "source" and openable(e)]
+            + [e for e in elements if e.get("role") == entry and openable(e)]
+            + [e for e in elements if openable(e)]
+        )
+        if not ranked:
+            raise LookupError(
+                "Publish v%03d has no %s scene to work from."
+                % (int(record.body.get("number", 0)), self.handler.name)
+            )
+        _r, element, abs_path, _s = self._element(publish_version_id, ranked[0].get("role"))
+        return record, element, abs_path, source
+
     # -- ingest ----------------------------------------------------------------------------
 
     def ingestors(self) -> List[dict]:
@@ -1715,7 +1811,8 @@ class Session:
         if element:
             picked = [e for e in elements if element in (e.get("role"), e.get("path"))]
         else:
-            picked = [e for e in elements if e.get("path") == entry_path] or elements[:1]
+            picked = [e for e in elements if entry_path in (e.get("role"), e.get("path"))]
+            picked = picked or elements[:1]
         if not picked:
             raise LookupError(
                 "Publish version v%03d has no %s element."

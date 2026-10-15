@@ -18,6 +18,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from tik_manager5.plugins.folders import PLUGIN_PATH_ENV
 
@@ -369,3 +370,16 @@ def reveal(path: str) -> None:
     else:
         args = ["xdg-open", folder]
     subprocess.Popen(args)
+
+
+def has_scene_for(version: dict[str, Any] | None, dcc: dict[str, Any] | None) -> bool:
+    """Whether a publish version has an element ``dcc`` opens as a scene (one of its
+    ``formats``), so Work from Publish can open it (TM5-115)."""
+    if not version or not dcc:
+        return False
+    formats = {str(f).lower().lstrip(".") for f in dcc.get("formats") or ()}
+    for element in version.get("elements") or ():
+        ext = os.path.splitext(str(element.get("path", "")))[1].lower().lstrip(".")
+        if not element.get("bundled") and (not formats or ext in formats):
+            return True
+    return False

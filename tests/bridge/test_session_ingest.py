@@ -332,3 +332,53 @@ def test_follow_must_name_a_branch(published):
     session, pv = published
     result = session.ingest(pv.id, "reference", element="alembic", follow="latest")
     assert not result.ok and "live or promoted" in result.message
+
+
+def test_work_from_publish_saves_the_source_as_a_new_work_version(published, handler, project):
+    session, pv = published
+    model_work = session.model_work_version.parent_id
+    anim_scene = handler.scene
+    result = session.work_from_publish(pv.id)
+    assert result.ok, result.message
+    saved = result.work_version
+    assert saved.parent_id == model_work and saved.body["number"] == 2
+    assert saved.body["from_publish_version"] == pv.id
+    assert saved.body["derived_from"] == session.model_work_version.id
+    assert saved.body["inputs"][0] == pv.id
+    assert saved.body["notes"] == "Work from model_Model_hero publish v001."
+    # The open scene is the new work version, never the published file.
+    assert handler.scene == str(project["root"] / saved.body["scene_path"])
+    assert handler.scene != anim_scene and "publish" not in Path(handler.scene).parts
+    assert session.context().work_version_id == saved.id
+
+
+def test_work_from_publish_into_another_work(published, project):
+    session, pv = published
+    result = session.work_from_publish(pv.id, category_id=project["category"].id, name="fix")
+    assert result.ok, result.message
+    work = session.engine.index.get(result.work_version.parent_id)
+    assert work.body["name"] == "anim_Animation_fix"
+    again = session.work_from_publish(pv.id, work_id=work.id, notes="second try")
+    assert again.work_version.body["number"] == 2
+    assert again.work_version.body["notes"] == "second try"
+
+
+def test_a_failed_save_brings_the_previous_scene_back(published, handler, monkeypatch):
+    session, pv = published
+    before = handler.scene
+
+    def broken(*args, **kwargs):
+        raise OSError("The disk is full.")
+
+    monkeypatch.setattr(session.engine, "new_work_version", broken)
+    result = session.work_from_publish(pv.id)
+    assert not result.ok
+    assert result.message == "The disk is full. The scene you had open is back."
+    assert handler.scene == before
+
+
+def test_work_from_publish_needs_a_scene_this_dcc_opens(published):
+    session, pv = published
+    session.handler.formats = [".blend"]
+    result = session.work_from_publish(pv.id)
+    assert not result.ok and "no maya scene to work from" in result.message
