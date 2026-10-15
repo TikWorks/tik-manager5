@@ -29,6 +29,7 @@ class FakeCmds:
         }
         # node -> {"type": str, "referenced": bool, "attrs": {name: [value, locked]}}
         self.nodes: dict[str, dict] = {}
+        self.references: list[str] = []
         self.ranges = {
             "animationStartTime": 1.0,
             "minTime": 1001.0,
@@ -46,6 +47,8 @@ class FakeCmds:
     def file(self, *args, **kwargs):
         self._log("file", args, kwargs)
         if kwargs.get("query"):
+            if kwargs.get("reference"):
+                return list(self.references)
             if kwargs.get("sceneName"):
                 return self.scene
             if kwargs.get("modified"):
@@ -136,6 +139,8 @@ class FakeCmds:
     def ls(self, *args, **kwargs):
         if kwargs.get("dag"):
             return list(self.dag)
+        if kwargs.get("type"):
+            return [n for n, data in self.nodes.items() if data["type"] == kwargs["type"]]
         if kwargs.get("assemblies"):
             return [n for n in self.nodes if n.count("|") == 1]
         if args and isinstance(args[0], list):
@@ -308,6 +313,22 @@ def test_inventory_hooks(maya, tmp_path):
     assert ("file", ("/pub/rig.ma",), {"removeReference": True}) in cmds.calls
     handler.remove_input("|hero")
     assert "|hero" not in cmds.nodes
+
+
+def test_read_input_paths(maya):
+    cmds, _ = maya
+    cmds.references = ["/pub/rig.ma", "/pub/rig.ma{1}"]
+    cmds.add_node("|hero|heroShape", "gpuCache")
+    cmds.nodes["|hero|heroShape"]["attrs"]["cacheFileName"] = ["/pub/hero.abc", True]
+    cmds.add_node("rig:cache", "gpuCache", referenced=True)  # the rig's own input
+    cmds.add_node("crowd_abc", "AlembicNode")
+    cmds.nodes["crowd_abc"]["attrs"]["abc_File"] = ["/pub/crowd.abc", True]
+    assert MayaHandler().read_input_paths() == [
+        "/pub/rig.ma",
+        "/pub/rig.ma",
+        "/pub/hero.abc",
+        "/pub/crowd.abc",
+    ]
 
 
 def test_modified_scene_detection(maya):

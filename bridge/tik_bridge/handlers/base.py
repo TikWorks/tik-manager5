@@ -333,6 +333,11 @@ class DccHandler:
         """Mark ``node`` (a reference or an imported top node) as coming from a publish version."""
         raise NotImplementedError("%s cannot stamp scene nodes" % self.name)
 
+    def read_input_paths(self) -> List[str]:
+        """Files the open scene reads from outside itself (references, caches), absolute.
+        A save maps the ones with no stamp to publish versions by path. Optional."""
+        return []
+
     def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
         """Note on a stamped ``node`` how it came in (``role``, ``mode``, ``ingestor``), so
         the scene inventory can update or switch it the same way. Optional."""

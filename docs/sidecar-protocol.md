@@ -860,6 +860,9 @@ WorkVersionDetail = {
                                   // (with check_files: false, whenever one was recorded)
   status: string | null, deleted: boolean,
   published: boolean,             // a publish version was made from it (it is frozen)
+  inputs: Input[],                // publish versions its scene used: {id, number,
+                                  // publish_id, publish_label}, from input stamps and,
+                                  // for unstamped files, their paths
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
   conflicts: string[]             // fields edited concurrently (see conflicts.list)

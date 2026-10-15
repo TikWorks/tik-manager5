@@ -251,6 +251,7 @@ class DetailsPanel(QFrame):
             self.body.addWidget(_label("The scene file is missing on disk.", "danger"))
         if body.get("derived_from"):
             self.body.addWidget(_label("Saved from another version (a fork).", "muted"))
+        self._inputs(version)
         self.body.addStretch(1)
 
     def show_publish_version(self, work: dict[str, Any], version: dict[str, Any]) -> None:
@@ -331,6 +332,11 @@ class DetailsPanel(QFrame):
             self.body.addWidget(_validation_row(check))
         if not checks:
             self.body.addWidget(_label("No validators ran.", "muted"))
+        self._inputs(version)
+        self.body.addStretch(1)
+
+    def _inputs(self, version: dict[str, Any]) -> None:
+        """The publish versions this version used (its scene's input stamps)."""
         inputs = version.get("inputs") or []
         self._section("Inputs")
         if inputs:
@@ -340,7 +346,6 @@ class DetailsPanel(QFrame):
                 self.body.addWidget(_label(f"{text} v{number:03d}" if number else str(text)))
         else:
             self.body.addWidget(_label("Nothing recorded.", "muted"))
-        self.body.addStretch(1)
 
 
 #: How a recorded validator result reads, and its theme role.

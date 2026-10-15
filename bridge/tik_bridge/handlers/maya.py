@@ -222,6 +222,20 @@ class MayaHandler(DccHandler):
                     number = 0
             yield publish_version_id, number, node
 
+    def read_input_paths(self) -> List[str]:
+        """This scene's own references, gpuCaches and Alembic nodes: what is inside a
+        referenced file is that file's input, not this scene's."""
+        cmds = _cmds()
+        paths = []
+        for path in cmds.file(query=True, reference=True) or []:
+            paths.append(path.split("{")[0])  # "rig.ma{2}": the second copy of rig.ma
+        for node_type, attr in (("gpuCache", "cacheFileName"), ("AlembicNode", "abc_File")):
+            for node in cmds.ls(type=node_type) or []:
+                if cmds.referenceQuery(node, isNodeReferenced=True):
+                    continue
+                paths.append(cmds.getAttr("%s.%s" % (node, attr)) or "")
+        return [p for p in paths if p]
+
     def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
         self._set_locked_string(node, STAMP_INGEST_ATTR, json.dumps(dict(info), sort_keys=True))
 

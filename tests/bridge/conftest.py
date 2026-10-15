@@ -26,6 +26,7 @@ class FakeHandler(DccHandler):
         self.selected: list = []
         self.removed: list[str] = []
         self.repathed: list[tuple[str, str]] = []
+        self.input_paths: list[str] = []
 
     def get_dcc_version(self) -> str:
         return "2025"
@@ -62,6 +63,9 @@ class FakeHandler(DccHandler):
 
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         self.stamps[str(node)] = (publish_version_id, int(number))
+
+    def read_input_paths(self) -> list[str]:
+        return list(self.input_paths)
 
     def write_ingest_info(self, node, info) -> None:
         self.ingest_notes[str(node)] = dict(info)

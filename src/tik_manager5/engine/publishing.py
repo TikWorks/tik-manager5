@@ -56,6 +56,7 @@ __all__ = [
     "OutOfDate",
     "Publishing",
     "hash_file",
+    "inputs_from_paths",
     "live_pointer",
     "promoted_pointer",
     "publish_id_for",
@@ -101,6 +102,27 @@ def _submission_provenance(submission: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(data.get("id"), str) or not isinstance(data.get("submitted_by"), str):
         raise PublishError("submission provenance needs an id and submitted_by")
     return data
+
+
+def inputs_from_paths(ctx: EngineContext, paths: Iterable[str]) -> list[str]:
+    """The publish versions whose elements are at ``paths`` (files the scene reads that
+    carry no input stamp: a reference made by hand, a cache path typed in), in the order
+    given. Paths outside the project, or not an element of any publish version, are
+    skipped. One pass over the publish versions in the index; no file system calls."""
+    wanted = []
+    for path in paths:
+        try:
+            wanted.append(ctx.rel_path(path))
+        except (ValueError, TypeError, OSError):
+            continue
+    if not wanted:
+        return []
+    owners: dict[str, str] = {}
+    for record in ctx.index.records("publish_version"):
+        for element in record.body.get("elements") or ():
+            if isinstance(element, Mapping) and isinstance(element.get("path"), str):
+                owners.setdefault(element["path"], record.id)
+    return list(dict.fromkeys(owners[rel] for rel in wanted if rel in owners))
 
 
 def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:

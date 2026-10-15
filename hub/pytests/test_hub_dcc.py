@@ -189,6 +189,9 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     window.settle()
     newest = window.works_panel.selected_version()
     assert newest["record"]["body"]["inputs"], newest
+    _drop_deleted()
+    shown = [label.text() for label in window.details.findChildren(QLabel)]
+    assert any(t.startswith("model_Model_main v00") for t in shown), shown
 
 
 def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):

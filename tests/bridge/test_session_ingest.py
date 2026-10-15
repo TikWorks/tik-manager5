@@ -227,3 +227,15 @@ def test_select_and_remove_an_input(published, handler):
     assert session.remove_input(pv.id).ok
     assert session.inventory() == []
     assert not session.remove_input(pv.id).ok
+
+
+def test_a_file_referenced_by_hand_counts_as_an_input(published, handler, project):
+    session, pv = published
+    abc = next(e for e in pv.body["elements"] if e["role"] == "alembic")
+    handler.input_paths = [
+        str(project["engine"].ctx.abs_path(abc["path"])),
+        "/somewhere/else/plate.exr",  # outside the project: skipped
+        str(project["root"] / "not_published.abc"),  # no publish version has it
+    ]
+    saved = session.increment_version("hand-made reference")
+    assert saved.work_version.body["inputs"] == [pv.id]

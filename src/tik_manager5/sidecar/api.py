@@ -1564,6 +1564,9 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "status": index.status(work_version.id),
                     "deleted": index.is_deleted(work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
+                    "inputs": [
+                        _input_dict(index, i) for i in work_version.body.get("inputs") or []
+                    ],
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),

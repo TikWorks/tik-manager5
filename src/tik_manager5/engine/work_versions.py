@@ -29,6 +29,7 @@ from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import DccMismatch
+from tik_manager5.engine.publishing import inputs_from_paths
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -137,6 +138,16 @@ class WorkVersions:
 
         thumbnail = self._thumbnail(handler, names, number)
         inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
+        # Files the scene reads with no stamp (referenced by hand) still count, found by
+        # their path among the publish versions' elements.
+        read_paths = getattr(handler, "read_input_paths", None)
+        if read_paths is not None:
+            try:
+                found = inputs_from_paths(self.ctx, read_paths() or ())
+            except Exception as exc:  # inputs are provenance; they never block a save
+                LOG.warning("could not read the scene's input files: %s", exc)
+                found = []
+            inputs = list(dict.fromkeys(inputs + found))
 
         body = {
             "number": number,
