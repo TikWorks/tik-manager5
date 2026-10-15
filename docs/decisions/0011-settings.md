@@ -1,6 +1,7 @@
 # 0011: Settings at user, project and studio scope
 
-Status: accepted on 2026-10-14 (TM5-85).
+Status: accepted on 2026-10-14 (TM5-85). Amended by 0013: a project bound to a studio this
+machine does not know opens read-only.
 
 ## Context
 
