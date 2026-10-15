@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -31,6 +31,7 @@ from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import (
     dcc_badge,
+    deleted_text,
     omitted_text,
     open_by_text,
     resized,
@@ -270,6 +271,8 @@ class WorksPanel(QFrame):
         right.addWidget(self.versions_title)
         self.versions = _list(_VersionDelegate())
         self.versions.setUniformItemSizes(True)
+        # Shift or Ctrl picks several, to delete them at once (TM5-148).
+        self.versions.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         right.addWidget(self.versions, 1)
         thumbnails().loaded.connect(self._thumbnail_loaded)
         columns.addLayout(left, 2)
@@ -355,7 +358,10 @@ class WorksPanel(QFrame):
         for work in works:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, work)
-            item.setToolTip(omitted_text(work.get("publish_omitted") or work.get("omitted")))
+            item.setToolTip(
+                omitted_text(work.get("publish_omitted") or work.get("omitted"))
+                or deleted_text(work.get("deleted_info"))
+            )
             self.works.addItem(item)
             if work["id"] == current:
                 chosen = item
@@ -375,6 +381,7 @@ class WorksPanel(QFrame):
         for version in versions:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, version)
+            item.setToolTip(deleted_text(version.get("deleted_info")))
             self.versions.addItem(item)
             if version["id"] == current:
                 chosen = item
@@ -408,11 +415,22 @@ class WorksPanel(QFrame):
         item = self.versions.currentItem()
         return item.data(ITEM_ROLE) if item else None
 
+    def selected_versions(self) -> list[dict[str, Any]]:
+        """Every selected version (several with Shift or Ctrl), in list order."""
+        return [
+            self.versions.item(i).data(ITEM_ROLE)
+            for i in range(self.versions.count())
+            if self.versions.item(i).isSelected()
+        ]
+
     def _menu(self, view: QListWidget, signal, pos) -> None:
         item = view.itemAt(pos)
         if item is None:
             return
-        view.setCurrentItem(item)
+        if not item.isSelected():
+            view.setCurrentItem(item)
+        else:  # keep a multiple selection for a batch action
+            view.setCurrentItem(item, QItemSelectionModel.SelectionFlag.NoUpdate)
         signal.emit(item.data(ITEM_ROLE), view.viewport().mapToGlobal(pos))
 
 

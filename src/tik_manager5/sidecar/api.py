@@ -39,6 +39,7 @@ from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import is_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
+from tik_manager5.engine.deletion import deleted_info
 from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
 from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
@@ -242,6 +243,18 @@ OVERRIDE_LOCK = Param(
     nullable=True,
     default=None,
     description="A reason to change structure the project's production tracker owns.",
+)
+#: On the deletes (TM5-148): why, kept as a note "Deleted: <reason>".
+DELETE_REASON = Param(
+    "reason", "string", required=False, default="", description="Why, kept with the delete."
+)
+#: On the restores: restore the deleted records above it first (TM4's Resurrect).
+WITH_PARENTS = Param(
+    "with_parents",
+    "boolean",
+    required=False,
+    default=False,
+    description="Restore the deleted records above it first.",
 )
 
 
@@ -1178,13 +1191,18 @@ def _structure_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | No
     "structure.delete",
     "Delete a subproject, task or category: a deleted annotation. It and everything under "
     "it leave the tree; no file on disk is touched. structure.restore undoes it.",
-    (HANDLE, Param("record_id", "id"), OVERRIDE_LOCK),
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        OVERRIDE_LOCK,
+        DELETE_REASON,
+    ),
     result="Record (the deleted annotation)",
 )
 def _structure_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock, _unlocked(engine, p):
-        return record_dict(engine.delete(p["record_id"]))
+        return record_dict(engine.delete(p["record_id"], p["reason"]))
 
 
 @method(
@@ -1192,13 +1210,18 @@ def _structure_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | No
     "Restore a deleted subproject, task or category. Refused (ParentDeleted) while a record "
     "above it is deleted, and (NameCollision) when a live sibling of the same kind has "
     "taken its label.",
-    (HANDLE, Param("record_id", "id"), OVERRIDE_LOCK),
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        OVERRIDE_LOCK,
+        WITH_PARENTS,
+    ),
     result="Record (the deleted=false annotation)",
 )
 def _structure_restore(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock, _unlocked(engine, p):
-        return record_dict(engine.restore(p["record_id"]))
+        return record_dict(engine.restore(p["record_id"], p["with_parents"]))
 
 
 @method(
@@ -1222,7 +1245,7 @@ def _subproject_set_type(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] |
     (
         HANDLE,
         Param("record_id", "id"),
-        Param("reason", "string", required=False, default=""),
+        DELETE_REASON,
     ),
     result="Record (the status annotation)",
 )
@@ -1230,6 +1253,63 @@ def _records_omit(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
         return record_dict(engine.omit(p["record_id"], p["reason"]))
+
+
+@method(
+    "records.delete_impact",
+    "What deleting a record hides, before anyone confirms it: the live subprojects, "
+    "tasks, categories, works, work versions and publish versions under it.",
+    (HANDLE, Param("record_id", "id")),
+    result="{counts: {subproject, task, category, work, work_version, publish_version}}",
+)
+def _records_delete_impact(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return {"counts": engine.delete_impact(p["record_id"])}
+
+
+@method(
+    "purge.plan",
+    "What purging would remove from disk: each record deleted on its own, deleted more "
+    "than older_than_days ago, with its files and sizes (a dry run). Needs configure.",
+    (
+        HANDLE,
+        Param("under_id", "id", required=False, nullable=True, default=None),
+        Param("older_than_days", "number", required=False, nullable=True, default=None),
+    ),
+    result="{items: PurgeItem[], size: number}",
+)
+def _purge_plan(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.purge import plan
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        items = plan(engine, p["under_id"], p["older_than_days"])
+    return {"items": [i.to_dict() for i in items], "size": sum(i.size for i in items)}
+
+
+@method(
+    "purge.run",
+    "Remove the files of these deleted records from disk and record what went (a purged "
+    "annotation with each file's sha256 and size). They can no longer be restored. Needs "
+    "configure.",
+    (
+        HANDLE,
+        Param("record_ids", "array"),
+        Param("older_than_days", "number", required=False, nullable=True, default=None),
+    ),
+    result="PurgeResult",
+)
+def _purge_run(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.purge import purge
+
+    project, engine = _engine(api, p)
+    ids = p["record_ids"]
+    if not all(isinstance(i, str) for i in ids):
+        raise InvalidParams("record_ids must be a list of ids")
+    with project.lock:
+        return purge(engine, ids, older_than_days=p["older_than_days"]).to_dict()
 
 
 @method(
@@ -1374,26 +1454,30 @@ def _works_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     "works.delete",
     "Delete a work: a deleted annotation. It, its work versions and its publish leave "
     "listings; no file is touched.",
-    (HANDLE, Param("work_id", "id")),
+    (HANDLE, Param("work_id", "id"), DELETE_REASON),
     result="Record (the deleted annotation)",
 )
 def _works_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.delete_work(p["work_id"]))
+        return record_dict(engine.delete_work(p["work_id"], p["reason"]))
 
 
 @method(
     "works.restore",
     "Restore a deleted work. Refused (ParentDeleted) under a deleted category, task or "
     "subproject, and (NameCollision) when a live work of the same DCC took its label.",
-    (HANDLE, Param("work_id", "id")),
+    (
+        HANDLE,
+        Param("work_id", "id"),
+        WITH_PARENTS,
+    ),
     result="Record (the deleted=false annotation)",
 )
 def _works_restore(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.restore_work(p["work_id"]))
+        return record_dict(engine.restore_work(p["work_id"], p["with_parents"]))
 
 
 def _version_method(kind_label: str, verb: str):
@@ -1403,8 +1487,9 @@ def _version_method(kind_label: str, verb: str):
         with project.lock:
             if engine.get(record_id).kind != kind_label:
                 raise WrongKind(f"{record_id} is not a {kind_label}")
-            action = engine.delete_version if verb == "delete" else engine.restore_version
-            return record_dict(action(record_id))
+            if verb == "delete":
+                return record_dict(engine.delete_version(record_id, p["reason"]))
+            return record_dict(engine.restore_version(record_id, p["with_parents"]))
 
     return run
 
@@ -1415,14 +1500,18 @@ for _kind in ("work_version", "publish_version"):
         f"{_kind}s.delete",
         f"Delete a {_words}: a deleted annotation. It leaves listings (unless "
         "include_deleted); its files stay on disk.",
-        (HANDLE, Param(f"{_kind}_id", "id")),
+        (HANDLE, Param(f"{_kind}_id", "id"), DELETE_REASON),
         result="Record (the deleted annotation)",
     )(_version_method(_kind, "delete"))
     method(
         f"{_kind}s.restore",
         f"Restore a deleted {_words}. Refused (ParentDeleted) while its work or anything "
         "above it is deleted.",
-        (HANDLE, Param(f"{_kind}_id", "id")),
+        (
+            HANDLE,
+            Param(f"{_kind}_id", "id"),
+            WITH_PARENTS,
+        ),
         result="Record (the deleted=false annotation)",
     )(_version_method(_kind, "restore"))
 del _kind, _words
@@ -1649,6 +1738,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "omitted": omitted_info(index, record.id)
                     if record.kind in OMIT_KINDS
                     else None,
+                    "deleted_info": deleted_info(index, record.id) if deleted else None,
                 }
             )
     return {"nodes": nodes}
@@ -1741,6 +1831,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "thumbnail_path": _existing(engine, work_version.body.get("thumbnail"), check),
                     "status": index.status(work_version.id),
                     "deleted": index.is_deleted(work_version.id),
+                    "deleted_info": deleted_info(index, work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
                     "inputs": [
                         _input_dict(index, i) for i in work_version.body.get("inputs") or []
@@ -1855,6 +1946,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "is_live": live is not None and live.id == pv.id,
                     "is_promoted": promoted is not None and promoted.id == pv.id,
                     "deleted": index.is_deleted(pv.id),
+                    "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
                     "thumbnail_path": _existing(engine, body.get("thumbnail"), check),

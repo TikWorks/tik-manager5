@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received}`) when it was copied in from outside the project, and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
@@ -73,6 +73,15 @@ same person. The author of a work omits it (and its publish) with `write_work_ve
 (action `omit_own`); a task, or anyone else's work, needs `review`. With the setting
 `publish.omitted_closes` the engine refuses new works, work versions and publishes under
 an omitted task or work, or on an omitted publish (`Omitted`, a `PermissionDenied`).
+
+Deleting (TM5-148) keeps its reason as a note "Deleted: <reason>". The structure needs
+`configure`; your own work or work version with nothing published from it needs
+`write_work_versions` (action `delete_own`); a publish version, published work and other
+people's work need `publish` (`delete_any`). A purge (`tik_manager5.engine.purge`, needs
+`configure`) removes the files of a record deleted on its own and everything under it,
+and writes `purged` `{at, by, files: [{path, sha256, size, folder}], missing}` on each
+work version and publish version it emptied and `{at, by, files: [], versions}` on the
+deleted record at the top. A record with `purged` on it or above it cannot be restored.
 
 1. **Actor.** An annotation's actor is the `actor` of the `record.created`
    event that names it. An annotation no event names yet (found only by a

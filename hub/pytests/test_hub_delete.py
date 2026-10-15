@@ -1,0 +1,100 @@
+"""Deleting from the hub (TM5-148): what a delete hides, a typed confirmation for
+published work, restore with parents, batch delete and Purge Deleted Files."""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import QLabel
+
+from tik_manager5_hub.views.works_panel import ITEM_ROLE
+
+
+def _node(window, kind, label):
+    return next(n for n in window.nodes if n["kind"] == kind and n["label"] == label)
+
+
+def _actions(menu):
+    return {a.text(): a for a in menu.actions() if a.text()}
+
+
+def test_deleting_published_work_asks_for_its_name(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    hero = _node(window, "subproject", "Hero")
+    dialogs.answers = [{"reason": "redesign"}]
+    window.delete_node(hero)
+    window.settle()
+    asked = dialogs.seen[-1]
+    texts = [label.text() for label in asked.findChildren(QLabel)]
+    assert any(t.startswith("Hides ") and "publish version" in t for t in texts)
+    assert not asked.ok_button.isEnabled()  # the name was not typed
+    assert any(n["id"] == hero["id"] for n in window.nodes)
+
+    dialogs.answers = [{"reason": "redesign", "typed": "Hero"}]
+    window.delete_node(hero)
+    window.settle()
+    assert all(n["id"] != hero["id"] for n in window.nodes)
+    window.tree_panel.show_deleted.setChecked(True)
+    window.settle()
+    tip = window.tree_panel._items[hero["id"]].toolTip(0)
+    assert tip.startswith("Deleted by ") and tip.endswith(": redesign")
+
+    # Restoring a task under it offers to bring Hero back too.
+    model = next(
+        n
+        for n in window.nodes
+        if n["kind"] == "task" and n["parent_id"] == hero["id"] and n["label"] == "model"
+    )
+    window.api.call("structure.delete", record_id=model["id"])
+    window.reload()
+    window.settle()
+    dialogs.answers = [{}]
+    window.restore_node(next(n for n in window.nodes if n["id"] == model["id"]))
+    window.settle()
+    assert dialogs.seen[-1].windowTitle() == "Restore with parents"
+    states = {n["id"]: n["deleted"] for n in window.nodes}
+    assert states[hero["id"]] is False and states[model["id"]] is False
+
+
+def test_batch_delete_versions(window, project, dialogs):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    view = window.works_panel.versions
+    view.item(1).setSelected(True)
+    view.item(2).setSelected(True)
+    chosen = window.works_panel.selected_versions()
+    assert [v["number"] for v in chosen] == [6, 5, 4]
+    menu = _actions(window.build_version_menu(chosen[0]))
+    assert "Delete..." not in menu
+    dialogs.answers = [{"reason": "bad saves"}]
+    menu["Delete 3 versions..."].trigger()
+    window.settle()
+    left = [view.item(i).data(ITEM_ROLE)["number"] for i in range(view.count())]
+    assert left == [3, 2, 1]
+
+
+def test_purge_deleted_files(window, project, dialogs, monkeypatch):
+    from tik_manager5_hub.views.purge_dialog import PurgeDialog
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    lantern = _node(window, "subproject", "Lantern")
+    dialogs.answers = [{"reason": "cut"}]
+    window.delete_node(lantern)
+    window.settle()
+    monkeypatch.setattr(PurgeDialog, "exec", lambda self: 0)
+    dialog = window.purge_deleted()
+    assert len(dialog.items) == 1 and dialog.items[0]["path"] == "Assets/Lantern"
+    assert dialog.list.topLevelItem(0).text(2) == "cut"
+    assert "1 of 1 deleted items ticked" in dialog.summary.text()
+    dialogs.answers = [{}]
+    assert dialog.purge()
+    assert dialog.summary.text().startswith("Purged 1 item, ")
+    assert dialog.items == []
+    window.tree_panel.show_deleted.setChecked(True)
+    window.settle()
+    tip = window.tree_panel._items[lantern["id"]].toolTip(0)
+    assert "Its files were purged by " in tip

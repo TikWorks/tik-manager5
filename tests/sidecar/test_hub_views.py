@@ -47,6 +47,7 @@ def test_project_tree(api, opened):
         "trackers": [],
         "locked_by": "",
         "omitted": None,
+        "deleted_info": None,
     }
     assert by_id[opened["task"]["id"]]["type"] == ""
     assert by_id[opened["category"]["id"]]["name"] == "Animation"
@@ -381,3 +382,36 @@ def test_omit_and_revive(api, opened):
     assert node["status"] is None and node["omitted"] is None
     with pytest.raises(Exception, match="expected a task or work or publish"):
         c("records.omit", record_id=opened["category"]["id"])
+
+
+def test_delete_impact_reason_restore_with_parents_and_purge(api, opened, tmp_path):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(opened["work"]["id"], FakeSceneHandler())
+    assert c("records.delete_impact", record_id=opened["task"]["id"])["counts"] == {
+        "subproject": 0,
+        "task": 0,
+        "category": 1,
+        "work": 1,
+        "work_version": 1,
+        "publish_version": 0,
+    }
+    c("work_versions.delete", work_version_id=v1.id, reason="bad save")
+    c("structure.delete", record_id=opened["task"]["id"], reason="wrong task")
+    tree = c("project.tree", include_deleted=True)["nodes"]
+    task = next(n for n in tree if n["id"] == opened["task"]["id"])
+    assert (task["deleted_info"]["by"], task["deleted_info"]["reason"]) == ("arda", "wrong task")
+    c("work_versions.restore", work_version_id=v1.id, with_parents=True)
+    assert not engine.is_deleted(opened["task"]["id"])
+    (detail,) = c("work_versions.details", work_id=opened["work"]["id"])["work_versions"]
+    assert detail["deleted_info"] is None
+
+    c("works.delete", work_id=opened["work"]["id"], reason="duplicate")
+    planned = c("purge.plan")
+    (item,) = planned["items"]
+    assert item["record_id"] == opened["work"]["id"] and item["reason"] == "duplicate"
+    assert planned["size"] == item["size"] > 0
+    done = c("purge.run", record_ids=[item["record_id"]])
+    assert done["purged"] == [opened["work"]["id"]] and done["freed"] > 0
+    assert not (tmp_path / v1.body["scene_path"]).exists()
+    assert c("purge.plan")["items"] == []

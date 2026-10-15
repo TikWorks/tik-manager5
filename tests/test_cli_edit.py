@@ -86,3 +86,33 @@ def test_omit_and_revive_by_path(tmp_path, capsys):
     assert code == 1 and "is not omitted" in err
     engine.refresh()
     assert engine.omitted(task.id) is None and engine.omitted(work.id)["by"]
+
+
+def test_delete_with_a_reason_restore_with_parents_and_purge(tmp_path, capsys):
+    root = _show(tmp_path, capsys)
+    engine = Engine.open(root, Principal("arda"), host="ws")
+    task = next(r for r in engine.index.records("task"))
+    (category, _rig) = engine.children(task.id, "category")
+    work = engine.create_work(category.id, "main", "maya")
+    scene = root / "scene.ma"
+    scene.write_text("maya")
+    _w, version, _c = engine.create_work_from_file(category.id, "main", scene, "maya")
+    assert _w.id == work.id
+    assert _run(capsys, "delete", root, "Assets/Hero", "--reason", "redesign")[0] == 0
+    assert _run(capsys, "delete", root, "Assets/Hero/model")[0] == 0
+    code, out, _ = _run(capsys, "restore", root, "Assets/Hero/model", "--with-parents")
+    assert code == 0 and _labels(root, "Assets") == ["Hero"]
+
+    assert _run(capsys, "delete", root, "Assets/Hero")[0] == 0
+    code, out, _ = _run(capsys, "purge", root, "--dry-run")
+    assert code == 0 and "subproject Assets/Hero: 1 file, 4 B" in out and "Dry run" in out
+    assert (root / version.body["scene_path"]).is_file()
+    code, _, err = _run(capsys, "purge", root)
+    assert code == 1 and "add --yes" in err
+    code, out, _ = _run(capsys, "purge", root, "Assets", "--yes")
+    assert code == 0 and "Purged 1 record: 4 B freed" in out
+    assert not (root / version.body["scene_path"]).exists()
+    code, out, _ = _run(capsys, "purge", root, "--yes")
+    assert "Nothing deleted to purge." in out
+    code, _, err = _run(capsys, "restore", root, "Assets/Hero")
+    assert code == 1 and "purged from disk" in err

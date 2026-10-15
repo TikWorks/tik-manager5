@@ -39,6 +39,7 @@ from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel
+from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
 from tik_manager5_hub.views.tracker_sync import (
     INTERVAL_MS,
@@ -318,6 +319,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             menu.addSeparator()
             menu.addAction("Project Metadata...", self.edit_metadata)
             menu.addAction("Save as Template...", self.save_as_template)
+            menu.addAction("Purge Deleted Files...", self.purge_deleted)
             menu.addAction("Close project", self.close_project)
 
     def new_project(self) -> None:
@@ -331,6 +333,16 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             root = dialog.created["project_root"]
             self.open_project(root)
             self.set_status(f"Created {os.path.basename(os.path.normpath(root))}")
+
+    def purge_deleted(self) -> PurgeDialog:
+        """Reclaim disk from deleted items (TM5-148); owners only."""
+        dialog = PurgeDialog(self.api, parent=self)
+        dialog.purged.connect(self.reload)
+        if dialog.load():
+            dialog.exec()
+        else:
+            self.fail(HubError(dialog.problem.text()), "Could not list deleted files")
+        return dialog
 
     def import_tm4_project(self) -> None:
         """Preview a Tik Manager 4 project, import it, then open it."""

@@ -334,14 +334,28 @@ class Engine:
         keep the name the record was created with."""
         return self.projects.rename_structure(self.principal, record_id, label)
 
-    def delete(self, record_id: str) -> Record:
+    def delete(self, record_id: str, reason: str = "") -> Record:
         """Delete a subproject, task or category (a ``deleted`` annotation). It and
-        everything under it disappear from listings; no file is touched."""
-        return self.projects.delete_structure(self.principal, record_id)
+        everything under it disappear from listings; no file is touched. ``reason`` is
+        kept as a note."""
+        return self.projects.delete_structure(self.principal, record_id, reason)
 
-    def restore(self, record_id: str) -> Record:
-        """Undo a delete (``deleted`` = false)."""
-        return self.projects.restore_structure(self.principal, record_id)
+    def restore(self, record_id: str, with_parents: bool = False) -> Record:
+        """Undo a delete (``deleted`` = false). ``with_parents`` restores the deleted
+        records above it first (TM4's Resurrect)."""
+        return self.projects.restore_structure(self.principal, record_id, with_parents)
+
+    def deleted(self, record_id: str) -> dict[str, Any] | None:
+        """``{by, at, reason}`` (and ``purged``) when the record itself is deleted."""
+        from tik_manager5.engine.deletion import deleted_info
+
+        self.authorize("read", record_id)
+        return deleted_info(self.index, record_id)
+
+    def delete_impact(self, record_id: str) -> dict[str, int]:
+        """What deleting ``record_id`` hides: live subprojects, tasks, categories, works,
+        work versions and publish versions under it."""
+        return self.projects.delete_impact(self.principal, record_id)
 
     # A production tracker's structure lock (TM5-145) --------------------------------
     def structure_owner(self) -> str | None:
@@ -473,11 +487,13 @@ class Engine:
         """A label annotation; the work's folder and files keep their names."""
         return self.projects.rename_work(self.principal, work_id, label)
 
-    def delete_work(self, work_id: str) -> Record:
-        return self.projects.delete_work(self.principal, work_id)
+    def delete_work(self, work_id: str, reason: str = "") -> Record:
+        """Delete a work. Your own work with nothing published needs
+        ``write_work_versions``; published or someone else's needs ``publish``."""
+        return self.projects.delete_work(self.principal, work_id, reason)
 
-    def restore_work(self, work_id: str) -> Record:
-        return self.projects.restore_work(self.principal, work_id)
+    def restore_work(self, work_id: str, with_parents: bool = False) -> Record:
+        return self.projects.restore_work(self.principal, work_id, with_parents)
 
     def omit(self, record_id: str, reason: str = "") -> Record:
         """Omit a task, work or publish (TM5-147): TM4's soft hide, a ``status`` annotation.
@@ -496,12 +512,14 @@ class Engine:
         self.authorize("read", record_id)
         return omitted_info(self.index, record_id)
 
-    def delete_version(self, record_id: str) -> Record:
-        """Delete a work version or publish version (an annotation; files stay)."""
-        return self.projects.delete_version(self.principal, record_id)
+    def delete_version(self, record_id: str, reason: str = "") -> Record:
+        """Delete a work version or publish version (an annotation; files stay). Your own
+        unpublished work version needs ``write_work_versions``; anything published needs
+        ``publish``."""
+        return self.projects.delete_version(self.principal, record_id, reason)
 
-    def restore_version(self, record_id: str) -> Record:
-        return self.projects.restore_version(self.principal, record_id)
+    def restore_version(self, record_id: str, with_parents: bool = False) -> Record:
+        return self.projects.restore_version(self.principal, record_id, with_parents)
 
     def add_note(self, record_id: str, text: str) -> Record:
         """Edit a work version's or publish version's notes (a note annotation; a log)."""

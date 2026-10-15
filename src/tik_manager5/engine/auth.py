@@ -82,6 +82,13 @@ ACTIONS: dict[str, str] = {
     # A save over a work version records its new scene hash (TM5-106).
     "annotate.scene_sha256": "write_work_versions",
     "annotate.status": "review",
+    # Deleting (TM5-148): your own unpublished work or work version; a lead deletes
+    # published work, publish versions and other people's work.
+    "delete_own": "write_work_versions",
+    "delete_any": "publish",
+    # Purging deleted files from disk (TM5-148).
+    "purge": "configure",
+    "annotate.purged": "configure",
     # Omitting (a status annotation, TM5-147) a work or publish you made yourself; a lead
     # omits anyone's with ``review``.
     "omit_own": "write_work_versions",

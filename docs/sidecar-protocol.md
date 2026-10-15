@@ -504,6 +504,48 @@ Use after `records.children` to fill a tree in one call.
 → `{records: Record[], truncated: boolean}`. Records the principal may not read
 are silently left out. Linear scan: fine for Phase 1 project sizes.
 
+#### `records.delete_impact`
+`{handle, record_id}` → `{counts: {subproject, task, category, work, work_version,
+publish_version}}`: the live records under it that deleting it hides (it excluded), for a
+confirmation that says what goes ("Hides 34 works, 12 publish versions"). TM5-148.
+
+#### Deleting, restoring and purging (TM5-148)
+Every delete (`structure.delete`, `works.delete`, `work_versions.delete`,
+`publish_versions.delete`) takes `reason?: string = ""`, kept as a note "Deleted:
+<reason>"; every restore takes `with_parents?: boolean = false`, which restores the deleted
+records above it first, top down (TM4's Resurrect), after checking every name, so a clash
+writes nothing. `project.tree` nodes and the `work_versions.details` and
+`publish_versions.details` entries carry `deleted_info: {by, at, reason, purged?} | null`
+for a record deleted itself.
+
+Who may delete: the structure needs `configure`; your own work or work version with
+nothing published from it needs `write_work_versions`; a publish version, a work with
+publishes, a work version something was published from, and other people's work need
+`publish`. Restoring needs the same.
+
+#### `purge.plan`
+`{handle, under_id?: Id | null, older_than_days?: number | null}` → `{items: PurgeItem[],
+size}`, a dry run. Needs `configure`. One item per record deleted on its own (nothing above
+it deleted, not purged yet), deleted more than `older_than_days` ago, oldest first:
+
+```ts
+PurgeItem = {
+  record_id: Id, kind: string, path: string,   // "SEQ01/SH010/anim", labels from the top
+  deleted_by: string, deleted_at: string, reason: string,
+  versions: number,                            // work and publish versions with files
+  files: {path: string, size: number | null, sha256: string | null, folder: boolean}[],
+  size: number                                 // bytes, from the records' manifests
+}
+```
+
+#### `purge.run`
+`{handle, record_ids: Id[], older_than_days?}` → `{purged: Id[], removed: PurgeFile[],
+missing: string[], freed: number}`. Removes the files `purge.plan` lists for these records
+(skipping any no longer deleted), prunes the emptied folders, and writes a `purged`
+annotation on each work and publish version (`{at, by, files: [{path, sha256, size}],
+missing}`) and on the deleted record at the top. A purged record can no longer be
+restored (-32602 saying when and by whom).
+
 #### `records.omit`, `records.revive`
 `{handle, record_id, reason?: string = ""}` → the `status` annotation `Record`
 (`"omitted"`); `records.revive` `{handle, record_id}` writes `status` null. TM4's soft
@@ -915,6 +957,8 @@ TreeNode = {
   status: string | null, deleted: boolean,
   conflicts: string[],   // fields edited concurrently (see conflicts.list), e.g. ["label"]
   trackers: TreeTrackerLink[]  // production tracker links (see trackers below); [] for works and publishes
+  deleted_info: {by: string, at: string, reason: string, purged?: {by, at}} | null
+                         // when this record itself is deleted (TM5-148)
   omitted: {by: string, at: string, reason: string} | null
                          // on a task, work or publish that is omitted (records.omit)
   locked_by: string      // the tracker label that owns this record's structure ("Kitsu"),

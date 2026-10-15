@@ -18,8 +18,10 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMenu,
     QPushButton,
@@ -39,6 +41,7 @@ from tik_manager5_hub.dccs import (
     reveal,
 )
 from tik_manager5_hub.owner import set_owner
+from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.bundle_dialog import BundleDialog
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
@@ -57,6 +60,29 @@ SUBPROJECT_TYPES = ("asset", "character", "prop", "sequence", "shot", "episode",
 ASSET_CATEGORIES = ("Model", "Assembly", "LookDev", "Rig")
 SHOT_CATEGORIES = ("Layout", "Animation", "Lighting", "Fx", "Comp")
 SHOT_TYPES = ("shot", "sequence", "episode", "season")
+
+_IMPACT_WORDS = (
+    ("subproject", "subproject", "subprojects"),
+    ("task", "task", "tasks"),
+    ("category", "category", "categories"),
+    ("work", "work", "works"),
+    ("work_version", "work version", "work versions"),
+    ("publish_version", "publish version", "publish versions"),
+)
+
+
+def impact_text(counts: dict[str, int] | None) -> str:
+    """What a delete hides ("Hides 2 tasks, 34 works and 12 publish versions."), for its
+    confirmation."""
+    parts = [
+        f"{n} {one if n == 1 else many}"
+        for key, one, many in _IMPACT_WORDS
+        if (n := int((counts or {}).get(key) or 0))
+    ]
+    if not parts:
+        return "Nothing else is under it."
+    listed = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+    return f"Hides {listed}."
 
 
 def _ok(result: Any) -> Any:
@@ -393,29 +419,83 @@ class StructureActions:
             self.focus_record(record_id)
         self.resolve_conflict(conflict)
 
+    def delete_impact(self: MainWindow, record_id: str) -> dict[str, int]:
+        try:
+            return self.api.call("records.delete_impact", record_id=record_id)["counts"]
+        except HubError:
+            return {}
+
+    def confirm_delete(
+        self: MainWindow,
+        title: str,
+        question: str,
+        detail: str,
+        run,
+        *,
+        typed: str = "",
+    ) -> bool:
+        """Ask before a delete, with a reason kept with it (TM5-148). ``typed``: the name
+        to type first, for deletes that hide publishes other people may use."""
+        dialog = FormDialog(self, title, question, action="Delete", danger=True)
+        card = QFrame()
+        set_role(card, "card")
+        lay = QVBoxLayout(card)
+        text = QLabel(detail)
+        text.setWordWrap(True)
+        lay.addWidget(text)
+        dialog.add_widget(card)
+        dialog.add_text("reason", "Why", "", "Optional, kept with the delete")
+        if typed:
+            dialog.add_text("typed", "Type its name to confirm", "", typed)
+            dialog.validate = lambda d: (
+                "" if d.value("typed").strip() == typed else f"Type {typed} to delete it."
+            )
+        dialog.apply = lambda d: run(d.value("reason").strip())
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
     def delete_node(self: MainWindow, node: dict[str, Any]) -> None:
-        label = node.get("label", "")
-        if confirm(
-            self,
+        label = str(node.get("label", ""))
+        counts = self.delete_impact(node["id"])
+        if self.confirm_delete(
             f"Delete {node['kind']}",
             f"Delete {label} and everything under it?",
-            "It leaves the tree for everyone. No file on disk is touched, and Show deleted "
-            "brings it back with Restore.",
-            action="Delete",
-            danger=True,
-            apply=lambda _d: self.api.call("structure.delete", record_id=node["id"]),
+            f"{impact_text(counts)} It leaves the tree for everyone. No file on disk is "
+            "touched, and Show deleted brings it back with Restore.",
+            lambda reason: self.api.call("structure.delete", record_id=node["id"], reason=reason),
+            typed=label if counts.get("publish_version") else "",
         ):
             self.reload()
             self.set_status(f"Deleted {label}")
 
-    def restore_node(self: MainWindow, node: dict[str, Any]) -> None:
+    def restore_with_parents(self: MainWindow, method: str, params: dict[str, Any], label: str):
+        """Restore; under a deleted parent, offer to restore the parents too (TM4's
+        Resurrect). Returns the call's result, or None when it did not happen."""
         try:
-            self.api.call("structure.restore", record_id=node["id"])
+            return self.api.call(method, **params)
         except HubError as exc:
-            self.fail(exc, f"Could not restore {node.get('label', '')}")
-            return
-        self.reload_and_select(node["id"])
-        self.set_status(f"Restored {node.get('label', '')}")
+            if exc.type != "ParentDeleted":
+                self.fail(exc, f"Could not restore {label}")
+                return None
+            question = exc.message[:1].upper() + exc.message[1:]
+        if not confirm(
+            self,
+            "Restore with parents",
+            f"Restore {label} and the deleted items above it?",
+            f"{question.split(':')[0]}. Restoring brings those back too.",
+            action="Restore all",
+        ):
+            return None
+        try:
+            return self.api.call(method, **params, with_parents=True)
+        except HubError as exc:
+            self.fail(exc, f"Could not restore {label}")
+            return None
+
+    def restore_node(self: MainWindow, node: dict[str, Any]) -> None:
+        label = str(node.get("label", ""))
+        if self.restore_with_parents("structure.restore", {"record_id": node["id"]}, label):
+            self.reload_and_select(node["id"])
+            self.set_status(f"Restored {label}")
 
     def omit_record(self: MainWindow, target: dict[str, Any], kind: str, label: str = "") -> bool:
         """Omit a task, work or publish (TM5-147), asking why. ``target`` has its ``id``."""
@@ -566,26 +646,64 @@ class VersionActions:
     def _delete_or_restore_version(self: MainWindow, version: dict[str, Any]) -> None:
         kind = version["kind"]
         param = "work_version_id" if kind == "work_version" else "publish_version_id"
-        method = f"{kind}s.{'restore' if version.get('deleted') else 'delete'}"
         what = (
             f"{(self.works_panel.selected_work() or {}).get('label', '')} {version['number_text']}"
         )
-        if not version.get("deleted") and not confirm(
-            self,
+        if version.get("deleted"):
+            if self.restore_with_parents(f"{kind}s.restore", {param: version["id"]}, what):
+                self.reload()
+                self.refresh_versions(version["id"])
+                self.set_status(f"Restored {what}")
+            return
+        if kind == "publish_version":
+            detail = (
+                "Anything that loads it keeps its path, but it leaves every list. Its files "
+                "stay on disk until an owner purges deleted files."
+            )
+        elif version.get("published"):
+            detail = "It was published: the publish versions made from it stay."
+        else:
+            detail = "It is hidden for everyone; its files stay on disk."
+        if self.confirm_delete(
             "Delete version",
             f"Delete {what}?",
-            "It is hidden for everyone; its files stay on disk. Show deleted brings it back.",
-            action="Delete",
-            danger=True,
+            f"{detail} Show deleted brings it back.",
+            lambda reason: self.api.call(
+                f"{kind}s.delete", **{param: version["id"]}, reason=reason
+            ),
+            typed=version["number_text"] if kind == "publish_version" else "",
         ):
-            return
-        try:
-            self.api.call(method, **{param: version["id"]})
-        except HubError as exc:
-            self.fail(exc)
-            return
-        self.refresh_versions(version["id"])
-        self.set_status(f"{'Restored' if version.get('deleted') else 'Deleted'} {what}")
+            self.refresh_versions(version["id"])
+            self.set_status(f"Deleted {what}")
+
+    def delete_versions(self: MainWindow, versions: list[dict[str, Any]]) -> bool:
+        """Delete several versions with one confirmation (batch delete, TM5-148)."""
+        live = [v for v in versions if not v.get("deleted")]
+        if not live:
+            return False
+        work = str((self.works_panel.selected_work() or {}).get("label", ""))
+        numbers = ", ".join(v["number_text"] for v in sorted(live, key=lambda v: v["number"]))
+        publishes = any(v["kind"] == "publish_version" for v in live)
+
+        def run(reason: str) -> None:
+            for version in live:
+                kind = version["kind"]
+                param = "work_version_id" if kind == "work_version" else "publish_version_id"
+                self.api.call(f"{kind}s.delete", **{param: version["id"]}, reason=reason)
+
+        count = f"{len(live)} versions"
+        if not self.confirm_delete(
+            "Delete versions",
+            f"Delete {count} of {work}?",
+            f"{numbers}. They are hidden for everyone; their files stay on disk. Show deleted "
+            "brings them back.",
+            run,
+            typed=count if publishes else "",
+        ):
+            return False
+        self.refresh_versions()
+        self.set_status(f"Deleted {count} of {work}")
+        return True
 
     def work_context_menu(self: MainWindow, work: dict[str, Any], pos) -> None:
         self.build_work_menu(work).exec(pos)
@@ -643,22 +761,23 @@ class VersionActions:
             self.set_status(f"Renamed to {dialog.value('name').strip()}")
 
     def _work_state(self: MainWindow, work: dict[str, Any], verb: str) -> None:
-        if verb == "delete" and not confirm(
-            self,
+        label = str(work.get("label", ""))
+        if verb == "restore":
+            if self.restore_with_parents("works.restore", {"work_id": work["id"]}, label):
+                self.reload()
+                self.set_status(f"Restored {label}")
+            return
+        counts = self.delete_impact(work["id"])
+        if self.confirm_delete(
             "Delete work",
-            f"Delete {work.get('label', '')} and all its versions?",
-            "It is hidden for everyone; its files stay on disk. Show deleted brings it back.",
-            action="Delete",
-            danger=True,
+            f"Delete {label} and all its versions?",
+            f"{impact_text(counts)} It is hidden for everyone; its files stay on disk. Show "
+            "deleted brings it back.",
+            lambda reason: self.api.call("works.delete", work_id=work["id"], reason=reason),
+            typed=label if counts.get("publish_version") else "",
         ):
-            return
-        try:
-            self.api.call(f"works.{verb}", work_id=work["id"])
-        except HubError as exc:
-            self.fail(exc)
-            return
-        self.reload()
-        self.set_status(f"{'Deleted' if verb == 'delete' else 'Restored'} {work.get('label', '')}")
+            self.reload()
+            self.set_status(f"Deleted {label}")
 
     def version_context_menu(self: MainWindow, version: dict[str, Any], pos) -> None:
         self.build_version_menu(version).exec(pos)
@@ -712,10 +831,17 @@ class VersionActions:
         menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
         menu.addSeparator()
         self._add_omit(menu, self.works_panel.selected_work() or {})
-        menu.addAction(
-            "Restore" if deleted else "Delete...",
-            lambda: self._delete_or_restore_version(version),
-        )
+        chosen = self.works_panel.selected_versions()
+        if len(chosen) > 1 and any(v["id"] == version["id"] for v in chosen):
+            batch = menu.addAction(
+                f"Delete {len(chosen)} versions...", lambda: self.delete_versions(chosen)
+            )
+            batch.setEnabled(any(not v.get("deleted") for v in chosen))
+        else:
+            menu.addAction(
+                "Restore" if deleted else "Delete...",
+                lambda: self._delete_or_restore_version(version),
+            )
         return menu
 
     def work_from_file(self: MainWindow, paths: list[str] | None = None) -> None:

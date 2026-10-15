@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub import theme
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
-from tik_manager5_hub.views.display import omitted_text, resized
+from tik_manager5_hub.views.display import deleted_text, omitted_text, resized
 from tik_manager5_hub.views.icons import subproject_pixmap
 
 __all__ = ["TreePanel", "NODE_ROLE", "is_omitted"]
@@ -34,6 +34,12 @@ NODE_ROLE = Qt.ItemDataRole.UserRole + 1
 STRUCTURE_KINDS = ("subproject", "task", "category")
 #: Subproject icons' size in the tree, in logical pixels.
 _ICON = 16
+
+
+def _state_text(node: dict[str, Any]) -> str:
+    """Who deleted or omitted it, when and why, for its tooltip."""
+    lines = [deleted_text(node.get("deleted_info")), omitted_text(node.get("omitted"))]
+    return "\n".join(line for line in lines if line)
 
 
 def is_omitted(node: dict[str, Any] | None) -> bool:
@@ -238,7 +244,7 @@ class TreePanel(QFrame):
                 if is_omitted(node) and not show_omitted:
                     continue
                 item = QTreeWidgetItem([str(node.get("label", ""))])
-                item.setToolTip(0, omitted_text(node.get("omitted")))
+                item.setToolTip(0, _state_text(node))
                 item.setData(0, NODE_ROLE, node)
                 if parent_item is None:
                     self.tree.addTopLevelItem(item)
@@ -266,7 +272,7 @@ class TreePanel(QFrame):
         self.conflict_button.setToolTip("Click to go to the next one." if summary else "")
         for node_id, item in self._items.items():
             node = self.nodes[node_id]
-            omitted = omitted_text(node.get("omitted"))
+            omitted = _state_text(node)
             if not node.get("conflicts"):
                 item.setToolTip(0, omitted)
                 continue

@@ -23,6 +23,7 @@ from tik_manager5.engine.auth import (
     Principal,
 )
 from tik_manager5.engine.context import EngineContext
+from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact
 from tik_manager5.engine.errors import (
     InvalidName,
     NameCollision,
@@ -436,6 +437,8 @@ class Projects:
             raise WrongKind(
                 f"only a submission has an ingest state; {target_id} is a {target.kind}"
             )
+        if field == "deleted" and value is False:
+            self._check_not_purged(target)
         # The editing rules hold for every client, annotations.set included.
         if target.kind in STRUCTURE_KINDS or target.kind == "work":
             if field == "label":
@@ -538,26 +541,91 @@ class Projects:
         """Change the display label. Files on disk keep the name the record was created with."""
         return self.annotate(principal, target_id, "label", label)
 
-    def delete(self, principal: Principal, target_id: str) -> Record:
-        """Tombstone a record. It and everything under it are hidden; no file is touched."""
-        return self.annotate(principal, target_id, "deleted", True)
+    def delete(self, principal: Principal, target_id: str, reason: str = "") -> Record:
+        """Tombstone a record. It and everything under it are hidden; no file is touched.
+        ``reason`` is kept as a note ("Deleted: ...", TM5-148)."""
+        target = self.ctx.get(target_id)
+        action = delete_action(self.ctx.index, principal.id, target)
+        if not isinstance(reason, str):
+            raise ValueError("the reason must be a string")
+        record = self.annotate(principal, target_id, "deleted", True, action=action)
+        if reason.strip():
+            self.annotate(
+                principal,
+                target_id,
+                "note",
+                DELETE_PREFIX + reason.strip(),
+                action=action or "annotate.deleted",
+            )
+        return record
 
     def revive(self, principal: Principal, target_id: str) -> Record:
-        return self.annotate(principal, target_id, "deleted", False)
+        target = self.ctx.get(target_id)
+        action = delete_action(self.ctx.index, principal.id, target)
+        return self.annotate(principal, target_id, "deleted", False, action=action)
+
+    def _check_not_purged(self, target: Record) -> None:
+        index = self.ctx.index
+        for record_id in index.lineage(target.id):
+            purged = index.value(record_id, "purged")
+            if isinstance(purged, dict):
+                when = str(purged.get("at") or "")[:10]
+                what = "its files were" if record_id == target.id else "the files under it were"
+                raise ValueError(
+                    f"{what} purged from disk by {purged.get('by') or '?'} on {when}: "
+                    "it cannot come back"
+                )
+
+    def restore_with_parents(self, principal: Principal, target_id: str) -> Record:
+        """TM4's Resurrect: restore the deleted records above ``target_id``, top down, then
+        it. Every name is checked first, so a clash writes nothing. Returns the target's
+        annotation (or its current state's record when it was not deleted itself)."""
+        index = self.ctx.index
+        index.refresh()
+        target = self.ctx.get(target_id)
+        chain = [index.get(i) for i in reversed(index.lineage(target_id)) if index.is_deleted(i)]
+        if not chain:
+            raise ValueError(f"{target.kind} {index.label(target_id)!r} is not deleted")
+        for record in chain:
+            self._check_not_purged(record)
+            if record.kind in STRUCTURE_KINDS or record.kind == "work":
+                try:
+                    self._check_sibling_label(record, index.label(record.id))
+                except NameCollision as exc:
+                    raise NameCollision(
+                        exc.name,
+                        exc.existing,
+                        exc.existing_id,
+                        f"a live {record.kind} is already named {exc.existing!r}: rename "
+                        "one of them before restoring",
+                    ) from None
+        last = None
+        for record in chain:
+            last = self.revive(principal, record.id)
+        return last
+
+    def delete_impact(self, principal: Principal, target_id: str) -> dict[str, int]:
+        self.ctx.authorize(principal, "read", target_id)
+        return impact(self.ctx.index, target_id)
 
     def rename_structure(self, principal: Principal, target_id: str, label: str) -> Record:
         """Rename a subproject, task or category (label only; folders keep their names)."""
         self._structure(target_id)
         return self.rename(principal, target_id, label)
 
-    def delete_structure(self, principal: Principal, target_id: str) -> Record:
+    def delete_structure(self, principal: Principal, target_id: str, reason: str = "") -> Record:
         """Delete a subproject, task or category: an annotation, never a file operation."""
         self._structure(target_id)
-        return self.delete(principal, target_id)
+        return self.delete(principal, target_id, reason)
 
-    def restore_structure(self, principal: Principal, target_id: str) -> Record:
-        """Undo a delete. Refused under a deleted parent or when a live sibling took the label."""
+    def restore_structure(
+        self, principal: Principal, target_id: str, with_parents: bool = False
+    ) -> Record:
+        """Undo a delete. Refused under a deleted parent (unless ``with_parents``) or when a
+        live sibling took the label."""
         self._structure(target_id)
+        if with_parents:
+            return self.restore_with_parents(principal, target_id)
         return self.revive(principal, target_id)
 
     # Works, work versions and publish versions -----------------------------
@@ -573,24 +641,33 @@ class Projects:
         self._of_kind(work_id, ("work",))
         return self.rename(principal, work_id, label)
 
-    def delete_work(self, principal: Principal, work_id: str) -> Record:
+    def delete_work(self, principal: Principal, work_id: str, reason: str = "") -> Record:
         """Delete a work: it, its work versions and its publish leave listings. No file is
         touched."""
         self._of_kind(work_id, ("work",))
-        return self.delete(principal, work_id)
+        return self.delete(principal, work_id, reason)
 
-    def restore_work(self, principal: Principal, work_id: str) -> Record:
+    def restore_work(
+        self, principal: Principal, work_id: str, with_parents: bool = False
+    ) -> Record:
         self._of_kind(work_id, ("work",))
+        if with_parents:
+            return self.restore_with_parents(principal, work_id)
         return self.revive(principal, work_id)
 
-    def delete_version(self, principal: Principal, record_id: str) -> Record:
+    def delete_version(self, principal: Principal, record_id: str, reason: str = "") -> Record:
         """Delete a work version or publish version (an annotation; its files stay)."""
         self._of_kind(record_id, VERSION_KINDS)
-        return self.delete(principal, record_id)
+        return self.delete(principal, record_id, reason)
 
-    def restore_version(self, principal: Principal, record_id: str) -> Record:
-        """Undo a delete. Refused while the work (or anything above it) is deleted."""
+    def restore_version(
+        self, principal: Principal, record_id: str, with_parents: bool = False
+    ) -> Record:
+        """Undo a delete. Refused while the work (or anything above it) is deleted, unless
+        ``with_parents``."""
         self._of_kind(record_id, VERSION_KINDS)
+        if with_parents:
+            return self.restore_with_parents(principal, record_id)
         return self.revive(principal, record_id)
 
     # Omit and revive (TM5-147) ---------------------------------------------
@@ -705,6 +782,10 @@ def _validate_value(field: str, value: Any) -> Any:
         if not isinstance(value, bool):
             raise ValueError("deleted must be true or false")
         return value
+    if field == "purged":
+        if not isinstance(value, dict) or not isinstance(value.get("files"), list):
+            raise ValueError("purged must be an object with the files removed")
+        return json.loads(json.dumps(value, allow_nan=False))
     if field == "tag":
         if isinstance(value, str):
             value = [value]
