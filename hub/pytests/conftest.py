@@ -51,6 +51,8 @@ def _private_user_settings(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("user-settings") / "settings.json"
     monkeypatch.setenv("TIK_USER_SETTINGS", str(path))
     monkeypatch.delenv("TIK_STUDIO", raising=False)
+    # No installer-given default studio (TM5-172).
+    monkeypatch.setenv("TIK_INSTALL_DEFAULTS", str(path.parent / "defaults.json"))
     monkeypatch.delenv("TIK_PLUGIN_PATH", raising=False)
     monkeypatch.setenv("TIK_USER_TEMPLATES", str(tmp_path_factory.mktemp("user-templates")))
 

@@ -118,15 +118,22 @@ class ListEditor(QWidget):
         return item
 
     def set_value(self, value: Any) -> None:
+        #: An entry that is an object (a bookmark's ``{path, project_id}``) shows its
+        #: ``path`` and comes back whole while its text is unchanged.
+        self.objects: dict[str, Any] = {}
         self.list.blockSignals(True)
         self.list.clear()
         for entry in value if isinstance(value, (list, tuple)) else []:
-            self.list.addItem(self._item(str(entry)))
+            text = str(entry.get("path", entry)) if isinstance(entry, dict) else str(entry)
+            if isinstance(entry, dict):
+                self.objects[text] = entry
+            self.list.addItem(self._item(text))
         self.list.blockSignals(False)
 
-    def value(self) -> list[str]:
+    def value(self) -> list[Any]:
         texts = (self.list.item(i).text().strip() for i in range(self.list.count()))
-        return [t for t in texts if t]
+        objects = getattr(self, "objects", {})
+        return [objects.get(t, t) for t in texts if t]
 
     def add(self, text: str = "") -> None:
         item = self._item(text or "new")

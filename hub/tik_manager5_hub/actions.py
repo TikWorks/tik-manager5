@@ -634,13 +634,14 @@ class VersionActions:
     def view_file(self: MainWindow, path: str) -> None:
         """Open a published file in the viewer the user set for its type (Settings >
         Viewers), else in the program the system opens it with."""
-        from tik_manager5.engine.settings import UserSettings
+        from tik_manager5_hub.studio_defaults import viewers
 
         if not path or not os.path.exists(path):
             self.set_status("The file is missing on disk.", error=True)
             return
         try:
-            used = open_with_viewer(path, UserSettings.load().values.get("viewers", {}))
+            # Yours, else the studio's (TM5-172), per file type.
+            used = open_with_viewer(path, viewers(self.api))
         except OSError as exc:
             self.fail(exc, "Could not open the viewer")
             return

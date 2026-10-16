@@ -10,7 +10,9 @@
 ; /ALLUSERS installs for everyone (needs admin). Two clicks: Install, then Finish (which by
 ; default installs into the detected DCCs and opens the hub). Silent:
 ;   TikManager5-<version>-win-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER
-; also installs into the DCCs; add /NODCC to skip that. The uninstaller removes the DCC
+; also installs into the DCCs; add /NODCC to skip that. /STUDIO="\\server\tik_studio" sets
+; the studio folder every person on this computer starts with (TM5-172; written to
+; {app}\defaults.json by `tik defaults set`; a person's own studio folder comes first). The uninstaller removes the DCC
 ; integrations as well. Nothing here touches the network.
 
 #ifndef AppVersion
@@ -75,6 +77,7 @@ Name: "{autoprograms}\Tik Manager Hub"; Filename: "{app}\python\pythonw.exe"; Pa
 
 [Run]
 Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli dcc install --all"; WorkingDir: "{app}"; StatusMsg: "Installing Tik Manager into the DCCs found on this computer..."; Description: "Install Tik Manager into detected DCCs"; Flags: postinstall runhidden waituntilterminated; Check: not NoDcc
+Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli defaults set --studio ""{code:StudioParam}"""; WorkingDir: "{app}"; StatusMsg: "Setting the default studio..."; Flags: runhidden waituntilterminated; Check: HasStudio
 Filename: "{app}\python\pythonw.exe"; Parameters: "-E -s ""{app}\hub\run_hub.py"""; WorkingDir: "{userdocs}"; Description: "Open Tik Manager Hub"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
@@ -93,6 +96,16 @@ begin
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), '/NODCC') = 0 then
       Result := True;
+end;
+
+function StudioParam(Param: String): String;
+begin
+  Result := ExpandConstant('{param:STUDIO|}');
+end;
+
+function HasStudio: Boolean;
+begin
+  Result := StudioParam('') <> '';
 end;
 
 function EnvRoot: Integer;

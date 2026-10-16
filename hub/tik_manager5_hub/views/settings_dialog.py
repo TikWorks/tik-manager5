@@ -447,7 +447,10 @@ class _KeysPage(_Page):
 
     def _edited(self, key: str) -> None:
         editor = self.rows[key][0]
-        self.dialog.stage(self.scope, self.section, key, editor.value())
+        value = editor.value()
+        if (self.section, key) == ("projects", "bookmarks"):
+            value = self.dialog.with_project_ids(value)
+        self.dialog.stage(self.scope, self.section, key, value)
         self.show_key(key)
         self.update_visibility()
 
@@ -818,7 +821,18 @@ class _GeneralPage(_KeysPage):
             self.theme.addItem(name.title(), name)
         self.theme.setCurrentIndex(max(self.theme.findData(dialog.hub.theme), 0))
         self.theme.currentIndexChanged.connect(lambda _i: dialog.hub_changed())
-        self.projects_root = _Editor({"type": "path"})
+        # Empty inherits the studio's projects root for this OS (TM5-172).
+        from tik_manager5.engine.settings import projects_root_key
+
+        studio_root = (items.get(("projects", projects_root_key())) or {}).get("value") or ""
+        self.projects_root = _Editor(
+            {
+                "type": "path",
+                "placeholder": f"Empty: the studio's, {studio_root}"
+                if studio_root
+                else "Empty: the folder of the last project opened",
+            }
+        )
         self.projects_root.set_value(dialog.hub.projects_root)
         self.projects_root.changed.connect(dialog.hub_changed)
         grid.addWidget(QLabel("Theme"), 0, 0)
@@ -1031,6 +1045,18 @@ class SettingsDialog(QDialog):
             self.pending[(scope, section, key)] = value
         self._update_buttons()
 
+    def with_project_ids(self, bookmarks: list[Any]) -> list[Any]:
+        """A bookmark the hub has opened keeps its project's id beside the path, so the
+        project is found again after a move (TM5-172)."""
+        out: list[Any] = []
+        for entry in bookmarks:
+            if isinstance(entry, str):
+                key = os.path.normcase(os.path.normpath(entry))
+                project_id = self.hub.project_ids.get(key, "")
+                entry = {"path": entry, "project_id": project_id} if project_id else entry
+            out.append(entry)
+        return out
+
     def hub_changed(self) -> None:
         self._hub_dirty = True
         self._update_buttons()
@@ -1140,6 +1166,16 @@ class SettingsDialog(QDialog):
             if scope == "project":
                 self._add_tracker_page(group, where_text)
             if scope == "studio":
+                # TM5-172: everyone's defaults for the user's own settings, read live.
+                for name in ("projects", "viewers"):
+                    section = sections.get(name)
+                    if section is not None and "studio" in section["scopes"]:
+                        self._add_page(
+                            group,
+                            f"studio/{name}",
+                            section["label"],
+                            _KeysPage(self, "studio", section, items, where_text),
+                        )
                 self._add_page(
                     group, "studio/templates", "Templates", TemplatesPage(self.api, "studio")
                 )

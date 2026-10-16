@@ -43,6 +43,8 @@ __all__ = [
     "TM4_CATEGORIES",
     "TM4_CATEGORY_PLUGINS",
     "InvalidSetting",
+    "PROJECT_SCOPES",
+    "check_bookmarks",
     "Section",
     "SettingDef",
     "check_value",
@@ -501,6 +503,32 @@ _PATHS = _keys(
     ],
 )
 
+_ROOT_HELP = (
+    "The folder Set Project lists projects from on {os} (TM4's Set Project folder). "
+    "Empty: the studio's, else the folder of the last project opened."
+)
+_PROJECTS = _keys(
+    "projects",
+    [
+        ("root_windows", "path", "", "Projects root on Windows", _ROOT_HELP.format(os="Windows")),
+        ("root_linux", "path", "", "Projects root on Linux", _ROOT_HELP.format(os="Linux")),
+        ("root_darwin", "path", "", "Projects root on macOS", _ROOT_HELP.format(os="macOS")),
+        (
+            "bookmarks",
+            "list",
+            [],
+            "Bookmarked projects",
+            "The projects Set Project lists on its right. Each is a project folder; one "
+            "shared from the hub also keeps the project's id, so it is found again after "
+            "a move.",
+        ),
+    ],
+)
+
+#: Every project-level section is set at both scopes (TM5-172): the studio's value is the
+#: default for each project, the project's own on top. Declare new ones with these.
+PROJECT_SCOPES = ("project", "studio")
+
 #: The grey text an empty field shows: what empty means for it (TM5-165).
 _PLACEHOLDERS = {
     ("general", "studio_folder"): "Empty: the folder TIK_STUDIO names",
@@ -509,13 +537,18 @@ _PLACEHOLDERS = {
     ("paths", "windows"): r"P:\Projects;\\server\projects",
     ("paths", "linux"): "/mnt/projects;/net/server/projects",
     ("paths", "darwin"): "/Volumes/projects",
+    ("projects", "root_windows"): "Empty: next to the last project opened",
+    ("projects", "root_linux"): "Empty: next to the last project opened",
+    ("projects", "root_darwin"): "Empty: next to the last project opened",
 }
-_GENERAL, _PATHS = (
+_GENERAL, _PATHS, _PROJECTS = (
     tuple(
-        dataclasses.replace(k, rules=forms.rules_from(placeholder=_PLACEHOLDERS[k.section, k.key]))
+        dataclasses.replace(
+            k, rules=forms.rules_from(placeholder=_PLACEHOLDERS.get((k.section, k.key), ""))
+        )
         for k in keys
     )
-    for keys in (_GENERAL, _PATHS)
+    for keys in (_GENERAL, _PATHS, _PROJECTS)
 )
 _VIEWERS = tuple(
     dataclasses.replace(
@@ -538,9 +571,20 @@ SECTIONS: dict[str, Section] = {
         Section(
             "viewers",
             "Viewers",
-            ("user",),
-            "Programs that open published files from the hub, by file type.",
+            ("user", "studio"),
+            "Programs that open published files from the hub, by file type. The studio's "
+            "are everyone's default; your own come first (TM5-172).",
             _VIEWERS,
+        ),
+        Section(
+            "projects",
+            "Projects",
+            ("user", "studio"),
+            "Where Set Project looks for projects on each OS, and the projects it "
+            "bookmarks (TM4's user_defaults.json). The studio's are read live, so a "
+            "change reaches everyone; yours come first, and clearing your bookmarks keeps "
+            "them cleared.",
+            _PROJECTS,
         ),
         Section(
             "paths",
@@ -553,7 +597,7 @@ SECTIONS: dict[str, Section] = {
         Section(
             "preview",
             "Preview",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "Thumbnails and playblasts (TM4's preview settings). DCCs read them when they "
             "save a thumbnail or make a playblast.",
             _PREVIEW,
@@ -561,7 +605,7 @@ SECTIONS: dict[str, Section] = {
         Section(
             "checks",
             "Scene Checks",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "What is checked before a save, increment, ingest, new work or open (TM4's "
             "metadata pre-checks): warn, block until fixed, or off.",
             _CHECKS,
@@ -569,14 +613,14 @@ SECTIONS: dict[str, Section] = {
         Section(
             "publish",
             "Publishing",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "How publishes become live, and the stable LIVE and PROMOTED folders.",
             _PUBLISH,
         ),
         Section(
             "categories",
             "Categories",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "The categories New Task offers. A category's type says which tasks get it "
             "ticked: asset tasks, shot tasks, or any. Archived ones are not offered.",
             definitions=True,
@@ -584,7 +628,7 @@ SECTIONS: dict[str, Section] = {
         Section(
             "metadata",
             "Metadata",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "The metadata keys the project knows: each key's type, the value it starts "
             "with, and its choices.",
             definitions=True,
@@ -592,7 +636,7 @@ SECTIONS: dict[str, Section] = {
         Section(
             "plugins",
             "Plugin Settings",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "Each validator's and extractor's settings for every publish here: the "
             "studio's, then the project's on top. A category's own settings, metadata a "
             "setting follows, and the artist's edit in the Publish window come after.",
@@ -658,7 +702,38 @@ def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
     definition = sec.key(key)
     if definition is None:
         raise InvalidSetting(f"{sec.label} has no setting {key!r}")
-    return definition.check(value)
+    checked = definition.check(value)
+    if (section_name, key) == ("projects", "bookmarks"):
+        return check_bookmarks(checked)
+    return checked
+
+
+def check_bookmarks(value: Any) -> list[Any]:
+    """Bookmarked projects: each a folder path, or ``{"path", "project_id"}`` (the id finds
+    the project again after a move). Kept in order, without repeats."""
+    if not isinstance(value, list):
+        raise InvalidSetting("projects.bookmarks must be a list")
+    out: list[Any] = []
+    seen: set[str] = set()
+    for entry in value:
+        if isinstance(entry, str):
+            path = entry.strip()
+            kept: Any = path
+        elif isinstance(entry, Mapping) and isinstance(entry.get("path"), str):
+            unknown = sorted(set(entry) - {"path", "project_id"})
+            if unknown:
+                raise InvalidSetting(f"a bookmark has unknown fields {', '.join(unknown)}")
+            path = entry["path"].strip()
+            project_id = entry.get("project_id") or ""
+            if not isinstance(project_id, str):
+                raise InvalidSetting("a bookmark's project_id must be text")
+            kept = {"path": path, "project_id": project_id} if project_id else path
+        else:
+            raise InvalidSetting("a bookmark is a folder path or {path, project_id}")
+        if path and path not in seen:
+            seen.add(path)
+            out.append(kept)
+    return out
 
 
 def _check_category(name: str, value: Any) -> dict[str, Any]:

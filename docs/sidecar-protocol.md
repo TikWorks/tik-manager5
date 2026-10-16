@@ -1243,8 +1243,11 @@ SettingItem = {
 }
 ```
 
-Sections: `general` (user: `studio_folder`, `user_templates`), `viewers` (user: the
-programs that open Alembic, USD, FBX, image, sequence and video files), `preview` (project or
+Sections: `general` (user: `studio_folder`, `user_templates`), `viewers` (user or studio,
+TM5-172: the programs that open Alembic, USD, FBX, image, sequence and video files),
+`projects` (user or studio, TM5-172: `root_windows`, `root_linux`, `root_darwin`, the folder
+Set Project lists, and `bookmarks`, each a folder path or `{path, project_id}`; the hub
+keeps the user's own in `hub.json` on top of these), `preview` (project or
 studio: TM4's preview settings, `thumbnail_resolution` included), `categories` (project or
 studio definitions: `{name: {type: "" | "asset" | "shot", archived: boolean}}`, TM4's order
 first) and `metadata` (project or studio definitions: `{key: {type, default, enum?}}`, typing

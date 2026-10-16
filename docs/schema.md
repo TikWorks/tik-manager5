@@ -283,6 +283,13 @@ the built-in default.
   one definition per plugin name, `{setting: value}` with groups as nested objects; the
   project's entry goes on top of the studio's setting by setting, never replacing it whole.
   The user's own file holds `general` (`studio_folder`, `user_templates`) and `viewers`.
+  `viewers` and `projects` (the projects root per OS and the bookmarked projects, each a
+  path or `{path, project_id}`) are also set at studio scope (TM5-172): everyone's
+  defaults, read live rather than copied once as TM4's `user_defaults.json` was, with the
+  user's own on top; a user's emptied bookmark list stays empty. Every project-level
+  section is declared with `PROJECT_SCOPES` (project and studio), and a test fails for one
+  that is not. The studio folder is the user's `general.studio_folder`, else `TIK_STUDIO`,
+  else the installer's `defaults.json` (`tik defaults`).
 - A publish resolves each plugin's settings in this order, nearest last: the plugin's
   default, the studio's `plugins` entry, the project's, the step's own (the category's
   `settings`, or a workflow file's), the metadata a setting follows, then the artist's

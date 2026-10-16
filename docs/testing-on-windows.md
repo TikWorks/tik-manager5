@@ -200,6 +200,18 @@ Templates** and **Settings > Studio > Templates** list them with the tree each m
 folder). A studio can also put `.json` files in a folder named by `TIK_TEMPLATES_PATH`
 (docs/schema.md, Project templates).
 
+The studio can also give everyone a projects root, bookmarks and viewers. With a studio
+folder set, open **Settings > Studio > Projects**: set **Projects root on Windows** to
+`C:\TikTest`, click **Add** under **Bookmarked projects** and type `C:\TikTest\MyShow`,
+then **OK**. **Projects ▾ > Set Project…** now lists `C:\TikTest` and shows MyShow on the
+right, marked "From the studio". Remove the bookmark with **-**: it stays removed even
+though the studio has it (**Use the studio's** brings the studio's back). The same goes for
+**Settings > Studio > Viewers**: your own viewer under Settings > User > Viewers comes first.
+A new computer can be given the studio by the installer:
+`TikManager5-<version>-win-x64-setup.exe /STUDIO="\\server\tik_studio"`, or
+`tik defaults set --studio \\server\tik_studio`; `tik defaults show` says which studio
+applies and why.
+
 Now build an asset and a shot, the way you would in Tik Manager 4. Every action is in the
 right-click menu of the tree and in the buttons above it (**+ Subproject**, **+ Task**,
 **Edit**, **Delete**). In each dialog, type the name and click **Create**; a mistake (an
