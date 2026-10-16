@@ -367,6 +367,22 @@ tik tracker sync D:\Projects\MyShow --dry-run
 The ftrack and Flow connections have been tested against stand-in servers only so far; try
 them on a test project first (`docs/decisions/0008-ftrack-and-flow.md`).
 
+## Who can change what: what each setup guarantees
+
+People, roles and the access mode are the same records in every setup (decision 0013). What
+changes is who can write the files, so moving up a row is a configuration change, not a
+migration. The hub's person chip always names the row you are in, and no setup ever keeps a
+password or a password hash on a share.
+
+| Setup | What it really guarantees | What it does not |
+|---|---|---|
+| **Open** (personal projects, solo work) | Every record says who wrote it and on which machine. | Nothing is refused: the file system is the only gate. |
+| **Guardrails** (a plain share; the default for a new studio) | Every Tik Manager entry point (hub, DCCs, `tik`, farm, inbox) checks roles, grants and the ownership rules on the artist's machine, so an observer cannot publish and an artist cannot delete a sequence, even from a script that uses `tik`. A project whose studio this machine does not know opens read-only. | It prevents mistakes, not malice. The login is self-asserted, anyone who can write the project folder can hand-write records, and anyone who can read it can copy it. |
+| **Hardened studio folder** (a plain share where only admins can write the studio folder) | The file server protects the studio's people, roles, grants, access mode, settings, accepted projects and plugin approvals. `tik studio check` says "protected" only when it proves that the person running it cannot write there. | The project folder stays writable by artists, so work, publishes and project records stay at guardrails level. |
+| **Folder seat** (Phase 2, no server, for outsiders) | Only the outsider's part of a project is copied into a folder shared with them, and what they send back is checked before anyone accepts it. | Revoking cannot recall files already copied. |
+| **Gateway** (external seats today; studio members in Phase 2) | Real sign-in, a 403 for everything outside the person's view, immediate revocation and an audit log of every request. | Staff who can still write the share directly are only under guardrails until the share's permissions make the gateway the only writer. |
+| **Server** (Phase 3) | The server is the only writer of project records and publish folders; artists have read-only access to the share. The only setup that also holds against insiders. | |
+
 ## Running a gateway
 
 Only needed when freelancers outside the studio work on a project. A freelancer never mounts

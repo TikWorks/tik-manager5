@@ -49,11 +49,13 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
-| `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
-| `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `metadata.<key>`, `tracker.<name>`, `setting.<section>.<key>` (project and studio only), `studio` (project only: its studio binding), `released` (a `studio_project`), `login`, `email`, `initials`, `aliases`, `restricted` (studio people), `acknowledged` (a recovery grant), `promoted`, `live_set` (a publish: the publish version promoted or set live)), `value`, `supersedes` |
+| `principal` | project, or the studio record (a studio person, decision 0013) | `name`, `principal_type` (`user`, `service`, `external`), `email`, `initials` (studio people). The id is a UUIDv7 that is never reused; `label` renames, `deleted` deactivates (see People, access and studios) |
+| `grant` | project, or the studio record | `principal_id`, `scope_id`, `capabilities` (see Capabilities below) and/or `role` (a role name, studio grants); a studio grant also holds `project_id` when its scope is inside a project, and `recovery` (`{os_login, host, reason}`) when `tik studio recover-owner` wrote it |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
-| `studio` | none | `name`. The one record of a studio folder's store (`<studio folder>/.tik-studio`), id `01900000-0000-7000-8000-000000000001`; studio settings are annotations on it (see Settings) |
+| `studio` | none | `name`, `uid` (a random UUIDv7, the studio's identity; decision 0013). The one record of a studio folder's store (`<studio folder>/.tik-studio`), id `01900000-0000-7000-8000-000000000001`; studio settings are annotations on it (see Settings) |
+| `studio_identity` | studio | `uid`, `name`. Gives a studio made before decision 0013 its uid once; id `derived_id(studio id, "identity")`, so racing machines write one record and agree |
+| `studio_project` | studio | `project_id`, `name`, `roots` (`{windows, linux, darwin}`: where the project was). The studio's acceptance of a bound project, id `derived_id(studio id, "project:" + project_id)`; a `released` annotation unbinds it |
 | `submission` | work version | `principal_id`, `work_version_id`, `work_id`, `entry`, `elements` (list of `{role, name, path, sha256, size}`, `path` relative to `<metadata root>/inbox/<submission id>/`), `inputs`, `notes`, `dcc`, `dcc_version`. An external seat's publish, held in the inbox |
 
 A deleted publish (a `deleted` annotation on it) refuses new publish versions:
@@ -453,6 +455,96 @@ accepted publish version keeps the seat as its `author` and records
 `body.submission = {id, submitted_by, submitted_by_name, accepted_by, validated_by}`; its
 `created_by` is whoever accepted it. Tokens, sessions and the gateway's audit log are the
 gateway's own state, never records (decision 0007).
+
+## People, access and studios
+
+Decision 0013 and `docs/design/people-access-studios.md`. Every change below is a write-once
+record or annotation, attributed and ordered by (actor, seq) like the rest.
+
+**The studio.** `<studio folder>/.tik-studio` holds one `studio` record with a random `uid`
+and a `name`. It is created only on purpose (`tik studio init PATH --name`, the hub's
+Create studio here, `tik studio import-tm4`); writing a studio setting to a folder with no
+studio raises `StudioNotFound`, and reading a studio folder never writes. A studio from
+before the uid gets it once from its `studio_identity` record. A rename is a `label`
+annotation on the studio record. Nothing per user is written there.
+
+**Known studios.** The user's `general.studios` lists the studios this machine has opened,
+`[{uid, name, folders: {windows, linux, darwin}, last_seen}]`; `general.studio_folder` stays
+the default studio (the one personal projects and new projects use). `TIK_STUDIO` overrides
+the default for one process and is never saved.
+
+**The studio lock.** A project is bound to its studio from both sides:
+
+- project side, a `studio` annotation on the project record: `{uid, name, roots}`, or null
+  for a personal project (TM4's unrestricted). It is a hint: it finds the studio.
+- studio side, a `studio_project` record under the studio record. It is the authority: a
+  known studio that lists the project binds it whatever the project's own annotation says,
+  and a `released` annotation (true) on it unbinds the project.
+
+The engine picks a studio per project (`Engine.studio()`): an explicit one; the known
+studio that accepted the project; the known studio the `studio` annotation names (found by
+uid, then through its roots); `TIK_STUDIO` (refused when its uid differs from the binding);
+the default studio for a personal project. A project bound to a studio this machine does
+not know opens read-only until Locate studio is given a folder with the matching uid.
+
+**People.** Studio people are `principal` records under the studio record. Annotation
+fields on them: `login` (a list of casefolded OS logins, `DOMAIN\user` kept as it is),
+`email`, `initials`, `aliases` (older ids that are this person too: a bare login,
+`tm4:<name>`, a project principal id), `restricted` (true: only their grants, never the
+member role), `label` (a rename) and `deleted` (deactivated; false reactivates). Live names
+and every login are unique case-insensitively. No password or hash is ever stored.
+
+**Identity.** `tik_manager5.engine.identity.resolve` is the one identity source for the
+hub, sidecar, CLI and bridge. The login is read from the process token (`pwd` on POSIX,
+`GetUserNameExW` on Windows), never from `USERNAME`, `LOGNAME` or `USER`. A login bound to
+a person acts as that person (`created_by` is the person id); an unknown login is a
+newcomer `login:<login>` with the studio's `access.newcomer_role`; a personal project keeps
+the casefolded login as the id. `TIK_USER` and the sidecar's `principal` are honoured only
+in open mode, or for a service principal that holds `act_for`.
+`Principal.is_me(author)` accepts the id and every alias, so work versions saved before a
+person existed stay theirs.
+
+**Capabilities.** `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`,
+`review`, `create_structure` (create, rename, restore subprojects, tasks and categories,
+delete empty ones), `delete` (other people's works and work versions), `delete_nonempty`
+(structure holding works or publishes, publishes and publish versions, purge), `promote`
+(promote and set live), `assign`, `manage_settings`, `manage_access`, `manage_integrations`,
+`create_project` and `act_for`. `configure` stays as an alias for the admin group
+(`create_structure`, `delete`, `delete_nonempty`, `promote`, `assign`, `manage_settings`,
+`manage_access`, `manage_integrations`, `create_project`), so older grants keep their meaning.
+
+**Roles.** The `roles` settings section (studio and project, definitions merged by name)
+holds `{label, capabilities, description}` per role. The presets reproduce TM4's levels:
+
+| role | TM4 | capabilities |
+|---|---|---|
+| `observer` | level 0, Observer | `read_meta`, `read_files` |
+| `artist` | level 1, Generic | observer + `write_work_versions`, `publish` |
+| `lead` | level 2, Experienced | artist + `create_structure`, `review`, `assign` |
+| `admin` | level 3, Admin | lead + `delete`, `delete_nonempty`, `promote`, `manage_settings`, `manage_integrations`, `manage_access`, `create_project` |
+| `owner` | | admin's, and the only role that grants `owner` or edits roles |
+| `external` | | nothing; rights come from assignments |
+| `tik-farm` | | `read_meta`, `read_files`, `write_work_versions`, `publish`, `act_for` |
+| `tik-tracker-sync` | | `read_meta`, `read_files`, `create_structure`, `manage_integrations` |
+
+**Grants.** A studio grant gives a role (or capabilities) on its `scope_id`: the studio
+record (every project the studio accepted), or a project, subproject, task or category
+(with `project_id`). Rights are resolved when checked, so a role edit applies at once.
+Revoke is a `deleted` annotation; a role change writes the new grant and revokes the old.
+Assignments still derive rights, capped to `read_meta`, `read_files`,
+`write_work_versions`, `submit`, `publish` and `review`. Engine rules: every studio keeps
+one live owner; nobody edits their own grants or deactivates themselves; you grant only
+what you hold there, and only owners grant `owner` or `manage_access`. Whoever creates a
+studio gets the owner grant in the same operation. `tik studio recover-owner` writes an
+owner grant with `recovery`; an `acknowledged` annotation (true) on it by another owner
+clears the banner.
+
+**Access mode.** The `access` settings section (studio and project): `mode` (`open`,
+`guardrails` or `enforced`), `newcomer_role` (default `artist`), `member_role` (default
+`artist`). The studio's mode is a floor: a project may raise it, never lower it. `open`
+allows everything (personal projects, solo work); `guardrails` checks roles, grants and the
+ownership rules in every local engine ("prevents mistakes, not a lock"); `enforced` opens
+local engines read-only, since the gateway or server is the only writer.
 
 ## Streams, claims and pointers
 
