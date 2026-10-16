@@ -192,9 +192,13 @@ The next time, open it from **Recent projects** on the start screen, or pass the
 `python hub\run_hub.py C:\TikTest\MyShow`. The command line
 still does the same (`tik init C:\TikTest\MyShow --name "My Show" --template empty`;
 `tik templates list` shows the templates). **Projects ▾ > Save as Template…** saves an open
-project's subprojects and settings as a template of your own, which New Project lists from
-then on (marked "yours"); a studio shares templates by putting `.json` files in a folder named
-by `TIK_TEMPLATES_PATH` (docs/schema.md, Project templates).
+project's subprojects, tasks, metadata and project settings as a template. **Save for: Me**
+keeps it for you (marked "yours"); **Studio** (once a studio folder is set under Settings >
+User > General) puts it in `<studio folder>\templates` for everyone. **Settings > User >
+Templates** and **Settings > Studio > Templates** list them with the tree each makes, and
+**Rename…**, **Duplicate…** and **Delete** them (a deleted one goes to `.trash` in the same
+folder). A studio can also put `.json` files in a folder named by `TIK_TEMPLATES_PATH`
+(docs/schema.md, Project templates).
 
 Now build an asset and a shot, the way you would in Tik Manager 4. Every action is in the
 right-click menu of the tree and in the buttons above it (**+ Subproject**, **+ Task**,

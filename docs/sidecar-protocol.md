@@ -343,8 +343,9 @@ same `id` replaces an earlier one in place.
   templates: Template[],
   default: "empty",             // TM4's default choice (Empty Project)
   problems: {source: string, message: string}[],   // files that could not be read
-  user_folder: string,          // where project.save_template writes
-  studio_folders: string[]
+  user_folder: string,          // where project.save_template writes for Me
+  studio_folders: string[],
+  studio_folder: string | null  // where it writes for the Studio; null: no studio folder
 }
 Template = {
   id: string,                   // "asset_shot"; a file's name without .json
@@ -356,6 +357,8 @@ Template = {
   main_task: {name, categories: string[]} | null,  // TM4's automatic main task
   counts: {subproject: number, task: number, category: number},
   summary: string,              // "6 subprojects, 1 task, 11 categories"
+  settings: {[section]: {[key]: any}},  // project settings it sets (TM5-164)
+  editable: "user" | "studio" | null,   // the template manager may change its file
   preview: PreviewRow[]         // the tree it makes, in tree order
 }
 PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {[key]: string}}
@@ -400,13 +403,38 @@ any of these cases.
 | `name` | string | the template's name; its id (and file name) is the name in lowercase with `_` |
 | `description?` | string = "" | one line for New Project |
 | `overwrite?` | boolean = false | replace a template of that id |
+| `scope?` | `"user"` \| `"studio"` = `"user"` | save for Me or for the Studio (TM5-164) |
+| `keep_tasks?` | boolean = true | keep the tasks with their categories and metadata |
+| `keep_settings?` | boolean = true | keep the project's own settings (`settings` in the file) |
 
-TM4's Set Project as A Structure Template: writes `<user_folder>/<id>.json` with the
-project's own metadata and its live subprojects (labels, types and the metadata set on
-each). Tasks are not kept, as in TM4; a project made from it gets the `main` task.
-Result: `{path: string, template: Template}`. Errors: `-32007 InvalidTemplate` when a
-template of that id exists (a user file, or a built-in one) and `overwrite` is false, or
-the name is empty.
+TM4's Set Project as A Structure Template, better (TM5-164): writes `<folder>/<id>.json`
+with the project's own metadata, its live subprojects (labels, types and the metadata set
+on each), its live tasks with their live categories and own metadata, and its project
+settings. `<folder>` is `user_folder`, or `studio_folder` for `scope: "studio"`, which
+needs `configure` on the studio (as studio settings do) and sets the studio record up when
+the studio folder has none. With `keep_tasks` false only the structure is kept, as in TM4,
+and a project made from it gets the `main` task. Result: `{path, scope, template:
+Template}`. Errors: `-32007 InvalidTemplate` when a template of that id exists there (or is
+a built-in one) and `overwrite` is false, the name is empty, or there is no studio folder.
+
+#### `templates.rename`
+`{handle?, source, name, description?: string | null}` → `{path, template: Template &
+{editable}}`. The template manager's Rename: `source` is a template file in the user's or
+the studio's templates folder (`project.templates`' `source` with `editable` set). The file
+is rewritten under the new name's id and the old one moves to `.trash` in the same folder.
+A studio file needs `configure` on the studio.
+
+#### `templates.duplicate`
+`{handle?, source, name, scope?: "user" | "studio" = "user"}` → `{path, template}`. Copy any
+template, a file or a built-in one by id, under a new name into the user's or the studio's
+folder.
+
+#### `templates.delete`
+`{handle?, source}` → `{trashed: string}`. Move a user or studio template file into its
+folder's `.trash` folder; nothing is removed, so it can be put back by hand. Every
+`Template` in `project.templates` carries `editable`: `"user"` or `"studio"` when these may
+change its file, else null (a built-in template, a file elsewhere, a whole TM4
+`structures.json`).
 
 ### tm4 (importing a Tik Manager 4 project)
 

@@ -15,10 +15,15 @@ from tik_manager5.engine.templates import (
     DEFAULT_TEMPLATE,
     TM4_CATEGORIES,
     apply_template,
+    delete_template_file,
+    duplicate_template_file,
+    editable_scope,
     find_templates,
     load_template_file,
     parse_template,
+    rename_template_file,
     save_template,
+    template_folder,
     template_from_project,
 )
 
@@ -322,17 +327,19 @@ def test_a_bad_file_does_not_hide_the_others_and_asking_for_it_says_why(tmp_path
 
 
 # Save as Template (TM4's Set Project as A Structure Template) ----------------------
-def test_save_as_template_keeps_the_structure_and_metadata_not_tasks(engine, tmp_path):
+def test_save_as_template_structure_only_is_tm4s(engine, tmp_path):
     project, written = made(engine, "asset_shot")
     shots = next(r for r in written if r.kind == "subproject" and r.body["name"] == "Shots")
     seq = engine.create_subproject(shots.id, "SQ010", "sequence")
     engine.set_metadata(seq.id, "end_frame", 1200)
-    engine.create_task(seq.id, "layout", ["Layout"])  # tasks are not kept, as in TM4
+    engine.create_task(seq.id, "layout", ["Layout"])  # structure only: no tasks, as in TM4
     gone = engine.create_subproject(project.id, "Old", "global")
     engine.delete(gone.id)
     engine.rename(shots.id, "Shots Renamed")
 
-    template = template_from_project(engine, project.id, "Studio Show", "Ours")
+    template = template_from_project(
+        engine, project.id, "Studio Show", "Ours", keep_tasks=False, keep_settings=False
+    )
     assert (template.id, template.name, template.description) == (
         "studio_show",
         "Studio Show",
@@ -364,3 +371,89 @@ def test_save_as_template_keeps_the_structure_and_metadata_not_tasks(engine, tmp
         save_template(parse_template({"name": "Empty"}, "empty"), tmp_path)
     with pytest.raises(InvalidTemplate, match="Enter a name"):
         template_from_project(engine, project.id, "  ")
+
+
+# Save as Template keeps tasks and settings; Me or Studio; the manager (TM5-164) ------
+def test_save_as_template_keeps_tasks_categories_and_project_settings(engine, tmp_path):
+    project, written = made(engine, "asset_shot")
+    shots = next(r for r in written if r.kind == "subproject" and r.body["name"] == "Shots")
+    seq = engine.create_subproject(shots.id, "SQ010", "sequence")
+    layout = engine.create_task(seq.id, "layout", ["Layout", "Animation"])
+    engine.set_metadata(layout.id, "end_frame", 1150)
+    engine.set_setting("categories", "Groom", {"type": "asset", "archived": False})
+    engine.set_setting("checks", "fps", "block")
+    engine.set_setting("checks", "frame_range", "off")
+    engine.set_setting("checks", "frame_range", None)  # unset again: not kept
+
+    template = template_from_project(engine, project.id, "Full Show")
+    assert template.main_task is None  # the project's own main task is in the tasks
+    assert [t.name for t in template.tasks] == ["main"]
+    assert dict(template.settings) == {
+        "checks": {"fps": "block"},
+        "categories": {"Groom": {"type": "asset", "archived": False}},
+    }
+    assert template.summary().endswith("2 project settings")
+    (again,) = load_template_file(save_template(template, tmp_path))
+    assert again.to_file_dict() == template.to_file_dict()
+
+    other = Engine.open(tmp_path / "next", Principal("arda"))
+    p2 = other.create_project("Next")
+    apply_template(other, p2.id, again)
+    got = tree(other, p2.id)
+    sq = got["subprojects"]["Shots"][2]["subprojects"]["SQ010"]
+    assert sq[2]["tasks"] == {"layout": ["Layout", "Animation"]}
+    assert got["tasks"] == {"main": ALL_CATEGORIES}
+    resolved = other.settings()
+    assert resolved.get("checks", "fps") == "block"
+    assert "Groom" in resolved.categories("asset")
+
+
+def test_a_bad_setting_in_a_template_file_is_refused():
+    with pytest.raises(InvalidTemplate, match="settings: "):
+        parse_template({"name": "X", "settings": {"checks": {"fps": "maybe"}}}, "x")
+    with pytest.raises(InvalidTemplate, match="unknown settings section"):
+        parse_template({"name": "X", "settings": {"nope": {"a": 1}}}, "x")
+
+
+def test_studio_scope_writes_to_the_studio_folder(tmp_path, monkeypatch):
+    with pytest.raises(InvalidTemplate, match="no studio folder"):
+        template_folder("studio")
+    monkeypatch.setenv("TIK_STUDIO", str(tmp_path / "studio"))
+    assert template_folder("studio") == tmp_path / "studio" / "templates"
+    path = save_template(parse_template({"name": "Shared"}, "shared"), template_folder("studio"))
+    found = {t.id: t for t in find_templates().templates}
+    assert found["shared"].origin == "studio" and editable_scope(path) == "studio"
+    with pytest.raises(InvalidTemplate, match="for the user or the studio"):
+        template_folder("project")
+
+
+def test_the_manager_renames_duplicates_and_trashes(tmp_path, monkeypatch):
+    user = template_folder("user")
+    first = save_template(parse_template({"name": "Show A", "description": "a"}, "show_a"), user)
+    renamed = rename_template_file(first, "Show B", "the b one")
+    assert renamed == user / "show_b.json" and not first.exists()
+    (b,) = load_template_file(renamed)
+    assert (b.name, b.description) == ("Show B", "the b one")
+    assert [p.name.split(".")[0] for p in (user / ".trash").iterdir()] == ["show_a"]
+    # Same id, new spelling: rewritten in place.
+    assert rename_template_file(renamed, "show b") == renamed
+    assert load_template_file(renamed)[0].name == "show b"
+
+    copy = duplicate_template_file("asset_shot", "My Asset Shot")
+    assert copy == user / "my_asset_shot.json"
+    assert load_template_file(copy)[0].counts() == BUILTIN_TEMPLATES[3].counts()
+    with pytest.raises(InvalidTemplate, match="already exists"):
+        duplicate_template_file(str(copy), "My Asset Shot")
+
+    trashed = delete_template_file(copy)
+    assert trashed.parent == user / ".trash" and not copy.exists()
+    assert "my_asset_shot" not in {t.id for t in find_templates().templates}
+    elsewhere = tmp_path / "loose.json"
+    elsewhere.write_text(json.dumps({"name": "Loose"}))
+    with pytest.raises(InvalidTemplate, match="is not in your or the studio"):
+        delete_template_file(elsewhere)
+    (user / "both.json").write_text(
+        json.dumps({"a": {"name": "A", "subs": []}, "b": {"name": "B", "subs": []}})
+    )
+    with pytest.raises(InvalidTemplate, match="several TM4 structures"):
+        rename_template_file(user / "both.json", "Both")

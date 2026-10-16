@@ -378,3 +378,35 @@ def test_save_template_from_an_open_project(rpc, tmp_path, monkeypatch):
     assert [r["body"]["name"] for r in made["structure"] if r["kind"] == "subproject"] == [
         "Assets", "Characters", "Props", "Environment", "Vehicles",
     ]  # fmt: skip
+
+
+def test_save_template_for_the_studio_and_manage_it(rpc, tmp_path, monkeypatch):
+    """TM5-164: Save for Me or the Studio; the manager renames, duplicates and trashes."""
+    out = rpc.call(
+        "project.create", {"parent_folder": str(tmp_path), "name": "A", "template": "asset_only"}
+    )
+    handle = rpc.call("project.open", {"project_root": out["project_root"]})["handle"]
+    error = error_of(
+        rpc, "project.save_template", {"handle": handle, "name": "Ours", "scope": "studio"}
+    )
+    assert "no studio folder" in error["message"]
+    studio = tmp_path / "studio"
+    monkeypatch.setenv("TIK_STUDIO", str(studio))
+    saved = rpc.call("project.save_template", {"handle": handle, "name": "Ours", "scope": "studio"})
+    assert saved["path"] == str(studio / "templates" / "ours.json") and saved["scope"] == "studio"
+    assert (studio / ".tik-studio").is_dir()  # the studio record was set up (configure)
+    listed = rpc.call("project.templates")
+    assert listed["studio_folder"] == str(studio / "templates")
+    rows = {t["id"]: t for t in listed["templates"]}
+    assert rows["ours"]["origin"] == "studio" and rows["ours"]["editable"] == "studio"
+    assert rows["empty"]["editable"] is None
+
+    renamed = rpc.call("templates.rename", {"source": saved["path"], "name": "Studio Show"})
+    assert renamed["path"] == str(studio / "templates" / "studio_show.json")
+    copy = rpc.call("templates.duplicate", {"source": renamed["path"], "name": "Mine"})
+    assert copy["template"]["editable"] == "user" and copy["template"]["name"] == "Mine"
+    trashed = rpc.call("templates.delete", {"source": renamed["path"]})
+    assert ".trash" in trashed["trashed"]
+    assert "studio_show" not in {t["id"] for t in rpc.call("project.templates")["templates"]}
+    error = error_of(rpc, "templates.delete", {"source": str(tmp_path / "nope.json")})
+    assert error["data"]["type"] == "InvalidTemplate"

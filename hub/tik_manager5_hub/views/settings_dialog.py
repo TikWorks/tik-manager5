@@ -1025,6 +1025,9 @@ class SettingsDialog(QDialog):
             self._add_page(
                 user, "user/viewers", "Viewers", _KeysPage(self, "user", sections["viewers"], items)
             )
+        from tik_manager5_hub.views.templates_page import TemplatesPage  # TM5-164
+
+        self._add_page(user, "user/templates", "Templates", TemplatesPage(self.api, "user"))
 
         groups = (
             ("project", "Project", project["name"] if project else "", project is not None),
@@ -1066,6 +1069,10 @@ class SettingsDialog(QDialog):
                 )
             if scope == "project":
                 self._add_tracker_page(group, where_text)
+            if scope == "studio":
+                self._add_page(
+                    group, "studio/templates", "Templates", TemplatesPage(self.api, "studio")
+                )
         self.nav.expandAll()
         self.nav.blockSignals(False)
         self.select_page(page if page in self.pages else "user/general")

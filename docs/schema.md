@@ -340,7 +340,8 @@ one template in TM5's shape:
                       "tasks": [{"name": "lookdev", "categories": ["LookDev"]}]}]},
     {"name": "EP101", "type": "episode"}
   ],
-  "tasks": [{"name": "pitch", "categories": ["Layout"]}]
+  "tasks": [{"name": "pitch", "categories": ["Layout"]}],
+  "settings": {"checks": {"fps": "block"}, "categories": {"Groom": {"type": "asset"}}}
 }
 ```
 
@@ -350,9 +351,15 @@ task `name`, `categories` and `metadata`. Or a file is in TM4's shape (`name`, `
 metadata keys on each node), or is a whole TM4 `structures.json` (one template per key).
 Unknown keys, names that cannot be folders, two siblings on one folder, metadata values
 that do not match TM4's definitions and invalid JSON are refused with a sentence naming the
-file. `tik templates list|show|save` and `project.templates` list them;
-`project.save_template` (TM4's Set Project as A Structure Template) writes the open
-project's subprojects and metadata to the user's folder.
+file. `settings` (TM5-164) holds project settings, `{section: {key: value}}` as
+`tik_manager5.core.settings` declares them at project scope: a new project gets one
+`setting.<section>.<key>` annotation each, after its metadata and before its tasks. `tik
+templates list|show|save` and `project.templates` list them; `project.save_template` (Save
+as Template) writes the open project's subprojects, tasks, metadata and settings for Me (the
+user's folder) or the Studio (`<studio folder>/templates`, needs `configure` on the studio;
+`tik templates save --studio`). The template manager (`templates.rename`, `.duplicate`,
+`.delete`; Settings > User or Studio > Templates in the hub) changes these files; a deleted
+one moves to `.trash` in its folder.
 
 ## Publish workflows
 
