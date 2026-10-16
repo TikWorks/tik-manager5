@@ -33,7 +33,7 @@ from tik_manager5.engine.errors import (
     StructureLocked,
     WrongKind,
 )
-from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.engine.index import ANNOTATION_FIELDS, MOVABLE_KINDS, is_annotation_field
 from tik_manager5.engine.omit import OMIT_KINDS, OMITTED, REASON_PREFIX
 from tik_manager5.relay.client import check_url
 
@@ -44,6 +44,8 @@ _LOCKED_FIELDS = {
     "label": "rename it",
     "deleted": "delete or restore it",
     "subproject_type": "change its type",
+    "parent": "move it",
+    "category_order": "reorder its categories",
 }
 
 # Children whose names share one directory on disk.
@@ -177,7 +179,10 @@ class Projects:
     def _siblings(self, parent_id: str, kinds: Iterable[str]) -> list[Record]:
         kinds = tuple(kinds)
         return [
-            r for r in self.ctx.index.children(parent_id, include_deleted=True) if r.kind in kinds
+            # Folders on disk: what was created here, moved away or not (TM5-171).
+            r
+            for r in self.ctx.index.folder_children(parent_id)
+            if r.kind in kinds
         ]
 
     @staticmethod
@@ -483,6 +488,10 @@ class Projects:
             )
         if field == "deleted" and value is False:
             self._check_not_purged(target)
+        if field == "parent":
+            value = self._check_move(principal, target, value)
+        if field == "category_order":
+            value = self._check_category_order(target, value)
         # The editing rules hold for every client, annotations.set included.
         if target.kind in STRUCTURE_KINDS or target.kind == "work":
             if field == "label":
@@ -526,7 +535,8 @@ class Projects:
 
     def _check_sibling_label(self, target: Record, label: str) -> None:
         if target.kind != "work":
-            self._check_label(target.parent_id, target.kind, label, exclude_id=target.id)
+            parent_id = self.ctx.index.parent_of(target.id)
+            self._check_label(parent_id, target.kind, label, exclude_id=target.id)
             return
         # Works of different DCCs live in different folders: only one DCC's works clash.
         dcc = naming.collision_key(target.body.get("dcc", "") or "_")
@@ -548,6 +558,64 @@ class Projects:
                     sibling.id,
                     f"there is already a {target.body.get('dcc', '')} work named {shown!r} here",
                 )
+
+    # Moving and reordering (TM5-171) -------------------------------------------------
+    def _check_move(self, principal: Principal, target: Record, value: Any) -> str | None:
+        """Everything a ``parent`` annotation must satisfy, from any client: a subproject
+        or task, into a live project or subproject of the same project, never into itself
+        or below itself, and no live sibling there showing the same label. Moving back
+        to where it was created writes null (no move)."""
+        if target.kind not in MOVABLE_KINDS:
+            raise WrongKind(f"only a subproject or a task moves; {target.id} is a {target.kind}")
+        index = self.ctx.index
+        if value is None:
+            value = target.parent_id
+        if not isinstance(value, str) or not value:
+            raise ValueError("parent must be the id of a project or subproject")
+        parent = self._parent(value, ("project", "subproject"))
+        if value == index.parent_of(target.id):
+            raise ValueError(f"it is already under {index.label(value)!r}")
+        above = index.lineage(parent.id)
+        if target.id in above:
+            raise ValueError("a subproject cannot move into itself or below itself")
+        if above[-1:] != index.lineage(target.id)[-1:]:
+            raise ValueError("it can only move within its own project")
+        for record_id in above:
+            if index.is_deleted(record_id):
+                raise ParentDeleted(
+                    f"the {index.get(record_id).kind} {index.label(record_id)!r} is deleted: "
+                    "restore it first"
+                )
+        self.ctx.authorize(principal, f"create_{target.kind}", parent.id)
+        self._check_lock(principal, parent.id, f"move {target.kind}s here", linked_only=False)
+        self._check_label(parent.id, target.kind, index.label(target.id), exclude_id=target.id)
+        return None if value == target.parent_id else value
+
+    def _check_category_order(self, target: Record, value: Any) -> list[str]:
+        """A task's categories, every id once, in the new order."""
+        if target.kind != "task":
+            raise WrongKind(f"only a task orders its categories; {target.id} is a {target.kind}")
+        if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+            raise ValueError("category_order must be a list of category ids")
+        if len(set(value)) != len(value):
+            raise ValueError("category_order names a category twice")
+        mine = {c.id for c in self.ctx.index.children(target.id, "category", include_deleted=True)}
+        stray = [v for v in value if v not in mine]
+        if stray:
+            raise ValueError(f"{stray[0]} is not a category of this task")
+        return list(value)
+
+    def move(self, principal: Principal, target_id: str, parent_id: str) -> Record:
+        """Move a subproject or task under another project or subproject: a ``parent``
+        annotation (latest change wins; conflicts show). No file moves: new work versions
+        keep writing to the folders it was created in."""
+        return self.annotate(principal, target_id, "parent", parent_id)
+
+    def order_categories(
+        self, principal: Principal, task_id: str, category_ids: Iterable[str]
+    ) -> Record:
+        """Show a task's categories in this order (TM4 shows them in a fixed order)."""
+        return self.annotate(principal, task_id, "category_order", list(category_ids))
 
     def _check_ancestors(self, target: Record) -> None:
         index = self.ctx.index
@@ -864,6 +932,8 @@ def _validate_value(field: str, value: Any) -> Any:
         return value
     if field == "subproject_type":
         return _check_type(value)
+    if field == "category_order":
+        return value  # checked against the task's categories (Projects._check_category_order)
     if field == "ingest":
         if not isinstance(value, dict) or value.get("state") not in INGEST_STATES:
             raise ValueError(f"ingest must be an object whose state is one of {INGEST_STATES}")

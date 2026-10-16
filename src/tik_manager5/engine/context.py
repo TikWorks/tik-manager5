@@ -118,12 +118,21 @@ class EngineContext:
     def category_path_names(self, category: Record) -> tuple[list[str], str, str]:
         """(subproject names from the top, task name, category name) used to build paths.
 
-        Uses the names records were created with: renaming never moves files.
+        Uses the names and parents records were created with: renaming or moving
+        (TM5-171) never moves files, so the chain is ``parent_id``, not the index's
+        logical parent.
         """
         task = self.get(category.parent_id or "", "task")
-        subprojects = [
-            r.body.get("name", "") for r in self.index.ancestors(task.id) if r.kind == "subproject"
-        ]
+        subprojects: list[str] = []
+        seen = {task.id}
+        parent_id = task.parent_id
+        while parent_id is not None and parent_id not in seen:
+            seen.add(parent_id)
+            parent = self.index.find(parent_id)
+            if parent is None or parent.kind != "subproject":
+                break
+            subprojects.append(parent.body.get("name", ""))
+            parent_id = parent.parent_id
         subprojects.reverse()
         return subprojects, task.body.get("name", ""), category.body.get("name", "")
 

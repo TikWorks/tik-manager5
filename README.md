@@ -97,6 +97,9 @@ record still gives its real one.
 A version's **Info** shows every field of its record, its history and what it links to
 (Copy as JSON for support), and **Continue from This Version** saves an old work version
 as the next one.
+Subprojects and tasks move (Move to..., or drag them; files stay where they are) and
+duplicate (structure and metadata, no works), and a task's categories reorder by drag or
+Move Up / Move Down (`tik move`, `tik duplicate`).
 
 ## Run the hub
 

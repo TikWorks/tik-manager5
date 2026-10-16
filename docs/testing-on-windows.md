@@ -282,6 +282,15 @@ support ticket. Right-click an old work version and pick **Continue from This Ve
 the dialog shows the number it will get; the new version is a copy of the old file, and its
 Info says "continued from" the old one.
 
+To try moving and duplicating (TM5-171): right-click `Assets / Hero / rig` and pick **Move
+to...**, then `Assets / Lantern`: rig shows under Lantern (its tooltip says it was moved)
+and its scene file is still under `Assets\Hero\rig`; save a new version and it lands there
+too. Drag a subproject onto another to move it the same way (a confirm asks first).
+**Duplicate...** on `Hero` makes `Hero_copy` with the same tasks, categories and metadata,
+and no works. Drag a category above another in its task, or use **Move Up** / **Move
+Down**: the order holds after a refresh and on every machine. From a terminal: `tik move
+ROOT Assets/Hero/rig Assets/Lantern` and `tik duplicate ROOT Assets/Hero Assets Villain`.
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any

@@ -70,6 +70,9 @@ ACTIONS: dict[str, str] = {
     "annotate.label": "configure",
     "annotate.deleted": "configure",
     "annotate.subproject_type": "configure",
+    # Moving a subproject or task and ordering a task's categories (TM5-171).
+    "annotate.parent": "configure",
+    "annotate.category_order": "configure",
     "annotate.metadata": "configure",
     "annotate.setting": "configure",
     "annotate.relay": "configure",

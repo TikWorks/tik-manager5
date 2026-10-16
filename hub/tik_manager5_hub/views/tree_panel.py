@@ -53,8 +53,14 @@ def _state_text(node: dict[str, Any]) -> str:
 
 
 def _tooltip(node: dict[str, Any]) -> str:
-    """A node's tooltip: its deleted or omitted state, then its tracker link."""
-    return "\n".join(line for line in (_state_text(node), tracker_tooltip(node)) if line)
+    """A node's tooltip: its deleted or omitted state, whether it was moved, then its
+    tracker link."""
+    moved = (
+        "Moved here; its files stay in the folder it was created in."
+        if node.get("created_under")
+        else ""
+    )
+    return "\n".join(line for line in (_state_text(node), moved, tracker_tooltip(node)) if line)
 
 
 def is_omitted(node: dict[str, Any] | None) -> bool:
@@ -136,6 +142,33 @@ class _NodeDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class _StructureTree(QTreeWidget):
+    """The tree, with drag and drop that asks instead of moving items itself (TM5-171):
+    a drop becomes a ``TreePanel.drop_plan`` the panel emits; the tree is redrawn from the
+    project once the engine has written the move or the new order."""
+
+    def __init__(self, panel: TreePanel):
+        super().__init__()
+        self.panel = panel
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        source = self.panel.selected_node()
+        item = self.itemAt(event.position().toPoint())
+        target = item.data(0, NODE_ROLE) if item is not None else None
+        where = {
+            QAbstractItemView.DropIndicatorPosition.AboveItem: "above",
+            QAbstractItemView.DropIndicatorPosition.BelowItem: "below",
+            QAbstractItemView.DropIndicatorPosition.OnItem: "on",
+        }.get(self.dropIndicatorPosition(), "on")
+        event.setDropAction(Qt.DropAction.IgnoreAction)
+        event.accept()  # never let Qt move the item: the engine decides
+        self.panel.apply_drop(source, target, where)
+
+
 class TreePanel(QFrame):
     """``node_selected(node or None)`` fires when the selection changes."""
 
@@ -159,6 +192,12 @@ class TreePanel(QFrame):
     #: Omit or Revive a task (TM5-147).
     omit_node = Signal(object)
     revive_node = Signal(object)
+    #: Move a subproject or task (TM5-171): (node, target node or None for a dialog).
+    move_node = Signal(object, object)
+    #: Duplicate a subproject or task (TM5-171).
+    duplicate_node = Signal(object)
+    #: A task's categories in a new order (TM5-171): (task node, category ids).
+    order_categories = Signal(object, list)
     show_deleted_changed = Signal(bool)
     show_omitted_changed = Signal(bool)
     #: "Everything below" toggled: a subproject lists the works of every task under it.
@@ -206,7 +245,7 @@ class TreePanel(QFrame):
         self.filter.textChanged.connect(lambda _t: self.apply_filter())
         layout.addWidget(self.filter)
 
-        self.tree = QTreeWidget()
+        self.tree = _StructureTree(self)
         self.tree.setHeaderHidden(True)
         # Ctrl and Shift pick several (TM4's multi-subproject selection).
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -266,11 +305,11 @@ class TreePanel(QFrame):
                 children.setdefault(node["parent_id"], []).append(node)
 
         def order(n: dict[str, Any]):
-            # Subprojects first, then tasks; categories keep their creation order (ids
-            # are time-ordered), as TM4 listed them.
+            # Subprojects first, then tasks; categories in their task's order (TM5-171),
+            # else their creation order (ids are time-ordered), as TM4 listed them.
             rank = STRUCTURE_KINDS.index(n["kind"])
             key = n["id"] if n["kind"] == "category" else str(n.get("label", "")).lower()
-            return (rank, key)
+            return (rank, int(n.get("order") or 0), key)
 
         show_omitted = self.show_omitted.isChecked()
 
@@ -425,6 +464,80 @@ class TreePanel(QFrame):
             return
         (self.restore_node if node.get("deleted") else self.delete_node).emit(node)
 
+    # -- moving and ordering (TM5-171) --------------------------------------------------
+
+    def category_ids(self, task_id: str) -> list[str]:
+        """The task's categories as the tree shows them (its order)."""
+        item = self._items.get(task_id)
+        if item is None:
+            return []
+        out = []
+        for i in range(item.childCount()):
+            node = item.child(i).data(0, NODE_ROLE)
+            if node and node["kind"] == "category":
+                out.append(node["id"])
+        return out
+
+    def category_step(self, category: dict[str, Any], step: int) -> list[str] | None:
+        """The task's category order with ``category`` moved ``step`` places, or None."""
+        ids = self.category_ids(category["parent_id"])
+        if category["id"] not in ids:
+            return None
+        i = ids.index(category["id"])
+        j = i + step
+        if j < 0 or j >= len(ids):
+            return None
+        ids[i], ids[j] = ids[j], ids[i]
+        return ids
+
+    def drop_plan(
+        self, source: dict[str, Any] | None, target: dict[str, Any] | None, where: str
+    ) -> tuple[str, dict[str, Any], Any] | None:
+        """What a drop of ``source`` on ``target`` means: ``("order", task, ids)``,
+        ``("move", node, new parent)`` or None. ``where`` is above, below or on."""
+        if source is None or source.get("deleted"):
+            return None
+        kind = source["kind"]
+        if kind == "category":
+            if target is None or target["kind"] != "category":
+                return None
+            if target["parent_id"] != source["parent_id"] or target["id"] == source["id"]:
+                return None
+            ids = [i for i in self.category_ids(source["parent_id"]) if i != source["id"]]
+            at = ids.index(target["id"]) + (1 if where == "below" else 0)
+            ids.insert(at, source["id"])
+            task = self.nodes.get(source["parent_id"])
+            return ("order", task, ids) if task else None
+        if kind not in ("subproject", "task"):
+            return None
+        if target is None:
+            parent = self.root_node()
+        elif where == "on" and target["kind"] in ("project", "subproject"):
+            parent = target
+        elif target["kind"] in ("subproject", "task"):
+            parent = self.nodes.get(target.get("parent_id") or "")
+        else:
+            return None
+        if parent is None or parent["id"] in (source["id"], source.get("parent_id")):
+            return None
+        up = parent
+        while up is not None:  # never into itself or below itself
+            if up["id"] == source["id"]:
+                return None
+            up = self.nodes.get(up.get("parent_id") or "")
+        return ("move", source, parent)
+
+    def apply_drop(
+        self, source: dict[str, Any] | None, target: dict[str, Any] | None, where: str
+    ) -> None:
+        plan = self.drop_plan(source, target, where)
+        if plan is None:
+            return
+        if plan[0] == "order":
+            self.order_categories.emit(plan[1], plan[2])
+        elif not self.structure_owner():
+            self.move_node.emit(plan[1], plan[2])
+
     def _context_menu(self, pos) -> None:
         item = self.tree.itemAt(pos)
         node = item.data(0, NODE_ROLE) if item else None
@@ -480,6 +593,21 @@ class TreePanel(QFrame):
                     menu.addAction("Omit...", lambda: self.omit_node.emit(node))
             if kind in ("project", "subproject", "task") and not node.get("deleted"):
                 menu.addAction("Edit Metadata...", lambda: self.edit_metadata.emit(node))
+            if kind in ("subproject", "task") and not node.get("deleted"):  # TM5-171
+                action = menu.addAction("Move to...", lambda: self.move_node.emit(node, None))
+                action.setEnabled(not owner and not locked)
+                action = menu.addAction("Duplicate...", lambda: self.duplicate_node.emit(node))
+                action.setEnabled(not owner)
+            if kind == "category" and not node.get("deleted"):
+                for text, step in (("Move Up", -1), ("Move Down", 1)):
+                    order = self.category_step(node, step)
+                    action = menu.addAction(
+                        text,
+                        lambda o=order: self.order_categories.emit(
+                            self.nodes[node["parent_id"]], o
+                        ),
+                    )
+                    action.setEnabled(order is not None and not locked)
             menu.addSeparator()
             add_locate_items(menu, str(kind), lambda what: self.locate.emit(node, what))
             menu.addSeparator()

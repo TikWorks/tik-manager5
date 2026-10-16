@@ -171,4 +171,4 @@ def categories_for(
             for child in children.get(task["id"], []):
                 if child["kind"] == "category":
                     out[child["id"]] = child
-    return sorted(out.values(), key=lambda c: c["id"])
+    return sorted(out.values(), key=lambda c: (int(c.get("order") or 0), c["id"]))

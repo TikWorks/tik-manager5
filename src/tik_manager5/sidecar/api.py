@@ -1885,12 +1885,22 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             elif index.is_deleted(record_id):
                 answer = True
             else:
-                answer = found.parent_id is not None and under_deleted(found.parent_id)
+                parent_id = index.parent_of(record_id)  # where a move put it (TM5-171)
+                answer = parent_id is not None and under_deleted(parent_id)
             hidden[record_id] = answer
             return answer
 
         kinds = task_kinds(index)
         assignees = _assignees(index)
+        ranks: dict[str, dict[str, int]] = {}
+
+        def category_rank(task_id: str, category_id: str) -> int:
+            """The category's place in its task's order (``category_order``, TM5-171)."""
+            if task_id not in ranks:
+                ordered = index.children(task_id, "category", include_deleted=True)
+                ranks[task_id] = {c.id: i for i, c in enumerate(ordered)}
+            return ranks[task_id].get(category_id, 0)
+
         projects = index.records("project")
         owner = engine.projects.structure_owner(projects[0].id) if projects else None
         owner_label = TRACKERS[owner].label if owner in TRACKERS else (owner or "")
@@ -1903,7 +1913,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             node = {
                 "id": record.id,
                 "kind": record.kind,
-                "parent_id": record.parent_id,
+                "parent_id": index.parent_of(record.id),
                 "name": str(record.body.get("name", "")),
                 "label": index.label(record.id),
                 "type": _type_of(record, index),
@@ -1916,6 +1926,10 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 "deleted_info": deleted_info(index, record.id) if deleted else None,
                 "created_by": record.created_by,
             }
+            if record.kind in ("subproject", "task") and node["parent_id"] != record.parent_id:
+                node["created_under"] = record.parent_id  # moved (TM5-171)
+            if record.kind == "category":
+                node["order"] = category_rank(record.parent_id or "", record.id)
             if record.kind == "task":
                 node["task_kind"] = kinds.get(record.id, "global")
                 node["assignees"] = assignees.get(record.id, [])
@@ -2450,12 +2464,14 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 # (making a project before one is open), settings.* (user, project and studio settings),
 # tracker.* (production trackers) and workflows.* (publish workflows); locations: naming.check,
 # the save and publish dry runs, paths.of and notes.rule (TM5-158, TM5-159); record_info:
-# records.info and work_versions.continue_from (TM5-160).
+# records.info and work_versions.continue_from (TM5-160); structure_moves: structure.move,
+# structure.duplicate and structure.order_categories (TM5-171).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
 from tik_manager5.sidecar import locations as _locations  # noqa: E402, F401
 from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
 from tik_manager5.sidecar import record_info as _record_info  # noqa: E402, F401
 from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401
+from tik_manager5.sidecar import structure_moves as _structure_moves  # noqa: E402, F401
 from tik_manager5.sidecar import trackers as _trackers  # noqa: E402, F401
 from tik_manager5.sidecar import workflows as _workflows  # noqa: E402, F401

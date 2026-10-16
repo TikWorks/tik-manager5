@@ -586,6 +586,13 @@ class LocalCache:
         found = self._records(f"SELECT {_RECORD_COLUMNS} FROM records WHERE id=?", (record_id,))
         return found[0] if found else None
 
+    def annotation_targets(self, field: str) -> set[str]:
+        """Ids of the records with at least one annotation of ``field``."""
+        rows = self._conn().execute(
+            "SELECT DISTINCT target_id FROM annotations WHERE field=?", (field,)
+        )
+        return {r[0] for r in rows}
+
     def event_of(self, record_id: str) -> tuple[str, int | None]:
         """(actor, seq) of the record's ``record.created`` event; the actor is
         ``created_by@host`` and seq None when no event named it."""

@@ -13,7 +13,7 @@ from typing import Any
 from tik_manager5.cache.local import LocalCache
 from tik_manager5.core.errors import RecordNotFound, RecordNotReady
 from tik_manager5.core.records import Record
-from tik_manager5.engine.index import IndexPort, ProjectIndex
+from tik_manager5.engine.index import IndexPort, ProjectIndex, logical_parent, ordered_children
 from tik_manager5.store.port import Event, StorePort
 
 __all__ = ["CacheIndex", "as_index"]
@@ -58,11 +58,9 @@ class CacheIndex:
     def records(self, kind: str | None = None) -> list[Record]:
         return self.cache.records(kind)
 
-    def children(
-        self, parent_id: str | None, kind: str | None = None, *, include_deleted: bool = False
+    def _created_children(
+        self, parent_id: str | None, kind: str | None, include_deleted: bool
     ) -> list[Record]:
-        if kind == "annotation":
-            return []  # annotations are never children; ask for them by field
         if parent_id is None:
             return [
                 r
@@ -73,15 +71,43 @@ class CacheIndex:
             ]
         return self.cache.children(parent_id, kind, include_deleted=include_deleted)
 
+    def children(
+        self, parent_id: str | None, kind: str | None = None, *, include_deleted: bool = False
+    ) -> list[Record]:
+        if kind == "annotation":
+            return []  # annotations are never children; ask for them by field
+        out = self._created_children(parent_id, kind, include_deleted)
+        moved = self.cache.annotation_targets("parent")
+        if moved:
+            out = [r for r in out if r.id not in moved or self.parent_of(r.id) == parent_id]
+            have = {r.id for r in out}
+            for record_id in sorted(moved - have):
+                record = self.find(record_id)
+                if record is None or record.id in have or (kind and record.kind != kind):
+                    continue
+                if record.kind == "annotation" or self.parent_of(record_id) != parent_id:
+                    continue
+                if include_deleted or not self.cache.is_deleted(record_id):
+                    out.append(record)
+        return ordered_children(self, parent_id, out)
+
+    def folder_children(self, parent_id: str | None) -> list[Record]:
+        return self._created_children(parent_id, None, True)
+
+    def parent_of(self, record_id: str) -> str | None:
+        record = self.get(record_id)
+        return logical_parent(self, record, record_id in self.cache.annotation_targets("parent"))
+
     def lineage(self, record_id: str) -> list[str]:
         chain: list[str] = []
         current: str | None = record_id
+        moved = self.cache.annotation_targets("parent")
         while current is not None and current not in chain:
             record = self.find(current)
             if record is None:
                 break
             chain.append(current)
-            current = record.parent_id
+            current = logical_parent(self, record, current in moved)
         return chain
 
     def ancestors(self, record_id: str) -> list[Record]:

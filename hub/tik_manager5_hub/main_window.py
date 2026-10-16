@@ -39,6 +39,7 @@ from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
 from tik_manager5_hub.locate import LocateActions
 from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.structure_moves import StructureMoveActions
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.version_info import VersionInfoActions
 from tik_manager5_hub.views.dcc_bar import DccBar
@@ -67,7 +68,13 @@ def _type_card(path_or_ext: str) -> str:
 
 
 class MainWindow(
-    StructureActions, VersionActions, DccActions, LocateActions, VersionInfoActions, QMainWindow
+    StructureActions,
+    VersionActions,
+    DccActions,
+    LocateActions,
+    VersionInfoActions,
+    StructureMoveActions,
+    QMainWindow,
 ):
     def __init__(
         self,
@@ -302,6 +309,7 @@ class MainWindow(
         space.setContext(Qt.ShortcutContext.WidgetShortcut)
         space.activated.connect(lambda: self.view_thumbnail())
         self.connect_structure_signals()
+        self.connect_move_signals()
         return body
 
     # -- status --------------------------------------------------------------------------

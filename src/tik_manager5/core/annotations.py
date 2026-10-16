@@ -68,6 +68,10 @@ ANNOTATION_FIELDS = frozenset(
         "purged",
         "thumbnail",
         "preview",
+        # Moving a subproject or task (TM5-171): its logical parent's id. Files never move.
+        "parent",
+        # A task's categories in the order the hub shows them: a list of category ids.
+        "category_order",
     }
 )
 

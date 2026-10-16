@@ -712,10 +712,10 @@ every file. Can be slow for large packages; use a longer HTTP timeout.
 |---|---|---|
 | `handle` | string | |
 | `target_id` | Id | the record to annotate (not an annotation) |
-| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"relay"` \| `"subproject_type"` | |
-| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only; `relay`: the relay's address (`http(s)://host:port`) or null to stop using one, the project only (see `relay.status`) |
+| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"relay"` \| `"subproject_type"` \| `"parent"` \| `"category_order"` | |
+| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only; `relay`: the relay's address (`http(s)://host:port`) or null to stop using one, the project only (see `relay.status`); `parent`: a project or subproject id, subprojects and tasks only, checked as `structure.move`; `category_order`: a list of the task's category ids (`structure.order_categories`) |
 
-→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type`/`relay` need `configure`;
+→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type`/`relay`/`parent`/`category_order` need `configure`;
 `status`/`note`/`tag` need `review`. A submission's `ingest` state is not set here: the
 `inbox.*` methods write it (`annotations.list` reads its history).
 The engine fills `body.supersedes` (never pass it); the latest change wins, as
@@ -1019,7 +1019,10 @@ missing (not readable) should be dropped by the client together with its subtree
 ```ts
 TreeNode = {
   id: Id, kind: "project" | "subproject" | "task" | "category" | "work" | "publish",
-  parent_id: Id | null,
+  parent_id: Id | null,  // where it sits: a moved subproject or task's new parent (TM5-171)
+  created_under?: Id     // on a moved subproject or task: the parent it was created under,
+                         // whose folder still holds its files
+  order?: number         // on a category: its place in the task's category_order
   name: string,          // body.name
   label: string,         // current label (annotation or name)
   type: string,          // current subproject_type (annotation, else body) for a subproject,
@@ -1269,6 +1272,36 @@ sorted by field, then actor, then seq: never across machines by clock.
 from an old one. The old work version's file or folder is copied, verified by sha256, as
 the next work version of its work, `derived_from` the old one. The project's notes rule
 applies (`NotesRequired`); a missing file is `SourceFileError`.
+
+### moving, duplicating and ordering structure (TM5-171)
+
+TM4 cannot move a subproject or task, duplicate a branch, or order a task's categories.
+None of these moves or copies a file: paths always come from the names and parents
+records were created with (`paths.of`), so new versions of a moved task keep writing to
+its original folder.
+
+#### `structure.move`
+`{handle, record_id, parent_id, override_lock?}` → `Record` (the `parent` annotation): put
+a subproject or task under another project or subproject of the same project. The tree
+(`project.tree`'s `parent_id`, with `created_under` naming the original parent), metadata
+inheritance, deletes and permissions follow the new parent. Latest change wins and
+concurrent moves show as a conflict, like any annotation. Refused: into itself or below
+itself, outside its project, under a deleted record (`ParentDeleted`), beside a live
+sibling with the same label (`NameCollision`), or onto a category. Moving it back where it
+was created writes null.
+
+#### `structure.duplicate`
+`{handle, record_id, parent_id, name}` → `{record: Record, written: number}`: copy a
+subproject or task and the live structure under it (subprojects, tasks, categories in
+their order, the metadata set on each) under `parent_id` as `name`. Works, versions,
+publishes and files are never copied. A name that is taken refuses before anything is
+written.
+
+#### `structure.order_categories`
+`{handle, task_id, category_ids: Id[], override_lock?}` → `Record` (the `category_order`
+annotation): the task's categories in this order everywhere (`records.children`,
+`project.tree`'s `order`); categories it leaves out follow in creation order. Each id once,
+and only the task's own.
 
 ### settings (user, project and studio settings)
 

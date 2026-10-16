@@ -350,6 +350,22 @@ class Engine:
         return self.projects.annotate(self.principal, record.id, "deleted", True)
 
     # Editing the structure (subprojects, tasks, categories) -----------------
+    def move(self, record_id: str, parent_id: str) -> Record:
+        """Move a subproject or task under another project or subproject (TM5-171): a
+        ``parent`` annotation. No file moves; new versions keep their original folders."""
+        return self.projects.move(self.principal, record_id, parent_id)
+
+    def order_categories(self, task_id: str, category_ids: Iterable[str]) -> Record:
+        """Show a task's categories in this order: a ``category_order`` annotation."""
+        return self.projects.order_categories(self.principal, task_id, category_ids)
+
+    def duplicate(self, record_id: str, parent_id: str, name: str) -> list[Record]:
+        """Copy a subproject or task and the structure under it (never works or files)
+        under ``parent_id`` as ``name``. The copy is the first record returned."""
+        from tik_manager5.engine.duplicate import duplicate
+
+        return duplicate(self, record_id, parent_id, name)
+
     def rename(self, record_id: str, label: str) -> Record:
         """Rename a subproject, task or category. Only the label changes; folders on disk
         keep the name the record was created with."""
