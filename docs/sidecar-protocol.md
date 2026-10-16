@@ -1285,6 +1285,38 @@ CatalogPlugin = {
 }
 ```
 
+#### `plugins.overview`
+`{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, folders: PluginFolder[],
+plugins: OverviewPlugin[], errors: OverviewError[]}`. The hub's Plugins view and `tik
+plugins list` (TM5-110): every validator, extractor, ingestor and hook once per scope,
+loaded as a publish in each DCC loads them (default maya, houdini, nuke, blender, 3dsmax,
+standalone), including the ones a later scope replaces.
+
+```ts
+OverviewPlugin = {
+  kind: "validator" | "extractor" | "ingestor" | "hook", name: string, label: string,
+  description: string, scope: "builtin" | "package" | "studio" | "project" | "user",
+  version: string, api_version: number, dcc: string,   // "*": any DCC
+  dccs: string[], source: string, origin: string, sha256: string | null,
+  replaced_by: string,           // the scope of the plugin that wins over this one, or ""
+  fast?: boolean, target?: "scene" | "package", ignorable?: boolean,   // validators
+  role?: string, optional?: boolean,                                    // extractors
+  roles?: string[],                                                     // ingestors
+  records?: string[], stage?: string,                                   // hooks
+}
+OverviewError = {
+  source: string, origin: string, scope: string, message: string, traceback: string,
+  dcc_only: string,              // the DCC module it needs ("maya"): loads only in the DCC
+  dccs: string[],
+}
+```
+
+#### `plugins.new`
+`{handle?, kind, name, dcc? = "*", scope? = "user", label?}` → `{path, name, kind,
+scope}`. Writes a commented template that works as it is (`tik plugins new`) into the
+user's, the open project's (`.tik/plugins`) or the studio's plugin folder, under `<dcc>/`
+when `dcc` is not `*`. A bad name, no studio folder or an existing file is `-32602`.
+
 ### relay
 
 A project may claim its version numbers through a relay (`docs/decisions/0004-relay.md`):

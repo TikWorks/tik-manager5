@@ -100,6 +100,14 @@ same publish is `tik_manager5.headless.publish_headless(engine, work_version_id)
 Python and `publish_versions.headless` on the sidecar; `tik_manager5.workflows.farm.
 SubprocessHost` runs a workflow's package steps in another process (the farm seam).
 
+## Write plugins
+
+Validators, extractors, ingestors and save and publish hooks are Python files in the
+studio's, the project's or your plugin folder. `tik plugins new validator --dcc maya`
+writes a commented template, `tik plugins test NAME SCENE` runs one on a scene headless,
+`tik plugins list` (and the hub's Projects > Plugins...) shows every plugin with its scope,
+version, DCCs and load errors. See `docs/plugins.md`, with a worked example of each kind.
+
 ## Run the hub
 
 Needs Python 3.11+ with PySide6 (`pip install -e ".[dev]" PySide6 pytest-qt`).

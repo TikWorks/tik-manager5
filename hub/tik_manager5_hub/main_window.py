@@ -368,6 +368,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         menu.addAction("Set Project...", self.choose_project)
         menu.addAction("New Project...", self.new_project)
         menu.addAction("Import TM4 Project...", self.import_tm4_project)
+        menu.addAction("Plugins...", self.show_plugins)
         if self.settings.recent_projects:
             menu.addSeparator()
             for root in self.settings.recent_projects:
