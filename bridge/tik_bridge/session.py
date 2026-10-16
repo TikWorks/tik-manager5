@@ -366,6 +366,14 @@ class CategoryChoice:
     label: str
 
 
+def _saved_text(record: Any, number: Optional[int] = None) -> str:
+    """``Saved v008.``, or where it is when it was saved on this machine (decision 0014)."""
+    number = int(record.body.get("number", 0)) if number is None else number
+    if record.body.get("storage") == "local":
+        return "Saved v%03d on this machine (not sent to the studio)." % number
+    return "Saved v%03d." % number
+
+
 @dataclasses.dataclass
 class ActionResult:
     """What an action did, for the panel to show."""
@@ -653,9 +661,9 @@ class Session:
             if result.ok:
                 result.details = project + result.details
                 result.increment_reason = reason
-                result.message = "Save became Increment Version: %s. Saved v%03d." % (
+                result.message = "Save became Increment Version: %s. %s" % (
                     reason,
-                    result.work_version.body["number"],
+                    _saved_text(result.work_version),
                 )
             return result
         except Exception as exc:
@@ -664,10 +672,34 @@ class Session:
         return ActionResult(
             "save",
             True,
-            "Saved v%03d." % ctx.number,
+            _saved_text(record, ctx.number),
             work_version=record,
             details=project + self._mismatches(ctx.work_id),
         )
+
+    def local_state(self) -> Optional[dict]:
+        """Where the open work version's file is, from records alone (decision 0014): the
+        engine's ``storage_state``; None without a context."""
+        ctx = self.context()
+        if ctx is None:
+            return None
+        try:
+            return self.engine.storage_state([ctx.work_version_id]).get(ctx.work_version_id)
+        except Exception as exc:  # a state is display only
+            LOG.debug("could not read where v%03d is: %s", ctx.number, exc)
+            return None
+
+    def send_to_studio(self) -> ActionResult:
+        """Send to Studio: send the open work version from this machine to the project
+        folder, verified (decision 0014)."""
+        ctx = self.context()
+        if ctx is None:
+            return ActionResult("send", False, "This scene is not a Tik Manager work version yet.")
+        try:
+            (result,) = self.engine.send([ctx.work_version_id])
+        except Exception as exc:
+            return _failed("send", exc)
+        return ActionResult("send", bool(result.ok), result.message)
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
@@ -718,7 +750,7 @@ class Session:
         return ActionResult(
             "ingest_version",
             True,
-            "Saved v%03d." % record.body["number"],
+            _saved_text(record),
             work_version=record,
             details=project + self._mismatches(work_id),
         )
@@ -845,7 +877,7 @@ class Session:
         return ActionResult(
             action,
             True,
-            "Saved v%03d." % record.body["number"],
+            _saved_text(record),
             work_version=record,
             details=project + self._mismatches(ctx.work_id),
         )
@@ -894,7 +926,7 @@ class Session:
         return ActionResult(
             "new_work",
             True,
-            "Saved %s v%03d." % (work.body.get("name", name), record.body["number"]),
+            _saved_text(record).replace("Saved ", "Saved %s " % work.body.get("name", name), 1),
             work_version=record,
             details=applied,
         )

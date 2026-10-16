@@ -38,3 +38,24 @@ def test_status_prints_the_effective_values_and_sources(root, capsys):
     text = capsys.readouterr().out
     assert "Localization: on (policy default_on)" in text
     assert 'localization.policy = "default_on"  [project]' in text
+
+
+def test_send_names_versions_or_all(root, capsys, monkeypatch, tmp_path):
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path / "local-files"))
+    engine = Engine.open(root, ARDA, studio=None)
+    engine.set_setting("localization", "policy", "required")
+    engine.local.forget_settings()
+    (work,) = engine.index.records("work")
+    version = engine.new_work_version(work.id, FakeSceneHandler(content="v1"))
+    assert main(["local", "send", str(root)]) != 0
+    assert "--all" in capsys.readouterr().err
+    assert main(["local", "send", str(root), "--all"]) == 0
+    assert capsys.readouterr().out.strip() == "ok    Sent v001 to the studio."
+    assert (root / version.body["scene_path"]).read_text() == "v1"
+    assert main(["local", "send", str(root), version.id, "--json"]) == 0
+    (doc,) = json.loads(capsys.readouterr().out)
+    assert doc["outcome"] == "already"
+    assert main(["local", "send", str(root), "--all"]) == 0
+    assert capsys.readouterr().out.strip() == "Nothing to send."

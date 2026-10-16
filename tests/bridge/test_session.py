@@ -1060,3 +1060,38 @@ def test_plugin_settings_stack_with_their_sources_in_the_provenance(wf_session, 
         "Animation.sub_steps": {"value": 4, "source": "artist"},
     }
     assert "settings" not in steps["ngons_wf"]  # nothing set: the plugin's defaults
+
+
+def _go_local(project, monkeypatch, tmp_path):
+    """Localization required for the project, the Local Cache Folder in tmp (TM5-133)."""
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    engine = project["engine"]
+    engine.set_setting("localization", "policy", "required")
+    engine.local.forget_settings()
+    return engine
+
+
+def test_a_local_save_says_it_is_on_this_machine_and_sends(
+    session, project, handler, monkeypatch, tmp_path
+):
+    engine = _go_local(project, monkeypatch, tmp_path)
+    result = start(session, project)
+    assert result.message == f"Saved {WORK} v001 on this machine (not sent to the studio)."
+    record = result.work_version
+    assert not (project["root"] / record.body["scene_path"]).exists()
+    assert session.local_state()["where"] == "local"
+    assert session.local_state()["unsent"] is True
+    handler.modified = True
+    saved = session.save()
+    assert saved.message == "Saved v001 on this machine (not sent to the studio)."
+    sent = session.send_to_studio()
+    assert sent.ok and sent.message == "Sent v001 to the studio."
+    assert (project["root"] / record.body["scene_path"]).read_text() == "scene (saved)"
+    assert session.local_state()["where"] == "origin"
+    assert engine.unsent_versions() == []
+
+
+def test_send_to_studio_without_a_context(session):
+    result = session.send_to_studio()
+    assert not result.ok and "not a Tik Manager work version" in result.message
+    assert session.local_state() is None

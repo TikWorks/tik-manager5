@@ -130,6 +130,44 @@ class Localizer:
             return None
         return LocalArea(self.folder, project.id, str(project.body.get("name") or ""))
 
+    def save_area(self, record: Record | None = None) -> LocalArea | None:
+        """The area a new work version is saved into when Cache Work Files is in effect, its
+        marker written on first use; None when work files go to the studio. Raises
+        ``LocalCacheProblem`` (a sentence) when the folder cannot take it: checked before a
+        number is claimed and before the DCC saves."""
+        found = self.effective()
+        if not (found.enabled and found.cache_works):
+            return None
+        return self._ready_area(record)
+
+    def _ready_area(self, record: Record | None = None) -> LocalArea:
+        from tik_manager5.localization.area import check_cache_folder
+        from tik_manager5.localization.storage import LocalCacheProblem
+
+        area = self.area(record)
+        if area is None:
+            raise LocalCacheProblem("this store has no project record; nothing can be local")
+        problems = check_cache_folder(
+            self.folder, project_roots=[self.engine.project_root], min_free=0
+        )
+        if problems:
+            raise LocalCacheProblem(
+                "Localization is on but the Local Cache Folder cannot be used: "
+                + " ".join(problems)
+                + " Change it in Settings > Localization."
+            )
+        area.ensure(self.engine.project_root, self.engine.ctx.host)
+        return area
+
+    def remember(self, record: Record, path: Path, role: str = "") -> None:
+        """Note a local copy in the local files DB (never fails the caller)."""
+        try:
+            area = self.area(record)
+            rel = version_rel_path(record, role or None)[0]
+            self.db().record_file(area.project_id, record.id, rel, path, role=role)
+        except Exception:  # noqa: BLE001 - the DB is a cache of facts about local files
+            pass
+
     def db(self) -> LocalDB:
         key = str(self.folder)
         found = self._dbs.get(key)

@@ -581,6 +581,13 @@ what is needed to the project folder on the share. This saves space, time and ba
    studio. Click **OK**.
 5. In a Command Prompt: `tik local status C:\TikTest\Demo` prints "Localization: on", every
    localization setting and where its value comes from.
+6. In Maya, click **Save New Work** in the Tik Manager panel. The panel says "Saved ... v001
+   on this machine (not sent to the studio)." and the scene line ends with "on this machine
+   (not sent)". The file is under `%LOCALAPPDATA%\Tik\files\Demo-...`, not in
+   `C:\TikTest\Demo`.
+7. Click **Send to Studio**. The panel says "Sent v001 to the studio." and the button goes
+   away. The file is now in `C:\TikTest\Demo` too. Clicking it again (or running
+   `tik local send C:\TikTest\Demo --all`) copies nothing twice.
 
 ---
 

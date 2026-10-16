@@ -45,3 +45,29 @@ def test_ask_to_send_and_mark_lost(api, opened):
     assert opened["call"]("local.locate", record_id=record.id)["where"] == "lost"
     with pytest.raises(InvalidParams, match="needs no send"):
         opened["call"]("local.request_send", record_id=record.id)
+
+
+def test_send_and_send_all(api, opened, monkeypatch, tmp_path):
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    engine = api.project(opened["handle"]).engine
+    engine.local.forget_settings()
+    work_id = opened["work"]["id"]
+    one = engine.new_work_version(work_id, FakeSceneHandler(content="one"))
+    two = engine.new_work_version(work_id, FakeSceneHandler(content="two"))
+    assert one.body["storage"] == "local"
+    with pytest.raises(InvalidParams, match="name the versions"):
+        opened["call"]("local.send")
+    (result,) = opened["call"]("local.send", record_ids=[one.id])["results"]
+    assert result["ok"] and result["outcome"] == "sent" and result["annotation_id"]
+    results = opened["call"]("local.send", all=True)["results"]
+    assert [r["record_id"] for r in results] == [two.id] and results[0]["ok"]
+    assert opened["call"]("local.send", all=True)["results"] == []
+    assert opened["call"]("local.locate", record_id=two.id)["where"] == "origin"

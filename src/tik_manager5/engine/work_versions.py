@@ -73,6 +73,9 @@ class WorkVersions:
         self.ctx = ctx
         #: Fixed by the caller, else the project's (or studio's) preview settings decide.
         self.thumbnail_size = thumbnail_size
+        #: Local work (``tik_manager5.localization.Localizer``), set by the engine; None:
+        #: every file goes to the project folder.
+        self.local = None
 
     def thumbnail_resolution(self) -> tuple[int, int]:
         """The size thumbnails are saved at: ``preview.thumbnail_resolution`` (TM4's
@@ -158,25 +161,34 @@ class WorkVersions:
 
         # Validate names before claiming so a bad name does not burn a number.
         naming.work_file_path(*names, 1, ext)
+        # Local work (decision 0014): with Cache Work Files in effect the scene goes into
+        # this machine's area; a folder that cannot take it refuses before the claim. The
+        # number is still claimed centrally and the record still goes to the studio.
+        area = self.local.save_area(work) if self.local is not None else None
 
         token = new_id()
         claim = self.ctx.claim_next(work_id, token, principal.id)
         number = claim.number
 
         rel = naming.work_file_path(*names, number, ext)
-        target = self.ctx.abs_path(rel)
+        target = area.path(rel) if area is not None else self.ctx.abs_path(rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         # A failure here leaves the claim as is: it becomes abandoned, never reused.
         written = save(str(target))
         try:
-            scene_path = self.ctx.rel_path(written or target)
+            if area is not None:
+                scene_path = area.rel_path(written or target)
+            else:
+                scene_path = self.ctx.rel_path(written or target)
         except ValueError:
+            where = area.root if area is not None else self.ctx.project_root
             raise TikError(
                 f"{handler.name} wrote {written}, outside the project root "
-                f"{self.ctx.project_root}; v{number:03d} is left abandoned"
+                f"{where}; v{number:03d} is left abandoned"
             ) from None
         actual_format = "" if folder else (Path(scene_path).suffix or ext)
-        scene_sha, scene_files = _scene_hashes(self.ctx.abs_path(scene_path), handler)
+        scene_file = area.path(scene_path) if area is not None else self.ctx.abs_path(scene_path)
+        scene_sha, scene_files = _scene_hashes(scene_file, handler)
 
         thumbnail = self._thumbnail(handler, names, number)
         inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
@@ -220,7 +232,11 @@ class WorkVersions:
             body["ingested_from"] = {
                 k: ingested_from[k] for k in ("path", "sha256", "host") if ingested_from.get(k)
             }
+        if area is not None:
+            body["storage"] = "local"  # write-once: where the file was saved
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
+        if area is not None:
+            self.local.remember(record, scene_file)
         self.ctx.store.promote_claim(work_id, number, token, record.id)
         streams.advance_pointer(
             self.ctx.store, latest_pointer(work_id), record.id, number, self._number_of

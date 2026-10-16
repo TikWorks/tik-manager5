@@ -1952,6 +1952,20 @@ request_id}`), this person's own or everyone's.
 `{handle, host: string, reason?: string}` → `{annotations: Record[]}`: every unsent version
 saved on `host`.
 
+#### `local.send`
+`{handle, record_ids?: Id[], all?: boolean = false}` → `{results: SendResult[]}`. Send to
+Studio. Each version's file is copied from this machine to a hidden temp beside its place
+at the studio (`.<name>.<token>.tiksend`), fsynced, checked by size and sha256, and put in
+place without ever overwriting (a hard link, else a lock and a rename); only then is a
+`storage` annotation `{state: origin, sha256, size, machine}` written. Safe to repeat: when
+the studio already has the same sha256 only the annotation is written. A version saved again
+after its send replaces the studio's copy only while that copy is still exactly what this
+machine sent and the version is not published. `all`: every version this person saved on
+this machine and never sent (Send All). A `SendResult` is `{record_id, ok, message,
+outcome, size, sha256, annotation_id}`; `outcome` is `sent`, `already`, `replaced` or
+`refused`. One refusal never stops the others. With neither `record_ids` nor `all`:
+`InvalidParams`.
+
 ### events (live refresh)
 
 Every record written by anyone produces a `record.created` event in its writer's

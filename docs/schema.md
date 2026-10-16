@@ -303,12 +303,19 @@ number; only its file may live on one machine.
   file and `body.author` its owner. `scene_path` and element paths stay project-relative;
   records never hold an absolute or local path.
 - `storage` (a reserved annotation on a work or publish version, written only by
-  `tik_manager5.localization`): `{state: "origin", sha256, size}` after a verified Send to
+  `tik_manager5.localization`): `{state: "origin", sha256, size, machine}` after a verified Send to
   Studio (a publish version also `elements: {role: sha256}`), `{state: "lost", reason}`
   when its owner or a configure holder declares the file unrecoverable (action
   `mark_lost`), `{state: "purged", sha256, size, reason}` after a purge at the studio
   (`purge_files`). The latest change wins; facts beat claims: a file found at the studio
   is reported there whatever the annotation says.
+- A save with Cache Work Files in effect claims the number centrally as always, writes the
+  scene into this machine's area (the thumbnail still goes to the studio) and writes
+  `storage: "local"`. A Local Cache Folder that cannot take it refuses before the claim
+  (`LocalCacheProblem`). Send to Studio (`Engine.send`, `send_all`; action `send_version`)
+  copies to a hidden temp beside the target, checks size and sha256, links it into place
+  without overwriting, and only then writes the `storage` annotation; it is safe to repeat.
+  With `send_source_on_publish` a publish sends its source work version too.
 - `sync_request` (on a work or publish version): `{note}`, Ask to Send. A log like `note`:
   every request is kept, and a send satisfies them all. Needs `read_files`
   (`request_send`).

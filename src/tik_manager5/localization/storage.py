@@ -28,6 +28,7 @@ from tik_manager5.core.errors import TikError
 __all__ = [
     "BADGES",
     "FileUnreachable",
+    "LocalCacheProblem",
     "STORAGE",
     "STORAGE_STATES",
     "SYNC_REQUEST",
@@ -44,6 +45,11 @@ __all__ = [
 class FileUnreachable(TikError):
     """The version's file cannot be reached from this machine: it is on another machine,
     not here yet, or lost. The message is ``Location.reason``."""
+
+
+class LocalCacheProblem(TikError):
+    """Localization is on but the Local Cache Folder cannot take a file; the message says
+    what is wrong and where to fix it."""
 
 
 STORAGE = "storage"

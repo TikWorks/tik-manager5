@@ -174,6 +174,7 @@ class Engine:
         self.ctx.locator = self.local.readable_path
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
+        self.work_versions.local = self.local
         self.publishing = Publishing(self.ctx, self.projects)
         self.works = Works(self.ctx, self.projects, self.work_versions)
         self._metadata = Metadata(self.ctx, self.projects)
@@ -952,6 +953,7 @@ class Engine:
 
     def _after_publish(self, record: Record) -> None:
         self.publish_messages = []
+        self._send_source(record)
         for hook in list(self.publish_hooks):
             try:
                 line = hook(self, record)
@@ -960,6 +962,32 @@ class Engine:
                 line = f"{getattr(hook, '__name__', 'a publish hook')} failed: {exc}"
             if line:
                 self.publish_messages.append(str(line))
+
+    def _send_source(self, record: Record) -> None:
+        """With ``send_source_on_publish`` (decision 0014), send the publish's source work
+        version when it is still only on this machine. Never fails the publish."""
+        source_id = record.body.get("work_version_id")
+        source = self.index.find(source_id) if source_id else None
+        if source is None or source.body.get("storage") != "local":
+            return
+        try:
+            if not self.localization().send_source_on_publish:
+                return
+            from tik_manager5.localization.send import is_local_unsent
+
+            if not is_local_unsent(self, source) or source.host != self.ctx.host:
+                return
+            (result,) = self.send([source.id])
+        except Exception as exc:  # noqa: BLE001 - the publish is committed; say so, go on
+            self.publish_messages.append(f"Could not send the source work version: {exc}")
+            return
+        number = int(source.body.get("number", 0))
+        if result.ok:
+            self.publish_messages.append(f"Sent the source v{number:03d} to the studio too.")
+        else:
+            self.publish_messages.append(
+                f"The source v{number:03d} is still only on this machine: {result.message}"
+            )
 
     def abandon_publish(self, ticket: PublishTicket, reason: str = "") -> Claim:
         """Release a prepared publish whose extraction failed. Its number is never reused."""
@@ -1019,6 +1047,24 @@ class Engine:
         for record_id in ids:
             self.authorize("read", record_id)
         return self.local.storage_state(ids)
+
+    def send(self, record_ids: Iterable[str], progress=None) -> list[Any]:
+        """Send to Studio: copy each version's file from this machine to the project folder,
+        verified by sha256 and placed atomically, never over a file this machine did not
+        send; then record it (a ``storage`` annotation). Safe to repeat. Returns one
+        ``tik_manager5.localization.send.SendResult`` per id; a refusal never stops the rest."""
+        from tik_manager5.localization.send import send_versions
+
+        return send_versions(self, list(record_ids), progress)
+
+    def send_all(self, progress=None) -> list[Any]:
+        """Send All: every version this person saved on this machine and never sent."""
+        mine = [
+            r.id
+            for r in self.unsent_versions(self.ctx.host)
+            if (r.body.get("author") or r.created_by) == self.principal.id
+        ]
+        return self.send(mine, progress)
 
     def mark_lost(self, record_id: str, reason: str = "") -> Record:
         """Declare a version's file unrecoverable (its owner, or a configure holder)."""

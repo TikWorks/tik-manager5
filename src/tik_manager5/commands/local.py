@@ -3,6 +3,7 @@
 - ``tik local status ROOT``: the localization in effect for this project, every
   ``localization`` and ``local_cache`` setting with where its value comes from, and the
   Local Cache Folder with its problems.
+- ``tik local send ROOT [ID...] [--all]``: Send to Studio.
 """
 
 from __future__ import annotations
@@ -31,8 +32,35 @@ def register(subparsers) -> None:
         module(sub)
 
 
-#: Subcommand registrars added by later parts of local work (send, pull, clean, ...).
-_EXTRA: list = []
+def _register_send(sub) -> None:
+    send = sub.add_parser("send", help="Send to Studio: send versions saved on this machine")
+    _common(send)
+    send.add_argument("record_ids", nargs="*", help="work or publish version ids")
+    send.add_argument("--all", action="store_true", help="every version of yours not sent")
+    send.set_defaults(func=run_send)
+
+
+def run_send(args: argparse.Namespace) -> int:
+    engine = open_engine(args)
+    if args.all:
+        results = engine.send_all()
+    elif args.record_ids:
+        results = engine.send(args.record_ids)
+    else:
+        raise CommandError("name the versions to send, or use --all")
+    if args.json:
+        json.dump([r.to_dict() for r in results], sys.stdout, indent=2)
+        print()
+    else:
+        for result in results:
+            print(("ok    " if result.ok else "FAILED ") + result.message)
+        if not results:
+            print("Nothing to send.")
+    return 0 if all(r.ok for r in results) else 1
+
+
+#: Subcommand registrars, in order.
+_EXTRA: list = [_register_send]
 
 
 def _common(parser: argparse.ArgumentParser) -> None:

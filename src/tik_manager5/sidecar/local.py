@@ -178,3 +178,30 @@ def _local_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         "area": None if area is None else {"root": str(area.root), "exists": area.exists()},
         "unsent_here": unsent,
     }
+
+
+@method(
+    "local.send",
+    "Send to Studio: copy each version's file from this machine to the project folder, "
+    "verified by sha256 and placed atomically, never over a file this machine did not "
+    "send, then record it. Safe to repeat. all: every version this person saved here and "
+    "never sent (Send All).",
+    (
+        HANDLE,
+        Param("record_ids", "array", required=False, default=[]),
+        Param("all", "boolean", required=False, default=False),
+    ),
+    result="{results: SendResult[]}",
+)
+def _local_send(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        if p["all"]:
+            results = engine.send_all()
+        else:
+            ids = [i for i in p["record_ids"] or [] if isinstance(i, str)]
+            if not ids:
+                raise InvalidParams("name the versions to send, or all: true")
+            results = engine.send(ids)
+        return {"results": [r.to_dict() for r in results]}
