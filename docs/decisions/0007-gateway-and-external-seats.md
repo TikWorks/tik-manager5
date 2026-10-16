@@ -1,6 +1,7 @@
 # 0007: The gateway, external seats and the studio's inbox
 
-Status: accepted as defaults on 2026-10-10, open to change by Arda.
+Status: accepted as defaults on 2026-10-10, open to change by Arda. Amended by 0013:
+external people become studio principals and the gateway serves a whole studio.
 
 ## Context
 

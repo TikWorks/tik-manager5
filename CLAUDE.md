@@ -1,6 +1,6 @@
 # Working in tik-manager5
 
-- The roadmap: docs/decisions/0001-stage-0-defaults.md and the product documents it cites.
+- The roadmap: docs/decisions/0001-stage-0-defaults.md and the product documents it cites, reordered by docs/decisions/0012-publish-first.md (the publish and ingest come first). People, access and studios are 0013; local work is 0014. No TM4 feature may be dropped.
 - `src/tik_manager5` is the engine. Python 3.9+ (Maya 2023 runs 3.9; it runs inside DCCs, TM5-156), standard library only, never imports Qt or any DCC module. No `zip(strict=)`, `match` or other 3.10+ features: use `tik_manager5.core.iters.zip_equal`.
 - `bridge/tik_bridge` runs inside DCCs. It must stay Python 3.9 syntax (no `match`, no `X | Y` types
   at runtime, no `dict[str, int]` in runtime annotations without `from __future__ import annotations`).
