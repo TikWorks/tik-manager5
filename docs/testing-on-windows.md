@@ -250,6 +250,12 @@ the works of every task under it. Type in the filters above the tree, the works 
 versions (notes and authors match too), toggle **Mine**, and pick a sort; reopen the hub
 and the sort and chips are as you left them.
 
+Under the search bar a row of chips says, in words and colour, which project is open
+(click it to copy its path), the studio, the production tracker, the version-number relay
+and who you are; click one to open its settings. **Help > Colours and Badges** lists what
+each colour means: green live, cyan good to know, gold promoted, amber worth a look, red
+broken or gone, grey off.
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any

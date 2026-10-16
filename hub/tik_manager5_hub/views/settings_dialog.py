@@ -203,21 +203,23 @@ class _Editor(QWidget):
 
 
 class _Badge(QLabel):
-    """Where a value comes from: Set here, Studio, Default... and unsaved changes."""
+    """Where a value comes from: Set here, Studio, Default... and unsaved changes. Amber
+    for a change not applied yet, cyan for set here, grey for inherited (TM5-173: gold
+    means promoted and green live, everywhere)."""
 
     def show_source(self, source: str, *, here: bool, pending: bool = False) -> None:
         if pending:
             self.setText("Changed")
-            set_role(self, "badge-promoted")
+            set_role(self, "badge-warning")
         elif here:
             self.setText("Set here")
-            set_role(self, "badge-live")
+            set_role(self, "badge")
         elif source == "default":
             self.setText("Default")
             set_role(self, "muted")
         else:
             self.setText(f"From {_SOURCE_TEXT.get(source, source)}")
-            set_role(self, "badge")
+            set_role(self, "badge-muted")
 
 
 # Pages -------------------------------------------------------------------------------------

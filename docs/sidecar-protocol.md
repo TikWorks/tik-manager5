@@ -1071,6 +1071,7 @@ WorkVersionDetail = {
   inputs: Input[],                // publish versions its scene used: {id, number,
                                   // publish_id, publish_label}, from input stamps and,
                                   // for unstamped files, their paths
+  out_of_date: integer,           // how many inputs are behind (publish_versions.out_of_date)
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
   conflicts: string[]             // fields edited concurrently (see conflicts.list)
@@ -1110,6 +1111,7 @@ PublishVersionDetail = {
             }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
+  out_of_date: integer,                  // inputs that are behind, as in WorkVersionDetail
   thumbnail_path: string | null,         // the thumbnail kept in the package (TM5-167)
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
   conflicts: string[]                    // as in WorkVersionDetail

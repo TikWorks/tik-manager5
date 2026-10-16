@@ -754,6 +754,8 @@ def _badge_role(fg: str) -> str:
         "live": "badge-live",
         "promoted": "badge-promoted",
         "danger": "badge-deleted",
+        "warning": "badge-warning",
+        "muted": "badge-muted",
     }.get(fg, "badge")
 
 

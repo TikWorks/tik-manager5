@@ -129,6 +129,11 @@ class _WorkDelegate(_RowDelegate):
             str(work.get("label", "")), Qt.TextElideMode.ElideRight, max(0, end - x)
         )
         painter.drawText(QRect(x, rect.top() + 7, max(0, end - x), 18), 0, name)
+        # Its publish state as a badge in words (TM5-173), first on the second line, so
+        # the name keeps its room.
+        tag_font = self._font(option, -2, bold=True)
+        for text, fg, bg in work.get("badges") or []:
+            x = _badge(painter, x, rect.top() + 35, text, palette[fg], palette[bg], tag_font) + 8
         painter.setFont(small)
         line = display_name(work.get("dcc"))
         if work.get("category_label"):
@@ -242,6 +247,14 @@ class _VersionDelegate(_RowDelegate):
             )
             painter.drawText(QRect(x, rect.top() + 47, rect.right() - x, 18), 0, text)
         painter.restore()
+
+
+def _tip(row: dict[str, Any]) -> str:
+    """A row's tooltip: why it is omitted or deleted, then what each badge means."""
+    reason = omitted_text(row.get("publish_omitted") or row.get("omitted")) or deleted_text(
+        row.get("deleted_info")
+    )
+    return "\n".join(t for t in (reason, row.get("badge_tip") or "") if t)
 
 
 def _list(delegate) -> QListWidget:
@@ -538,10 +551,7 @@ class WorksPanel(QFrame):
         for work in works:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, work)
-            item.setToolTip(
-                omitted_text(work.get("publish_omitted") or work.get("omitted"))
-                or deleted_text(work.get("deleted_info"))
-            )
+            item.setToolTip(_tip(work))
             self.works.addItem(item)
             if work["id"] == current:
                 chosen = item
@@ -565,7 +575,7 @@ class WorksPanel(QFrame):
         for version in versions:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, version)
-            item.setToolTip(deleted_text(version.get("deleted_info")))
+            item.setToolTip(_tip(version))
             self.versions.addItem(item)
             if version["id"] == current:
                 chosen = item
@@ -590,6 +600,7 @@ class WorksPanel(QFrame):
             new = change(old)
             if new is not old and new != old:
                 item.setData(ITEM_ROLE, new)
+                item.setToolTip(_tip(new))
 
     def selected_work(self) -> dict[str, Any] | None:
         item = self.works.currentItem()
