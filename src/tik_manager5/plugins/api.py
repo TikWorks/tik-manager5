@@ -140,7 +140,13 @@ class ExtractedElement:
 
 @dataclass(frozen=True)
 class IngestRequest:
-    """Bring one publish version element into the open scene."""
+    """Bring one publish version element into the open scene.
+
+    For a frame sequence ``sequential`` is true, ``path`` is its first frame (or the
+    piece's pattern) and ``frames`` says what the publish recorded:
+    ``{pattern, first_file, first, last, padding, count, missing, missing_count}``
+    (``missing`` as ``[[first, last], ...]``). ``colorspace`` is the element's, when the
+    extractor recorded one."""
 
     publish_version_id: str
     number: int
@@ -149,6 +155,8 @@ class IngestRequest:
     mode: str = "import"  # "import" or "reference"
     namespace: str = ""
     sequential: bool = False
+    frames: Mapping[str, Any] | None = None
+    colorspace: str = ""
 
 
 @dataclass(frozen=True)
@@ -181,6 +189,15 @@ class PluginContext:
     output_dir: Path | None = None
     elements: tuple[ExtractedElement, ...] = ()
     transport: Transport | None = None
+    #: On an ingest: the resolved metadata of the work that published the element.
+    #: ``category`` is then that work's category and ``metadata`` the receiving task's.
+    source_metadata: Mapping[str, Any] = field(default_factory=dict)
+    #: The project's preview settings (``preview`` section of ``tik_manager5.core.settings``:
+    #: resolution, HUDs, viewport, conversion), for extractors that make previews.
+    preview: Mapping[str, Any] = field(default_factory=dict)
+    #: Which record set each ``metadata`` key (``{"start_frame": "SH010"}``), so the
+    #: Publish window and the publish's provenance can say where a value came from.
+    metadata_from: Mapping[str, str] = field(default_factory=dict)
 
     def with_settings(self, settings: Mapping[str, Any]) -> PluginContext:
         return replace(self, settings=dict(settings))

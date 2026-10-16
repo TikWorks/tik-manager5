@@ -260,7 +260,14 @@ Call first. Params: none. Result:
   dcc?: {                           // only from a sidecar running inside a DCC
     name: string, version: string, pid: number, formats: string[],
     can_import: boolean, can_reference: boolean,
-    window_handle: number | null    // the DCC's main window (Windows HWND): the hub's owner
+    can_save_selection: boolean,    // Export Selection as Work works here (TM5-150)
+    can_capture_thumbnail: boolean, // dcc.capture_thumbnail works here (TM5-151)
+    can_preview: boolean, // Tik Manager ships a preview extractor for this DCC (TM5-152)
+    // What the DCC's handler declares it does (TM5-155): save_selection, thumbnail,
+    // import, reference, ingest, fps, ranges, resolution, project, cameras, preview.
+    capabilities: string[],
+    hub_attached: boolean,          // a hub follows this DCC already (one hub per DCC)
+    window_handle: number | null    // the DCC's main window (HWND, X11 id): the hub's owner
   }
 }
 ```
@@ -363,6 +370,7 @@ PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {
 | `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts set nothing |
 | `template?` | string \| null | a template `id` or `name` from `project.templates`. Null or absent: no structure |
 | `principal?` | string \| Principal \| null = sidecar default | who creates it |
+| `tracker?` | object \| null | `{tracker, url, project_id, push_on_publish?, publish_status?}`: make it from a tracker project (TM5-142). It is looked up before anything is written; after the project (and template) the project is linked to it, takes its `fps` and `resolution` where nothing set them, and is synced once. The answer's `sync` is that sync's result (`tracker.sync`'s shape), else null |
 
 Needs no open project. Runs `project.check_new`, reads every metadata text by TM4's
 definitions and finds and checks the template, and only then makes the folder and the
@@ -503,6 +511,87 @@ Use after `records.children` to fill a tree in one call.
 → `{records: Record[], truncated: boolean}`. Records the principal may not read
 are silently left out. Linear scan: fine for Phase 1 project sizes.
 
+#### `records.delete_impact`
+`{handle, record_id}` → `{counts: {subproject, task, category, work, work_version,
+publish_version}}`: the live records under it that deleting it hides (it excluded), for a
+confirmation that says what goes ("Hides 34 works, 12 publish versions"). TM5-148.
+
+#### Deleting, restoring and purging (TM5-148)
+Every delete (`structure.delete`, `works.delete`, `work_versions.delete`,
+`publish_versions.delete`) takes `reason?: string = ""`, kept as a note "Deleted:
+<reason>"; every restore takes `with_parents?: boolean = false`, which restores the deleted
+records above it first, top down (TM4's Resurrect), after checking every name, so a clash
+writes nothing. `project.tree` nodes and the `work_versions.details` and
+`publish_versions.details` entries carry `deleted_info: {by, at, reason, purged?} | null`
+for a record deleted itself.
+
+Who may delete: the structure needs `configure`; your own work or work version with
+nothing published from it needs `write_work_versions`; a publish version, a work with
+publishes, a work version something was published from, and other people's work need
+`publish`. Restoring needs the same.
+
+#### `purge.plan`
+`{handle, under_id?: Id | null, older_than_days?: number | null}` → `{items: PurgeItem[],
+size}`, a dry run. Needs `configure`. One item per record deleted on its own (nothing above
+it deleted, not purged yet), deleted more than `older_than_days` ago, oldest first:
+
+```ts
+PurgeItem = {
+  record_id: Id, kind: string, path: string,   // "SEQ01/SH010/anim", labels from the top
+  deleted_by: string, deleted_at: string, reason: string,
+  versions: number,                            // work and publish versions with files
+  files: {path: string, size: number | null, sha256: string | null, folder: boolean}[],
+  size: number                                 // bytes, from the records' manifests
+}
+```
+
+#### `purge.run`
+`{handle, record_ids: Id[], older_than_days?}` → `{purged: Id[], removed: PurgeFile[],
+missing: string[], freed: number}`. Removes the files `purge.plan` lists for these records
+(skipping any no longer deleted), prunes the emptied folders, and writes a `purged`
+annotation on each work and publish version (`{at, by, files: [{path, sha256, size}],
+missing}`) and on the deleted record at the top. A purged record can no longer be
+restored (-32602 saying when and by whom).
+
+#### `records.replace_thumbnail`, `records.thumbnails`
+`records.replace_thumbnail` `{handle, record_id, source_path, source?: "viewport" |
+"screen" | "file" = "file"}` → `{path, abs_path, annotation}`. Makes the image at
+`source_path` (a .jpg, .jpeg, .png, .gif or .webp on this machine) a work or publish
+version's thumbnail (TM5-151): it is copied in beside the original under a new name,
+never over it, and a reserved `thumbnail` annotation `{path, sha256, size, source}` names
+it. The version's author replaces it with `write_work_versions`, anyone else needs
+`review`. `records.thumbnails` `{handle, record_id}` → `{thumbnails: {path, abs_path,
+exists, by, at, source, current}[]}`: every thumbnail it had, the current one first and
+the one it was saved with (`source` `saved` or `published`) last. `thumbnail_path` in
+`work_versions.details` and `publish_versions.details` is the current one.
+
+#### `records.previews`
+`{handle, record_id}` → `{previews: {label, by, at, modified, settings, folder, movies:
+{path, abs_path, exists}[], sequences: {folder, name, pattern, first_file, first, last,
+count, abs_folder, abs_first_file, exists}[]}[]}`: a work or publish version's previews
+(TM5-152), the newest first. Each Create Preview writes a new folder
+(`<category>/<dcc>/previews/<work>_v<NNN>/<run>/`, `<work>_v<NNN>_publish/` for a publish
+version) and a reserved `preview` annotation `{label, folder, files: {path, role, sha256,
+size}[], settings, modified}` records it; nothing is written over. `modified` says the
+scene had unsaved changes when it was made. `work_versions.details` adds `previews` (how
+many) and `preview_media` (what Play Preview opens: the newest run's first movie, else its
+first image).
+
+#### `records.omit`, `records.revive`
+`{handle, record_id, reason?: string = ""}` → the `status` annotation `Record`
+(`"omitted"`); `records.revive` `{handle, record_id}` writes `status` null. TM4's soft
+hide for a task, a work or a publish (`WrongKind` for anything else), separate from
+`deleted`: restoring never revives. The reason is a note "Omitted: <reason>". The author
+of a work (or of the work a publish is of) omits it with `write_work_versions`; anyone
+else, and any task, needs `review`. Reviving something not omitted is -32602.
+`project.tree` reports `omitted: {by, at, reason}` on each task, work and publish.
+
+With the project or studio setting `publish.omitted_closes`, the engine refuses new works,
+work versions and publishes under an omitted task or work, or on an omitted publish:
+`PermissionDenied` (-32001, `data.type` `Omitted`) with a sentence such as "The task anim
+was omitted by arda on 2026-10-15 (cut): revive it to save new work versions." Without
+it, omitting only marks and hides.
+
 ### work_versions
 
 #### `work_versions.list`
@@ -571,6 +660,38 @@ publish version consumed. `WrongKind` for other kinds.
 `{handle, record_id}` → `{items: [{input: Record, current: Record | null}]}`:
 consumed publish versions that are no longer their publish's live publish
 version.
+
+#### `publish_versions.dependencies`
+`{handle, record_id, direction?: "up" | "down" = "up", depth?: integer = 6}` →
+`{root: DependencyNode, hidden: integer, out_of_date: integer}`: the dependency tree
+(TM5-30), from record indexes only (no file is read). `up` starts at a work version or
+publish version and follows `inputs`; each child is a publish version it consumed, then
+that one's inputs. `down` starts at the publish of `record_id`'s work (any of a work,
+publish, work version or publish version) and lists the works whose work versions or
+publish versions consumed any of its publish versions, one node per work with its newest
+consumer of each kind, then the works using that work's publish, and so on. `depth` is
+clamped to 1..20. A node reached again on its own branch (a cycle) or across branches has
+`repeated: true` and no children. `hidden` counts records left out because the user
+cannot read them; `out_of_date` counts nodes behind their publish's live version.
+
+```ts
+DependencyNode = {
+  id: Id | null, kind: "work_version" | "publish_version" | "publish" | "work" | "unknown",
+  work_id: Id | null, work_name: string, category: string, category_id: Id | null,
+  path: string,                      // the subprojects and task above the work: "Assets / Hero / model"
+  children: DependencyNode[], repeated?: boolean,
+  // up, kind publish_version:
+  number?: number, publish_id?: Id, live_id?: Id | null, live_number?: number | null,
+  out_of_date?: boolean, deleted?: boolean, known?: boolean,  // known false: id not in project
+  unsafe?: boolean,                  // a work version brought in unprotected (TM5-166)
+  // down, kind work:
+  work_version?: {id, number, uses_id, uses_kind, uses_number, out_of_date} | null,
+  publish_version?: {id, number, uses_id, uses_kind, uses_number, out_of_date} | null,
+                                     // uses_kind "work_version": an unsafe input
+  current?: boolean,                 // the work's newest work version is the consumer
+  latest_work_version_number?: number | null
+}
+```
 
 #### `publish_versions.verify`
 `{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
@@ -658,6 +779,7 @@ case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`
 | `create.project` | `handle`, `name: string`, `settings?: object \| null` |
 | `create.subproject` | `handle`, `parent_id: Id` (project or subproject), `name`, `subproject_type` (`asset`, `sequence`, `shot`, ... or a studio type) |
 | `create.task` | `handle`, `parent_id: Id` (subproject or project), `name`, `categories?: string[] = []` (its first categories, in order, e.g. `["Model", "Rig"]`) |
+| `create.tasks` | `handle`, `parent_ids: Id[]` (subprojects or the project), `name`, `categories?: string[] = []`. The same task under each parent; every parent is checked first, and one refusal writes nothing (`BatchRefused`, `data.problems: [{record_id, message}]`). Returns `{tasks: Record[]}` |
 | `create.category` | `handle`, `task_id: Id`, `name` |
 | `create.work` | `handle`, `category_id: Id`, `name` (may be empty; the record's name becomes `<task>_<category>_<name>`), `dcc` (`maya`, `houdini`, `nuke`, `blender`, ...) |
 
@@ -687,6 +809,23 @@ not a subproject, task or category.
 `annotations.set` with `field` `label`, `deleted` or `subproject_type` on these kinds
 applies the same rules, so no client can get around them.
 
+#### A tracker-driven structure (TM5-145)
+
+When a project's tracker link has `drives_structure` (see `tracker.link`), the tracker
+owns the structure: `create.subproject` and `create.task` anywhere in the project, and
+`create.category`, `structure.rename`, `structure.delete`, `structure.restore`,
+`subproject.set_type` and the tracker's metadata keys (`metadata.set`, e.g.
+`start_frame`) on a record linked to that tracker, fail with `PermissionDenied`
+(-32001, `data.type` `StructureLocked`) and a message saying where to make the change,
+e.g. "Shots/SQ010 is managed by Kitsu: add tasks there, then sync with Kitsu."
+Records made here (not linked) stay free. Only the tracker sync (and Hide/Restore from
+`tracker.resolve_finding`) writes there, as the service person `tik-tracker-sync`.
+
+`create.subproject`, `create.task`, `create.category`, `structure.rename`,
+`structure.delete` and `structure.restore` take `override_lock?: string`: a reason, from
+someone with `configure`. The change goes through and the project gets a note
+"Overrode Kitsu's structure lock: <reason>", so the history shows who and why.
+
 ### works, work versions and publish versions (editing from the hub)
 
 Everything below a category, as TM4's right-click menus offer it. Every edit except
@@ -695,26 +834,80 @@ moves or is deleted) and emits a `record.created` event, so other hubs see it th
 `events.poll`. `WrongKind` (-32007) when an id is not of the kind the method names.
 
 #### `works.create_from_file`
-TM4's New Work from File (`create_work_from_path`).
+TM4's New Work from File (`create_work_from_path`) and Save Folder as Work.
 
 | param | type | |
 |---|---|---|
 | `handle` | string | |
 | `category_id` | Id | |
 | `name` | string | what the artist typed; may be empty. The work is named `<task>_<category>_<name>` |
-| `file_path` | string | absolute path of an existing file on this machine; it is copied, never moved |
-| `dcc?` | string \| null = null | `maya`, `houdini`, `nuke`, `blender`, `standalone`, ...; null: from the extension (`.ma .mb` Maya, `.hip .hipnc .hiplc` Houdini, `.nk .nknc` Nuke, `.blend` Blender, anything else `standalone`) |
+| `file_path` | string | absolute path of an existing file or folder on this machine; it is copied, never moved |
+| `dcc?` | string \| null = null | `maya`, `houdini`, `nuke`, `blender`, `standalone`, ...; null: from the extension (`.ma .mb` Maya, `.hip .hipnc .hiplc` Houdini, `.nk .nknc` Nuke, `.blend` Blender, anything else and folders `standalone`) |
 | `notes?` | string = `""` | the work version's notes |
+| `vendor?` | string = `""` | who delivered it, recorded in the work version's `delivery` |
 
 → `{work: Record, work_version: Record, created: boolean}`. The file is copied to the
 generated path in TM4's layout (`<subprojects>/<task>/<category>/<dcc>/<work>/<work>_v001.<ext>`)
 through the normal save flow (claimed number, record, `latest` pointer, event). As in
 TM4, when a live work with that name and DCC already exists, the file becomes its next
-work version and `created` is false. Errors: `SourceFileError` (-32007) when the path is
-missing, a folder, unreadable or has no extension (nothing is written); `InvalidName`
+work version and `created` is false. A folder becomes a folder work version
+(`<work>_v001/`, `folder: true`, each file's sha256 and size in `scene_files`). Every copy
+is checked against its source by sha256 (TM5-107), the work version records `delivery`
+(`{source_path, vendor?, received}`), and an image file (or a folder's first image) is the
+thumbnail. Errors: `SourceFileError` (-32007) when the path is missing, unreadable, an
+empty folder, a file with no extension, or the copy does not match (nothing is recorded); `InvalidName`
 for a typed name the name rules refuse; `ParentDeleted` when the category or anything
 above it is deleted; `NameCollision` when a deleted work still owns that folder (restore
 it instead). Needs `write_work_versions`.
+
+#### `templates.scenes`
+`{handle, dcc?: string | null, category_id?: Id | null}` → `{templates: SceneTemplate[],
+folders: {scope, path, exists}[]}`. Scene templates for Work from Template (TM5-149), from,
+in the order they win: the project (`<project>/.tik/templates/scenes`, and TM4's
+`<project>/_templates`), the studio (`<studio>/templates/scenes`, and TM4's
+`<commons>/_templates`) and the user (`general.scene_templates`, `TIK_SCENE_TEMPLATES`,
+else `scene_templates` beside the user's settings), searched to any depth. `dcc` keeps one
+DCC's templates (`standalone` keeps all); `category_id` drops templates whose sidecar lists
+other categories. `folders` says where it looked, for "no templates found in ...".
+
+```ts
+SceneTemplate = {
+  id: string,            // "<scope>:<path in its folder>", e.g. "studio:maya/light_rig.ma"
+  scope: "project" | "studio" | "user", label: string, dcc: string,
+  path: string, folder: string, description: string,
+  categories: string[],  // from <file>.template.json; [] suits every category
+  thumbnail: string | null,
+  shadowed_by: string    // the id of the template with the same label and DCC that wins
+}
+```
+
+A template is a file plus an optional `<file>.template.json` beside it: `{label,
+description, dcc, categories, thumbnail}` (the thumbnail relative to the file).
+
+#### `works.create_from_template`
+`{handle, category_id, template_id, name?: string = "", notes?: string = ""}` → `{work,
+work_version, created}`, as `works.create_from_file` with the template's file and DCC.
+The work version's `delivery` carries `template: {id, scope, label}`; notes default to
+"From the template <label>". -32602 when the template is gone.
+
+#### `works.direct_publish`
+`{handle, category_id, name, file_path, notes, dcc?: string | null, vendor?: string = ""}` →
+`{work, work_version, publish_version: Record, validations: object[] | null}`. TM4's Direct
+Publish: `works.create_from_file`, then `publish_versions.snapshot` of the new work version.
+Notes are required (checked before anything is copied). Needs `write_work_versions` and
+`publish`.
+
+#### `publish_versions.snapshot`
+`{handle, work_version_id, notes}` → `{publish_version: Record, validations: object[] |
+null}`. TM4's Publish Snapshot: the work version's file or folder, as it is, becomes a
+publish version with one `snapshot` element (a folder records its sequences and pieces like
+any bundle), copied and compared with the work version's `scene_sha256` before the commit;
+`body.snapshot` records `{source, delivery?}`. The category's validators run first in the
+hub's process with no DCC (plugins written for `standalone` or any DCC, given the file
+through `get_scene_file()`); one that needs a DCC is recorded `unavailable`, and the
+engine's publish gates decide. Notes are required. Errors: `SceneChanged`
+(`PUBLISH_ERROR`) when the file changed since its save, `PublishGateError` when a required
+validator failed. Needs `publish`.
 
 #### `works.rename`, `works.delete`, `works.restore`
 | method | params | |
@@ -826,6 +1019,20 @@ TreeNode = {
   status: string | null, deleted: boolean,
   conflicts: string[],   // fields edited concurrently (see conflicts.list), e.g. ["label"]
   trackers: TreeTrackerLink[]  // production tracker links (see trackers below); [] for works and publishes
+  deleted_info: {by: string, at: string, reason: string, purged?: {by, at}} | null
+                         // when this record itself is deleted (TM5-148)
+  omitted: {by: string, at: string, reason: string} | null
+                         // on a task, work or publish that is omitted (records.omit)
+  locked_by: string      // the tracker label that owns this record's structure ("Kitsu"),
+                         // or "" (TM5-145); on the project node, see its trackers'
+                         // drives_structure for adding subprojects and tasks
+  created_by: string     // the principal that created the record (a work's creator)
+  // On a task (TM5-157):
+  task_kind?: "asset" | "shot" | "global"   // TM4's task type: the nearest `mode` metadata
+                         // or asset/shot-typed subproject up the tree, else "global"
+  assignees?: {id: string, name: string}[]  // live assignment records (decision 0007)
+  // On a work (TM5-157), from the index, no file calls:
+  version_count?: number, latest_number?: number  // live work versions; 0 when none
 }
 
 TreeTrackerLink = {
@@ -834,7 +1041,8 @@ TreeTrackerLink = {
   entity: string,        // "project" | "root" | "asset_type" | "asset" | "episode" | "sequence"
                          // | "shot" | "task"
   id: string,            // the tracker's id
-  name: string           // the tracker's name when last synced (may differ from label)
+  name: string,          // the tracker's name when last synced (may differ from label)
+  drives_structure?: boolean  // on the project node: the tracker owns the structure
 }
 ```
 
@@ -860,6 +1068,9 @@ WorkVersionDetail = {
                                   // (with check_files: false, whenever one was recorded)
   status: string | null, deleted: boolean,
   published: boolean,             // a publish version was made from it (it is frozen)
+  inputs: Input[],                // publish versions its scene used: {id, number,
+                                  // publish_id, publish_label}, from input stamps and,
+                                  // for unstamped files, their paths
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
   conflicts: string[]             // fields edited concurrently (see conflicts.list)
@@ -871,8 +1082,12 @@ Errors: `WrongKind` if `work_id` is not a work.
 #### `publish_versions.details`
 `{handle, work_id, include_deleted?: boolean = false, check_files?: boolean = true}` →
 `{publish_id: Id | null, live_id: Id | null, promoted_id: Id | null,
+stable: {[branch]: {publish_version_id, number, path}},
 publish_versions: PublishVersionDetail[]}` ordered by number: the publish
-versions of the work's publish. Before the first publish every field is null
+versions of the work's publish. `stable` names the LIVE and PROMOTED folders on disk
+(setting `publish.stable_paths`) and the publish version each holds, read from their
+`stable.json`; with `check_files: false` it says what the setting and the pointers ask
+for, with no file system call. Before the first publish every field is null
 and the list is empty. `check_files: false` works as in `work_versions.details`:
 element `exists` is null. Errors: `WrongKind` if `work_id` is not a work.
 
@@ -880,13 +1095,30 @@ element `exists` is null. Errors: `WrongKind` if `work_id` is not a work.
 PublishVersionDetail = {
   record: Record, is_live: boolean, is_promoted: boolean, deleted: boolean,
   elements: {role, path, abs_path: string | null, exists: boolean | null,
-             size: number | null, sha256: string | null, entry: boolean}[],
+             size: number | null, sha256: string | null, entry: boolean,
+             bundled: boolean,      // a folder (a bundle), hashed as a whole
+             pieces: {[name]: {path, ...}}  // its pieces, path relative to the folder
+                                            // (a sequential piece has its `sequence`;
+                                            // each has extension, files, size, sha256)
+             sequence: Sequence | null,     // the folder is one frame sequence
+             sequences: Sequence[],         // the folder's sequences otherwise
+             colorspace: string,            // as the extractor recorded it, or ""
+             // What it is (TM5-167); empty, false or null before it was recorded:
+             extension: string, extractor: string, preview: boolean,
+             files: number | null,          // a folder's file count
+             pieces_from: string            // "engine" when the engine made the pieces
+            }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
-  thumbnail_path: string | null,
+  thumbnail_path: string | null,         // the thumbnail kept in the package (TM5-167)
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
   conflicts: string[]                    // as in WorkVersionDetail
 }
+
+// Recorded when the folder was published (TM5-166); paths relative to the folder.
+Sequence = {pattern: string, first_file: string, first: number, last: number,
+            padding: number, count: number, missing: [number, number][],
+            missing_count: number, colorspace?: string}
 ```
 
 #### `files.exist`
@@ -993,6 +1225,46 @@ project scope with no `handle`, or the studio scope with no studio folder.
 as the Settings window's Apply sends them. A failing change stops the rest; the earlier ones
 stay.
 
+#### `settings.localize_path`
+`{handle?, path}` → `{path, exists, local_root}`. `path` written under any mount of the
+projects root that the `paths` settings list (user and studio, plus the open project's with a
+`handle`), rewritten under this machine's root (`local_root`: the first alias of this OS that
+exists). Unchanged when no alias matches. The hub uses it to reopen a recent project saved
+from another OS or an old mount.
+
+### plugins (publish plugins)
+
+A publish loads its validators, extractors and ingestors from installed packages' entry
+points, then from the plugin folders in this order: studio (`<studio folder>/plugins`, TM4's
+commons layout `<dcc>/validation|extract|ingest` included), project (`.tik/plugins`), user
+(`plugins` next to the user's settings file), then `TIK_PLUGIN_PATH`. A later folder replaces
+an earlier one's plugin of the same kind, DCC and name (`tik_manager5.plugins.folders`).
+
+#### `plugins.list`
+`{handle?, dcc, entry_points?}` → `{folders: {scope, path, exists}[], plugins: PluginInfo[],
+errors: {origin, source, message, traceback}[]}`. Loads the plugins as a publish in `dcc`
+would, in the sidecar's Python: a plugin that imports the DCC's own module is listed under
+`errors` here.
+
+#### `plugins.catalog`
+`{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, plugins: CatalogPlugin[],
+errors}`. What a category's `validations` and `extracts` can name, for the category
+editor: Tik Manager's own plugins (`tik_bridge/plugins`, scope `builtin`) and the studio,
+project and user folders', loaded for each DCC (default maya, 3dsmax, houdini, blender,
+nuke).
+
+```ts
+CatalogPlugin = {
+  kind: "validator" | "extractor", name: string, label: string, description: string,
+  scope: string, ignorable: boolean, optional: boolean, extensions: string[],
+  dccs: string[],                                  // the DCCs that have it
+  dcc_extensions: {[dcc: string]: string[]},       // what it writes in each of them
+  settings: {[key: string]: {default, type, label, choices: any[], help,
+                             from_metadata?: string}   // the metadata key that feeds it
+                           | {group: {...}}}
+}
+```
+
 ### relay
 
 A project may claim its version numbers through a relay (`docs/decisions/0004-relay.md`):
@@ -1087,7 +1359,9 @@ SyncResult = {
   pulled: { [entity: string]: number },   // how many of each the tracker sent
   dry_run: boolean,
   applied: number,                    // 0 on a dry run
-  failed: SyncFinding[]               // changes that failed while applying (code "failed")
+  failed: SyncFinding[],              // changes that failed while applying (code "failed")
+  people?: number                     // the project's people newly matched to a tracker
+                                      // person by email (TM5-145), when applying
 }
 PushOutcome = {
   publish_version_id: Id, tracker: string,
@@ -1113,6 +1387,7 @@ server and where it comes from. Does not contact the tracker.
 | `password?` | string = `""` | Kitsu, or a Flow person's password |
 | `token?` | string = `""` | an API token or key: a Kitsu bot's token (alone), ftrack's API key or a Flow script's key (with `login`) |
 | `remember?` | boolean = true | save to the user's `trackers.json` |
+| `handle?` | string | an open project: remember the tracker person on the logged-in principal's record (`tracker.<name>` `{user_id, login, verified: true}`) |
 
 → `{user: TrackerUser, credentials: TrackerCredentials}`. Logs in first and saves only
 when the tracker accepted it. -32602 when neither a login with a password nor a token is
@@ -1120,7 +1395,16 @@ given; -32016 when refused.
 
 #### `tracker.projects`
 `{tracker?, url}` → `{user: TrackerUser, projects: TrackerProject[]}`: the projects the
-saved login sees, to pick one to link.
+saved login sees, to pick one to link. A `TrackerProject` is `{id, name, status, start, end,
+thumbnail, closed, metadata}`: ISO dates or empty, `thumbnail` whether it has a picture,
+`closed` for statuses such as Closed, Archived or Hidden (the hub's browser hides those
+first), and `metadata` the settings a project made from it starts with (Kitsu: `fps`,
+`resolution`).
+
+#### `tracker.thumbnail`
+`{tracker?, url, project_id}` → `{data: string | null}`: the project's picture as base64,
+fetched with the login from the projects `tracker.projects` listed last. Null when it has
+none or it cannot be fetched; a missing picture is never an error.
 
 #### `tracker.link`
 | param | type | |
@@ -1131,6 +1415,7 @@ saved login sees, to pick one to link.
 | `project_id` | string | the tracker project's id (from `tracker.projects`) |
 | `push_on_publish?` | boolean = true | |
 | `publish_status?` | string = `""` | a status name or short name an artist may set (`"wfa"` → `"Waiting For Approval"`); `""` leaves the status |
+| `drives_structure?` | boolean = false | the tracker owns the structure: see "A tracker-driven structure" |
 
 → `{link: ProjectLink, record: Record}` (the annotation). Needs `configure`. The tracker
 project and status are checked first, so a wrong id fails with -32015 and nothing is
@@ -1143,7 +1428,31 @@ project again finds them.
 
 #### `tracker.statuses`
 `{handle, tracker?}` → `{statuses: string[]}`: the task statuses an artist may set on
-the linked tracker, for the publish status picker.
+the linked tracker, for the publish status picker. When the tracker cannot be reached the
+statuses the last automatic sync saw are returned with `offline: true` (an error only when
+there were none).
+
+#### `tracker.auto_sync`
+`{handle, tracker?, force?: boolean = false}` → `AutoSyncStatus`
+`{state, tracker, label, message, counts, findings: Finding[], failed: Finding[], statuses,
+offline_since, last: {number, user, host, at, cursor} | null}`. The hub calls it on opening
+a project and every few minutes. It asks the tracker for its change cursor (Kitsu: the
+newest project event; Flow: the newest EventLogEntry id; ftrack: none, so it always pulls)
+and pulls only when the cursor moved since the last sync, or with `force`. Each sync claims
+the next number of the `tracker-sync.<tracker>` claim stream, so one machine syncs at a
+time; the claim keeps the cursor and the statuses, and the highest recorded claim is the
+last good sync. `state` is one of `not_linked`, `login`, `offline` (with `offline_since`,
+when this sidecar first failed to reach it, and the last sync's statuses), `busy` (another
+machine holds the claim; one older than 30 minutes is passed over), `up_to_date`, `synced`
+(something was written) or `failed` (the claim is abandoned). Never fails for the
+tracker's sake. Each finding carries an `action`: `hide`, `restore` or empty.
+
+#### `tracker.resolve_finding`
+`{handle, tracker?, record_id, action: "hide" | "restore", reason?: "canceled" | "missing"
+= "missing"}` → `{done}`. `hide` deletes the record (reversibly) and stamps its tracker
+link with `hidden: {by_sync: true, reason}`, so later syncs stay quiet about it until the
+tracker brings it back (then a `back` finding offers `restore`). `restore` removes the
+stamp and restores the record.
 
 #### `tracker.sync`
 `{handle, tracker?, dry_run?: boolean = true}` → `SyncResult`. Pulls the linked tracker
@@ -1356,26 +1665,155 @@ its discovery folder, so the hub attaches to it. `engine.hello` then carries `dc
 and these methods are served. Scene actions run on the DCC's main thread, under the
 project lock. Each action returns
 `DccResult = {action, ok, message, details: string[], work_version_id?, work_id?,
-publish_version_id?}`; a refused action is `ok: false`, not an RPC error.
+publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an RPC error.
+
+```ts
+Check = {                               // one validator's result (dcc.validate, fix, select)
+  plugin: string, label: string, version: string,
+  state: "ok" | "warning" | "failed" | "unavailable",
+  message: string, items: string[],     // what it found (node names, say)
+  ignorable: boolean, fixable: boolean, selectable: boolean
+}
+```
 
 #### `dcc.state`
-`{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq}`.
-`context` is null when the open scene is not a work version; otherwise
+`{handle?: string | null}` → `{dcc, scene: string | null, modified: boolean, context, seq,
+updates: integer, read_only}`. `read_only` is `{publish_version_id, number, role,
+work_id, label, path}` while a publish element opened with `dcc.open_read_only` is the
+open scene (`label` reads "read-only <work> publish v003"), else null. `context` is null when the open scene is not a work version; otherwise
 `{work_version_id, work_id, category_id, task_id, number, author, mine, frozen, path,
-category, work_name, scene_path, file_format, label}`.
+category, work_name, scene_path, file_format, label, latest_number, latest_id,
+latest_author, is_latest, latest_text}`: the last five say whether someone saved a newer
+version of the open work (`latest_text` reads "latest is v005 by anil", "" when the open
+version is the newest; TM5-155). `updates` counts the scene's inputs
+that are not their publish's live publish version (the DCC bar's "2 updates").
 
 #### `dcc.wait`
 `{since?: integer = 0, timeout_ms?: integer = 25000}` (at most 60000) → `{seq, raise}`.
 Returns when the scene changes (`seq` > `since`), when the DCC asks the hub to come
 to the front (`raise: true`), or on timeout.
 
+#### `dcc.raise_hub`
+`{}` → `{ok: true}`. Asks the hub already following this DCC (`hub_attached`) to come to
+the front, as the Tik Manager button does. A second hub started for the same DCC calls
+this and closes, so each DCC has one hub (TM5-155).
+
 #### `dcc.save_new_work`
 `{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Save New
 Work: the open scene becomes v001 of a new work.
 
-#### `dcc.increment_version`, `dcc.publish`
-`{handle, notes?, file_format?}` / `{handle, notes?}` → `DccResult`. Need the open
-scene to be a work version.
+#### `dcc.capture_thumbnail`
+`{handle, record_id}` → `DccResult`. TM4's Replace Thumbnail from the viewport (TM5-151):
+the DCC's current view, at the project's thumbnail resolution, becomes the thumbnail of
+the work or publish version `record_id`, as `records.replace_thumbnail` with
+`source: "viewport"`.
+
+#### `dcc.preview_options`, `dcc.create_preview`
+`dcc.preview_options` `{handle}` → `{ok, message, work_version_id, label, cameras,
+selected, start_frame, end_frame, resolution, modified}`: what Create Preview offers for
+the open scene (TM5-152). `cameras` are every camera the DCC's `preview` extractor sees,
+`selected` the ones it would use; the frame range and resolution come from the task's
+metadata, then the category's extractor settings, then the timeline and the project's
+preview size. `ok` is false, with a message, outside a work version or when no `preview`
+extractor runs in this DCC. `dcc.create_preview` `{handle, cameras?, start_frame?,
+end_frame?, resolution?, label?}` → `DccResult`: runs that extractor, the one a publish
+runs, on the open scene into a new folder of its work version and records it (see
+`records.previews`); the values given win over the category's, the studio's and the
+extractor's own. A failed run records nothing.
+
+#### `dcc.check`, `dcc.apply_project_settings`
+`dcc.check` `{handle, action?, record_id?}` → `{findings: [{key, message, scene, expected,
+fixable, blocking}]}`: the pre-flight before `action` (`save`, the default, `increment`,
+`ingest`, `new_work`, `open`, `publish`; TM5-153). `record_id` is the record whose
+metadata applies: the open work by default, the category for `new_work`, the target work
+for `ingest`. `key` is `fps`, `frame_range` (`scene` and `expected` are the four values:
+animation start, playback start, playback end, animation end), `dcc_version` (the
+project's pin) or `work_dcc_version` (the work was last saved in a newer major version).
+`blocking` is true when the project's `checks` setting for it is `block`; the DCC then
+refuses the action itself (`ok: false`, each finding in `details`) before any version
+number is claimed. A check that cannot run finds nothing. `dcc.apply_project_settings`
+`{handle, record_id?, keys?}` → `DccResult`: sets the open scene's fps, frame range and
+resolution, or only `keys` (`fps`, `frame_range`, `resolution`), from that metadata: a
+finding's Fix.
+
+#### `dcc.save_selection_as_work`
+`{handle, category_id, name, notes?, file_format?}` → `DccResult`. TM4's Export Selection
+as Work (TM5-150): what is selected in the open scene is saved as the next version (v001
+for a new one) of work `name` in the category. The open scene keeps its own name and its
+unsaved changes. The work version says `scope: "selection"` and derives from the open
+work version. Offered only where `dcc.can_save_selection` is true; refused when nothing is
+selected.
+
+#### `dcc.increment_version`
+`{handle, notes?, file_format?}` → `DccResult`. Needs the open scene to be a work
+version.
+
+#### `dcc.publish`
+`{handle, notes?, ignore?: {[validator: string]: string} | null, skip?: string[] | null,
+settings?: {[plugin: string]: object} | null, tracker?: {[tracker: string]: string} |
+null}` → `DccResult`. `tracker` is the status each linked production tracker's task moves
+to with this publish (`""` leaves it; left out, the link's `publish_status`); a status the
+studio keeps for supervisors (`publish.tracker_statuses`) is dropped and `details` says so.
+The post carries the publish version's thumbnail and its preview movie. `skip` names optional
+extracts the artist switched off (a required one runs anyway, and says so); `settings` are
+the artist's values per extract for this publish, on top of the category's. Validates,
+extracts and publishes the open work version. The publish comes only from a sealed work
+version (TM5-106): unsaved changes, a scene file saved over outside Tik Manager, or a
+scene check's fix are first saved as a new work version with the publish's notes, and
+`details` says so; the publish version then points at that one. `ignore` names the failed checks the
+artist chose to ignore, each with the reason; an ignore without a reason refuses the
+publish. Every check's result, ignored ones with their reason, is recorded on the
+publish version (`validations`, decision 0012); the engine refuses the commit when a
+check failed and was not ignored, or a validator the category lists did not run.
+
+#### `dcc.publish_plan`
+`{handle}` → `PublishPlan`. What the publish window shows before anything runs:
+
+```ts
+PublishPlan = {
+  ok: boolean, message: string,          // ok false: the scene is not a work version
+  work_name, category, label, work_version: integer,
+  expected_number: integer,              // about which publish version (never reserved)
+  modified: boolean, scene_hash: string | null,
+  validations: Check[],                  // state "idle" (or "unavailable")
+  extracts: {plugin, label, optional, description, outputs: string[],
+             settings: CatalogPlugin["settings"], values: object,
+             sources: {[dotted_key: string]: {source: "studio" | "project" | "workflow"
+                       | "category" | "metadata" | "artist", key?: string, from?: string}}}[],
+                                         // where each value came from (TM5-169)
+  trackers: {tracker, label, task_id, task, status, statuses: string[], default}[],
+                                         // the tracker task the publish posts to, its
+                                         // status at the last sync, what the artist may
+                                         // pick (from the last sync) and the default
+  details: string[]                      // plugins that did not load, extracts not here
+}
+```
+
+#### `dcc.publish_start`
+`{handle, notes?, ignore?, skip?, settings?, tracker?}` → `{started: boolean, job: integer}`. The
+same publish as `dcc.publish`, started on its own thread so the request answers at once (a
+publish can run for minutes); `started` is false when one is already running. Read its
+steps and its `DccResult` with `dcc.publish_progress`.
+
+#### `dcc.publish_progress`
+`{handle, since?: integer = 0}` → `{events, count, running, job, result: DccResult |
+null}`. The running (or last) publish's
+step events after the first `since`: `{step, plugin, kind, state: "running"}` before a
+step and its result (`state`, `message`, `detail`, `items`, `elements`) after it. It is
+answered while the publish holds the DCC's main thread, so a window can poll it.
+
+#### `dcc.validate`
+`{handle, plugin?: string | null}` → `DccResult` with `checks` and `scene_hash` (results
+are stale once the saved scene's hash changes). Runs the scene
+validators a publish would (the category's `validations` when it lists them, else
+every validator enabled by default here), or just `plugin`, without publishing.
+`ok` is false when a check failed. A validator the category lists that is not
+loaded in this DCC is `unavailable`.
+
+#### `dcc.fix`, `dcc.select`
+`{handle, plugin}` → `DccResult`. Runs the validator's Fix on what it last found
+(`checks` holds the new result) or selects those items in the scene. A validator
+without a Fix or Select says so with `ok: false`.
 
 #### `dcc.ingest_version`
 `{handle, work_id, notes?, file_format?}` → `DccResult`. The open scene becomes the
@@ -1385,8 +1823,82 @@ next version of `work_id`.
 `{handle, work_version_id, force?: boolean = false}` → `DccResult`. Opens the work
 version in the DCC. Without `force`, unsaved changes refuse it.
 
+#### `dcc.work_from_publish`
+`{handle, publish_version_id, work_id?, category_id?, name?, notes?: string = "",
+force?: boolean = false}` → `DccResult`. TM4's Load on a publish (TM5-115): opens the
+publish version's source scene (its `source` element, else the entry or any element in
+one of the DCC's scene formats) and saves it at once as the next work version of
+`work_id`, else of work `name` in `category_id` (made when missing), else of the
+publishing work. The work version records `from_publish_version`, lists the publish
+version first among its `inputs` and derives from the work version it was published from.
+Opening and saving are one call on the DCC's main thread; when the save fails the scene
+that was open before is opened again. Without `force`, unsaved changes refuse it.
+
 #### `dcc.import`, `dcc.reference`
-`{handle, path, publish_version_id?}` → `DccResult`.
+`{handle, path?, publish_version_id?, element?, ingestor?, namespace?: string = "",
+piece?: string | null, follow?: "live" | "promoted" | null}` →
+`DccResult`. With `publish_version_id`, one of its elements comes in through an
+ingestor plugin: `element` is the element's role or project-relative path (default:
+the entry element) and `ingestor` the plugin's name (default: the best match, by role,
+then extension, then one that takes anything). The ingestor gets the publishing work's
+category as `category`, the receiving task's metadata as `metadata` and the publishing
+work's as `source_metadata`, and must stamp what it brought in, so the next work
+version lists the publish version among its inputs. `ingested` says
+`{ingestor, role, path, piece}`. `piece` names one piece of a bundle element (its
+`pieces`): only that piece comes in, its ingestor matched by the piece's extension and
+the request's `sequential` set from it; without it a bundle comes in as its folder. `follow` brings the element in from the
+publish's LIVE or PROMOTED folder (`publish.stable_paths`), so the scene's path stays
+the same while the branch moves; it fails when that folder does not exist. With
+no ingestor plugins loaded, the DCC handler brings the
+element in. Without `publish_version_id`, `path` is imported or referenced as a plain
+file.
+
+#### `dcc.inventory`
+`{handle}` → `{inputs: Input[], updates: integer}`: what the open scene uses, read from
+its input stamps, one `Input` per publish version: `{publish_version_id, number, nodes,
+mode, role, ingestor, follows, known, out_of_date, live_id, live_number, latest_number,
+versions: [{id, number}], work_name, category, label}`. `mode`, `role` and `ingestor`
+say how it came in (empty for stamps written before TM5 noted them); `follows` is
+`"live"` or `"promoted"` for an input brought in with `follow`, else `"pinned"`; `known` is false for a publish version
+this project does not have. `kind` is `"work_version"` with `unsafe: true` for a work
+version brought in with `dcc.ingest_work_version` (its `live_*`, `latest_number` and
+`versions` are its work's work versions), else `"publish_version"`.
+
+#### `dcc.open_read_only`
+`{handle, publish_version_id, element?: string | null, force?: boolean = false}` →
+`DccResult`. TM4's Load on a non-source element (TM5-166): opens a copy of the element
+(default: the one the DCC opens as a scene) from a temporary folder, read-only on disk,
+without making a work version. While it is open `dcc.state.read_only` names it, Save and
+Increment Version are refused, and Save New Work or Ingest Version from it record the
+publish version as `from_publish_version`. A bundle folder cannot be opened.
+
+#### `dcc.ingest_work_version`
+`{handle, work_version_id, mode?: "import" | "reference" = "reference", namespace?:
+string = "", ingestor?: string | null, accept_unsafe?: boolean = false}` → `DccResult`.
+TM4's Import and Reference of a work version. A work version is not protected (it can be
+saved over or deleted), so it is refused unless `accept_unsafe` says the artist was
+warned, and always when the project's `publish.work_version_ingest` is `forbid`. It goes
+through an ingestor that takes `source` for its file, else the DCC handler, and is
+stamped with the work version id: the next work version lists it among its `inputs`,
+`publish_versions.out_of_date` and the dependency tree show it (`unsafe`), behind when its
+work has a newer work version, and `dcc.update_input` moves it to the newest.
+
+#### `dcc.update_input`
+`{handle, publish_version_id, to?: Id | null}` → `DccResult`. Moves what
+`publish_version_id` brought in to `to` (default: its publish's live publish version). A
+reference or a cache that reads a file is repathed in place, so edits on it stay, and
+restamped (an input that follows LIVE or PROMOTED keeps its branch path when `to` is
+what the branch folder holds); anything else is removed and brought in again with the same element role,
+mode and ingestor.
+
+#### `dcc.select_input`, `dcc.remove_input`
+`{handle, publish_version_id}` → `DccResult`. Select, or take out of the scene, what
+`publish_version_id` brought in.
+
+#### `dcc.ingestors`
+`{handle}` → `{ingestors: [{name, label, roles, extensions, modes, description}]}`: the
+ingestors loaded for this DCC in the project, in load order. The hub ranks them per
+element with `tik_manager5.plugins.rank_ingestors` for "Ingest with".
 
 ### events (live refresh)
 

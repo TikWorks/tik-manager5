@@ -3,21 +3,27 @@
 Two tabs, as TM4's Work / Publish switch: Works lists work versions, Publish lists the
 publish versions made from each work. Rows are drawn by delegates so a version shows its
 thumbnail, number, badges (published, live, open by...), author, time and notes at a glance.
+
+TM5-157: a filter over the works (name, category, DCC, creator) and one over the versions
+(number, notes, author), chips for Mine, Assigned to me and This DCC, and a sort menu. All
+of it works on rows already in memory: no file is looked at per row.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QStyle,
     QStyledItemDelegate,
@@ -27,10 +33,13 @@ from PySide6.QtWidgets import (
 )
 
 from tik_manager5_hub import theme
+from tik_manager5_hub.browse import SORTS, filter_versions, filter_works
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import (
     dcc_badge,
+    deleted_text,
+    omitted_text,
     open_by_text,
     resized,
     version_meta,
@@ -92,30 +101,57 @@ class _WorkDelegate(_RowDelegate):
         painter.setFont(self._font(option, -2, bold=True))
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
         x = badge.right() + 10
-        deleted = bool(work.get("deleted"))
+        omitted = work.get("status") == "omitted" or bool(work.get("publish_omitted"))
+        deleted = bool(work.get("deleted")) or omitted
         name_font = self._font(option, 0, bold=True)
         name_font.setStrikeOut(deleted)
+        # Right-aligned and muted: the version count over the creator (TM5-157), from the
+        # index, so no file is looked at per row.
+        small = self._font(option, -1)
+        painter.setFont(small)
+        count = int(work.get("version_count") or 0)
+        count_text = f"{count} version{'s' if count != 1 else ''}" if count else ""
+        creator = str(work.get("created_by") or "")
+        side = max(
+            painter.fontMetrics().horizontalAdvance(count_text),
+            painter.fontMetrics().horizontalAdvance(creator),
+        )
+        right = QRect(rect.right() - side - 10, rect.top(), side, rect.height())
+        painter.setPen(QColor(palette.muted))
+        align = Qt.AlignmentFlag.AlignRight
+        painter.drawText(QRect(right.left(), rect.top() + 7, side, 18), align, count_text)
+        painter.drawText(QRect(right.left(), rect.top() + 26, side, 18), align, creator)
+        end = right.left() - 8 if side else rect.right() - 8
         painter.setFont(name_font)
         painter.setPen(QColor(palette.muted if deleted else palette.text))
         metrics = painter.fontMetrics()
         name = metrics.elidedText(
-            str(work.get("label", "")), Qt.TextElideMode.ElideRight, rect.right() - x - 8
+            str(work.get("label", "")), Qt.TextElideMode.ElideRight, max(0, end - x)
         )
-        painter.drawText(QRect(x, rect.top() + 7, rect.right() - x, 18), 0, name)
-        painter.setFont(self._font(option, -1))
+        painter.drawText(QRect(x, rect.top() + 7, max(0, end - x), 18), 0, name)
+        painter.setFont(small)
         line = display_name(work.get("dcc"))
         if work.get("category_label"):
             line = f"{work['category_label']}  ·  {line}"
+        if omitted:
+            line = f"{line}  ·  {'publish ' if work.get('publish_omitted') else ''}omitted"
         painter.setPen(QColor(palette.muted))
-        painter.drawText(QRect(x, rect.top() + 26, rect.width(), 18), 0, line)
+        metrics = painter.fontMetrics()
+        room = max(0, end - x)
         who = open_by_text(work.get("open_by") or [])
+        # Who has it open shares the line; each gets at most half when both do not fit.
+        who_w = min(metrics.horizontalAdvance(who), room // 2) if who else 0
+        line_room = room - (who_w + 18 if who else 0)
+        line = metrics.elidedText(line, Qt.TextElideMode.ElideRight, max(0, line_room))
+        painter.drawText(QRect(x, rect.top() + 26, max(0, line_room), 18), 0, line)
         if who:
-            lx = x + painter.fontMetrics().horizontalAdvance(line) + 8
+            lx = x + metrics.horizontalAdvance(line) + 8
             painter.setBrush(QColor(palette.live))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(lx, rect.top() + 32, 6, 6)
             painter.setPen(QColor(palette.live))
-            painter.drawText(QRect(lx + 10, rect.top() + 26, rect.width(), 18), 0, who)
+            who = metrics.elidedText(who, Qt.TextElideMode.ElideRight, who_w)
+            painter.drawText(QRect(lx + 10, rect.top() + 26, who_w, 18), 0, who)
         painter.restore()
 
 
@@ -131,15 +167,36 @@ class _VersionDelegate(_RowDelegate):
         self._background(painter, option, index)
         rect = option.rect
         thumb_rect = QRect(rect.left() + 8, rect.top() + 6, THUMB_W, THUMB_H)
-        pixmap = thumbnails().get(version.get("thumbnail_path"), THUMB_W, THUMB_H)
+        source = version.get("thumb", version.get("thumbnail_path"))
+        pixmap = thumbnails().get(source, THUMB_W, THUMB_H, fit=True)
+        _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
         if pixmap is not None:
+            # Letterboxed, never cropped (TM5-151): the whole image, in the middle.
+            size = pixmap.deviceIndependentSize().toSize()
+            target = QRect(0, 0, size.width(), size.height())
+            target.moveCenter(thumb_rect.center())
             path = QPainterPath()
             path.addRoundedRect(thumb_rect, 6, 6)
             painter.setClipPath(path)
-            painter.drawPixmap(thumb_rect, pixmap)
+            painter.drawPixmap(target, pixmap)
             painter.setClipping(False)
+        elif version.get("card") and (
+            not source or thumbnails().missing(source, THUMB_W, THUMB_H, True)
+        ):
+            # No image at all: a card naming the file type, as TM4's file works had.
+            painter.setPen(QColor(palette.accent))
+            painter.setFont(self._font(option, 3, bold=True))
+            painter.drawText(
+                thumb_rect.adjusted(0, -8, 0, -8), Qt.AlignmentFlag.AlignCenter, version["card"]
+            )
+            painter.setPen(QColor(palette.muted))
+            painter.setFont(self._font(option, -2))
+            painter.drawText(
+                thumb_rect.adjusted(0, 26, 0, 0),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                version.get("number_text", ""),
+            )
         else:
-            _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
             painter.setPen(QColor(palette.muted))
             painter.setFont(self._font(option, 0))
             painter.drawText(
@@ -205,13 +262,26 @@ class WorksPanel(QFrame):
     version_activated = Signal(object)
     tab_changed = Signal(int)
     work_menu = Signal(object, object)
+    #: Right-click on the works list's empty area (global position).
+    blank_menu = Signal(object)
     version_menu = Signal(object, object)
+    #: Files or folders dropped from the OS (TM5-107): local paths.
+    paths_dropped = Signal(list)
+    #: The sort or a chip changed (``browse_state()``), to remember per project.
+    browse_changed = Signal()
+
+    CHIPS = (
+        ("mine", "Mine", "Works you created"),
+        ("assigned", "Assigned to me", "Works in tasks you are assigned to"),
+        ("this_dcc", "This DCC", "Works of the application this hub is attached to"),
+    )
 
     WORKS, PUBLISH = 0, 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
         set_role(self, "panel")
+        self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(6)
@@ -247,6 +317,35 @@ class WorksPanel(QFrame):
         self.tab_group.idClicked.connect(self._on_tab)
         layout.addLayout(tabs)
 
+        # The works' filter, chips and sort (TM5-157).
+        self.me = ""
+        self.dcc: str | None = None
+        self.sort = "category"
+        self._all_works: list[dict[str, Any]] = []
+        self._all_versions: list[dict[str, Any]] = []
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        self.work_filter = QLineEdit()
+        self.work_filter.setPlaceholderText("Filter works: name, category, DCC, creator")
+        self.work_filter.setClearButtonEnabled(True)
+        self.work_filter.textChanged.connect(lambda _t: self._refilter_works())
+        tools.addWidget(self.work_filter, 1)
+        self.chips: dict[str, QPushButton] = {}
+        for key, text, tip in self.CHIPS:
+            chip = QPushButton(text)
+            chip.setCheckable(True)
+            chip.setToolTip(tip)
+            set_role(chip, "chip")
+            chip.toggled.connect(lambda _on: self._browse_changed())
+            tools.addWidget(chip)
+            self.chips[key] = chip
+        self.sort_button = QPushButton("")
+        set_role(self.sort_button, "small")
+        self.sort_button.clicked.connect(self._sort_menu)
+        tools.addWidget(self.sort_button)
+        self._show_sort()
+        layout.addLayout(tools)
+
         self.lists = QWidget()
         columns = QHBoxLayout(self.lists)
         columns.setContentsMargins(0, 4, 0, 0)
@@ -261,12 +360,19 @@ class WorksPanel(QFrame):
         self.versions_title = QLabel("VERSIONS")
         set_role(self.versions_title, "section")
         right.addWidget(self.versions_title)
+        self.version_filter = QLineEdit()
+        self.version_filter.setPlaceholderText("Filter versions: v012, notes, author")
+        self.version_filter.setClearButtonEnabled(True)
+        self.version_filter.textChanged.connect(lambda _t: self._refilter_versions())
+        right.addWidget(self.version_filter)
         self.versions = _list(_VersionDelegate())
         self.versions.setUniformItemSizes(True)
+        # Shift or Ctrl picks several, to delete them at once (TM5-148).
+        self.versions.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         right.addWidget(self.versions, 1)
         thumbnails().loaded.connect(self._thumbnail_loaded)
-        columns.addLayout(left, 2)
-        columns.addLayout(right, 3)
+        columns.addLayout(left, 1)
+        columns.addLayout(right, 1)
         layout.addWidget(self.lists, 1)
 
         self.empty = QLabel("")
@@ -291,6 +397,25 @@ class WorksPanel(QFrame):
         self.versions.customContextMenuRequested.connect(
             lambda pos: self._menu(self.versions, self.version_menu, pos)
         )
+
+    # -- drops ---------------------------------------------------------------------------
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if dropped_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        paths = dropped_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.paths_dropped.emit(paths)
 
     # -- state ---------------------------------------------------------------------------
 
@@ -321,7 +446,91 @@ class WorksPanel(QFrame):
         self.empty.setVisible(bool(text))
         self.lists.setVisible(not text)
 
+    # -- filter, chips and sort --------------------------------------------------------
+
+    def set_context(self, me: str, dcc: str | None) -> None:
+        """Who "Mine" and "Assigned to me" mean, and the DCC "This DCC" means (None:
+        the hub runs on its own, so the chip is off)."""
+        self.me = str(me or "")
+        self.dcc = dcc or None
+        chip = self.chips["this_dcc"]
+        chip.setEnabled(self.dcc is not None)
+        chip.setToolTip(
+            f"Only {display_name(self.dcc)} works" if self.dcc else "Open the hub from a DCC"
+        )
+
+    def browse_state(self) -> dict[str, Any]:
+        return {"sort": self.sort, **{k: c.isChecked() for k, c in self.chips.items()}}
+
+    def set_browse_state(self, state: dict[str, Any]) -> None:
+        self.sort = state.get("sort") if state.get("sort") in SORTS else "category"
+        for key, chip in self.chips.items():
+            chip.blockSignals(True)
+            chip.setChecked(bool(state.get(key)))
+            chip.blockSignals(False)
+        self._show_sort()
+
+    def set_sort(self, sort: str) -> None:
+        self.sort = sort if sort in SORTS else "category"
+        self._show_sort()
+        self._browse_changed()
+
+    def _show_sort(self) -> None:
+        self.sort_button.setText(f"Sort: {SORTS[self.sort]} \u25be")
+
+    def _sort_menu(self) -> None:
+        menu = QMenu(self)
+        for key, text in SORTS.items():
+            action = menu.addAction(text, lambda k=key: self.set_sort(k))
+            action.setCheckable(True)
+            action.setChecked(key == self.sort)
+        menu.exec(self.sort_button.mapToGlobal(self.sort_button.rect().bottomLeft()))
+
+    def _browse_changed(self) -> None:
+        self._refilter_works()
+        self.browse_changed.emit()
+
+    def shown_works(self) -> list[dict[str, Any]]:
+        chips = {k: c.isChecked() and c.isEnabled() for k, c in self.chips.items()}
+        return filter_works(
+            self._all_works,
+            self.work_filter.text(),
+            me=self.me,
+            dcc=self.dcc,
+            sort=self.sort,
+            **chips,
+        )
+
+    def _refilter_works(self) -> None:
+        self._fill_works(self.shown_works(), (self.selected_work() or {}).get("id"))
+
+    def _refilter_versions(self) -> None:
+        self._fill_versions(
+            filter_versions(self._all_versions, self.version_filter.text()),
+            (self.selected_version() or {}).get("id"),
+        )
+
     def set_works(self, works: list[dict[str, Any]], select: str | None = None) -> None:
+        """Every work of the selection; the filter, chips and sort pick what is listed."""
+        self._all_works = list(works)
+        shown = self.shown_works()
+        if select and all(w["id"] != select for w in shown):
+            if any(w["id"] == select for w in self._all_works):
+                self.clear_filters()  # asked for a work the filter hides: show it
+                shown = self.shown_works()
+        self._fill_works(shown, select)
+
+    def clear_filters(self) -> None:
+        """Clear the works' filter text and chips (the sort stays)."""
+        self.work_filter.blockSignals(True)
+        self.work_filter.clear()
+        self.work_filter.blockSignals(False)
+        for chip in self.chips.values():
+            chip.blockSignals(True)
+            chip.setChecked(False)
+            chip.blockSignals(False)
+
+    def _fill_works(self, works: list[dict[str, Any]], select: str | None = None) -> None:
         current = select or (self.selected_work() or {}).get("id")
         self.works.blockSignals(True)
         self.works.clear()
@@ -329,6 +538,10 @@ class WorksPanel(QFrame):
         for work in works:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, work)
+            item.setToolTip(
+                omitted_text(work.get("publish_omitted") or work.get("omitted"))
+                or deleted_text(work.get("deleted_info"))
+            )
             self.works.addItem(item)
             if work["id"] == current:
                 chosen = item
@@ -341,6 +554,10 @@ class WorksPanel(QFrame):
             self.work_selected.emit(None)
 
     def set_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
+        self._all_versions = list(versions)
+        self._fill_versions(filter_versions(versions, self.version_filter.text()), select)
+
+    def _fill_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
         current = select or (self.selected_version() or {}).get("id")
         self.versions.blockSignals(True)
         self.versions.clear()
@@ -348,6 +565,7 @@ class WorksPanel(QFrame):
         for version in versions:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, version)
+            item.setToolTip(deleted_text(version.get("deleted_info")))
             self.versions.addItem(item)
             if version["id"] == current:
                 chosen = item
@@ -381,9 +599,29 @@ class WorksPanel(QFrame):
         item = self.versions.currentItem()
         return item.data(ITEM_ROLE) if item else None
 
+    def selected_versions(self) -> list[dict[str, Any]]:
+        """Every selected version (several with Shift or Ctrl), in list order."""
+        return [
+            self.versions.item(i).data(ITEM_ROLE)
+            for i in range(self.versions.count())
+            if self.versions.item(i).isSelected()
+        ]
+
     def _menu(self, view: QListWidget, signal, pos) -> None:
         item = view.itemAt(pos)
         if item is None:
+            if view is self.works:
+                self.blank_menu.emit(view.viewport().mapToGlobal(pos))
             return
-        view.setCurrentItem(item)
+        if not item.isSelected():
+            view.setCurrentItem(item)
+        else:  # keep a multiple selection for a batch action
+            view.setCurrentItem(item, QItemSelectionModel.SelectionFlag.NoUpdate)
         signal.emit(item.data(ITEM_ROLE), view.viewport().mapToGlobal(pos))
+
+
+def dropped_paths(mime) -> list[str]:
+    """The local files and folders in a drop, in the order given."""
+    if mime is None or not mime.hasUrls():
+        return []
+    return [url.toLocalFile() for url in mime.urls() if url.isLocalFile() and url.toLocalFile()]

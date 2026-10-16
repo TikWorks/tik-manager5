@@ -20,9 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.workflows.bind import (
+    CATEGORY_WORKFLOW,
     BoundStep,
     BoundWorkflow,
     bind_workflow,
+    category_workflow,
     check_workflow,
     default_workflow,
 )
@@ -70,6 +72,8 @@ __all__ = [
     "loads_workflow",
     "BoundStep",
     "BoundWorkflow",
+    "CATEGORY_WORKFLOW",
+    "category_workflow",
     "default_workflow",
     "check_workflow",
     "bind_workflow",

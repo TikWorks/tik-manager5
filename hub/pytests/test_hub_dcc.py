@@ -3,9 +3,20 @@ shows the DCC bar and runs the scene actions in that Maya."""
 
 from __future__ import annotations
 
-import pytest
+from pathlib import Path
 
+import pytest
+from PySide6.QtWidgets import QLabel, QPushButton
+
+from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
+
+
+def _drop_deleted():
+    """Delete the widgets a rebuilt panel let go of, so findChild sees only the new ones."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def _items(view):
@@ -40,7 +51,7 @@ def test_attached_hub_shows_the_dcc_bar(maya_window):
     assert window.save_new_work_button.isVisibleTo(window)
 
 
-def test_save_new_work_then_increment_then_publish(maya_window, dialogs):
+def test_save_new_work_then_increment_then_publish(maya_window, dialogs, qtbot, monkeypatch):
     window, info, runtime = maya_window
     window.reveal(info["anim_category_id"])
     window.settle()
@@ -61,12 +72,140 @@ def test_save_new_work_then_increment_then_publish(maya_window, dialogs):
     assert window.works_panel.selected_version()["number"] == 2
     assert window.works_panel.selected_version()["notes"] == "Second pass"
 
-    dialogs.answers = [{"notes": "For lighting"}]
+    seen = []
+
+    def drive(publish_window):
+        """The artist's run through the publish window."""
+        from PySide6.QtWidgets import QDialog
+
+        seen.append(publish_window)
+        qtbot.waitUntil(lambda: bool(publish_window.plan), timeout=10000)
+        plan = publish_window.plan
+        assert "about publish version v001" in publish_window.header.text()
+        assert [c["plugin"] for c in plan["validations"]] == ["forbidden_nodes", "turtle"]
+        assert [e["plugin"] for e in plan["extracts"]] == ["source", "alembic", "preview"]
+        publish_window.validate()
+        qtbot.waitUntil(lambda: not publish_window._busy, timeout=10000)
+        assert publish_window.blocking() == ["Forbidden Nodes", "Turtle Nodes"]
+        publish_window.fix_all()
+        qtbot.waitUntil(
+            lambda: publish_window.checks["forbidden_nodes"]["state"] == "ok", timeout=10000
+        )
+        qtbot.waitUntil(lambda: not publish_window._busy, timeout=10000)
+        publish_window.ask_reason = lambda label: "Turtle is stripped on the farm"
+        publish_window.set_ignored("turtle", True)
+        assert publish_window.blocking() == []
+        publish_window.notes.setPlainText("For lighting")
+        publish_window.publish()
+        qtbot.waitUntil(lambda: publish_window.result is not None, timeout=20000)
+        assert publish_window.result["ok"], publish_window.result
+        return QDialog.DialogCode.Accepted
+
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    monkeypatch.setattr(PublishWindow, "exec", drive)
     window.publish_scene()
     window.settle()
+    publish_window = seen[0]
+    states = [(e["plugin"], e["state"]) for e in publish_window.events]
+    assert ("turtle", "failed") in states and ("alembic", "ok") in states
     assert window.works_panel.tab == WorksPanel.PUBLISH
     published = window.works_panel.selected_version()
     assert published["kind"] == "publish_version" and published["number"] == 1
+    # The fix changed the scene, so it was saved as v003 and published from (TM5-106).
+    assert "saved the scene as v003 to publish from" in " ".join(publish_window.result["details"])
+    shown = [label.text() for label in window.details.findChildren(QLabel)]
+    assert "Work version v003" in shown
+    assert "Forbidden Nodes: passed" in shown
+    assert any(t.startswith("Turtle Nodes: failed, ignored: Turtle is stripped") for t in shown)
+
+
+def test_export_selection_as_work(maya_window, dialogs):
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    assert window.new_work_button.isEnabled()
+    menu = {a.text(): a for a in window.build_works_menu().actions()}
+    assert menu["Export Selection as Work..."].isEnabled()
+
+    dialogs.answers = [{"name": "props", "notes": "Just the props"}]
+    window.export_selection_as_work()
+    window.settle()
+    asked = dialogs.seen[-1]
+    assert asked.windowTitle() == "Export Selection as Work"
+    assert window.works_panel.selected_work()["label"] == "anim_Animation_props"
+    assert window.works_panel.selected_version()["number"] == 1
+    assert window.dcc_bar.scene.text() == "Untitled scene"  # the open scene stays
+    assert window.status_text.text().startswith("Exported the selection as anim_Animation_props")
+
+
+def test_replace_a_thumbnail_from_the_maya_view(maya_window, dialogs):
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    version = window.works_panel.selected_version()
+    menu = {a.text(): a for a in window.build_version_menu(version).actions() if a.text()}
+    replace = [a.text() for a in menu["Replace Thumbnail"].menu().actions()]
+    assert replace[0] == "From the Maya View"
+    before = version["thumb"]
+    assert window.replace_thumbnail(version, "viewport")
+    window.settle()
+    after = window.works_panel.selected_version()["thumb"]
+    assert after != before and "_thumbnail_" in after
+    assert window.thumbnail_caption(window.works_panel.selected_version()).startswith(
+        "from the view, by "
+    )
+
+
+def test_create_a_preview_and_play_it(maya_window, dialogs, monkeypatch):
+    window, info, _runtime = maya_window
+    assert window.dcc_bar.preview.isVisible()
+    dialogs.answers = [{"notes": "Saved for a preview"}]
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.ingest_version()
+    window.settle()
+
+    def untick_the_witness(dialog):
+        cameras = next(w for w in dialog.findChildren(PreviewCameras))
+        assert cameras.listed == ["|shotCam", "|witnessCam"]
+        cameras.set_checked("|witnessCam", False)
+
+    dialogs.answers = [
+        {
+            "start": "1001",
+            "end": "1010",
+            "resolution": "1280x720",
+            "label": "blocking",
+            "_before": untick_the_witness,
+        }
+    ]
+    assert window.create_preview()
+    window.settle()
+    version = window.works_panel.selected_version()
+    assert version["previews"] == 1 and version["preview_media"].endswith("_review.mp4")
+    settings = Path(version["preview_media"]).read_text()
+    assert "('cameras', ['|shotCam'])" in settings and "('resolution', [1280, 720])" in settings
+    played = []
+    monkeypatch.setattr(window, "view_file", played.append)
+    menu = {a.text(): a for a in window.build_version_menu(version).actions() if a.text()}
+    runs = menu["Previews (1)"].menu().actions()
+    assert runs[0].text().startswith("blocking")
+    entries = [a for a in runs[0].menu().actions() if a.text()]
+    assert entries[0].text().startswith("Play ") and entries[0].isEnabled()
+    entries[0].trigger()
+    assert played == [version["preview_media"]]
+    window.details.findChild(QPushButton, "play_work_preview").click()
+    assert played[-1] == version["preview_media"]
+
+    # A second run: both runs' menus stay usable (each is parented to the Previews menu).
+    dialogs.answers = [{"start": "1", "end": "2"}]
+    assert window.create_preview()
+    window.settle()
+    version = window.works_panel.selected_version()
+    menu = {a.text(): a for a in window.build_version_menu(version).actions() if a.text()}
+    runs = [a.menu() for a in menu["Previews (2)"].menu().actions()]
+    assert [len(r.actions()) for r in runs] == [len(runs[0].actions())] * 2
 
 
 def test_ingest_version_into_the_selected_work(maya_window, dialogs):
@@ -99,3 +238,372 @@ def test_load_and_import(maya_window, qtbot):
     log = runtime / "maya.log"
     qtbot.waitUntil(lambda: log.exists() and "reference" in log.read_text(), timeout=10000)
     assert log.read_text().strip().endswith("hero.abc")
+
+
+def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QComboBox, QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.open_version(_items(window.works_panel.versions)[-1])
+    window.settle()
+    qtbot.waitUntil(lambda: "v001" in window.dcc_bar.scene.text(), timeout=10000)
+
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    window.settle()
+    _drop_deleted()
+    details = window.details
+    cache = details.findChild(QComboBox, "ingest_with:cache")
+    preview = details.findChild(QComboBox, "ingest_with:preview")
+    # Matched by extension first, then the one that takes anything.
+    assert [cache.itemText(i) for i in range(cache.count())] == [
+        "Ingest Alembic",
+        "Import Anything",
+    ]
+    assert [preview.itemText(i) for i in range(preview.count())] == ["Import Anything"]
+    assert not details.findChild(QPushButton, "reference:preview").isEnabled()
+
+    details.findChild(QPushButton, "reference:cache").click()
+    window.settle()
+    log = runtime / "maya.log"
+    qtbot.waitUntil(lambda: log.exists() and "reference Model" in log.read_text(), timeout=10000)
+    assert log.read_text().strip().endswith("hero.abc")
+    assert window.settings.ingestors == {"cache": "alembic"}
+
+    # The animator's next work version records the model as an input.
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    assert ", latest is v" in window.dcc_bar.scene.text()  # v001 is open (TM5-155)
+    dialogs.answers = [{}, {"notes": "With the model"}]
+    window.increment_version()
+    window.settle()
+    assert dialogs.seen[-2].windowTitle() == "Increment from an older version?"
+    newest = window.works_panel.selected_version()
+    assert newest["record"]["body"]["inputs"], newest
+    _drop_deleted()
+    shown = [label.text() for label in window.details.findChildren(QLabel)]
+    assert any(t.startswith("model_Model_main v00") for t in shown), shown
+
+
+def test_reference_following_live(maya_window, qtbot):
+    from PySide6.QtWidgets import QComboBox, QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    _drop_deleted()
+    assert window.details.findChild(QComboBox, "follow:cache") is None  # stable paths off
+
+    window.api.call(
+        "settings.set", scope="project", section="publish", key="stable_paths", value="live"
+    )
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    _drop_deleted()
+    follow = window.details.findChild(QComboBox, "follow:cache")
+    assert [follow.itemText(i) for i in range(follow.count())] == ["Pinned to v002", "Follow LIVE"]
+    follow.setCurrentIndex(1)
+    window.details.findChild(QPushButton, "reference:cache").click()
+    window.settle()
+    log = runtime / "maya.log"
+    qtbot.waitUntil(lambda: log.exists() and "reference" in log.read_text(), timeout=10000)
+    line = log.read_text().strip().splitlines()[-1]
+    assert "LIVE" in line and line.endswith("hero.abc"), line
+
+
+def test_work_from_publish_saves_a_new_work_version(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    window, info, runtime = maya_window
+    # The model publishes only caches: nothing to open as a scene, so nothing offered.
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    _drop_deleted()
+    assert window.details.findChild(QPushButton, "work_from_publish") is None
+
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    _drop_deleted()
+    published = window.works_panel.selected_version()
+    dialogs.answers = [{"into": "new", "name": "retake", "notes": "New cameras"}]
+    window.details.findChild(QPushButton, "work_from_publish").click()
+    window.settle()
+    (dialog,) = dialogs.seen
+    assert dialog.windowTitle() == "Work from Publish", dialog.problem.text()
+    qtbot.waitUntil(lambda: "retake" in window.dcc_bar.scene.text(), timeout=10000)
+    work = window.works_panel.selected_work()
+    assert work["label"] == "anim_Layout_retake"
+    newest = window.works_panel.selected_version()
+    body = newest["record"]["body"]
+    assert body["from_publish_version"] == published["id"]
+    assert body["inputs"][0] == published["id"]
+    assert body["notes"] == "New cameras"
+
+
+def test_open_a_publish_read_only(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    _drop_deleted()
+    window.details.findChild(QPushButton, "open_read_only").click()
+    window.settle()
+    qtbot.waitUntil(lambda: "read-only" in window.dcc_bar.scene.text(), timeout=10000)
+    assert window.dcc_bar.scene.text() == "read-only anim_Layout_main publish v001"
+    assert "Saving is refused" in window.dcc_bar.detail.text()
+    assert not window.dcc_bar.increment.isEnabled()
+
+
+def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    window, info, runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.open_version(_items(window.works_panel.versions)[-1])
+    window.settle()
+    qtbot.waitUntil(lambda: "v001" in window.dcc_bar.scene.text(), timeout=10000)
+
+    window.reveal(info["hero_model_category_id"], info["hero_model_work_id"])
+    window.settle()
+    _drop_deleted()
+    dialogs.answers = [None]  # the warning, declined: nothing comes in
+    window.details.findChild(QPushButton, "work_version_import").click()
+    window.settle()
+    assert dialogs.seen[-1].windowTitle() == "Import a Work Version"
+    assert (
+        not (runtime / "maya.log").exists() or "anything" not in (runtime / "maya.log").read_text()
+    )
+
+    dialogs.answers = [{}]
+    window.details.findChild(QPushButton, "work_version_import").click()
+    window.settle()
+    log = runtime / "maya.log"
+    qtbot.waitUntil(lambda: log.exists() and "anything import" in log.read_text(), timeout=10000)
+    assert "(unprotected)" in window.status_text.text()
+
+
+def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QPushButton
+
+    from tik_manager5_hub.views.inventory_dialog import InventoryDialog
+
+    window, info, runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.open_version(_items(window.works_panel.versions)[-1])
+    window.settle()
+    qtbot.waitUntil(lambda: "v001" in window.dcc_bar.scene.text(), timeout=10000)
+    assert window.dcc_bar.inventory.text() == "Scene Inventory"
+
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    versions = window.works_panel.versions
+    old = next(i for i in range(versions.count()) if _items(versions)[i]["number"] == 1)
+    versions.setCurrentRow(old)
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    window.settle()
+    _drop_deleted()
+    window.details.findChild(QPushButton, "reference:cache").click()
+    window.settle()
+    qtbot.waitUntil(lambda: "reference" in (runtime / "maya.log").read_text(), timeout=10000)
+    assert "v001/hero.abc" in (runtime / "maya.log").read_text()
+    qtbot.waitUntil(lambda: window.dcc_bar.inventory.text() == "1 update", timeout=10000)
+
+    seen = []
+
+    def drive(dialog):
+        seen.append(dialog)
+        qtbot.waitUntil(lambda: dialog.loaded and not dialog._busy, timeout=10000)
+        (entry,) = dialog.inputs
+        assert entry["out_of_date"] and entry["number"] == 1 and entry["live_number"] == 2
+        assert dialog.table.item(0, 1).text() == "Reference, cache"
+        dialog.findChild(QPushButton, f"select:{entry['publish_version_id']}").click()
+        qtbot.waitUntil(lambda: "select hero" in (runtime / "maya.log").read_text())
+        qtbot.waitUntil(lambda: not dialog._busy, timeout=10000)
+        dialog.update_all.click()
+        qtbot.waitUntil(
+            lambda: dialog.inputs and dialog.inputs[0]["number"] == 2 and not dialog._busy,
+            timeout=10000,
+        )
+        assert not dialog.inputs[0]["out_of_date"]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(InventoryDialog, "exec", drive)
+    window.dcc_bar.inventory.click()
+    window.settle()
+    assert seen
+    log = (runtime / "maya.log").read_text()
+    assert "remove hero" in log  # no repath in the stand-in: removed and referenced again
+    qtbot.waitUntil(lambda: window.dcc_bar.inventory.text() == "Scene Inventory", timeout=10000)
+
+
+def test_ingest_chosen_pieces_of_a_bundle(maya_window, qtbot, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog, QPushButton
+
+    from tik_manager5_hub.views.bundle_dialog import BundleDialog
+
+    window, info, runtime = maya_window
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    qtbot.waitUntil(lambda: window.ingestors is not None, timeout=10000)
+    window.settle()
+    _drop_deleted()
+    seen = []
+
+    def drive(dialog):
+        seen.append(dialog)
+        assert list(dialog.rows) == ["persp", "shotCam"]
+        choice = dialog.rows["shotCam"]["choice"]
+        assert choice.itemText(0) == "Image Plane"
+        assert dialog.rows["shotCam"]["mode"].currentData() == "import"
+        dialog.rows["shotCam"]["tick"].setCheckState(Qt.CheckState.Checked)
+        dialog.ingest_ticked()
+        qtbot.waitUntil(lambda: "shotCam" in dialog.results and not dialog._busy, timeout=10000)
+        assert dialog.results["shotCam"]["ok"], dialog.results
+        assert dialog.rows["shotCam"]["result"].text().startswith("Imported")
+        assert "persp" not in dialog.results  # only the ticked piece came in
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(BundleDialog, "exec", drive)
+    window.details.findChild(QPushButton, "pieces:preview").click()
+    window.settle()
+    assert seen
+    log = (runtime / "maya.log").read_text()
+    assert "image_plane True shotCam.1001-1003#.jpg" in log
+
+
+def test_a_refused_scene_action_shows_why():
+    from tik_manager5_hub.actions import _ok, scene_details
+    from tik_manager5_hub.api import HubError
+
+    refused = {
+        "ok": False,
+        "message": "Validation failed; nothing was published.",
+        "details": ["no_todo: The scene still says TODO.", ""],
+    }
+    with pytest.raises(HubError) as info:
+        _ok(refused)
+    assert info.value.message == (
+        "Validation failed; nothing was published.\n• no_todo: The scene still says TODO."
+    )
+    assert info.value.data["details"][0].startswith("no_todo")
+    assert scene_details({"details": ["a", "b"]}) == "a\nb"
+
+
+def test_scene_checks_before_increment_fix_and_block(maya_window, dialogs, monkeypatch):
+    """TM5-153: Increment Version first lists what the scene gets wrong; Fix sets it from
+    the project; a blocking check keeps Continue off until it is fixed."""
+    from PySide6.QtWidgets import QDialog
+
+    from tik_manager5_hub.views.preflight_dialog import PreflightDialog
+
+    window, info, _runtime = maya_window
+    dialogs.answers = [{"notes": "Saved for the checks"}]
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.ingest_version()  # the stand-in Maya now has a work open (24 fps, 1-100)
+    window.settle()
+    api = window.api
+    api.call("metadata.set", record_id=info["project_id"], key="fps", value=25)
+    api.call("settings.set", scope="project", section="checks", key="fps", value="block")
+
+    seen = []
+
+    def drive(dialog):
+        seen.append(dialog)
+        keys = [f["key"] for f in dialog.findings]
+        assert keys == ["fps"]  # the sample project sets no frame range
+        assert not dialog.continue_button.isEnabled()  # blocked
+        assert "24 fps; the project says 25 fps" in dialog.findings[0]["message"]
+        dialog.findChild(QPushButton, "fix_fps").click()
+        return dialog.result()
+
+    monkeypatch.setattr(PreflightDialog, "exec", drive)
+    before = window.works_panel.selected_version()["number"]
+    dialogs.answers = [{"notes": "After the fix"}]
+    window.increment_version()
+    window.settle()
+    assert len(seen) == 1 and seen[0].result() == QDialog.DialogCode.Accepted  # all fixed
+    assert window.works_panel.selected_version()["number"] == before + 1
+    assert api.call("dcc.check")["findings"] == []
+
+    # Cancelling the checks saves nothing.
+    api.call("metadata.set", record_id=info["project_id"], key="fps", value=30)
+    monkeypatch.setattr(PreflightDialog, "exec", lambda d: QDialog.DialogCode.Rejected)
+    window.increment_version()
+    window.settle()
+    assert window.works_panel.selected_version()["number"] == before + 1
+
+    # Check Scene from the DCC bar shows the same, with Close and no Continue.
+    shown = []
+    monkeypatch.setattr(
+        PreflightDialog, "exec", lambda d: shown.append(d) or QDialog.DialogCode.Rejected
+    )
+    assert window.dcc_bar.check.isEnabled()
+    window.dcc_bar.check.click()
+    (dialog,) = shown
+    assert dialog.only_checking and not dialog.continue_button.isVisibleTo(dialog)
+    assert [f["key"] for f in dialog.findings] == ["fps"]
+
+
+def test_unsaved_changes_increment_then_load(maya_window, dialogs, monkeypatch):
+    """TM5-155: loading over unsaved changes offers Increment, then Load (the changes
+    become the next version), Discard and Load, or Cancel."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    oldest = _items(window.works_panel.versions)[-1]
+    dialogs.answers = [{"notes": "Mine"}]
+    window.ingest_version()
+    window.settle()
+    newest = window.works_panel.selected_version()["number"]
+    # The stand-in Maya never reports changes: say the scene has some.
+    state = window.api.raw("dcc.state", handle=window.api.handle)
+    monkeypatch.setattr(
+        window,
+        "refresh_dcc_state",
+        lambda: setattr(window, "_dcc_state", dict(state, modified=True)),
+    )
+    loads = []
+    real_call = window.api.call
+    monkeypatch.setattr(
+        window.api,
+        "call",
+        lambda method, **kw: loads.append(kw) if method == "dcc.load" else real_call(method, **kw),
+    )
+
+    dialogs.answers = [None]  # Cancel: nothing happens
+    window.load_in_dcc(window.works_panel.selected_work(), oldest)
+    window.settle()
+    asked = dialogs.seen[-1]
+    assert asked.windowTitle() == "Unsaved Changes"
+    assert asked.ok_button.text() == "Increment, then Load"
+    assert asked.findChild(QPushButton, "choice_discard").text() == "Discard and Load"
+    assert loads == []
+
+    dialogs.answers = [{}]  # Increment, then Load
+    window.load_in_dcc(window.works_panel.selected_work(), oldest)
+    window.settle()
+    assert dialogs.seen[-1].problem.text() == "", dialogs.seen[-1].problem.text()
+    assert loads and loads[-1]["force"] is True
+    versions = real_call("work_versions.details", work_id=info["anim_work_id"])
+    numbers = [v["record"]["body"]["number"] for v in versions["work_versions"]]
+    assert max(numbers) == newest + 1

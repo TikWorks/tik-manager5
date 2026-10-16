@@ -10,6 +10,7 @@ one principal; the operation classes underneath (``Projects``, ``WorkVersions``,
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import socket
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.cache.local import LocalCache
+from tik_manager5.core.paths import RootMap
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import (
     AllowAllPolicy,
@@ -41,8 +43,9 @@ from tik_manager5.engine.presence import (
     OpenBy,
     PresenceTracker,
 )
-from tik_manager5.engine.project import Projects
+from tik_manager5.engine.project import _TRACKER_LABELS, Projects
 from tik_manager5.engine.publishing import OutOfDate, Publishing, PublishTicket
+from tik_manager5.engine.scene_templates import SceneTemplate
 from tik_manager5.engine.settings import ResolvedSettings, Studio, UserSettings
 from tik_manager5.engine.work_versions import OpenContext, SceneHandler, WorkVersions
 from tik_manager5.engine.works import Works
@@ -176,6 +179,10 @@ class Engine:
         self.publish_hooks: list[PublishHook] = default_publish_hooks()
         #: What the hooks said about the last publish (the DCC panel shows it).
         self.publish_messages: list[str] = []
+        #: The artist's choices for the hooks of the publish being made, set by whoever
+        #: publishes and cleared after it (``{"tracker": {"kitsu": "WIP"}}``: the status to
+        #: move the tracker task to; "" leaves it).
+        self.publish_options: dict[str, Any] = {}
 
     @classmethod
     def open(
@@ -279,6 +286,19 @@ class Engine:
         """Create a task under a project or subproject, with its first categories."""
         return self.projects.create_task(self.principal, parent_id, name, categories)
 
+    def create_tasks(
+        self, parent_ids: Iterable[str], name: str, categories: Iterable[str] = ()
+    ) -> list[Record]:
+        """The same task under each of ``parent_ids`` (TM4's New Task for a multiple
+        selection), all checked before any is written: ``BatchRefused`` writes nothing."""
+        return self.projects.create_tasks(self.principal, parent_ids, name, categories)
+
+    def task_kinds(self) -> dict[str, str]:
+        """Each task's kind, ``asset``, ``shot`` or ``global`` (TM4's task type), by id."""
+        from tik_manager5.engine.task_kinds import task_kinds
+
+        return task_kinds(self.index)
+
     def create_category(self, task_id: str, name: str) -> Record:
         return self.projects.create_category(self.principal, task_id, name)
 
@@ -328,14 +348,69 @@ class Engine:
         keep the name the record was created with."""
         return self.projects.rename_structure(self.principal, record_id, label)
 
-    def delete(self, record_id: str) -> Record:
+    def delete(self, record_id: str, reason: str = "") -> Record:
         """Delete a subproject, task or category (a ``deleted`` annotation). It and
-        everything under it disappear from listings; no file is touched."""
-        return self.projects.delete_structure(self.principal, record_id)
+        everything under it disappear from listings; no file is touched. ``reason`` is
+        kept as a note."""
+        return self.projects.delete_structure(self.principal, record_id, reason)
 
-    def restore(self, record_id: str) -> Record:
-        """Undo a delete (``deleted`` = false)."""
-        return self.projects.restore_structure(self.principal, record_id)
+    def restore(self, record_id: str, with_parents: bool = False) -> Record:
+        """Undo a delete (``deleted`` = false). ``with_parents`` restores the deleted
+        records above it first (TM4's Resurrect)."""
+        return self.projects.restore_structure(self.principal, record_id, with_parents)
+
+    def deleted(self, record_id: str) -> dict[str, Any] | None:
+        """``{by, at, reason}`` (and ``purged``) when the record itself is deleted."""
+        from tik_manager5.engine.deletion import deleted_info
+
+        self.authorize("read", record_id)
+        return deleted_info(self.index, record_id)
+
+    def delete_impact(self, record_id: str) -> dict[str, int]:
+        """What deleting ``record_id`` hides: live subprojects, tasks, categories, works,
+        work versions and publish versions under it."""
+        return self.projects.delete_impact(self.principal, record_id)
+
+    # A production tracker's structure lock (TM5-145) --------------------------------
+    def structure_owner(self) -> str | None:
+        """The tracker whose link drives this project's structure, or None."""
+        projects = self.index.records("project")
+        return self.projects.structure_owner(projects[0].id) if projects else None
+
+    @contextlib.contextmanager
+    def acting_as(self, principal: Principal):
+        """Write as ``principal`` inside the block (tracker sync writes as
+        ``SYNC_PRINCIPAL``). Not for concurrent use of one engine; callers hold the
+        project lock."""
+        previous, self.principal = self.principal, principal
+        try:
+            yield self
+        finally:
+            self.principal = previous
+
+    @contextlib.contextmanager
+    def override_lock(self, reason: str):
+        """Change a tracker-driven project's structure by hand inside the block (an owner
+        fixing what the tracker cannot). Needs ``configure`` on the project and a reason,
+        which is kept in the project's history as a note."""
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValueError("say why the tracker's structure lock is overridden")
+        project = self.index.records("project")[0]
+        self.authorize("configure", project.id)
+        owner = self.structure_owner()
+        owner = _TRACKER_LABELS.get(owner, owner) if owner else "the tracker"
+        self.projects.annotate(
+            self.principal,
+            project.id,
+            "note",
+            f"Overrode {owner}'s structure lock: {reason}",
+        )
+        previous, self.projects.lock_override = self.projects.lock_override, reason
+        try:
+            yield self
+        finally:
+            self.projects.lock_override = previous
 
     def set_subproject_type(self, subproject_id: str, subproject_type: str) -> Record:
         return self.projects.set_subproject_type(self.principal, subproject_id, subproject_type)
@@ -373,35 +448,195 @@ class Engine:
         file_path: str | os.PathLike[str],
         dcc: str | None = None,
         notes: str = "",
+        vendor: str = "",
     ) -> tuple[Record, Record, bool]:
-        """TM4's New Work from File: copy a file in as v001 of a new work (or the next work
-        version of the live work of that name and DCC). Returns ``(work, work_version,
-        created)``. The DCC comes from the extension unless given; other files are
-        ``standalone``."""
+        """TM4's New Work from File and Save Folder as Work: copy a file or a folder in as
+        v001 of a new work (or the next work version of the live work of that name and
+        DCC), verified by sha256. Returns ``(work, work_version, created)``. The DCC comes
+        from the extension unless given; other files and folders are ``standalone``."""
         return self.works.create_from_file(
-            self.principal, category_id, name, file_path, dcc=dcc, notes=notes
+            self.principal, category_id, name, file_path, dcc=dcc, notes=notes, vendor=vendor
         )
+
+    def scene_templates(
+        self, dcc: str | None = None, category_id: str | None = None
+    ) -> list[SceneTemplate]:
+        """Scene templates (TM4's Work from Template, TM5-149) from the project, the studio
+        and the user, winners first; ``dcc`` keeps one DCC's, ``category_id`` drops those
+        made for other categories."""
+        from tik_manager5.engine.scene_templates import list_templates
+
+        projects = self.index.records("project")
+        self.authorize("read", category_id or (projects[0].id if projects else None))
+        label = self.index.label(category_id) if category_id else None
+        studio = self.studio()
+        return list_templates(
+            self.project_root,
+            studio.folder if studio is not None else None,
+            dcc=dcc,
+            category_label=label,
+        )
+
+    def create_work_from_template(
+        self, category_id: str, template_id: str, name: str = "", notes: str = ""
+    ) -> tuple[Record, Record, bool]:
+        """Start a work from a scene template: its file copied in as v001 (or the next work
+        version of the live work of that name and DCC), as New Work from File does. The work
+        version's ``delivery`` names the template."""
+        from tik_manager5.engine.scene_templates import find_template
+
+        studio = self.studio()
+        template = find_template(
+            self.project_root, studio.folder if studio is not None else None, template_id
+        )
+        if template is None:
+            raise ValueError(f"there is no scene template {template_id!r} any more")
+        return self.works.create_from_file(
+            self.principal,
+            category_id,
+            name,
+            template.path,
+            dcc=template.dcc,
+            notes=notes or f"From the template {template.label}",
+            template={"id": template.id, "scope": template.scope, "label": template.label},
+        )
+
+    def publish_snapshot(
+        self,
+        work_version_id: str,
+        notes: str,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+    ) -> Record:
+        """TM4's Publish Snapshot: publish the work version's file or folder as it is, with
+        no DCC. Notes are required; the category's publish gates apply."""
+        record = self.works.publish_snapshot(
+            self.principal,
+            self.publishing,
+            work_version_id,
+            notes,
+            validations=validations,
+            required=self._required(validations, work_version_id),
+        )
+        self._after_publish(record)
+        return record
+
+    def direct_publish(
+        self,
+        category_id: str,
+        name: str,
+        file_path: str | os.PathLike[str],
+        notes: str,
+        dcc: str | None = None,
+        vendor: str = "",
+        validations: Iterable[Mapping[str, Any]] | None = None,
+    ) -> tuple[Record, Record, Record]:
+        """TM4's Direct Publish: a file or folder becomes a work version and its snapshot
+        publish in one step. Returns ``(work, work_version, publish_version)``. Notes are
+        checked before anything is copied."""
+        if not isinstance(notes, str) or not notes.strip():
+            raise ValueError("say what this delivery is: a direct publish needs notes")
+        work, work_version, _created = self.create_work_from_file(
+            category_id, name, file_path, dcc=dcc, notes=notes, vendor=vendor
+        )
+        return work, work_version, self.publish_snapshot(work_version.id, notes, validations)
 
     def rename_work(self, work_id: str, label: str) -> Record:
         """A label annotation; the work's folder and files keep their names."""
         return self.projects.rename_work(self.principal, work_id, label)
 
-    def delete_work(self, work_id: str) -> Record:
-        return self.projects.delete_work(self.principal, work_id)
+    def delete_work(self, work_id: str, reason: str = "") -> Record:
+        """Delete a work. Your own work with nothing published needs
+        ``write_work_versions``; published or someone else's needs ``publish``."""
+        return self.projects.delete_work(self.principal, work_id, reason)
 
-    def restore_work(self, work_id: str) -> Record:
-        return self.projects.restore_work(self.principal, work_id)
+    def restore_work(self, work_id: str, with_parents: bool = False) -> Record:
+        return self.projects.restore_work(self.principal, work_id, with_parents)
 
-    def delete_version(self, record_id: str) -> Record:
-        """Delete a work version or publish version (an annotation; files stay)."""
-        return self.projects.delete_version(self.principal, record_id)
+    def omit(self, record_id: str, reason: str = "") -> Record:
+        """Omit a task, work or publish (TM5-147): TM4's soft hide, a ``status`` annotation.
+        The author of a work omits it with ``write_work_versions``; anyone else needs
+        ``review``. ``reason`` is kept as a note."""
+        return self.projects.omit(self.principal, record_id, reason)
 
-    def restore_version(self, record_id: str) -> Record:
-        return self.projects.restore_version(self.principal, record_id)
+    def revive(self, record_id: str) -> Record:
+        """Undo ``omit``. Deleting and restoring are separate (``delete``, ``restore``)."""
+        return self.projects.revive_omitted(self.principal, record_id)
+
+    def omitted(self, record_id: str) -> dict[str, Any] | None:
+        """``{by, at, reason}`` when the record is omitted, else None."""
+        from tik_manager5.engine.omit import omitted_info
+
+        self.authorize("read", record_id)
+        return omitted_info(self.index, record_id)
+
+    def delete_version(self, record_id: str, reason: str = "") -> Record:
+        """Delete a work version or publish version (an annotation; files stay). Your own
+        unpublished work version needs ``write_work_versions``; anything published needs
+        ``publish``."""
+        return self.projects.delete_version(self.principal, record_id, reason)
+
+    def restore_version(self, record_id: str, with_parents: bool = False) -> Record:
+        return self.projects.restore_version(self.principal, record_id, with_parents)
 
     def add_note(self, record_id: str, text: str) -> Record:
         """Edit a work version's or publish version's notes (a note annotation; a log)."""
         return self.projects.add_note(self.principal, record_id, text)
+
+    def replace_thumbnail(
+        self, version_id: str, source_path: str | os.PathLike[str], source: str = "file"
+    ) -> Record:
+        """Make the image at ``source_path`` a work or publish version's thumbnail (TM5-151):
+        copied in beside the original, named by a ``thumbnail`` annotation. ``source`` is
+        ``viewport``, ``screen`` or ``file``. The author, or anyone with ``review``."""
+        from tik_manager5.engine.thumbnails import replace_thumbnail
+
+        return replace_thumbnail(self, version_id, source_path, source)
+
+    def thumbnail_of(self, version_id: str) -> str | None:
+        """The version's thumbnail to show (relative path): the latest replacement, else
+        the one it was saved with."""
+        from tik_manager5.engine.thumbnails import current_thumbnail
+
+        self.authorize("read", version_id)
+        return current_thumbnail(self.index, self.index.get(version_id))
+
+    def thumbnail_history(self, version_id: str) -> list[dict[str, Any]]:
+        """Every thumbnail the version had, current first: ``{path, by, at, source,
+        current}``."""
+        from tik_manager5.engine.thumbnails import thumbnail_history
+
+        self.authorize("read", version_id)
+        return thumbnail_history(self.index, self.index.get(version_id))
+
+    def new_preview_folder(self, version_id: str) -> Path:
+        """A new, empty folder for one preview run of a version (TM5-152)."""
+        from tik_manager5.engine.previews import new_preview_folder
+
+        return new_preview_folder(self, version_id)
+
+    def record_preview(
+        self,
+        version_id: str,
+        folder: str | os.PathLike[str],
+        elements: Iterable[tuple[str, str | os.PathLike[str]]],
+        *,
+        label: str = "",
+        settings: Mapping[str, Any] | None = None,
+        modified: bool = False,
+    ) -> Record:
+        """Hash what a preview run wrote into ``folder`` and record it on the version."""
+        from tik_manager5.engine.previews import record_preview
+
+        return record_preview(
+            self, version_id, folder, elements, label=label, settings=settings, modified=modified
+        )
+
+    def previews_of(self, version_id: str) -> list[dict[str, Any]]:
+        """The version's previews, newest first (see ``engine.previews.previews_of``)."""
+        from tik_manager5.engine.previews import previews_of
+
+        self.authorize("read", version_id)
+        return previews_of(self.index, self.index.get(version_id))
 
     def notes_of(self, record_id: str) -> list[dict[str, Any]]:
         return self.projects.notes_of(self.principal, record_id)
@@ -427,6 +662,35 @@ class Engine:
         the tree that sets it, and which record that is. A category, work or version sees
         its task's. ``.values`` is the plain ``{key: value}`` a DCC applies."""
         return self._metadata.resolve(self.principal, record_id)
+
+    def preflight(
+        self, record_id: str, scene: Mapping[str, Any], action: str = "save"
+    ) -> list[Any]:
+        """TM4's metadata pre-checks, before ``action`` (TM5-153): what in the open scene
+        (``scene``: ``dcc``, ``dcc_version``, ``fps``, ``ranges``, ``single_range``)
+        differs from the metadata ``record_id`` sees, as
+        ``tik_manager5.engine.preflight.Finding``s. The project's ``checks`` settings say
+        which warn, block or are off. A work (or work version) also says when it was
+        last saved in a newer version of the DCC."""
+        from tik_manager5.engine.preflight import preflight
+
+        values = dict(self.metadata(record_id).values)
+        try:
+            policies = dict(self.settings().section("checks"))
+        except Exception:  # a broken settings read never stops a save
+            policies = {}
+        record = self.index.get(record_id)
+        work = None
+        if record.kind == "work":
+            work = record
+        elif record.kind == "work_version":
+            work = self.index.find(record.parent_id or "")
+        saved = ""
+        if work is not None:
+            found = self.index.work_versions(work.id)
+            if found:
+                saved = str(found[-1].body.get("dcc_version") or "")
+        return preflight(values, scene, policies=policies, work_dcc_version=saved, action=action)
 
     def set_metadata(self, record_id: str, key: str, value: Any) -> Record:
         """Set (override) ``key`` on a project, subproject or task: a ``metadata.<key>``
@@ -489,21 +753,65 @@ class Engine:
         derived_from: str | OpenContext | None = None,
         *,
         file_format: str | None = None,
+        from_publish_version: str | None = None,
+        selection: bool = False,
+        ingested_from: Mapping[str, Any] | None = None,
     ) -> Record:
-        """Save the open scene as the next work version (TM4's Increment Version)."""
+        """Save the open scene as the next work version (TM4's Increment Version).
+        ``from_publish_version``: the scene is that publish version's source (TM5-115).
+        ``selection``: save only what is selected (Export Selection as Work, TM5-150).
+        ``ingested_from``: ``{path, sha256, host}`` of the scene Ingest Version took in
+        (TM5-155)."""
         return self.work_versions.new_work_version(
-            work_id, self.principal, handler, notes, derived_from, file_format=file_format
+            work_id,
+            self.principal,
+            handler,
+            notes,
+            derived_from,
+            file_format=file_format,
+            from_publish_version=from_publish_version,
+            selection=selection,
+            ingested_from=ingested_from,
         )
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:
-        return self.work_versions.save(work_version_id, self.principal, handler)
+        """Save over a work version (its author's, unpublished). The new scene hash goes in
+        a ``scene_sha256`` annotation, so the work version stays sealed (TM5-106)."""
+        from tik_manager5.engine.publishing import current_scene_sha256
+
+        record = self.work_versions.save(work_version_id, self.principal, handler)
+        sha = current_scene_sha256(self.ctx, record)
+        if sha:
+            self.projects.annotate(
+                self.principal, work_version_id, "scene_sha256", sha, reserved=True
+            )
+        return record
+
+    def scene_changed(self, work_version_id: str) -> bool:
+        """True when the work version's scene file is not what was saved: publish from a
+        new work version instead (``commit_publish`` refuses this one)."""
+        return self.work_versions.scene_changed(work_version_id, self.principal)
 
     def open_work_version(self, work_version_id: str) -> OpenContext:
         return self.work_versions.open_work_version(work_version_id, self.principal)
 
     def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
-        """The work version whose scene file is ``abs_path``, or None. An indexed lookup."""
-        return self.work_versions.context_for_path(abs_path, self.principal)
+        """The work version whose scene file is ``abs_path``, or None. An indexed lookup.
+        A path outside the project root as given is tried through links and the path
+        roots (``root_map``), so a remounted or other-OS project is still recognised."""
+        found = self.work_versions.context_for_path(abs_path, self.principal)
+        if found is not None:
+            return found
+        return self.work_versions.context_for_path(
+            abs_path, self.principal, root_map=self.root_map()
+        )
+
+    def root_map(self) -> RootMap:
+        """The projects root on each OS (the ``paths`` settings), for this machine."""
+        try:
+            return self.settings().root_map()
+        except Exception:  # noqa: BLE001 - unreadable settings: no aliases, not a failure
+            return RootMap()
 
     def is_frozen(self, work_version_id: str) -> bool:
         """True once the work version was published: ``save`` over it is refused."""
@@ -536,10 +844,15 @@ class Engine:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+        thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
-        """Commit a prepared publish. ``workflow`` is the publish workflow's provenance
+        """Commit a prepared publish. ``thumbnail`` (an image) is kept in the package,
+        else the work version's thumbnail is. ``workflow`` is the publish workflow's provenance
         (``tik_manager5.workflows.WorkflowRunResult.provenance()``), recorded on the publish
-        version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``)."""
+        version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``);
+        ``validations`` the validators' results, checked against the category's required
+        validators (``tik_manager5.engine.gates``) and recorded."""
         record = self.publishing.commit_publish(
             ticket,
             self.principal,
@@ -549,6 +862,9 @@ class Engine:
             notes,
             workflow=workflow,
             submission=submission,
+            validations=validations,
+            required=self._required(validations, ticket.work_version_id),
+            thumbnail=thumbnail,
         )
         self._after_publish(record)
         return record
@@ -562,8 +878,11 @@ class Engine:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+        thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
-        """Publish a work version into its work's publish; returns the publish version."""
+        """Publish a work version into its work's publish; returns the publish version.
+        ``validations`` and ``thumbnail`` as for :meth:`commit_publish`."""
         record = self.publishing.publish(
             work_version_id,
             self.principal,
@@ -573,9 +892,44 @@ class Engine:
             notes,
             workflow=workflow,
             submission=submission,
+            validations=validations,
+            required=self._required(validations, work_version_id),
+            thumbnail=thumbnail,
         )
         self._after_publish(record)
         return record
+
+    def category_definition_of(self, category_id: str) -> dict[str, Any]:
+        """The definition of a category (its type, ``validations`` and ``extracts``); {}
+        for a category nobody defined."""
+        category = self.ctx.get(category_id, "category")
+        name = self.ctx.category_path_names(category)[2]
+        found = self.settings().section("categories").get(name)
+        return dict(found) if isinstance(found, Mapping) else {}
+
+    def category_definition(self, work_version_id: str) -> dict[str, Any]:
+        """The definition of the category a work version is published under (its type,
+        ``validations`` and ``extracts``), from the project's, studio's or default
+        categories; {} for a category nobody defined."""
+        work_version = self.ctx.get(work_version_id, "work_version")
+        work = self.ctx.get(work_version.parent_id or "", "work")
+        category = self.ctx.work_path_names(work)[2]
+        found = self.settings().section("categories").get(category)
+        return dict(found) if isinstance(found, Mapping) else {}
+
+    def expected_publish_number(self, work_version_id: str) -> int:
+        """About which publish version number the next publish of this work version gets
+        (never reserved; the number is claimed when the publish writes files)."""
+        return self.publishing.expected_number(work_version_id)
+
+    def _required(self, validations, work_version_id: str) -> list[str]:
+        # A publish that ran no validation (a file published from the hub, the CLI, an
+        # ingest) is not held to the category's validators; one that did must show them.
+        return [] if validations is None else self.required_validations(work_version_id)
+
+    def required_validations(self, work_version_id: str) -> list[str]:
+        """The validators a publish of this work version must show results for."""
+        return list(self.category_definition(work_version_id).get("validations") or [])
 
     def _after_publish(self, record: Record) -> None:
         self.publish_messages = []
@@ -613,6 +967,13 @@ class Engine:
 
     def out_of_date(self, record_id: str) -> list[OutOfDate]:
         return self.publishing.out_of_date(record_id, self.principal)
+
+    def dependencies(self, record_id: str, direction: str = "up", depth: int = 6) -> dict:
+        """What ``record_id`` used (``up``) or who uses its work's publish (``down``), as a
+        tree (TM5-30, ``tik_manager5.engine.dependencies``)."""
+        from tik_manager5.engine.dependencies import dependency_tree
+
+        return dependency_tree(self, record_id, direction, depth)
 
     # Presence --------------------------------------------------------------
     def open_presence(self, work_id: str, work_version_id: str | None = None, **info: Any) -> None:

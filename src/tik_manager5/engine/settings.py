@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
 from tik_manager5.core.errors import RecordExists
+from tik_manager5.core.paths import RootMap, split_aliases
 from tik_manager5.core.records import Record
 
 if TYPE_CHECKING:
@@ -331,6 +332,31 @@ class ResolvedSettings:
         """``{key: value}`` of one section (a definitions section: every definition)."""
         return {i.key: i.value for i in self.items if i.section == name}
 
+    def root_map(self, system: str | None = None) -> RootMap:
+        """The ``paths`` section as a :class:`RootMap`: each OS's aliases from every
+        scope, nearest first, so this machine's own mount is tried before the studio's."""
+        roots: dict[str, list[str]] = {}
+        for item in self.items:
+            if item.section != "paths":
+                continue
+            aliases: list[str] = []
+            for scope in st.SCOPES:
+                aliases += [a for a in split_aliases(item.scopes.get(scope)) if a not in aliases]
+            roots[item.key] = aliases
+        return RootMap(roots, system=system)
+
+    def plugin_layers(self) -> list[tuple[str, dict[str, Any]]]:
+        """The ``plugins`` section as a publish runner's layers, farthest first:
+        ``[("studio", {plugin: {...}}), ("project", {plugin: {...}})]`` (TM5-169)."""
+        layers: dict[str, dict[str, Any]] = {"studio": {}, "project": {}}
+        for item in self.items:
+            if item.section != "plugins":
+                continue
+            for scope in layers:
+                if isinstance(item.scopes.get(scope), dict):
+                    layers[scope][item.key] = item.scopes[scope]
+        return [(scope, values) for scope, values in layers.items() if values]
+
     def categories(self, kind: str | None = None) -> list[str]:
         """Live category names, in order (``kind``: those for asset or shot tasks)."""
         return st.category_names(self.section("categories"), kind=kind)
@@ -372,11 +398,12 @@ def resolve(
                 if studio.conflicted(sec.name, key):
                     conflicted.setdefault(key, []).append("studio")
         if sec.definitions:
-            defaults = (
-                st.default_categories()
-                if sec.name == "categories"
-                else _metadata_defaults(project, project_id)
-            )
+            if sec.name == "categories":
+                defaults = st.default_categories()
+            elif sec.name == "metadata":
+                defaults = _metadata_defaults(project, project_id)
+            else:
+                defaults = {}
             keys = list(defaults)
             for scope in reversed(st.SCOPES):
                 keys += [k for k in per_scope.get(scope, {}) if k not in keys]

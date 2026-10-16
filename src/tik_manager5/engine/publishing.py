@@ -35,7 +35,7 @@ import logging
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from tik_manager5.core import canonical
@@ -45,7 +45,9 @@ from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.errors import PublishError, WrongKind
+from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
+from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.sequences import describe_folder
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -55,6 +57,7 @@ __all__ = [
     "OutOfDate",
     "Publishing",
     "hash_file",
+    "inputs_from_paths",
     "live_pointer",
     "promoted_pointer",
     "publish_id_for",
@@ -102,8 +105,80 @@ def _submission_provenance(submission: Mapping[str, Any]) -> dict[str, Any]:
     return data
 
 
+def inputs_from_paths(ctx: EngineContext, paths: Iterable[str]) -> list[str]:
+    """The publish versions whose elements are at ``paths`` (files the scene reads that
+    carry no input stamp: a reference made by hand, a cache path typed in), in the order
+    given. Paths outside the project, or not an element of any publish version, are
+    skipped. One pass over the publish versions in the index; no file system calls."""
+    wanted = []
+    for path in paths:
+        try:
+            wanted.append(ctx.rel_path(path))
+        except (ValueError, TypeError, OSError):
+            continue
+    if not wanted:
+        return []
+    owners: dict[str, str] = {}
+    for record in ctx.index.records("publish_version"):
+        for element in record.body.get("elements") or ():
+            if isinstance(element, Mapping) and isinstance(element.get("path"), str):
+                owners.setdefault(element["path"], record.id)
+    found = []
+    for rel in wanted:
+        # A file inside a bundle (one image of a sequence) belongs to the bundle's folder.
+        candidates = [rel] + [p.as_posix() for p in PurePosixPath(rel).parents][:-1]
+        owner = next((owners[c] for c in candidates if c in owners), None)
+        if owner is not None:
+            found.append(owner)
+    return list(dict.fromkeys(found))
+
+
+def _piece_sequences(pieces: dict, entry: Mapping[str, Any]) -> dict:
+    """Each sequential piece of a bundle with the sequence it is (matched by name)."""
+    found = [entry["sequence"]] if entry.get("sequence") else list(entry.get("sequences") or ())
+    out = {}
+    for name, piece in pieces.items():
+        piece = dict(piece)
+        for sequence in found:
+            pattern = str(sequence["pattern"]).rsplit("/", 1)[-1]
+            if piece.get("sequential") and pattern.startswith((f"{name}.", f"{name}_")):
+                piece["sequence"] = sequence
+                break
+        out[name] = piece
+    return out
+
+
+def _pieces(meta: Any) -> dict[str, dict[str, Any]] | None:
+    """A bundle's pieces from an extractor's element meta (``pieces``, or TM4's
+    ``bundle_info``): ``{name: {path, ...}}`` with each ``path`` relative to the bundle
+    folder. Only plain values are kept; a piece path that leaves the folder is refused."""
+    if not isinstance(meta, Mapping):
+        return None
+    raw = meta.get("pieces", meta.get("bundle_info"))
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    pieces: dict[str, dict[str, Any]] = {}
+    for name, info in raw.items():
+        if not isinstance(info, Mapping) or not isinstance(info.get("path"), str):
+            raise PublishError(f"bundle piece {name!r} needs a path")
+        rel = PurePosixPath(info["path"].replace("\\", "/"))
+        if rel.is_absolute() or ".." in rel.parts:
+            raise PublishError(f"bundle piece {name!r} must stay inside its folder: {rel}")
+        piece = {
+            k: v for k, v in info.items() if isinstance(v, (str, int, float, bool)) or v is None
+        }
+        piece["path"] = rel.as_posix()
+        pieces[str(name)] = piece
+    return pieces
+
+
 def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
-    """(sha256 hex, size in bytes), read in 1 MiB chunks."""
+    """(sha256 hex, size in bytes), read in 1 MiB chunks. For a folder (a bundle), the
+    hash of its files' relative paths and hashes, sorted, and their total size: the same
+    as ``tik_manager5.workflows.runs.hash_path``."""
+    if os.path.isdir(path):
+        sha, size, _files = hash_tree(path)
+        return sha, size
     digest = hashlib.sha256()
     size = 0
     with open(path, "rb") as handle:
@@ -111,6 +186,107 @@ def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
             digest.update(chunk)
             size += len(chunk)
     return digest.hexdigest(), size
+
+
+def hash_tree(folder: str | os.PathLike[str]) -> tuple[str, int, dict[str, list]]:
+    """``(sha256, total size, {relative path: [sha256, size]})`` of a folder's files: the
+    folder's hash (as :func:`hash_file`) and the per-file hash tree the manifest keeps,
+    so a damaged package names the file that changed (TM5-167)."""
+    root = Path(folder)
+    files: dict[str, list] = {}
+    for child in sorted(p for p in root.rglob("*") if p.is_file()):
+        files[child.relative_to(root).as_posix()] = list(hash_file(child))
+    return _tree_digest(files), sum(n for _sha, n in files.values()), files
+
+
+def _tree_digest(files: Mapping[str, Sequence[Any]]) -> str:
+    tree = hashlib.sha256()
+    for rel in sorted(files):
+        tree.update(rel.encode("utf-8") + b"\0")
+        tree.update(str(files[rel][0]).encode("ascii") + b"\n")
+    return tree.hexdigest()
+
+
+def recorded_scene_sha256(ctx: EngineContext, work_version: Record) -> str | None:
+    """The scene hash a work version was sealed with (TM5-106): the latest save over it
+    (a ``scene_sha256`` annotation), else the one recorded when it was made. None for
+    work versions saved before hashes were recorded."""
+    value = ctx.index.value(work_version.id, "scene_sha256")
+    return str(value) if value else (work_version.body.get("scene_sha256") or None)
+
+
+def current_scene_sha256(ctx: EngineContext, work_version: Record) -> str | None:
+    """The hash of the work version's scene file as it is on disk now; None if unread."""
+    try:
+        path = ctx.abs_path(work_version.body["scene_path"])
+        return hash_file(path)[0] if path.exists() else None
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+#: Roles that are previews of a publish (a playblast, a turntable) unless the element's
+#: meta says otherwise.
+PREVIEW_ROLES = ("preview", "playblast", "turntable", "review")
+#: A folder element with more files and sequences than this gets no automatic pieces.
+MAX_AUTO_PIECES = 500
+
+
+def _sequence_regex(pattern: str):
+    import re
+
+    name = pattern.rsplit("/", 1)[-1]
+    folder = pattern[: -len(name)]
+    head, _sep, tail = re.split(r"(#+)", name, maxsplit=1) if "#" in name else (name, "", "")
+    return re.compile("^" + re.escape(folder + head) + r"-?\d+" + re.escape(tail) + "$")
+
+
+def _piece_files(piece: Mapping[str, Any], files: Mapping[str, Sequence[Any]]) -> list[str]:
+    """The files of a bundle piece: its exact path, else its sequence's frames."""
+    path = str(piece.get("path", ""))
+    if path in files:
+        return [path]
+    sequence = piece.get("sequence")
+    if isinstance(sequence, Mapping) and sequence.get("pattern"):
+        match = _sequence_regex(str(sequence["pattern"]))
+        return [rel for rel in files if match.match(rel)]
+    return []
+
+
+def _suffix_of(name: str) -> str:
+    return PurePosixPath(name).suffix.lower()
+
+
+def _complete_pieces(entry: dict, files: Mapping[str, Sequence[Any]]) -> None:
+    """Give each piece of a bundle its extension, file count, size and sha256 (the hash of
+    its files, as a folder's), and, when the extractor named none, make the pieces: one
+    per sequence and one per other file, keyed by relative path so files with the same
+    stem cannot collide."""
+    pieces = entry.get("pieces")
+    if not pieces:
+        sequences = [entry["sequence"]] if entry.get("sequence") else []
+        sequences += list(entry.get("sequences") or ())
+        in_sequence: set[str] = set()
+        made: dict[str, dict[str, Any]] = {}
+        for sequence in sequences:
+            piece = {"path": sequence["pattern"], "sequential": True, "sequence": sequence}
+            in_sequence.update(_piece_files(piece, files))
+            made[sequence["pattern"]] = piece
+        for rel in files:
+            if rel not in in_sequence:
+                made[rel] = {"path": rel, "sequential": False}
+        if len(made) < 2 or len(made) > MAX_AUTO_PIECES:
+            return
+        pieces = made
+        entry["pieces_from"] = "engine"
+    for piece in pieces.values():
+        mine = {rel: files[rel] for rel in _piece_files(piece, files)}
+        if not mine:
+            continue
+        piece.setdefault("extension", _suffix_of(next(iter(mine))))
+        piece["files"] = len(mine)
+        piece["size"] = sum(int(n) for _sha, n in mine.values())
+        piece["sha256"] = _tree_digest(mine) if len(mine) > 1 else str(next(iter(mine.values()))[0])
+    entry["pieces"] = pieces
 
 
 @dataclass(frozen=True)
@@ -170,6 +346,13 @@ class Publishing:
         return publish
 
     # Publish -------------------------------------------------------------
+    def expected_number(self, work_version_id: str) -> int:
+        """The publish version number a publish of this work version would get now. Only a
+        guide: nothing is reserved, and the number is claimed when files are written."""
+        work_version = self.ctx.get(work_version_id, "work_version")
+        stream = publish_id_for(work_version.parent_id or "")
+        return self.ctx.store.highest_claimed(stream) + 1
+
     def prepare_publish(self, work_version_id: str, principal: Principal) -> PublishTicket:
         """Claim the next publish version number and create its package directory."""
         self.ctx.authorize(principal, "publish", work_version_id)
@@ -205,11 +388,26 @@ class Publishing:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+        required: Iterable[str] = (),
+        thumbnail: str | os.PathLike[str] | None = None,
+        snapshot: Mapping[str, Any] | None = None,
     ) -> Record:
         """Hash the package, write its manifest and publish version record, move ``live``.
 
-        ``elements`` are ``(role, path)`` pairs; a relative path is relative to the
-        package directory, and every file must be inside it. ``inputs`` (publish
+        ``snapshot`` marks a publish of a work version as it is (TM5-107): ``{source,
+        delivery?}``, recorded as ``body.snapshot``.
+
+        Every element keeps what it is (TM5-167): ``extension``, the ``extractor`` that
+        made it (from its meta), ``preview`` for a playblast or turntable, and for a
+        folder its file count, sequences and pieces (each with its own sha256). The
+        manifest also keeps each folder's per-file hash tree. ``thumbnail`` (an image) is
+        copied into the package; without one the work version's thumbnail is.
+
+        ``elements`` are ``(role, path)`` pairs (an extractor's ``ExtractedElement`` is
+        one); a relative path is relative to the package directory, and every file must be
+        inside it. A folder is a bundle: hashed as a whole and recorded ``bundled``, with
+        its ``pieces`` when the element's ``meta`` names them. ``inputs`` (publish
         version ids) defaults to the work version's inputs. ``workflow`` is the
         provenance of the publish workflow that made the package
         (``WorkflowRunResult.provenance()``: name, version, content hash and every
@@ -219,13 +417,31 @@ class Publishing:
         studio's inbox (``tik_manager5.inbox``): ``{id, submitted_by, ...}``. It is recorded as
         ``body.submission`` and the publish version's ``author`` is the seat that made it;
         ``created_by`` stays whoever accepted it.
+
+        ``validations`` are the validators' results and ``required`` the validators the
+        work's category requires; :func:`tik_manager5.engine.gates.check_validations` refuses
+        the commit (``PublishGateError``) before anything is written when they do not
+        allow it, and the results are recorded as ``body.validations``.
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
+        checked = check_validations(validations, required)
         publish = self.ctx.get(ticket.publish_id, "publish")
         work_version = self.ctx.get(ticket.work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
 
-        entries = self._hash_elements(ticket, elements)
+        # Publish only from a sealed work version (TM5-106): its scene file must still be
+        # what was saved, or the publish version's backlink would lie.
+        scene_sha = None
+        if submission is None:
+            scene_sha = current_scene_sha256(self.ctx, work_version)
+            recorded = recorded_scene_sha256(self.ctx, work_version)
+            if recorded and scene_sha != recorded:
+                number = int(work_version.body.get("number", 0))
+                raise SceneChanged(
+                    f"the scene file of work version v{number:03d} changed after it was "
+                    "saved; save a new work version and publish from it"
+                )
+        entries, trees = self._hash_elements(ticket, elements)
         roles = [e["role"] for e in entries]
         if entry_role not in roles:
             raise PublishError(f"entry role {entry_role!r} is not one of the elements {roles}")
@@ -246,10 +462,22 @@ class Publishing:
             "dcc": work.body.get("dcc", ""),
             "dcc_version": work_version.body.get("dcc_version", ""),
         }
+        if scene_sha:
+            body["work_version_sha256"] = scene_sha
+        if snapshot is not None:
+            body["snapshot"] = dict(snapshot)
         if workflow is not None:
             body["workflow"] = _workflow_provenance(workflow)
+        if validations is not None or checked:
+            body["validations"] = checked
         if provenance is not None:
             body["submission"] = provenance
+        previews = [e["role"] for e in entries if e.get("preview")]
+        if previews:
+            body["previews"] = previews
+        kept = self._package_thumbnail(ticket, work_version, thumbnail)
+        if kept is not None:
+            body["thumbnail"], body["thumbnail_sha256"] = kept
         manifest = {
             "schema_version": 1,
             "publish_version_id": publish_version_id,
@@ -257,15 +485,27 @@ class Publishing:
             "publish_name": publish.body.get("name", ""),
             **body,
         }
+        if trees:
+            manifest["files"] = trees
         (ticket.directory / MANIFEST_NAME).write_bytes(canonical.dumps(manifest))
 
         record = self.ctx.write(
             Record.new("publish_version", publish.id, principal.id, body, id=publish_version_id)
         )
         self.ctx.store.promote_claim(publish.id, ticket.number, ticket.owner_token, record.id)
-        streams.advance_pointer(
-            self.ctx.store, live_pointer(publish.id), record.id, ticket.number, self._number_of
+        ignored = any(v.get("ignored") for v in checked)
+        held = (
+            ignored
+            and self.ctx.shared_setting("publish", "auto_live") == "clean"
+            and self.ctx.store.read_pointer(live_pointer(publish.id)) is not None
         )
+        if held:
+            LOG.info("v%03d ignored a check: live stays where it is", ticket.number)
+        else:
+            streams.advance_pointer(
+                self.ctx.store, live_pointer(publish.id), record.id, ticket.number, self._number_of
+            )
+        self.refresh_stable_paths(publish.id)
         return record
 
     def publish(
@@ -278,6 +518,10 @@ class Publishing:
         notes: str = "",
         workflow: Mapping[str, Any] | None = None,
         submission: Mapping[str, Any] | None = None,
+        validations: Iterable[Mapping[str, Any]] | None = None,
+        required: Iterable[str] = (),
+        thumbnail: str | os.PathLike[str] | None = None,
+        snapshot: Mapping[str, Any] | None = None,
     ) -> Record:
         """``prepare_publish`` then ``commit_publish``; returns the publish version.
 
@@ -296,6 +540,10 @@ class Publishing:
                 notes,
                 workflow=workflow,
                 submission=submission,
+                validations=validations,
+                required=required,
+                thumbnail=thumbnail,
+                snapshot=snapshot,
             )
         except BaseException as exc:
             if not self._has_record(ticket):
@@ -326,13 +574,20 @@ class Publishing:
             for p in self.ctx.index.publish_versions(ticket.publish_id, include_deleted=True)
         )
 
-    def _hash_elements(self, ticket: PublishTicket, elements: ElementSpec) -> list[dict]:
+    def _hash_elements(
+        self, ticket: PublishTicket, elements: ElementSpec
+    ) -> tuple[list[dict], dict[str, dict[str, list]]]:
+        """The element entries of the record, and each folder element's hash tree for the
+        manifest (``{role: {relative path: [sha256, size]}}``)."""
         if not elements:
             raise PublishError("a publish version needs at least one element")
         root = Path(os.path.abspath(ticket.directory))
         entries = []
+        trees: dict[str, dict[str, list]] = {}
         seen: set[str] = set()
-        for role, path in elements:
+        for element in elements:
+            role, path = element
+            meta = getattr(element, "meta", None)
             if not role or role in seen:
                 raise PublishError(f"element roles must be unique and non-empty: {role!r}")
             seen.add(role)
@@ -344,13 +599,64 @@ class Publishing:
                 raise PublishError(f"{full} is outside the publish version package {root}")
             if full.name == MANIFEST_NAME and full.parent == root:
                 raise PublishError(f"{MANIFEST_NAME} is reserved for the package manifest")
-            if not full.is_file():
+            if full.is_dir() and full != root:
+                pieces = _pieces(meta)
+                if not any(p.is_file() for p in full.rglob("*")):
+                    raise PublishError(f"element {role!r} folder {full} is empty")
+            elif full.is_file():
+                pieces = None
+            else:
                 raise PublishError(f"element {role!r} file {full} does not exist")
-            sha, size = hash_file(full)
-            entries.append(
-                {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
-            )
-        return entries
+            files = None
+            if full.is_dir():
+                sha, size, files = hash_tree(full)
+            else:
+                sha, size = hash_file(full)
+            entry = {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
+            info = meta if isinstance(meta, Mapping) else {}
+            # What made it and what it is (TM4's .tpub element type and suffix, TM5-167).
+            if isinstance(info.get("extractor"), str) and info["extractor"]:
+                entry["extractor"] = info["extractor"]
+            if info.get("preview", role in PREVIEW_ROLES):
+                entry["preview"] = True
+            colorspace = info.get("colorspace")
+            if isinstance(colorspace, str) and colorspace:
+                entry["colorspace"] = colorspace
+            if files is None:
+                entry["extension"] = full.suffix.lower()
+            else:
+                entry["bundled"] = True
+                kinds = {_suffix_of(rel) for rel in files}
+                entry["extension"] = kinds.pop() if len(kinds) == 1 else ""
+                entry["files"] = len(files)
+                trees[role] = files
+                # Frame sequences, scanned once here for every ingest (TM5-166).
+                entry.update(describe_folder(full, info or None))
+                if pieces:
+                    entry["pieces"] = _piece_sequences(pieces, entry)
+                _complete_pieces(entry, files)
+            entries.append(entry)
+        return entries, trees
+
+    def _package_thumbnail(self, ticket, work_version: Record, thumbnail) -> tuple[str, str] | None:
+        """Copy the publish's thumbnail into its package: ``(project path, sha256)``, or
+        None when there is none. A thumbnail never fails a publish."""
+        import shutil
+
+        source = Path(thumbnail) if thumbnail else None
+        if source is None and work_version.body.get("thumbnail"):
+            source = self.ctx.abs_path(work_version.body["thumbnail"])
+        if source is None or not source.is_file():
+            return None
+        target = Path(ticket.directory) / ("thumbnail" + (source.suffix.lower() or ".jpg"))
+        try:
+            if source.resolve() != target.resolve():
+                shutil.copyfile(source, target)
+            sha, _size = hash_file(target)
+        except OSError as exc:
+            LOG.warning("could not keep the publish thumbnail: %s", exc)
+            return None
+        return self.ctx.rel_path(target), sha
 
     def _number_of(self, record_id: str) -> int | None:
         record = self.ctx.index.find(record_id)
@@ -367,7 +673,7 @@ class Publishing:
         manifest_path = self.package_dir(record) / MANIFEST_NAME
         for element in record.body.get("elements", []):
             path = self.ctx.abs_path(element["path"])
-            if not path.is_file():
+            if not (path.is_dir() if element.get("bundled") else path.is_file()):
                 problems.append(f"{element['role']}: {element['path']} is missing")
                 continue
             sha, size = hash_file(path)
@@ -376,8 +682,29 @@ class Publishing:
         try:
             manifest = canonical.loads(manifest_path.read_bytes())
         except (OSError, ValueError):
+            manifest = None
             problems.append(f"{MANIFEST_NAME} is missing or unreadable")
-        else:
+        # A folder that changed: the manifest's hash tree names the files (TM5-167).
+        trees = (manifest or {}).get("files") or {}
+        for element in record.body.get("elements", []):
+            tree = trees.get(element["role"])
+            path = self.ctx.abs_path(element["path"])
+            if not tree or not path.is_dir() or hash_file(path)[0] == element["sha256"]:
+                continue
+            _sha, _size, now = hash_tree(path)
+            for rel in sorted(set(tree) | set(now)):
+                if rel not in now:
+                    problems.append(f"{element['role']}: {rel} is missing")
+                elif rel not in tree:
+                    problems.append(f"{element['role']}: {rel} was added")
+                elif list(now[rel]) != list(tree[rel]):
+                    problems.append(f"{element['role']}: {rel} does not match its hash")
+        thumb = record.body.get("thumbnail")
+        if thumb and record.body.get("thumbnail_sha256"):
+            path = self.ctx.abs_path(thumb)
+            if not path.is_file() or hash_file(path)[0] != record.body["thumbnail_sha256"]:
+                problems.append(f"thumbnail: {thumb} is missing or changed")
+        if manifest is not None:
             if manifest.get("publish_version_id") != record.id or manifest.get(
                 "elements"
             ) != record.body.get("elements"):
@@ -397,13 +724,60 @@ class Publishing:
     def promote(self, publish_version_id: str, principal: Principal) -> Record:
         """Point ``promoted/<publish_id>`` at this publish version (TM4's Promote)."""
         self.ctx.authorize(principal, "promote_publish_version", publish_version_id)
-        return self._point_at(promoted_pointer, publish_version_id)
+        record = self._point_at(promoted_pointer, publish_version_id)
+        self.refresh_stable_paths(record.parent_id or "")
+        return record
 
     def set_live(self, publish_version_id: str, principal: Principal) -> Record:
         """Point ``live/<publish_id>`` at this publish version, forward or back (TM4's
         Set Live). The next publish moves it forward to the new publish version again."""
         self.ctx.authorize(principal, "set_live_publish_version", publish_version_id)
-        return self._point_at(live_pointer, publish_version_id)
+        record = self._point_at(live_pointer, publish_version_id)
+        self.refresh_stable_paths(record.parent_id or "")
+        return record
+
+    def stable_dir(self, publish_id: str) -> Path:
+        """The publish's folder, where ``v<NNN>``, ``LIVE`` and ``PROMOTED`` live."""
+        publish = self.ctx.get(publish_id, "publish")
+        work = self.ctx.get(publish.parent_id or "", "work")
+        return self.ctx.abs_path(naming.publish_dir(*self.ctx.work_path_names(work)))
+
+    def refresh_stable_paths(self, publish_id: str) -> list[str]:
+        """Rewrite the publish's LIVE and PROMOTED folders from its pointers, as the
+        project's ``publish.stable_paths`` asks (removing ones it no longer asks for).
+        Returns the problems; never raises, since the pointers are the truth and the next
+        move tries again."""
+        from tik_manager5.engine import stable_paths as sp
+
+        problems: list[str] = []
+        try:
+            wanted = sp.branches_for(self.ctx.shared_setting("publish", "stable_paths"))
+            folder = self.stable_dir(publish_id)
+            publish = self.ctx.get(publish_id, "publish")
+        except Exception as exc:
+            return [f"stable paths: {exc}"]
+        for branch, pointer in (("live", live_pointer), ("promoted", promoted_pointer)):
+            try:
+                if branch not in wanted:
+                    sp.remove_stable_folder(folder, branch)
+                    continue
+                record = self._pointed(pointer(publish_id), publish_id)
+                if record is None and branch == "live":  # as resolve: the highest one
+                    found = self.ctx.index.publish_versions(publish_id)
+                    record = max(found, key=lambda r: int(r.body["number"]), default=None)
+                if record is None:
+                    sp.remove_stable_folder(folder, branch)
+                    continue
+                current = sp.read_stable(folder, branch)
+                if current and current.get("publish_version_id") == record.id:
+                    continue
+                sp.write_stable_folder(
+                    folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
+                )
+            except Exception as exc:  # a file held open (Windows), a share gone away
+                LOG.warning("could not refresh %s of %s: %s", branch, publish_id, exc)
+                problems.append(f"{sp.BRANCH_FOLDERS[branch]}: {exc}")
+        return problems
 
     def _point_at(self, pointer: Callable[[str], str], publish_version_id: str) -> Record:
         record = self.ctx.get(publish_version_id, "publish_version")
@@ -492,12 +866,21 @@ class Publishing:
         return out
 
     def out_of_date(self, record_id: str, principal: Principal) -> list[OutOfDate]:
-        """Inputs of ``record_id`` that are not their publish's current live publish version."""
+        """Inputs of ``record_id`` that are not their publish's current live publish version
+        (or, for a work version brought in unprotected, its work's newest)."""
         stale = []
         for used in self.inputs_of(record_id, principal):
             current = self.resolve(used.parent_id or "", principal)
             if current is None or current.id != used.id:
                 stale.append(OutOfDate(input=used, current=current))
+        # Work versions brought in unprotected (TM5-166): behind when their work moved on.
+        for input_id in self.ctx.get(record_id).body.get("inputs", []):
+            found = self.ctx.index.find(input_id)
+            if found is None or found.kind != "work_version":
+                continue
+            latest = self.ctx.index.latest_work_version(found.parent_id or "")
+            if latest is not None and latest.id != found.id:
+                stale.append(OutOfDate(input=found, current=latest))
         return stale
 
     def abandoned_claims(self, principal: Principal, publish_id: str | None = None, **kwargs):

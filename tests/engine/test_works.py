@@ -74,9 +74,9 @@ def test_unknown_files_make_standalone_works_and_the_dcc_can_be_chosen(engine, s
     assert chosen.body["dcc"] == "houdini"
 
 
-@pytest.mark.parametrize("bad", ["missing.ma", "folder", "noext"])
+@pytest.mark.parametrize("bad", ["missing.ma", "empty_folder", "noext"])
 def test_new_work_from_file_refuses_what_is_not_a_file(engine, shot, source, tmp_path, bad):
-    if bad == "folder":
+    if bad == "empty_folder":
         path = tmp_path / "a_folder"
         path.mkdir()
     elif bad == "noext":

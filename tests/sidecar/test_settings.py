@@ -25,14 +25,19 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
     assert [s["name"] for s in got["sections"]] == [
         "general",
         "viewers",
+        "paths",
         "preview",
+        "checks",
+        "publish",
         "categories",
         "metadata",
+        "plugins",
     ]
 
     with pytest.raises(InvalidParams, match="no studio folder"):
         rpc.call(
-            "settings.set", {"scope": "studio", "section": "preview", "key": "codec", "value": "x"}
+            "settings.set",
+            {"scope": "studio", "section": "preview", "key": "codec", "value": "h265"},
         )
     got = rpc.call(
         "settings.set",
@@ -122,3 +127,56 @@ def test_project_settings_need_configure(api, backend, tmp_path, opened):
                 "value": "h264",
             },
         )
+
+
+def test_a_category_carries_its_publish(opened):
+    c = opened["call"]
+    value = {
+        "type": "asset",
+        "label": " Rigging ",
+        "description": "Rigs for animation",
+        "validations": ["forbidden_nodes", "ngons", "ngons"],
+        "extracts": ["source"],
+        "settings": {"ngons": {}, "alembic": {"Animation": {"sub_steps": 4}}},
+    }
+    got = c("settings.set", scope="project", section="categories", key="Rig", value=value)
+    assert _items(got)[("categories", "Rig")]["value"] == {
+        "type": "asset",
+        "archived": False,
+        "label": "Rigging",
+        "description": "Rigs for animation",
+        "validations": ["forbidden_nodes", "ngons"],
+        "extracts": ["source"],
+        "settings": {"alembic": {"Animation": {"sub_steps": 4}}},
+    }
+    with pytest.raises(InvalidSetting, match="settings must be an object"):
+        c(
+            "settings.set",
+            scope="project",
+            section="categories",
+            key="Rig",
+            value={"type": "asset", "settings": {"ngons": 3}},
+        )
+    default = _items(c("settings.get"))[("categories", "Model")]["value"]
+    assert default["validations"][0] == "forbidden_nodes" and default["extracts"] == [
+        "source",
+        "alembic",
+    ]
+
+
+def test_localize_path_through_the_path_roots(rpc, tmp_path):
+    rpc.call(
+        "settings.set",
+        {"scope": "user", "section": "paths", "key": "windows", "value": "P:/Projects"},
+    )
+    for system in ("linux", "darwin"):
+        rpc.call(
+            "settings.set",
+            {"scope": "user", "section": "paths", "key": system, "value": str(tmp_path)},
+        )
+    (tmp_path / "show").mkdir()
+    got = rpc.call("settings.localize_path", {"path": "p:\\projects\\show"})
+    if got["local_root"] == str(tmp_path):  # this machine is Linux or macOS
+        assert got == {"path": f"{tmp_path}/show", "exists": True, "local_root": str(tmp_path)}
+    unknown = rpc.call("settings.localize_path", {"path": "/elsewhere/show"})
+    assert unknown["path"] == "/elsewhere/show" and not unknown["exists"]

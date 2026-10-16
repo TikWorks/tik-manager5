@@ -151,7 +151,13 @@ def make():
 """
     )
     monkeypatch.syspath_prepend(str(site))
-    assert any(ep.name == "factory" for ep in metadata.entry_points(group="tik_manager5.plugins"))
+    found = metadata.entry_points()
+    group = (
+        found.select(group="tik_manager5.plugins")  # Python 3.10+
+        if hasattr(found, "select")
+        else found.get("tik_manager5.plugins", ())
+    )
+    assert any(ep.name == "factory" for ep in group)
 
     reg = PluginRegistry()
     reg.load_entry_points()
@@ -198,5 +204,6 @@ def test_manifest_is_json_ready(tmp_path, write_plugin):
         "origin",
         "source",
         "sha256",
+        "scope",
     }
     assert entry["api_version"] == 1

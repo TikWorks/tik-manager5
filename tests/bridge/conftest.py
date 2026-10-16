@@ -22,6 +22,14 @@ class FakeHandler(DccHandler):
         self.modified = False
         self.stamps: dict[str, tuple[str, int]] = {}
         self.saves: list[tuple[str, str]] = []
+        self.ingest_notes: dict[str, dict] = {}
+        self.selected: list = []
+        self.removed: list[str] = []
+        self.repathed: list[tuple[str, str]] = []
+        self.repathed_to: list[str] = []
+        self.input_paths: list[str] = []
+        #: What is "selected" for Export Selection as Work.
+        self.picked: list[str] = []
 
     def get_dcc_version(self) -> str:
         return "2025"
@@ -38,6 +46,14 @@ class FakeHandler(DccHandler):
         self.modified = False
         self.saves.append(("save", abs_path))
 
+    def selection_count(self) -> int:
+        return len(self.picked)
+
+    def _save_selection(self, abs_path: str) -> str:
+        Path(abs_path).write_text("selection: " + ", ".join(self.picked))
+        self.saves.append(("save_selection", abs_path))
+        return abs_path
+
     def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
         Path(abs_path).write_bytes(b"\xff\xd8jpg")
         return True
@@ -52,12 +68,43 @@ class FakeHandler(DccHandler):
     def current_scene(self) -> str | None:
         return self.scene
 
+    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode="import"):
+        """The handler's own Import / Reference: one node, stamped."""
+        stem = Path(abs_path).stem
+        node = stem + ("RN" if mode == "reference" else "_import")
+        self.stamps[node] = (publish_version_id, int(number))
+        return [node]
+
     def iter_input_stamps(self):
         for node, (publish_version_id, number) in self.stamps.items():
             yield publish_version_id, number, node
 
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         self.stamps[str(node)] = (publish_version_id, int(number))
+
+    def read_input_paths(self) -> list[str]:
+        return list(self.input_paths)
+
+    def write_ingest_info(self, node, info) -> None:
+        self.ingest_notes[str(node)] = dict(info)
+
+    def ingest_info(self, node) -> dict:
+        return dict(self.ingest_notes.get(str(node), {}))
+
+    def select_nodes(self, nodes) -> None:
+        self.selected = list(nodes)
+
+    def remove_input(self, node) -> None:
+        self.stamps.pop(str(node))
+        self.ingest_notes.pop(str(node), None)
+        self.removed.append(str(node))
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        if not str(node).endswith("RN"):  # only "references" repath in place
+            return False
+        self.repathed.append((str(node), os.path.basename(abs_path)))
+        self.repathed_to.append(str(abs_path))
+        return True
 
 
 @pytest.fixture
@@ -69,6 +116,9 @@ def project(tmp_path):
     shot = engine.create_subproject(seq.id, "SH010", "shot")
     task = engine.create_task(shot.id, "anim", ["Animation"])
     (category,) = engine.children(task.id, "category")
+    # Lists no validations or extracts: a publish runs every plugin loaded (tests that
+    # need TM4's category contract set it).
+    engine.set_setting("categories", "Animation", {"type": "shot"})
     return {
         "root": tmp_path,
         "engine": engine,

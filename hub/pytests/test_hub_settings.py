@@ -4,7 +4,8 @@ what applying changes does (decision 0011)."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QCheckBox, QComboBox
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel
 
 from tik_manager5.engine.settings import UserSettings
 from tik_manager5_hub.views.settings_dialog import SettingsDialog
@@ -53,8 +54,7 @@ def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
     editor, badge, reset, _item_ = page.rows["codec"]
     assert badge.text() == "Default" and not reset.isVisible()
 
-    editor.widgets[0].setText("h264")
-    editor.widgets[0].textEdited.emit("h264")
+    editor.widgets[0].setCurrentIndex(editor.widgets[0].findData("prores"))
     assert badge.text() == "Changed"
     assert dialog.apply_button.isEnabled()
     assert dialog.summary.text() == "1 unsaved change"
@@ -66,6 +66,20 @@ def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
     reset.click()
     assert dialog.apply()
     assert _item(opened, "preview", "codec")["source"] == "default"
+
+
+def test_preview_keys_say_which_dcc_uses_them(qtbot, opened, monkeypatch):
+    page = _dialog(qtbot, opened, "project/preview").pages["project/preview"]
+    labels = {
+        w.text() for w in page.findChildren(QLabel) if w.text().startswith(("Film gate", "CRF"))
+    }
+    assert labels == {"Film gate  ·  Maya only", "CRF value"}
+    monkeypatch.setattr(opened.api, "dcc", {"name": "houdini"})
+    page = _dialog(qtbot, opened, "project/preview").pages["project/preview"]
+    gate = next(w for w in page.findChildren(QLabel) if w.text().startswith("Film gate"))
+    assert gate.property("role") == "muted"
+    assert gate.toolTip().startswith("Houdini does not use this; only Maya does.")
+    assert page.rows["display_film_gate"][0].isEnabled()  # still set for Maya users
 
 
 def test_cancel_writes_nothing(qtbot, opened):
@@ -87,7 +101,14 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     editor.changed.emit()
     assert dialog.apply()
     assert UserSettings.load().get("general", "studio_folder") == str(studio)
-    assert _nav(dialog)["Studio  ·  studio"] == ["Preview", "Categories", "Metadata"]
+    assert _nav(dialog)["Studio  ·  studio"] == [
+        "Preview",
+        "Scene Checks",
+        "Publishing",
+        "Categories",
+        "Metadata",
+        "Plugin Settings",
+    ]
 
     # A studio category for asset tasks, and the project archives Temp.
     categories = dialog.pages["studio/categories"]
@@ -104,7 +125,9 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     groom = _item(opened, "categories", "Groom")
     assert groom["value"] == {"type": "asset", "archived": False}
     assert groom["source"] == "studio"
-    assert _item(opened, "categories", "Temp")["source"] == "project"
+    temp = _item(opened, "categories", "Temp")
+    assert temp["source"] == "project"
+    assert temp["value"]["archived"] and temp["value"]["extracts"] == ["source"]  # kept
     assert (studio / ".tik-studio").is_dir()
 
     # New Task offers them: Groom ticked for an asset subproject, Temp gone.
@@ -181,6 +204,29 @@ def test_theme_and_projects_root_go_to_hub_json(qtbot, window, settings, tmp_pat
     assert isinstance(general.theme, QComboBox)
 
 
+def test_plugin_folders_reach_the_dccs_the_hub_starts(qtbot, window, settings, tmp_path):
+    import os
+
+    from tik_manager5_hub.dccs import launch_env
+
+    dialog = SettingsDialog(window.api, settings, parent=window)
+    qtbot.addWidget(dialog)
+    general = dialog.pages["user/general"]
+    general.plugin_dirs.setPlainText(f"{tmp_path / 'a'}\n\n  {tmp_path / 'b'}  \n")
+    assert dialog.apply_button.isEnabled()
+    assert dialog.apply()
+    assert settings.plugin_dirs == [str(tmp_path / "a"), str(tmp_path / "b")]
+
+    env = launch_env("/show", settings.plugin_dirs, base={"TIK_PLUGIN_PATH": "/farm"})
+    assert env["TIK_PROJECT_ROOT"] == "/show"
+    assert env["TIK_PLUGIN_PATH"].split(os.pathsep) == [
+        str(tmp_path / "a"),
+        str(tmp_path / "b"),
+        "/farm",
+    ]
+    assert "TIK_PLUGIN_PATH" not in launch_env("/show", [], base={})
+
+
 def test_viewers_open_published_files(qtbot, window, monkeypatch, tmp_path):
     from tik_manager5_hub import actions
 
@@ -202,3 +248,87 @@ def test_settings_button_opens_the_window(qtbot, window, monkeypatch):
     monkeypatch.setattr(SettingsDialog, "exec", lambda self: seen.append(self) or 0)
     window.settings_button.click()
     assert seen and seen[0].current_page() == "user/general"
+
+
+def test_a_categorys_publish_is_edited_here(qtbot, opened):
+    from tik_manager5_hub.views.category_publish import preview_lines
+
+    dialog = _dialog(qtbot, opened, "project/categories")
+    page = dialog.pages["project/categories"]
+    row = page._row_of("Rig")
+    assert page.table.cellWidget(row, 3).text() == "2 validations · 1 extract"
+    editor = page.edit_publish("Rig", exec_dialog=False)
+    qtbot.addWidget(editor)
+    assert editor.validations.names() == ["forbidden_nodes", "turtle"]
+    # Every Maya validator is offered, with the DCCs that have it.
+    offered = [
+        editor.validations.choice.itemData(i) for i in range(editor.validations.choice.count())
+    ]
+    assert "ngons" in offered and "turtle" not in offered
+    assert "Maya" in editor.validations.list.item(0).text()
+
+    editor.validations.list.setCurrentRow(1)
+    editor.validations.remove_current()
+    editor.validations.add_choice("ngons")
+    editor.validations.add_choice("unique_names")
+    editor.validations.list.setCurrentRow(2)
+    editor.validations.move(-1)
+    editor.extracts.add_choice("alembic")
+    editor.label.setText("Rigging")
+    assert "Rig in Maya runs 3 validators and produces source (.mb, .ma), alembic (.abc)" in (
+        editor.preview.text()
+    )
+    value = editor.value()
+    assert value["validations"] == ["forbidden_nodes", "unique_names", "ngons"]
+    assert value["extracts"] == ["source", "alembic"]
+    assert value["label"] == "Rigging" and value["type"] == "asset"
+
+    page.publish_edited("Rig", value)
+    assert dialog.apply()
+    rig = _item(opened, "categories", "Rig")
+    assert rig["source"] == "project"
+    assert rig["value"]["validations"] == ["forbidden_nodes", "unique_names", "ngons"]
+
+    lines = preview_lines("Rig", rig["value"], dialog.catalog())
+    houdini = next(line for line in lines if "Houdini" in line)
+    assert houdini == (
+        "Rig in Houdini runs 0 validators and produces source (.hip, .hiplc, .hipnc), "
+        "alembic (.abc); not in Houdini: forbidden_nodes, unique_names, ngons."
+    )
+
+
+def test_category_settings_for_one_plugin(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/categories")
+    page = dialog.pages["project/categories"]
+    editor = page.edit_publish("Animation", exec_dialog=False)
+    qtbot.addWidget(editor)
+    alembic = next(
+        i
+        for i in range(editor.extracts.list.count())
+        if editor.extracts.list.item(i).data(Qt.ItemDataRole.UserRole) == "alembic"
+    )
+    editor.extracts.list.setCurrentRow(alembic)
+    fields = {path: widget for path, (widget, _spec) in editor.form.editors.items()}
+    assert ("Animation", "sub_steps") in fields
+    fields[("Animation", "sub_steps")].setText("4")
+    fields[("Animation", "start_frame")].setText("1001")
+    value = editor.value()
+    assert value["settings"] == {"alembic": {"Animation": {"sub_steps": 4, "start_frame": 1001.0}}}
+
+
+def test_plugin_settings_page_sets_a_plugin_for_the_project(qtbot, opened):
+    """TM5-169: Project > Plugin Settings, one plugin at a time; a bound setting says
+    which metadata it follows."""
+    dialog = _dialog(qtbot, opened, "project/plugins")
+    assert "Plugin Settings" in _nav(dialog)["Project  ·  Demo Show"]
+    page = dialog.pages["project/plugins"]
+    page.select("alembic")
+    fields = {path: widget for path, (widget, _spec) in page.form.editors.items()}
+    assert ("Fx", "sub_steps") in fields and ("Animation", "sub_steps") in fields
+    sources = [label.text() for label in page.form.findChildren(QLabel, "source")]
+    assert "follows start_frame metadata" in sources
+    fields[("Animation", "sub_steps")].setText("3")
+    fields[("Animation", "sub_steps")].editingFinished.emit()
+    assert dialog.apply()
+    item = _item(opened, "plugins", "alembic")
+    assert item["scopes"] == {"project": {"Animation": {"sub_steps": 3}}}

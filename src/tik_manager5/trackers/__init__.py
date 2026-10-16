@@ -154,13 +154,17 @@ def link_project(
     *,
     push_on_publish: bool = True,
     publish_status: str = "",
+    drives_structure: bool = False,
 ):
-    """Write the project's link annotation. Returns the annotation record."""
+    """Write the project's link annotation. Returns the annotation record.
+    ``drives_structure`` makes the tracker own the structure (TM5-145)."""
     tracker_info(name)
     project = project_record(engine.index)
     if project is None:
         raise TrackerError("this folder holds no project")
-    link = ProjectLink(name, url, project_id, project_name, push_on_publish, publish_status)
+    link = ProjectLink(
+        name, url, project_id, project_name, push_on_publish, publish_status, drives_structure
+    )
     return engine.annotate(project.id, tracker_field(name), link.to_value())
 
 

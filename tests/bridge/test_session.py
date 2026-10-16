@@ -59,6 +59,45 @@ def test_new_work_reuses_existing_work(session, project):
     assert second.work_version.body["derived_from"] == first.work_version.id
 
 
+def test_export_selection_as_work_keeps_the_open_scene(session, project, handler):
+    first = start(session, project)
+    open_scene = handler.scene
+    handler.modified = True
+    refused = session.save_selection_as_work(project["category"].id, "props")
+    assert not refused.ok and "Nothing is selected" in refused.message
+    assert project["engine"].children(project["category"].id, "work")[-1].body["name"] == WORK
+    handler.picked = ["lamp", "chair"]
+    result = session.save_selection_as_work(project["category"].id, "props", "just the props")
+    assert result.ok, result.message
+    assert result.message == (
+        "Exported the selection as anim_Animation_props v001. The open scene stays as it was."
+    )
+    body = result.work_version.body
+    assert body["scope"] == "selection" and body["number"] == 1
+    assert body["derived_from"] == first.work_version.id
+    assert (project["root"] / body["scene_path"]).read_text() == "selection: lamp, chair"
+    # The open scene is still the first work, unsaved changes and all.
+    assert handler.scene == open_scene and handler.modified
+    assert session.context().work_version_id == first.work_version.id
+    again = session.save_selection_as_work(project["category"].id, "props")
+    assert again.work_version.body["number"] == 2
+
+
+def test_export_selection_is_refused_where_the_dcc_cannot(project):
+    from tik_bridge.handlers.base import DccHandler
+
+    class Plain(DccHandler):
+        name = "maya"
+        formats = [".ma"]
+
+    plain = Session(
+        project["engine"], Plain(), launcher=lambda args, env: None, hub_finder=lambda: None
+    )
+    assert not Plain().can_save_selection
+    result = plain.save_selection_as_work(project["category"].id, "props")
+    assert not result.ok and result.message == "maya cannot export the selection as a work."
+
+
 def test_save_overwrites_own_work_version(session, project, handler):
     start(session, project)
     handler.modified = True
@@ -141,12 +180,46 @@ def test_publish_scene_copy(session, project, handler):
     assert publish.parent_id == session.context().work_id
 
 
-def test_publish_saves_unsaved_changes_first(session, project, handler):
+def test_publish_saves_unsaved_changes_as_a_new_work_version(session, project, handler):
+    # TM5-106: never overwrite the work version a publish points at; seal a new one.
+    first = start(session, project).work_version
+    handler.modified = True
+    result = session.publish("lighting fixes")
+    assert result.ok
+    assert result.details == [
+        "The scene had unsaved changes; saved the scene as v002 to publish from."
+    ]
+    assert result.message.endswith("from work version v002. v002 holds the unsaved changes.")
+    sealed = session.context()
+    assert sealed.number == 2 and sealed.work_version_id != first.id
+    engine = project["engine"]
+    assert engine.get(sealed.work_version_id).body["notes"] == "lighting fixes"
+    body = result.publish_version.body
+    assert body["work_version_id"] == sealed.work_version_id
+    assert body["work_version_sha256"] == engine.get(sealed.work_version_id).body["scene_sha256"]
+
+
+def test_publish_from_a_scene_changed_on_disk_seals_a_new_version(session, project, handler):
+    start(session, project)
+    ctx = session.context()
+    scene = Path(project["engine"].project_root) / ctx.scene_path
+    scene.write_text("saved by the DCC's own Save, behind Tik Manager's back")
+    result = session.publish()
+    assert result.ok, result.message
+    assert result.details[0] == (
+        "The file of v001 changed after it was saved; saved the scene as v002 to publish from."
+    )
+    assert result.publish_version.body["work_version_id"] == session.context().work_version_id
+
+
+def test_a_save_over_keeps_the_work_version_sealed(session, project, handler):
     start(session, project)
     handler.modified = True
+    assert session.save().ok  # in place: v001 is unpublished and its own
+    assert not project["engine"].scene_changed(session.context().work_version_id)
     result = session.publish()
-    assert result.ok
-    assert result.details == ["Saved v001."]
+    assert result.ok and result.details == []  # no extra work version
+    assert session.context().number == 1
 
 
 def test_publish_without_context(session):
@@ -161,6 +234,8 @@ class _Ctx:
     output_dir: object = None
     elements: tuple = ()
     metadata: dict = dataclasses.field(default_factory=dict)
+    preview: dict = dataclasses.field(default_factory=dict)
+    metadata_from: dict = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
@@ -365,11 +440,14 @@ def test_find_project_root(tmp_path):
 
 
 def test_remote_engine_explains(monkeypatch):
-    with pytest.raises(EngineUnavailable, match="Python 3.10"):
+    """TM5-156: Python 3.9 DCCs run the engine in process; older ones are told why not."""
+    with pytest.raises(EngineUnavailable, match="needs Python 3.9"):
         RemoteEngine()
-    monkeypatch.setattr(session_mod, "_python", lambda: (3, 9))
-    with pytest.raises(EngineUnavailable, match="runs Python 3.9"):
+    monkeypatch.setattr(session_mod, "_python", lambda: (3, 7))
+    with pytest.raises(EngineUnavailable, match="runs Python 3.7"):
         open_engine("/nowhere")
+    monkeypatch.setattr(session_mod, "_python", lambda: (3, 9))
+    assert open_engine("/nowhere").project_root is not None  # in process
 
 
 def test_standalone_handler_session(project, tmp_path):
@@ -588,11 +666,14 @@ def test_publish_hands_the_resolved_metadata_to_the_plugins(project, handler):
     engine = project["engine"]
     engine.set_metadata(engine.index.records("project")[0].id, "fps", 25)
     engine.set_metadata(project["task"].id, "look", "night")
+    engine.set_setting("preview", "crf_value", 18)
     runner = FakeRunner()
     session = Session(engine, handler, runner=runner)
     start(session, project)
     assert session.publish("abc").ok
     assert all(call[2].metadata == {"fps": 25, "look": "night"} for call in runner.calls)
+    # And the project's preview settings, for preview extractors (TM5-105).
+    assert all(call[2].preview["crf_value"] == 18 for call in runner.calls)
 
 
 def test_metadata_never_blocks_an_action(project, handler):
@@ -620,6 +701,9 @@ def _workflow_plugins():
 
         def check(self, context):
             WF_CALLS.append("ngons")
+            if WF_STATE.get("ngons_fix"):  # a fix changed the open scene
+                context.dcc.content = "triangulated"
+                context.dcc.modified = True
             if WF_STATE.get("ngons_fail"):
                 return plugins.ValidationResult.failed("Two meshes have ngons.", items=["a"])
             return plugins.ValidationResult.ok("No ngons.")
@@ -638,9 +722,18 @@ def _workflow_plugins():
     class Cache(plugins.Extractor):
         name = "cache_wf"
         role = "alembic"
+        settings = {
+            "Animation": {
+                "start_frame": plugins.Setting(None, type="float", from_metadata="start_frame"),
+                "sub_steps": plugins.Setting(1, type="int"),
+            },
+            # Not bound: a "resolution" metadata key must never reach it (TM5-169).
+            "resolution": plugins.Setting("", type="str"),
+        }
 
         def extract(self, output_dir, context):
             WF_CALLS.append("cache")
+            WF_STATE["cache_settings"] = dict(context.settings)
             if WF_STATE.get("cache_fail"):
                 raise plugins.PluginFailure("Alembic export failed.")
             path = Path(output_dir) / f"cache_v{context.publish_version:03d}.abc"
@@ -788,3 +881,182 @@ def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
     assert "older run" not in str(raised.value)
     result = session.launch_hub(hub_command="", hub_finder=lambda: [sys.executable, "-c", script])
     assert not result.ok and "did not start" in result.message
+
+
+def test_extracted_elements_name_their_extractor_and_keep_colliding_roles(tmp_path):
+    from tik_manager5.plugins import ExtractedElement
+
+    a = ExtractedElement("preview", tmp_path / "a.mp4")
+    b = ExtractedElement("preview", tmp_path / "b.usd", {"bundled": False})
+    out = session_mod._as_elements([(a, "playblast"), (b, "usd"), ("scene", tmp_path / "s.ma")])
+    assert [role for role, _path in out] == ["preview", "usd.preview", "scene"]
+    assert out[0].meta == {"extractor": "playblast"}
+    assert out[1].meta == {"bundled": False, "extractor": "usd"}
+
+
+def test_a_validator_fix_is_saved_before_extracting(wf_session, project):
+    # TM5-106: the fix lands in a new work version and the publish points at it.
+    WF_STATE["ngons_fix"] = True
+    result = wf_session.publish("fixed ngons")
+    assert result.ok, (result.message, result.details)
+    assert (
+        "The validators' fixes changed the scene; saved the scene as v002 to publish from."
+        in result.details
+    )
+    assert result.message.endswith("from work version v002. v002 holds the validators' fixes.")
+    sealed = project["engine"].get(result.publish_version.body["work_version_id"])
+    assert sealed.body["number"] == 2 and sealed.body["notes"] == "fixed ngons"
+    # The scene extractor saw the fixed scene.
+    root = Path(project["engine"].project_root)
+    (scene,) = [e for e in result.publish_version.body["elements"] if e["role"] == "scene"]
+    assert (root / scene["path"]).read_text() == "triangulated"
+
+
+def _preview_registry(seen):
+    from tik_manager5 import plugins
+    from tik_manager5.plugins.settings import Setting
+
+    class Preview(plugins.Extractor):
+        name = "preview"
+        dcc = "maya"
+        role = "preview"
+        uses_publish_version = False
+        settings = {
+            "cameras": Setting([], type="list"),
+            "start_frame": Setting(None, type="float"),
+            "end_frame": Setting(None, type="float"),
+            "resolution": Setting([1920, 1080], type="vector2Int"),
+        }
+
+        def default_settings(self):
+            values = super().default_settings()
+            values["cameras"] = ["shotCam", "witness"]
+            return values
+
+        def extract(self, output_dir, context):
+            seen.append(dict(context.settings))
+            if context.settings.get("fail"):
+                raise plugins.PluginFailure("Playblast failed.")
+            frames = Path(output_dir) / "main_preview"
+            frames.mkdir()
+            for frame in (1001, 1002):
+                (frames / f"shotCam.{frame}.jpg").write_text("jpg")
+            movie = Path(output_dir) / "main_review.mp4"
+            movie.write_text("mp4")
+            return [
+                self.element(frames, bundled=True),
+                self.element(movie, role="review", preview=True),
+            ]
+
+    registry = plugins.PluginRegistry()
+    registry.register(Preview)
+    return registry
+
+
+def test_create_a_preview_of_the_open_work_version(project, handler):
+    from tik_manager5 import plugins
+
+    seen = []
+    runner = plugins.PublishRunner(_preview_registry(seen), "maya", dcc_handler=handler)
+    session = Session(project["engine"], handler, runner=runner)
+    assert not session.preview_options()["ok"]  # untitled
+    version = start(session, project).work_version
+    options = session.preview_options()
+    assert options["ok"], options["message"]
+    assert options["cameras"] == ["shotCam", "witness"]
+    assert options["selected"] == options["cameras"]
+    assert options["label"] == "anim_Animation_main v001" and options["resolution"] == [1920, 1080]
+
+    handler.modified = True
+    result = session.create_preview(
+        cameras=["shotCam"], start_frame=1001, end_frame=1002, label="blocking"
+    )
+    assert result.ok, (result.message, result.details)
+    assert "Made a preview of anim_Animation_main v001 (a movie)" in result.message
+    assert "unsaved changes" in result.message
+    assert seen[-1]["cameras"] == ["shotCam"] and seen[-1]["start_frame"] == 1001
+    (preview,) = project["engine"].previews_of(version.id)
+    assert preview["label"] == "blocking" and preview["modified"] is True
+    assert preview["movies"][0].endswith("/main_review.mp4")
+    assert preview["sequences"][0]["name"] == "shotCam"
+    assert preview["settings"]["cameras"] == ["shotCam"]
+
+
+def test_a_failed_preview_records_nothing(project, handler):
+    from tik_manager5 import plugins
+
+    runner = plugins.PublishRunner(_preview_registry([]), "maya", dcc_handler=handler)
+    session = Session(project["engine"], handler, runner=runner)
+    version = start(session, project).work_version
+    session._preview_values = lambda *a: {"fail": True}
+    result = session.create_preview()
+    assert not result.ok and "Playblast failed" in result.message
+    assert project["engine"].previews_of(version.id) == []
+
+
+def test_no_preview_without_a_preview_extractor(session, project):
+    start(session, project)
+    options = session.preview_options()
+    assert not options["ok"]
+    assert not session.create_preview().ok
+
+
+def test_the_context_knows_the_latest_version_and_ingest_records_its_source(
+    project, handler, tmp_path
+):
+    """TM5-155: the open scene's work says its newest version; Ingest Version records
+    the scene it took in (path, host, sha256)."""
+    session = Session(
+        project["engine"], handler, launcher=lambda args, env: None, hub_finder=lambda: None
+    )
+    first = session.new_work(project["category"].id, "main").work_version
+    second = session.increment_version().work_version
+    session.open_work_version(first.id)
+    ctx = session.context()
+    assert ctx.number == 1 and ctx.latest_number == 2 and not ctx.is_latest
+    assert ctx.latest_text == "latest is v002 by arda" and ctx.latest_id == second.id
+    assert "latest is v002 by arda" in ctx.label
+
+    outside = tmp_path / "elsewhere" / "scene.ma"
+    outside.parent.mkdir()
+    outside.write_text("outside")
+    handler.scene = str(outside)
+    ingested = session.ingest_version(first.parent_id).work_version
+    source = ingested.body["ingested_from"]
+    assert source["path"] == str(outside) and len(source["sha256"]) == 64 and source["host"]
+
+
+def test_plugin_settings_stack_with_their_sources_in_the_provenance(wf_session, project):
+    """TM5-169: the project's plugins settings, metadata bound by declaration, and the
+    artist's edit for this publish, each recorded with where it came from."""
+    engine = project["engine"]
+    engine.set_setting("plugins", "cache_wf", {"Animation": {"sub_steps": 2}, "nope": 1})
+    engine.set_metadata(project["shot"].id, "start_frame", 1001)
+    engine.set_metadata(project["shot"].id, "resolution", [1920, 1080])
+    plan = wf_session.publish_plan()
+    cache = next(e for e in plan["extracts"] if e["plugin"] == "cache_wf")
+    assert cache["values"]["Animation"] == {"start_frame": 1001, "sub_steps": 2}
+    assert cache["sources"]["Animation.start_frame"] == {
+        "source": "metadata",
+        "key": "start_frame",
+        "from": "SH010",
+    }
+    assert cache["sources"]["Animation.sub_steps"] == {"source": "project"}
+
+    result = wf_session.publish("abc", settings={"cache_wf": {"Animation": {"sub_steps": 4}}})
+    assert result.ok, (result.message, result.details)
+    used = WF_STATE["cache_settings"]
+    assert used["Animation"] == {"start_frame": 1001, "sub_steps": 4}
+    assert used["resolution"] == ""  # same name as the metadata key, but not bound
+    assert "Setting not used: cache_wf: project: unknown setting 'nope' ignored" in result.details
+    steps = {s["id"]: s for s in result.publish_version.body["workflow"]["steps"]}
+    assert steps["cache_wf"]["settings"] == {
+        "Animation.start_frame": {
+            "value": 1001,
+            "source": "metadata",
+            "key": "start_frame",
+            "from": "SH010",
+        },
+        "Animation.sub_steps": {"value": 4, "source": "artist"},
+    }
+    assert "settings" not in steps["ngons_wf"]  # nothing set: the plugin's defaults

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tik_manager5.core.errors import TikError
+from tik_manager5.core.errors import PermissionDenied, TikError
 from tik_manager5.core.metadata import InvalidMetadata
 
 __all__ = [
@@ -16,6 +16,9 @@ __all__ = [
     "InvalidMetadata",
     "NotConflicted",
     "InvalidTemplate",
+    "StructureLocked",
+    "Omitted",
+    "BatchRefused",
 ]
 
 
@@ -39,6 +42,24 @@ class NameCollision(TikError):
         self.existing_id = existing_id
 
 
+class StructureLocked(PermissionDenied):
+    """The project's structure is driven by a production tracker: subprojects, tasks and
+    linked categories change there and arrive by sync (TM5-145)."""
+
+    def __init__(self, message: str, tracker: str = ""):
+        super().__init__(message)
+        self.tracker = tracker
+
+
+class Omitted(PermissionDenied):
+    """The task, work or publish was omitted and the project closes omitted items
+    (``publish.omitted_closes``): revive it first (TM5-147)."""
+
+    def __init__(self, message: str, record_id: str = ""):
+        super().__init__(message)
+        self.record_id = record_id
+
+
 class WrongKind(TikError, ValueError):
     """A record of an unexpected kind was passed (e.g. a category id where a work id belongs)."""
 
@@ -55,6 +76,12 @@ class PublishError(TikError):
     """A publish version package is malformed: missing file, duplicate role, stray file."""
 
 
+class SceneChanged(PublishError):
+    """The work version's scene file is not what was saved (TM5-106): it changed after the
+    save, so a publish from it would point at the wrong contents. Save a new work version
+    and publish from that."""
+
+
 class SourceFileError(TikError, ValueError):
     """New Work from File was given something that is not a readable file with an extension."""
 
@@ -67,3 +94,19 @@ class NotConflicted(TikError, ValueError):
 class InvalidTemplate(TikError, ValueError):
     """A project template (file or definition) cannot be used. The message names the file,
     when there is one, and what is wrong, in words a person can act on."""
+
+
+class BatchRefused(TikError, ValueError):
+    """A batch (one task under several subprojects) was checked before anything was
+    written and refused: ``problems`` is ``[(record_id, why), ...]``, one per refused
+    target. Nothing was written."""
+
+    def __init__(self, problems):
+        self.problems = [(str(i), str(why)) for i, why in problems]
+        lines = "; ".join(why for _i, why in self.problems)
+        count = len(self.problems)
+        super().__init__(
+            f"nothing was created: {count} of the targets refused it ({lines})"
+            if count > 1
+            else f"nothing was created: {lines}"
+        )

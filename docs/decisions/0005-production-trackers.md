@@ -129,3 +129,101 @@ result.
 - Flow and ftrack adapters (done: `docs/decisions/0008-ftrack-and-flow.md`), and SyncSketch.
 - Pushing previews (TM4 uploads a preview with the comment).
 - A two-way status view.
+
+## New Project from a tracker (TM5-142)
+
+TM4 made a project straight from a Kitsu or ShotGrid project. TM5 does it from the hub's New
+Project ("From Production Tracker...") and from `tik tracker new-project FOLDER --url URL
+--project NAME`:
+
+- The browser lists the tracker's projects with status and dates, as a list or as
+  thumbnails, with a search box. Closed projects are hidden until "Show closed" is ticked.
+  Pictures load on worker threads through `tracker.thumbnail` and are cached next to the
+  hub's settings, so the dialog never waits on them.
+- The project folder is named after the tracker project, linked to it, given its fps and
+  resolution (Kitsu) where nothing set them, and synced once.
+- Every sync (not only the first) plans `define` changes: a project category definition for
+  each task type no scope defines, of type asset or shot by where the task type occurs (any
+  when both). Studio and project definitions are never changed, only added to.
+- Binding the new project to its studio waits for the studio work (TM5-122). Mapping a
+  tracker task type name onto a differently named TM category (Kitsu "Modeling" to TM4
+  "Model") is not done: the category keeps the tracker's name, as in TM4.
+- Project dates, closed states and pictures are read from Kitsu's, Flow's and ftrack's
+  documented fields and tested against the local fakes only.
+
+## Automatic sync (TM5-143)
+
+TM4 synced a tracker-driven project every time it opened, pulling everything each time,
+and silently left out what was cancelled or deleted. TM5's hub calls `tracker.auto_sync`
+when a project opens and then every ten minutes (two while the tracker is unreachable):
+
+- **Change detection.** Kitsu's newest project event and Flow's newest EventLogEntry id are
+  the tracker's own cursor. A sync remembers it; when it has not moved nothing is pulled.
+  ftrack has no cheap cursor yet, so it pulls every time. No clock is compared.
+- **One machine at a time.** Each sync claims the next number of the project's
+  `tracker-sync.<tracker>` claim stream (the store's exclusive create). A held claim makes
+  everyone else `busy`; a sync that fails abandons it, one that dies is passed over after
+  30 minutes. The highest recorded claim is the last good sync, with who ran it, where,
+  the cursor and the tracker's statuses.
+- **Offline is a state.** Unreachable gives `offline` with the time it was first seen, and
+  the publish status picker falls back to the statuses of the last sync.
+- **Findings, not deletes.** Sync still never deletes. The hub's status bar says what the
+  last sync did and how many findings wait; its dialog hides a cancelled or vanished
+  record (a reversible delete, stamped `hidden: {by_sync, reason}` on its link so later
+  syncs stay quiet) and restores it when the tracker brings it back.
+- Tested against the local fakes only: the Kitsu events route and Flow's EventLogEntry
+  search follow their documented APIs.
+
+## Publishing to the tracker (TM5-144)
+
+TM4's publish dialog showed a tracker task and a "status to" combo and uploaded the
+playblast. TM5's publish window does the same, and:
+
+- **The task and its status.** Sync remembers each tracker task's status on its
+  category's link (`status`), so the window shows "Kitsu task Animation (now Work In
+  Progress)" without asking the tracker.
+- **Statuses artists may set.** The studio's `publish.tracker_statuses` lists them; when it
+  is empty every status the tracker lets artists set is offered except approval ones
+  (approved, final, done, complete, closed). The link's `publish_status` is the default, and
+  "Leave as is" keeps the task's status. A status outside the list is dropped at post time
+  too, whoever asks. The choice reaches the publish hook through
+  `Engine.publish_options["tracker"]` and is kept on a pending push, so a retry sets it.
+- **Thumbnail and preview.** The publish version's thumbnail and its first preview movie go
+  up with the post: Kitsu gets a preview revision numbered as the publish version on the
+  comment (the movie, else the picture) and makes it the entity's thumbnail; Flow gets the
+  Version's `image` and `sg_uploaded_movie`; ftrack gets components on the AssetVersion in
+  the server location, the thumbnail as its `thumbnail_id`. An upload that fails leaves the
+  post posted with `media: "pending"`, and the retry uploads only the media.
+- **The right author.** The post is made as the tracker person whose email is the
+  publishing person's (the project's principal record), where the tracker allows a login to
+  post for someone (a Kitsu manager or bot, Flow and ftrack scripts); else as the login.
+- Who counts as a supervisor (so may pick approval statuses) waits for the people and
+  access work (TM5-120..126); until then the allowlist applies to every publish.
+- Tested against the local fakes only.
+
+## Tracker-driven structure (TM5-145)
+
+TM4 let a studio say the tracker is the source of truth, then left every artist free to
+add, rename and delete subprojects and tasks by hand, so the next sync either undid it or
+duplicated it. In TM5 a project linked with `drives_structure` (New Project from a tracker
+ticks "The tracker owns the structure" by default) is locked where the tracker owns it:
+
+- **Refused in the engine, said in words.** Adding subprojects and tasks anywhere, and
+  renaming, deleting, restoring, retyping, adding categories to or setting the tracker's
+  metadata keys on a linked record, raise `StructureLocked` (a `PermissionDenied`) with
+  where to do it instead: "Shots/SQ010 is managed by Kitsu: add tasks there, then sync with
+  Kitsu." The check sits in the engine, so the hub, the DCC bridge, the CLI and scripts all
+  meet it. Records made here and never linked stay free.
+- **The sync writes as a service person.** Sync and Hide/Restore act as
+  `tik-tracker-sync`, the one principal the lock lets through; its records say so in
+  `created_by`, and a hide stamp keeps who pressed the button (`by`).
+- **An owner can override, on the record.** `Engine.override_lock(reason)` (sidecar:
+  `override_lock` on the create and structure methods) needs `configure` and a reason, and
+  writes a project note "Overrode Kitsu's structure lock: <reason>". The hub shows the lock
+  (disabled buttons and menu items with "Managed by Kitsu" tooltips, a read-only edit
+  dialog); a hub button for the override waits for the supervisor role.
+- **People mapped by email.** Each sync matches the project's people to tracker people by
+  email and keeps `tracker.<name>` `{person_id, email}` on the principal record; logging in
+  from a project marks the person `verified`. Publishing uses it to post as the artist.
+- Who may override (owners only, or supervisors) is settled with the people and access work
+  (TM5-120..126). Tested against the local fakes only.

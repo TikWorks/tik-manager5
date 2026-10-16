@@ -1,0 +1,416 @@
+"""Houdini attached to the hub (TM5-46): the handler's scene-inventory methods, ``$JOB``,
+the startup callbacks, the launcher and the Tik Import loader nodes, against the fake
+``hou`` in ``fake_hou`` and a real FileStore project."""
+
+from __future__ import annotations
+
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from tik_bridge.handlers.houdini import (
+    STAMP_ID_PARM,
+    STAMP_NUMBER_PARM,
+    HoudiniHandler,
+    set_job,
+)
+from tik_bridge.houdini_setup import launch, loaders, menu, startup
+from tik_bridge.session import Session
+from tik_manager5.plugins import ExtractedElement
+
+from .fake_hou import Node, Parm, geo_object, make_hou
+
+
+@pytest.fixture
+def hou(monkeypatch):
+    module = make_hou()
+    monkeypatch.setitem(sys.modules, "hou", module)
+    monkeypatch.delenv("JOB", raising=False)
+    monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
+    loaders._ENGINES.clear()
+    return module
+
+
+@pytest.fixture
+def deferred(monkeypatch):
+    """A fake ``hdefereval`` that runs at once and records what ran."""
+    module = types.ModuleType("hdefereval")
+    module.ran = []
+
+    def run(fn):
+        module.ran.append(fn.__name__)
+        return fn()
+
+    module.executeDeferred = run
+    module.executeInMainThreadWithResult = run
+    monkeypatch.setitem(sys.modules, "hdefereval", module)
+    return module
+
+
+# -- the handler's scene inventory ------------------------------------------------------
+
+
+def test_inventory_methods_on_loader_nodes(hou, tmp_path):
+    handler = HoudiniHandler()
+    hou.env["JOB"] = str(tmp_path)
+    abc = tmp_path / "hero_v001.abc"
+    (sop,) = handler.ingest(str(abc), "pv-1", 1)
+    handler.write_ingest_info(sop, {"role": "alembic", "mode": "import", "ingestor": "alembic"})
+    assert handler.ingest_info(sop) == {"role": "alembic", "mode": "import", "ingestor": "alembic"}
+    assert handler.ingest_info("/obj") == {}
+    assert handler.read_input_paths() == [str(abc)]
+
+    v2 = tmp_path / "hero_v002.abc"
+    assert handler.replace_input(sop, str(v2)) is True
+    assert hou.nodes[sop].parm("fileName").unexpandedString() == "$JOB/hero_v002.abc"
+    merged = handler.ingest(str(tmp_path / "fx.hip"), "pv-2", 1)
+    assert handler.replace_input(merged[0], str(v2)) is False
+
+    handler.select_nodes([sop])
+    assert hou.nodes[sop].selected
+    handler.remove_input(sop)
+    assert sop not in hou.nodes
+    assert "/obj/hero_v001" not in hou.nodes  # its geometry object went with it
+    with pytest.raises(LookupError):
+        handler.remove_input("/obj/nothing")
+
+
+def test_set_job(hou, monkeypatch, tmp_path):
+    assert set_job("") is False
+    assert set_job("C:\\proj\\") is True
+    assert hou.env["JOB"] == "C:/proj"
+    import os
+
+    assert os.environ["JOB"] == "C:/proj"
+
+
+# -- startup: $JOB, callbacks, loaders ----------------------------------------------------
+
+
+def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, project):
+    calls = []
+    monkeypatch.setattr(loaders, "ensure_assets", lambda: calls.append("assets"))
+    monkeypatch.setattr(loaders, "refresh_scene", lambda: calls.append("refresh") or 0)
+    monkeypatch.setattr(launch, "notify", lambda: calls.append("notify"))
+    monkeypatch.setattr(startup, "_STATE", {"registered": False})
+    monkeypatch.setenv("TIK_PROJECT_ROOT", "/studio/fallback")
+
+    startup.run()
+    startup.run()  # registers once
+    assert len(hou.hipFile.callbacks) == 1
+    assert hou.env["JOB"] == "/studio/fallback"  # untitled scene: the environment's
+    assert calls == ["assets", "assets"]
+    assert deferred.ran == ["_ensure_assets", "_ensure_assets"]
+
+    calls.clear()
+    scene = Path(project["root"]) / "shots" / "a.hip"
+    scene.parent.mkdir()
+    hou.hipFile.load(str(scene))
+    assert hou.env["JOB"] == str(project["root"]).replace("\\", "/")
+    assert calls == ["refresh", "notify"]
+    calls.clear()
+    hou.hipFile.fire("AfterSave")
+    hou.hipFile.fire("AfterMerge")  # not an event Tik Manager follows
+    assert calls == ["notify"]
+
+
+def test_startup_in_hython_builds_loaders_at_once(hou, monkeypatch):
+    hou.ui_available = False
+    built = []
+    monkeypatch.setattr(loaders, "ensure_assets", lambda: built.append(1))
+    monkeypatch.setattr(startup, "_STATE", {"registered": False})
+    startup.run()
+    assert built == [1]
+
+
+def test_startup_survives_a_failing_loader_build(hou, monkeypatch, capsys):
+    hou.ui_available = False
+
+    def broken():
+        raise RuntimeError("no license")
+
+    monkeypatch.setattr(loaders, "ensure_assets", broken)
+    monkeypatch.setattr(startup, "_STATE", {"registered": False})
+    startup.run()
+    assert "could not install the Tik Import nodes: no license" in capsys.readouterr().out
+
+
+def test_generated_files_include_pythonrc_for_each_python():
+    from tik_bridge import houdini_setup
+
+    here = Path(houdini_setup.HOUDINI_DIR)
+    for rel, text in menu.generated_files():
+        assert (here / rel).read_text() == text, rel
+    rcs = [rel for rel, _t in menu.generated_files() if rel.endswith("pythonrc.py")]
+    assert len(rcs) == len(menu.PYTHON_VERSIONS)
+    compile(menu.PYTHONRC, "pythonrc.py", "exec")
+    for _name, _label, icon, _command in menu.ITEMS:
+        assert (here / "config" / "Icons" / icon).is_file()
+    assert [label for _n, label, _i, _c in menu.ITEMS] == [
+        "Tik Manager",
+        "New Version",
+        "Publish Scene",
+    ]
+
+
+# -- the launcher ---------------------------------------------------------------------------
+
+
+def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatch, tmp_path):
+    started = []
+
+    class FakeHost:
+        runtime_dir = str(tmp_path / "run")
+
+        def __init__(self, handler, call_in_main, window_handle=None):
+            started.append((handler.name, call_in_main, window_handle))
+            self.raised = 0
+            self.notified = 0
+
+        def start(self):
+            return self
+
+        def request_raise(self):
+            self.raised += 1
+
+        def hub_attached(self):
+            return False
+
+        def notify(self):
+            self.notified += 1
+
+    import tik_bridge.dcc_host as dcc_host
+    from tik_bridge import session as session_module
+
+    monkeypatch.setattr(dcc_host, "DccHost", FakeHost)
+    monkeypatch.setattr(launch.ATTACH, "started", None)
+    monkeypatch.setattr(launch.ATTACH, "hub", None)
+    seen = []
+
+    def fake_launch_hub(root, runtime_dir, launcher):
+        seen.append((root, runtime_dir))
+        launch.ATTACH.hub = types.SimpleNamespace(poll=lambda: None)
+        return types.SimpleNamespace(ok=True, message="")
+
+    monkeypatch.setattr(session_module, "launch_hub", fake_launch_hub)
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(tmp_path))
+    statuses = []
+    hou.ui.setStatusMessage = statuses.append
+
+    launch.show_hub()
+    assert started[0][0] == "houdini"
+    assert started[0][1] is launch._call_in_main
+    assert seen == [(str(tmp_path), str(tmp_path / "run"))]
+    assert statuses == ["Tik Manager: Opening Tik Manager..."]
+    launch.show_hub()  # running: raise it
+    assert launch.ATTACH.started.raised == 1
+    launch.notify()
+    assert launch.ATTACH.started.notified == 1
+    assert launch._call_in_main(lambda: 42) == 42
+    assert deferred.ran == ["<lambda>"]
+
+
+def test_run_action_outside_a_project_points_at_the_hub(hou, monkeypatch):
+    messages = []
+    hou.ui.displayMessage = lambda message, title="": messages.append(message)
+    monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
+    assert launch.run_action("publish") == "hub"
+    assert "not a Tik Manager work version" in messages[0]
+    with pytest.raises(ValueError):
+        launch.run_action("explode")
+
+
+def test_new_version_from_the_shelf(hou, monkeypatch, project):
+    session = Session(project["engine"], HoudiniHandler())
+    assert session.new_work(project["category"].id, "main", "first").ok
+    hou.hipFile.dirty = True
+    hou.ui.readInput = lambda *a, **k: (0, "from the shelf")
+    hou.ui.setStatusMessage = lambda message: None
+    monkeypatch.setattr(launch.ATTACH, "started", None)
+    result = launch.run_action("increment_version")
+    assert result.ok, result.message
+    assert result.work_version.body["notes"] == "from the shelf"
+    assert hou.hipFile.path().endswith("_v002.hip")
+    hou.ui.readInput = lambda *a, **k: (1, "")
+    assert launch.run_action("increment_version") is None  # cancelled
+
+
+# -- Tik Import loaders --------------------------------------------------------------------
+
+
+@pytest.fixture
+def published(hou, project):
+    """hero (Model) with v001 promoted, v002 live; each an Alembic and a USD."""
+    engine = project["engine"]
+    hou.env["JOB"] = str(project["root"])
+    session = Session(engine, HoudiniHandler())
+    made = session.new_work(project["category"].id, "hero", "model")
+    assert made.ok, made.message
+    versions = []
+    for number in (1, 2):
+
+        def extract(directory, number=number):
+            abc = directory / "hero.abc"
+            abc.write_text(f"abc v{number}")
+            usd = directory / "hero.usd"
+            usd.write_text(f"usd v{number}")
+            return [ExtractedElement("alembic", abc), ExtractedElement("usd", usd)]
+
+        versions.append(engine.publish(made.work_version.id, extract, "alembic"))
+    engine.promote_publish_version(versions[0].id)
+    return {"engine": engine, "versions": versions, "publish_id": versions[0].parent_id}
+
+
+def loader(hou, path, type_name=loaders.SOP_TYPE, **values):
+    node = Node(hou, path, type_name)
+    defaults = {
+        "tik_project": "$JOB",
+        "tik_publish_id": "",
+        "tik_label": "",
+        "tik_follow": "live",
+        "tik_number": 1,
+        "tik_element": "",
+        "tik_resolved": "",
+        "tik_abc_file": "",
+        "tik_usd_file": "",
+        "tik_geo_file": "",
+        "tik_reader": 0,
+    }
+    defaults.update(values)
+    for name, value in defaults.items():
+        node.parms[name] = Parm(value, node=node, name=name)
+    return node
+
+
+def test_loader_follows_live_promoted_or_a_pinned_number(hou, published):
+    pid = published["publish_id"]
+    v1, v2 = published["versions"]
+    node = loader(hou, "/obj/geo1/tik_import1", tik_publish_id=pid)
+    assert loaders.is_loader(node)
+    assert loaders.update(node) == ""
+    assert node.parm("tik_abc_file").unexpandedString().startswith("$JOB/")
+    assert node.parm("tik_abc_file").eval().endswith("v002/hero.abc")
+    assert node.parm("tik_reader").eval() == 0
+    assert node.parm("tik_resolved").eval().startswith("v002  ")
+    assert node.parm(STAMP_ID_PARM).eval() == v2.id
+    assert node.parm(STAMP_NUMBER_PARM).eval() == "2"
+    assert HoudiniHandler().ingest_info(node.path()) == {
+        "role": "alembic",
+        "mode": "reference",
+        "ingestor": "tik_sop_import",
+        "follows": "live",
+    }
+
+    node.parm("tik_follow").set("promoted")
+    loaders.on_parm_changed({"node": node})
+    assert node.parm("tik_abc_file").eval().endswith("v001/hero.abc")
+    assert node.parm(STAMP_ID_PARM).eval() == v1.id
+
+    node.parm("tik_follow").set("pinned")
+    node.parm("tik_number").set(2)
+    node.parm("tik_element").set("usd")
+    loaders.update(node)
+    assert node.parm("tik_usd_file").eval().endswith("v002/hero.usd")
+    assert node.parm("tik_abc_file").eval() == ""  # one reader at a time
+    assert node.parm("tik_reader").eval() == 1
+
+
+def test_loader_problems_show_on_the_node(hou, published):
+    node = loader(hou, "/obj/geo1/tik_import1")
+    assert loaders.update(node) == "Pick a publish."
+    assert node.parm("tik_resolved").eval() == "(!) Pick a publish."
+    node.parm("tik_publish_id").set(published["publish_id"])
+    node.parm("tik_follow").set("pinned")
+    node.parm("tik_number").set(9)
+    assert "v009" in loaders.update(node)
+    lop = loader(
+        hou, "/stage/tik_import1", loaders.LOP_TYPE, tik_publish_id=published["publish_id"]
+    )
+    assert "reads USD" in loaders.update(lop)
+    lop.parm("tik_element").set("usd")
+    assert loaders.update(lop) == ""
+    assert lop.parm("tik_usd_file").eval().endswith("v002/hero.usd")
+
+
+def test_loader_menus_and_picking(hou, published):
+    node = loader(hou, "/obj/geo1/tik_import1")
+    assert loaders.element_menu(node) == ["", "Entry element"]
+    choices = loaders.publish_choices(published["engine"])
+    assert list(choices.values()) == [published["publish_id"]]
+    (label,) = choices
+    assert label == "SEQ01/SH010/anim/Animation/anim_Animation_hero"
+    hou.ui.selectFromTree = lambda items, **kwargs: [items[0]]
+    assert loaders.pick({"node": node}) == published["publish_id"]
+    assert node.parm("tik_label").eval() == label
+    assert loaders.element_menu(node) == [
+        "",
+        "Entry element",
+        "alembic",
+        "alembic (hero.abc)",
+        "usd",
+        "usd (hero.usd)",
+    ]
+    hou.ui.selectFromTree = lambda items, **kwargs: []
+    assert loaders.pick({"node": node}) is None
+
+
+def test_scene_refresh_and_inventory_update(hou, published):
+    pid = published["publish_id"]
+    v1, v2 = published["versions"]
+    geo_object(hou, "geo1")
+    live = loader(hou, "/obj/geo1/live", tik_publish_id=pid)
+    pinned = loader(hou, "/obj/geo1/pinned", tik_publish_id=pid, tik_follow="pinned")
+    assert loaders.refresh_scene() == 1
+    assert live.parm(STAMP_ID_PARM).eval() == v2.id
+    assert pinned.parm(STAMP_ID_PARM) is None
+
+    # The inventory moves the live loader to v001: it pins it there.
+    engine = published["engine"]
+    v1_abc = str(engine.ctx.abs_path(v1.body["elements"][0]["path"]))
+    assert HoudiniHandler().replace_input(live.path(), v1_abc) is True
+    assert live.parm("tik_follow").eval() == "pinned"
+    assert live.parm("tik_number").eval() == 1
+    assert live.parm(STAMP_ID_PARM).eval() == v1.id
+    assert HoudiniHandler().replace_input(live.path(), "/elsewhere/x.abc") is False
+
+
+def test_build_assets_defines_both_loaders(hou, tmp_path):
+    path = loaders.build_assets(str(tmp_path / "otls"))
+    assert path.endswith("otls/tik_manager5_loaders.hda")
+    assert hou.installed == [path]
+    sop = hou.definitions[loaders.SOP_TYPE]
+    lop = hou.definitions[loaders.LOP_TYPE]
+    names = [t.name() for t in sop.group.templates]
+    assert names[:9] == [
+        "tik_project",
+        "tik_pick",
+        "tik_label",
+        "tik_publish_id",
+        "tik_follow",
+        "tik_number",
+        "tik_element",
+        "tik_resolved",
+        "tik_reload",
+    ]
+    hidden = {t.name() for t in sop.group.templates if t.hidden}
+    assert hidden == {"tik_abc_file", "tik_usd_file", "tik_geo_file", "tik_reader"}
+    assert {t.name() for t in lop.group.templates if t.hidden} == {"tik_usd_file"}
+    callback = sop.group.templates[0].kwargs["script_callback"]
+    assert "tik_bridge.houdini_setup.loaders" in callback
+    # The readers inside read the asset's own parameters.
+    contents = sop.contents
+    assert contents["ALEMBIC"].parm("fileName").value == '`chs("../tik_abc_file")`'
+    assert contents["element_switch"].parm("input").expression == 'ch("../tik_reader")'
+    assert lop.contents["REFERENCE"].parm("filepath1").value == '`chs("../tik_usd_file")`'
+    assert not [p for p in hou.nodes if "__tik_build" in p]
+
+    # Installed and current: nothing is rebuilt.
+    hou.installed.clear()
+    assert loaders.ensure_assets(str(tmp_path / "otls")) == path
+    assert hou.installed == [path]
+
+
+def test_geo_object_helper(hou):
+    assert geo_object(hou, "x").type_name == "geo"

@@ -1,8 +1,12 @@
-"""Tik Manager 5 for Blender: a sidebar panel and a top-bar menu, from TM4's ``tik_4_init.py``.
+"""Tik Manager 5 for Blender: a top-bar menu and a sidebar panel, from TM4's ``tik_4_init.py``.
+
+TM4's three tools: **Tik Manager** opens the hub attached to this Blender, **New
+Version** and **Publish Scene** take notes in a dialog and run without the hub. The
+panel (3D View sidebar, "Tik" tab) also shows where the open file sits in the project.
 
 Install with ``tik_bridge.blender_setup.install_addon()`` (it fills in
 ``TIK_PATHS``), or set ``TIK_BRIDGE_PATH`` to the ``bridge`` folder, then
-enable the add-on. The panel lives in the 3D View sidebar (N), "Tik" tab.
+enable the add-on.
 
 Python 3.9 syntax.
 """
@@ -18,7 +22,7 @@ bl_info = {
     "version": (5, 0, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar > Tik; Top bar > Tik Manager",
-    "description": "Save, increment, start and publish Tik Manager works.",
+    "description": "Tik Manager hub, New Version and Publish Scene.",
     "category": "System",
 }
 
@@ -44,68 +48,70 @@ def _actions():
     return actions
 
 
+def _launch():
+    from tik_bridge.blender_setup import launch
+
+    return launch
+
+
 def _report(operator, level_message):
     level, message = level_message
-    operator.report({level}, message)
+    if message:
+        operator.report({level}, message)
     return {"FINISHED"} if level != "ERROR" else {"CANCELLED"}
 
 
-class TIK_OT_action(bpy.types.Operator):
-    """Run a Tik Manager action on the open file"""
+class TIK_OT_hub(bpy.types.Operator):
+    """Open the Tik Manager hub attached to this Blender"""
 
-    bl_idname = "tik.action"
-    bl_label = "Tik Manager Action"
-
-    # Blender reads properties from ``__annotations__``; set it directly so the
-    # file needs no annotation syntax (and no PEP 563 string annotations).
-    __annotations__ = {
-        "action": bpy.props.EnumProperty(
-            items=[
-                ("save", "Save", "Save over the open work version"),
-                (
-                    "increment_version",
-                    "Increment Version",
-                    "Save the next work version of this work",
-                ),
-                ("publish", "Publish Scene", "Publish the open work version"),
-                ("open_hub", "Hub", "Open the Tik Manager hub"),
-            ]
-        )
-    }
+    bl_idname = "tik.hub"
+    bl_label = "Tik Manager"
 
     def execute(self, context):
-        notes = context.window_manager.tik_notes
-        result = _report(self, _actions().run(self.action, notes))
-        if result == {"FINISHED"} and self.action != "open_hub":
-            context.window_manager.tik_notes = ""
+        launch = _launch()
+        return _report(self, launch.report(launch.show_hub))
+
+
+def _notes():
+    """The operators' notes property. Blender reads properties from each class's own
+    ``__annotations__``; it is set directly so the file needs no annotation syntax (and
+    no PEP 563 string annotations)."""
+    return {
+        "notes": bpy.props.StringProperty(name="Notes", description="What changed in this version")
+    }
+
+
+class _NotesOperator:
+    """New Version and Publish Scene: notes in a dialog, then run without the hub."""
+
+    action = ""
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def execute(self, context):
+        launch = _launch()
+        result = _report(self, launch.report(lambda: launch.run_action(self.action, self.notes)))
+        _actions().refresh()
         return result
 
 
-def _category_items(self, context):
-    items = _actions().category_items()
-    # Blender keeps only references to the strings: hold them on the class.
-    TIK_OT_new_work._items = items or [("", "No task categories in this project", "")]
-    return TIK_OT_new_work._items
+class TIK_OT_new_version(_NotesOperator, bpy.types.Operator):
+    """Save the next work version of the open work"""
+
+    bl_idname = "tik.new_version"
+    bl_label = "New Version"
+    action = "increment_version"
+    __annotations__ = _notes()
 
 
-class TIK_OT_new_work(bpy.types.Operator):
-    """Start a new work in a category from the open file"""
+class TIK_OT_publish(_NotesOperator, bpy.types.Operator):
+    """Publish the open work version"""
 
-    bl_idname = "tik.new_work"
-    bl_label = "Save New Work"
-
-    _items = []
-    __annotations__ = {
-        "category": bpy.props.EnumProperty(name="Category", items=_category_items),
-        "work_name": bpy.props.StringProperty(name="Name", default="main"),
-    }
-
-    def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self)
-
-    def execute(self, context):
-        notes = context.window_manager.tik_notes
-        return _report(self, _actions().new_work(self.category, self.work_name, notes))
+    bl_idname = "tik.publish"
+    bl_label = "Publish Scene"
+    action = "publish"
+    __annotations__ = _notes()
 
 
 class TIK_OT_refresh(bpy.types.Operator):
@@ -119,22 +125,10 @@ class TIK_OT_refresh(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TIK_OT_qt_panel(bpy.types.Operator):
-    """Open the Qt panel in its own window (needs PySide in Blender's Python)"""
-
-    bl_idname = "tik.qt_panel"
-    bl_label = "Qt Panel"
-
-    def execute(self, context):
-        return _report(self, _actions().show_qt_panel())
-
-
 def _draw_actions(layout):
-    layout.operator("tik.action", text="Save").action = "save"
-    layout.operator("tik.action", text="Increment Version").action = "increment_version"
-    layout.operator("tik.new_work", text="Save New Work")
-    layout.operator("tik.action", text="Publish Scene").action = "publish"
-    layout.operator("tik.action", text="Hub").action = "open_hub"
+    layout.operator("tik.hub", text="Tik Manager")
+    layout.operator("tik.new_version", text="New Version")
+    layout.operator("tik.publish", text="Publish Scene")
 
 
 class TIK_PT_panel(bpy.types.Panel):
@@ -149,7 +143,6 @@ class TIK_PT_panel(bpy.types.Panel):
         row = layout.row()
         row.label(text=_actions().context_label())
         row.operator("tik.refresh", text="", icon="FILE_REFRESH")
-        layout.prop(context.window_manager, "tik_notes", text="")
         _draw_actions(layout.column(align=True))
 
 
@@ -159,8 +152,6 @@ class TIK_MT_menu(bpy.types.Menu):
 
     def draw(self, context):
         _draw_actions(self.layout)
-        self.layout.separator()
-        self.layout.operator("tik.qt_panel")
 
 
 def _menu_func(self, context):
@@ -168,42 +159,70 @@ def _menu_func(self, context):
 
 
 @bpy.app.handlers.persistent
-def _on_load(*_args):
+def _on_file_event(*_args):
+    """After every load (new files too) and save: re-read the context, tell the hub."""
     try:
         _actions().refresh()
-    except Exception as exc:  # never break file loading
+        _launch().notify()
+    except Exception as exc:  # never break loading or saving
         print("Tik Manager: %s" % exc)
 
 
 CLASSES = (
-    TIK_OT_action,
-    TIK_OT_new_work,
+    TIK_OT_hub,
+    TIK_OT_new_version,
+    TIK_OT_publish,
     TIK_OT_refresh,
-    TIK_OT_qt_panel,
     TIK_PT_panel,
     TIK_MT_menu,
 )
 
 
+#: The keymap items this add-on added, removed again on unregister.
+_KEYMAPS = []
+#: Which operator each action of ``tik_bridge.actions`` runs.
+_OPERATORS = {"hub": "tik.hub", "new_version": "tik.new_version", "publish": "tik.publish"}
+
+
+def _register_hotkeys():
+    """The default hotkeys of ``tik_bridge.actions`` (Ctrl+Alt+Shift+T, V, P) in the add-on
+    keyconfig, so a user keymap still wins and Preferences > Keymap can change them."""
+    keyconfig = bpy.context.window_manager.keyconfigs.addon
+    if keyconfig is None:  # background mode has no keyconfigs
+        return
+    from tik_bridge import actions
+
+    keymap = keyconfig.keymaps.new(name="Window", space_type="EMPTY")
+    for action in actions.SHELF_ACTIONS:
+        keys = actions.blender_keymap(action.hotkey)
+        operator = _OPERATORS.get(action.key)
+        if keys is None or operator is None:
+            continue
+        _KEYMAPS.append((keymap, keymap.keymap_items.new(operator, **keys)))
+
+
 def register():
-    bpy.types.WindowManager.tik_notes = bpy.props.StringProperty(
-        name="Notes", description="Notes for this work version or publish version"
-    )
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.TOPBAR_MT_editor_menus.append(_menu_func)
-    bpy.app.handlers.load_post.append(_on_load)
-    bpy.app.handlers.save_post.append(_on_load)
+    bpy.app.handlers.load_post.append(_on_file_event)
+    bpy.app.handlers.save_post.append(_on_file_event)
+    try:
+        _register_hotkeys()
+    except Exception as exc:  # the menu works without hotkeys
+        print("Tik Manager: could not add the hotkeys: %s" % exc)
 
 
 def unregister():
+    while _KEYMAPS:
+        keymap, item = _KEYMAPS.pop()
+        keymap.keymap_items.remove(item)
     for handlers in (bpy.app.handlers.load_post, bpy.app.handlers.save_post):
-        if _on_load in handlers:
-            handlers.remove(_on_load)
+        if _on_file_event in handlers:
+            handlers.remove(_on_file_event)
     bpy.types.TOPBAR_MT_editor_menus.remove(_menu_func)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
-    del bpy.types.WindowManager.tik_notes
 
 
 if __name__ == "__main__":

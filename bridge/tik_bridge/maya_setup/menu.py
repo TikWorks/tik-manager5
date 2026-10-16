@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import os
 
+from tik_bridge import actions as _actions
+
 __all__ = [
     "MENU_NAME",
     "SHELF_NAME",
     "ITEMS",
     "icon_path",
     "install",
+    "install_hotkeys",
     "install_menu",
     "install_shelf",
 ]
@@ -27,14 +30,12 @@ MENU_NAME = "TikManager5"
 MENU_LABEL = "Tik Manager"
 SHELF_NAME = "TikManager5"
 
-_LAUNCH = "from tik_bridge.maya_setup import launch\n"
-
-#: (label, icon file in icons/, python command), in TM4's order.
-ITEMS = (
-    ("Tik Manager", "tik_hub.png", _LAUNCH + "launch.show_hub()"),
-    ("New Version", "tik_new_version.png", _LAUNCH + "launch.run_action('increment_version')"),
-    ("Publish Scene", "tik_publish.png", _LAUNCH + "launch.run_action('publish')"),
+#: (label, icon file in icons/, python command), in TM4's order: ``tik_bridge.actions``.
+ITEMS = tuple(
+    (a.label, a.icon, _actions.command("tik_bridge.maya_setup", a)) for a in _actions.SHELF_ACTIONS
 )
+#: The runTimeCommand each action gets, to bind in the Hotkey Editor (TM5-155).
+RUNTIME_PREFIX = "TikManager5_"
 
 _RECREATE = "from tik_bridge.maya_setup import menu\nmenu.install_shelf(reset=True)"
 
@@ -48,6 +49,49 @@ def icon_path(name: str) -> str:
 def install() -> None:
     install_menu()
     install_shelf()
+    install_hotkeys()
+
+
+def install_hotkeys() -> list:
+    """A runTimeCommand per action (``TikManager5_hub``...), so every artist can bind
+    them in the Hotkey Editor; and its default hotkey (Ctrl+Alt+Shift+T, V, P) where the
+    current hotkey set can be edited and the key is free. Maya's own default set is
+    locked, so there the commands are only offered. Returns the hotkeys assigned."""
+    from maya import cmds
+
+    if cmds.about(batch=True):
+        return []
+    assigned = []
+    current = cmds.hotkeySet(query=True, current=True)
+    editable = current != "Maya_Default"  # Maya's own set is locked
+    for index, action in enumerate(_actions.SHELF_ACTIONS):
+        label, _icon, python = ITEMS[index]
+        name = RUNTIME_PREFIX + action.key
+        if cmds.runTimeCommand(name, query=True, exists=True):
+            cmds.runTimeCommand(name, edit=True, delete=True)
+        cmds.runTimeCommand(
+            name,
+            annotation=action.tooltip,
+            category="Custom Scripts.Tik Manager",
+            command=python,
+            commandLanguage="python",
+            label=label,
+        )
+        named = name + "NameCommand"
+        cmds.nameCommand(named, annotation=label, sourceType="mel", command=name)
+        keys = _actions.maya_hotkey(action.hotkey)
+        if not editable or keys is None:
+            continue
+        taken = cmds.hotkeyCheck(
+            keyString=keys["keyShortcut"],
+            ctl=keys["ctrlModifier"],
+            alt=keys["altModifier"],
+        )
+        if taken and taken != named:
+            continue
+        cmds.hotkey(name=named, **keys)
+        assigned.append(action.hotkey)
+    return assigned
 
 
 def install_menu(reset: bool = False) -> str:

@@ -62,6 +62,32 @@ the hub shows the source and offers a reset, as the metadata editor does.
   opening or a save. Reads of the studio store are reused for a few seconds, since it is
   usually on the same slow share as the projects.
 
+## Path roots (TM5-138)
+
+The `paths` section (user, project and studio) lists the projects root as each OS mounts it:
+`windows`, `linux` and `darwin`, each a `;`-separated list (`P:/Projects; //server/projects`).
+Every scope's aliases count, nearest first, so a user's own mount is tried before the
+studio's; this machine's root is the first alias of its OS that exists
+(`tik_manager5.core.paths.RootMap`). TM4 stored absolute paths and lost a project when a drive
+letter changed or another OS opened it. Now:
+
+- `Engine.context_for_path` finds the open scene through links and every alias, so a scene
+  opened from `/mnt/projects/show` is still the work version saved at `P:/Projects/show`.
+- The bridge points the DCC at the project on open, Save New Work, save and Increment
+  Version (`DccHandler.set_project_context`, TM4's set project): Maya's workspace plus a
+  `dirmap` from every other alias, Houdini's `$JOB` plus `HOUDINI_PATHMAP`, Nuke's project
+  directory plus a filename filter, Blender's file paths remapped after each load, and 3ds
+  Max's project folder. Every DCC also gets `TIK_PROJECT`. What changed shows in the action's
+  details; a DCC that cannot set it never stops the open or the save.
+- The hub keeps each recent project's id. A project opened at a new path replaces its old
+  recent entry, bookmark and last selection; an unreachable one is tried through the path
+  roots, then offers "Moved? Locate it...".
+
+Mapping paths inside other DCCs (Substance 3D Painter, Mari, Katana, Gaffer, Krita) and the
+local work area (decision 0014's `.tik-local.json`) come with the local work tickets. The DCC
+calls above are written from each DCC's documentation and tested against fakes; they are not
+yet tried in the real applications.
+
 ## Not in this change
 
 - Users management (TM4 `users.json`): in TM5 it is grants and seats; a screen for them

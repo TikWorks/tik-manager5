@@ -1,4 +1,5 @@
-"""Find Maya, Houdini, Nuke and Blender on this computer.
+"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop, Substance 3D Painter,
+Mari, Katana and Gaffer on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -6,18 +7,27 @@ Where it looks, in order (duplicates of one executable are reported once):
 2. the usual install folders:
 
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
-     ``Nuke*``, ``Blender Foundation\\Blender*``, plus the install folders the registry
-     lists (Autodesk and SideFX keys, and the uninstall entries);
+     ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
+     ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
+     ``Mari*``, ``Katana*``, ``gaffer-*``, plus the install folders the registry lists (Autodesk,
+     SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
-     ``/Applications/Nuke*``, ``/Applications/Blender*.app`` (and ``~/Applications``);
+     ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
+     ``/Applications/Adobe Photoshop *``, ``/Applications/krita.app``,
+     ``/Applications/Adobe Substance 3D Painter*`` (and ``~/Applications``);
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
-     ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap;
+     ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap,
+     ``/opt/krita*``, ``/opt/Adobe/Adobe_Substance_3D_Painter*``, ``/opt/Mari*``,
+     ``/usr/local/Mari*``, ``/opt/Katana*``,
+     ``/opt/gaffer-*``;
 
 3. ``PATH``.
 
 The Python each DCC embeds is read from its files (``python311.dll``,
 ``libpython3.11.so``, ``python3.11/``, ``Python.framework/Versions/3.11``) and, when the
 files do not say, taken from the vendor's published version for that release.
+Photoshop embeds no Python: its Tik Manager panel (UXP) talks to Tik Manager's own
+Python, so what matters is that the release runs the panel (Photoshop 2023 or newer).
 """
 
 from __future__ import annotations
@@ -29,12 +39,16 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from tik_manager5.core import dccs
+
 __all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
 
-DCCS = ("maya", "houdini", "nuke", "blender")
-DISPLAY = {"maya": "Maya", "houdini": "Houdini", "nuke": "Nuke", "blender": "Blender"}
+DCCS = dccs.dcc_ids()
+DISPLAY = {spec.id: spec.display for spec in dccs.DCC_SPECS}
 #: The oldest DCC Python the bridge and engine run in (docs/testing-on-windows.md).
-MIN_PYTHON = (3, 11)
+MIN_PYTHON = (3, 9)
+#: The oldest Photoshop that runs the Tik Manager panel (UXP manifest v5, 24.4).
+MIN_PHOTOSHOP = 2023
 
 # Ancestor folder names that carry the DCC version.
 _VERSION_DIR = {
@@ -42,6 +56,13 @@ _VERSION_DIR = {
     "houdini": re.compile(r"^(?:houdini\s?|hfs)(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
     "nuke": re.compile(r"^nuke(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
     "blender": re.compile(r"^blender[- ]?(\d+\.\d+)", re.IGNORECASE),
+    "3dsmax": re.compile(r"^3ds\s?max\s?(\d{4})", re.IGNORECASE),
+    "photoshop": re.compile(r"^adobe photoshop (?:cc )?(\d{4})", re.IGNORECASE),
+    "krita": re.compile(r"^krita[- ]?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
+    "substance": re.compile(r"^adobe substance 3d painter[- ]?(\d+(?:\.\d+)*)", re.IGNORECASE),
+    "mari": re.compile(r"^mari\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
+    "katana": re.compile(r"^katana\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
+    "gaffer": re.compile(r"^gaffer-(\d+\.\d+(?:\.\d+)*)", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -50,6 +71,11 @@ _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
 _MAYA_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _HOUDINI_PYTHON = {"19.0": "3.7", "19.5": "3.9", "20.0": "3.10", "20.5": "3.11", "21.0": "3.11"}
 _NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
+_KRITA_PYTHON = {"5.1": "3.8", "5.2": "3.10"}
+_MARI_PYTHON = {"5.0": "3.7", "6.0": "3.9", "7.0": "3.10"}
+_GAFFER_PYTHON = {"1.3": "3.10", "1.4": "3.10", "1.5": "3.11"}
+_KATANA_PYTHON = {"5.0": "3.7", "6.0": "3.9", "6.5": "3.9", "7.0": "3.10", "8.0": "3.11"}
+_MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
     "2.93": "3.9",
     **{f"3.{n}": "3.10" for n in range(7)},
@@ -146,7 +172,10 @@ class DccInstall:
 
     @property
     def supported(self) -> bool | None:
-        """Whether its Python runs the bridge; None when unknown."""
+        """Whether its Python runs the bridge (Photoshop: whether it runs the panel); None
+        when unknown."""
+        if self.dcc == "photoshop":
+            return int(self.version) >= MIN_PHOTOSHOP if self.version.isdigit() else None
         if not self.python:
             return None
         major, _, minor = self.python.partition(".")
@@ -248,6 +277,13 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             ],
             "nuke": ["Nuke*/Nuke*.exe"],
             "blender": ["Blender Foundation/Blender*/blender.exe"],
+            "3dsmax": ["Autodesk/3ds Max */3dsmax.exe"],
+            "photoshop": ["Adobe/Adobe Photoshop */Photoshop.exe"],
+            "krita": ["Krita*/bin/krita.exe"],
+            "substance": ["Adobe/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.exe"],
+            "mari": ["Mari*/Bundle/bin/Mari*.exe"],
+            "katana": ["Katana*/bin/katanaBin.exe"],
+            "gaffer": ["gaffer-*/bin/gaffer.cmd"],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -262,6 +298,18 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             ],
             "nuke": ["Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
             "blender": ["Blender*.app/Contents/MacOS/Blender"],
+            "3dsmax": [],
+            "photoshop": [
+                "Adobe Photoshop */Adobe Photoshop *.app/Contents/MacOS/Adobe Photoshop *"
+            ],
+            "krita": ["krita.app/Contents/MacOS/krita"],
+            "substance": [
+                "Adobe Substance 3D Painter*/Adobe Substance 3D Painter.app"
+                "/Contents/MacOS/Adobe Substance 3D Painter"
+            ],
+            "mari": ["Mari*/Mari*.app/Contents/MacOS/Mari*"],
+            "katana": [],
+            "gaffer": ["gaffer-*/bin/gaffer"],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -272,6 +320,13 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "houdini": ["/opt/hfs*/bin/houdinifx", "/opt/hfs*/bin/houdini"],
             "nuke": ["/usr/local/Nuke*/Nuke*", "/opt/Nuke*/Nuke*"],
             "blender": ["/opt/blender*/blender", "/snap/blender/current/blender"],
+            "3dsmax": [],
+            "photoshop": [],
+            "krita": ["/opt/krita*/bin/krita"],
+            "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
+            "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
+            "katana": ["/opt/Katana*/katana", "/usr/local/Katana*/katana"],
+            "gaffer": ["/opt/gaffer-*/bin/gaffer", "/usr/local/gaffer-*/bin/gaffer"],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -287,6 +342,13 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "houdini": ["bin/houdinifx.exe", "bin/houdini.exe"],
         "nuke": [],
         "blender": ["blender.exe"],
+        "3dsmax": ["3dsmax.exe"],
+        "photoshop": ["Photoshop.exe"],
+        "krita": ["bin/krita.exe"],
+        "substance": ["Adobe Substance 3D Painter.exe"],
+        "mari": [],
+        "katana": ["bin/katanaBin.exe"],
+        "gaffer": ["bin/gaffer.cmd"],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -300,6 +362,13 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "houdini": ["houdinifx", "houdini"],
         "nuke": ["Nuke", "nuke"],
         "blender": ["blender"],
+        "3dsmax": ["3dsmax"] if host.system == "windows" else [],
+        "photoshop": [],
+        "krita": ["krita"],
+        "substance": [],
+        "mari": ["mari"],
+        "katana": ["katana"],
+        "gaffer": ["gaffer"],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -380,6 +449,24 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         ]
     if dcc == "nuke":
         return [exe.parent, exe.parent / "lib", exe.parent.parent / framework]
+    if dcc == "3dsmax":
+        return [install_dir, install_dir / "Python"]
+    if dcc == "photoshop":
+        return []
+    if dcc == "gaffer":
+        return [install_dir / "bin", install_dir / "lib"]
+    if dcc == "katana":
+        return [install_dir / "bin", install_dir / "bin" / "python", install_dir / "lib"]
+    if dcc == "mari":
+        return [install_dir / "Bundle" / "bin", install_dir / "Bundle" / "lib", exe.parent]
+    if dcc == "substance":
+        return [
+            exe.parent,
+            exe.parent / "resources" / "pythonsdk",
+            exe.parent.parent / framework,
+        ]
+    if dcc == "krita":
+        return [install_dir / "bin", install_dir / "lib", exe.parent.parent / framework]
     data = [
         exe.parent / version,
         exe.parent.parent / "Resources" / version,
@@ -404,6 +491,13 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "houdini": (_HOUDINI_PYTHON, ".".join(version.split(".")[:2])),
         "nuke": (_NUKE_PYTHON, version.split(".")[0]),
         "blender": (_BLENDER_PYTHON, ".".join(version.split(".")[:2])),
+        "3dsmax": (_MAX_PYTHON, version),
+        "photoshop": ({}, version),
+        "krita": (_KRITA_PYTHON, ".".join(version.split(".")[:2])),
+        "substance": ({}, version),
+        "mari": (_MARI_PYTHON, version.split("v")[0]),
+        "katana": (_KATANA_PYTHON, version.split("v")[0]),
+        "gaffer": (_GAFFER_PYTHON, ".".join(version.split(".")[:2])),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -416,6 +510,13 @@ _UNINSTALL_NAMES = {
     "houdini": re.compile(r"^Houdini", re.IGNORECASE),
     "nuke": re.compile(r"^Nuke\s?\d", re.IGNORECASE),
     "blender": re.compile(r"^Blender", re.IGNORECASE),
+    "3dsmax": re.compile(r"^Autodesk 3ds Max \d{4}", re.IGNORECASE),
+    "photoshop": re.compile(r"^Adobe Photoshop (?:CC )?\d{4}", re.IGNORECASE),
+    "krita": re.compile(r"^Krita", re.IGNORECASE),
+    "substance": re.compile(r"^Adobe Substance 3D Painter", re.IGNORECASE),
+    "mari": re.compile(r"^Mari\s?\d", re.IGNORECASE),
+    "katana": re.compile(r"^Katana\s?\d", re.IGNORECASE),
+    "gaffer": re.compile(r"^Gaffer", re.IGNORECASE),
 }
 
 
@@ -452,6 +553,16 @@ def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows onl
             found = value(
                 hklm, rf"SOFTWARE\Autodesk\Maya\{sub}\Setup\InstallPath", "MAYA_INSTALL_LOCATION"
             )
+            if found:
+                folders.append(Path(found))
+    elif dcc == "3dsmax":
+        for sub in subkeys(hklm, r"SOFTWARE\Autodesk\3dsMax"):
+            found = value(hklm, rf"SOFTWARE\Autodesk\3dsMax\{sub}", "Installdir")
+            if found:
+                folders.append(Path(found))
+    elif dcc == "photoshop":
+        for sub in subkeys(hklm, r"SOFTWARE\Adobe\Photoshop"):
+            found = value(hklm, rf"SOFTWARE\Adobe\Photoshop\{sub}", "ApplicationPath")
             if found:
                 folders.append(Path(found))
     elif dcc == "houdini":

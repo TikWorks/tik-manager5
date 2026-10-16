@@ -42,6 +42,7 @@ from tik_manager5.core.errors import (
     RecordNotReady,
 )
 from tik_manager5.core.ids import id_timestamp_ms, is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record, utc_now
 from tik_manager5.store.fs import atomic
 from tik_manager5.store.fs.conflicts import claim_filename, parse_claim_filename
@@ -211,7 +212,7 @@ class FileStore:
         with ThreadPoolExecutor(max_workers=_READERS, thread_name_prefix="tik-read") as pool:
             paths = [
                 folder / name
-                for folder, names in zip(folders, pool.map(_listdir, folders), strict=True)
+                for folder, names in zip_equal(folders, pool.map(_listdir, folders))
                 for name in names
                 if name.endswith(".json")
             ]

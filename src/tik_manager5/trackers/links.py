@@ -46,6 +46,9 @@ class ProjectLink:
     project_name: str = ""
     push_on_publish: bool = True
     publish_status: str = ""
+    #: The tracker owns the structure: subprojects, tasks and linked categories change
+    #: there and arrive by sync; the engine refuses changing them here (TM5-145).
+    drives_structure: bool = False
 
     def to_value(self) -> dict[str, Any]:
         return {
@@ -54,6 +57,7 @@ class ProjectLink:
             "project_name": self.project_name,
             "push_on_publish": self.push_on_publish,
             "publish_status": self.publish_status,
+            "drives_structure": self.drives_structure,
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -70,6 +74,7 @@ class ProjectLink:
             str(value.get("project_name") or ""),
             bool(value.get("push_on_publish", True)),
             str(value.get("publish_status") or ""),
+            bool(value.get("drives_structure", False)),
         )
 
 
@@ -82,6 +87,11 @@ class RecordLink:
     id: str
     name: str
     data: dict[str, Any]
+    #: Set when a person hid the record from a sync finding (``trackers.findings.hide``):
+    #: ``{"by_sync": true, "reason": "canceled" | "missing"}``.
+    hidden: dict[str, Any] | None = None
+    #: A tracker task's status at the last sync (on a category's link).
+    status: str = ""
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -108,12 +118,15 @@ def record_link(index, record: Record, tracker: str) -> RecordLink | None:
     if not isinstance(value, dict) or not value.get("id") or not value.get("entity"):
         return None
     data = value.get("data")
+    hidden = value.get("hidden")
     return RecordLink(
         record,
         str(value["entity"]),
         str(value["id"]),
         str(value.get("name") or ""),
         dict(data) if isinstance(data, dict) else {},
+        dict(hidden) if isinstance(hidden, dict) else None,
+        str(value.get("status") or ""),
     )
 
 

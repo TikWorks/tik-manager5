@@ -9,6 +9,12 @@ def _node(window, kind, label):
     return next(n for n in window.nodes if n["kind"] == kind and n["label"] == label)
 
 
+def _drop_deleted():
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def _items(view):
     from tik_manager5_hub.views.works_panel import ITEM_ROLE
 
@@ -275,3 +281,135 @@ def test_theme_switch_is_saved(window, settings, qapp):
     assert settings.theme == "light"
     window.set_theme("dark")
     window.settle()
+
+
+def test_dependencies_show_who_is_behind(window, project, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    from tik_manager5_hub.views.dependencies_dialog import DependenciesDialog
+
+    root, info = project
+    assert window.open_project(str(root))
+    window.settle()
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    shown = []
+
+    def capture(self_):
+        shown.append(self_)
+        down = self_.down
+        qtbot.waitUntil(lambda: down.result is not None, timeout=10000)
+        qtbot.waitUntil(lambda: self_.up.result is not None, timeout=10000)
+
+    original = DependenciesDialog.exec
+    DependenciesDialog.exec = capture
+    try:
+        window.details.findChild(QPushButton, "dependencies").click()
+    finally:
+        DependenciesDialog.exec = original
+    (dialog,) = shown
+    assert dialog.tabs.currentWidget() is dialog.down  # a publish version: who uses it
+    tree = dialog.down.tree
+    rows = {
+        tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+    }
+    assert set(rows) == {"anim_Animation_main (Animation)", "anim_Layout_main (Layout)"}
+    layout = rows["anim_Layout_main (Layout)"]
+    assert layout.text(2) == "v001" and layout.text(3) == "v002"
+    assert layout.text(4).startswith("behind (in publish v001)")
+    assert rows["anim_Animation_main (Animation)"].text(4).startswith("up to date")
+    assert "2 works use it; 1 in the tree is on an older version." in dialog.down.summary.text()
+    dialog.down.only_behind.setChecked(True)
+    assert rows["anim_Animation_main (Animation)"].isHidden() and not layout.isHidden()
+
+    # Double-click goes to the layout work.
+    dialog._activated(layout)
+    window.settle()
+    assert window.works_panel.selected_work()["id"] == info["layout_work_id"]
+
+
+def test_play_preview_offers_each_camera_video_first(window, project):
+    from PySide6.QtWidgets import QPushButton
+
+    root, info = project
+    assert window.open_project(str(root))
+    window.settle()
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    play = window.details.findChild(QPushButton, "play_preview")
+    assert play.text() == "Play preview..."
+    labels = [a.text() for a in play.menu().actions()]
+    assert labels == [
+        "persp (review)",
+        "shotCam (review)",
+        "persp.####.jpg (preview, images)",
+        "shotCam.####.jpg (preview, images)",
+    ]
+    played = []
+    window.details.view_requested.connect(played.append)
+    play.menu().actions()[1].trigger()
+    assert played[0].replace("\\", "/").endswith("layout_review/shotCam.mp4")
+
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    play = window.details.findChild(QPushButton, "play_preview")
+    assert play.text() == "Play preview" and play.menu() is None
+    play.click()
+    assert played[-1].endswith("hero_preview.mov")
+
+
+def test_dropped_files_and_folders_become_works_and_publish(window, project, dialogs, tmp_path):
+    # TM5-107: drop a delivery on the works; each item becomes a work and a snapshot.
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    plate = tmp_path / "SH010 plate"
+    plate.mkdir()
+    for frame in (1001, 1002):
+        (plate / f"plate.{frame}.exr").write_bytes(b"exr")
+    brief = tmp_path / "client brief.pdf"
+    brief.write_bytes(b"%PDF")
+    dialogs.answers = [{"vendor": "ACME Scans", "notes": "Turnover 1", "publish": True}]
+    window.works_panel.paths_dropped.emit([str(plate), str(brief)])
+    window.settle()
+    (dialog,) = dialogs.seen
+    assert dialog.windowTitle() == "New Works from 2 Files"
+    assert "SH010 plate  →  SH010_plate" in dialog.value("files")
+    assert window.status_text.text() == "Published 2 works from the dropped files."
+    published = window.works_panel.selected_version()
+    assert published["kind"] == "publish_version"
+    labels = [w["label"] for w in _items(window.works_panel.works)]
+    assert {"anim_Animation_SH010_plate", "anim_Animation_client_brief"} <= set(labels)
+
+
+def test_publish_snapshot_from_the_details(window, project, dialogs):
+    from PySide6.QtWidgets import QPushButton
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    _drop_deleted()
+    version = window.works_panel.selected_version()
+    dialogs.answers = [{"notes": ""}, {"notes": "Animation as it is"}]
+    window.details.findChild(QPushButton, "publish_snapshot").click()  # no notes: refused
+    assert not dialogs.seen[0].ok_button.isEnabled()
+    window.details.findChild(QPushButton, "publish_snapshot").click()
+    window.settle()
+    published = window.works_panel.selected_version()
+    assert window.works_panel.tab == WorksPanel.PUBLISH
+    assert published["kind"] == "publish_version"
+    assert (
+        published["record"]["body"]["snapshot"]["source"] == version["record"]["body"]["scene_path"]
+    )
+    assert window.status_text.text().endswith(f"as a snapshot of v{version['number']:03d}.")

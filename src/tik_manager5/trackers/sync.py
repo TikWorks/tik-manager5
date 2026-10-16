@@ -42,15 +42,32 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tik_manager5.core import metadata as md
+from tik_manager5.core import settings as st
 from tik_manager5.core.annotations import tracker_field
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine, naming
+from tik_manager5.engine.auth import SYNC_PRINCIPAL
 from tik_manager5.engine.errors import InvalidName
 from tik_manager5.trackers.links import ProjectLink, RecordLink, project_record, record_links
-from tik_manager5.trackers.port import TrackerEntity, TrackerPort, TrackerSnapshot, TrackerTask
+from tik_manager5.trackers.port import (
+    TrackerEntity,
+    TrackerError,
+    TrackerPort,
+    TrackerSnapshot,
+    TrackerTask,
+)
 
-__all__ = ["ROOTS", "Change", "Finding", "SyncPlan", "SyncResult", "Sync", "safe_name"]
+__all__ = [
+    "ROOTS",
+    "Change",
+    "Finding",
+    "SyncPlan",
+    "SyncResult",
+    "Sync",
+    "safe_name",
+    "set_metadata",
+]
 
 #: The two top subprojects TM4 makes for a tracker project: (link id, name, subproject type).
 ROOTS = {"assets": ("Assets", "asset"), "shots": ("Shots", "shot")}
@@ -74,7 +91,9 @@ def safe_name(name: str, fallback: str) -> str:
 @dataclass
 class Change:
     """One thing sync writes. ``op`` is ``create`` (a new record), ``link`` (adopt a record
-    with the same label) or ``update`` (rename and/or metadata of a linked record)."""
+    with the same label), ``update`` (rename and/or metadata of a linked record) or
+    ``define`` (a project category definition for a task type nothing defines yet; ``kind``
+    is ``category_definition`` and ``metadata`` the definition)."""
 
     op: str
     kind: str
@@ -110,8 +129,12 @@ class Finding:
     """Something sync noticed and left alone, for a person to decide.
 
     ``code``: ``missing`` (gone from the tracker), ``canceled``, ``deleted_here`` (deleted
-    in TM5, live on the tracker), ``moved`` (another parent on the tracker), ``taken`` (the
-    name is used by another record), ``linked_elsewhere``, ``duplicate``, ``failed``.
+    in TM5, live on the tracker), ``back`` (hidden from a finding earlier, live on the
+    tracker again), ``moved`` (another parent on the tracker), ``taken`` (the name is used
+    by another record), ``linked_elsewhere``, ``duplicate``, ``failed``.
+
+    ``action`` is what a person can do about it (``trackers.findings``): ``hide`` (a
+    missing or cancelled record), ``restore`` (a hidden one live on the tracker), or empty.
     """
 
     code: str
@@ -120,6 +143,16 @@ class Finding:
     tracker_id: str = ""
     record_id: str | None = None
 
+    @property
+    def action(self) -> str:
+        if self.record_id is None:
+            return ""
+        if self.code in ("missing", "canceled"):
+            return "hide"
+        if self.code in ("back", "deleted_here"):
+            return "restore"
+        return ""
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "code": self.code,
@@ -127,6 +160,7 @@ class Finding:
             "message": self.message,
             "tracker_id": self.tracker_id,
             "record_id": self.record_id,
+            "action": self.action,
         }
 
 
@@ -141,7 +175,7 @@ class SyncPlan:
     pulled: dict[str, int] = field(default_factory=dict)
 
     def counts(self) -> dict[str, int]:
-        out = {"create": 0, "link": 0, "update": 0}
+        out = {"create": 0, "link": 0, "update": 0, "define": 0}
         for change in self.changes:
             out[change.op] = out.get(change.op, 0) + 1
         return out
@@ -164,12 +198,15 @@ class SyncResult:
     dry_run: bool
     applied: list[Change] = field(default_factory=list)
     failed: list[Finding] = field(default_factory=list)
+    #: The project's people newly matched to a tracker person by email.
+    people: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         out = self.plan.to_dict()
         out["dry_run"] = self.dry_run
         out["applied"] = len(self.applied)
         out["failed"] = [f.to_dict() for f in self.failed]
+        out["people"] = self.people
         return out
 
 
@@ -240,7 +277,7 @@ class Sync:
             if holder is None:
                 return  # its entity was skipped, and that was reported
             for task in tasks_of.get(entity_id, []):
-                self._ensure("category", "task", task.id, task.name, holder)
+                self._ensure("category", "task", task.id, task.name, holder, status=task.status)
 
         def task_of(entity: TrackerEntity, parent: _Node | None) -> None:
             categories(entity.id, self._ensure_entity(entity, parent, "task"))
@@ -292,8 +329,56 @@ class Sync:
         for shot in shots:
             if shot.parent_id not in sequence_ids:
                 task_of(shot, roots.get("shots"))
+        self._plan_definitions(snapshot)
         self._report_missing(snapshot)
         return self._plan
+
+    def _plan_definitions(self, snapshot: TrackerSnapshot) -> None:
+        """A ``define`` change for each task type no scope defines: a project category of
+        type asset or shot by where the task type occurs (any when both), so New Task offers
+        it and publishes know it. Studio definitions stay as they are: a project definition
+        only adds. Planned on every sync, so a task type added on the tracker later is
+        defined too."""
+        try:
+            defined = self.engine.settings().section("categories")
+        except (TikError, ValueError, OSError):
+            return  # unreadable settings: categories still sync, undefined
+        known = {naming.collision_key(n) for n in defined}
+        kind_of = {e.id: e.entity for e in snapshot.entities}
+        where: dict[str, set[str]] = {}
+        names: dict[str, str] = {}
+        for task in sorted(snapshot.tasks, key=lambda t: (t.order, t.name.casefold(), t.id)):
+            entity = kind_of.get(task.entity_id)
+            if entity is None:
+                continue
+            name = safe_name(task.name, task.id)
+            key = naming.collision_key(name)
+            if key in known:
+                continue
+            names.setdefault(key, name)
+            where.setdefault(key, set()).add("asset" if entity == "asset" else "shot")
+        for key, name in names.items():
+            try:
+                naming.check_name(name, "category name")
+            except InvalidName:
+                continue
+            found = where[key]
+            kind = next(iter(found)) if len(found) == 1 else ""
+            shown = f"{kind} tasks" if kind else "any task"
+            self._plan.changes.append(
+                Change(
+                    "define",
+                    "category_definition",
+                    "task_type",
+                    name,
+                    name,
+                    f"categories/{name}",
+                    f"Define category {name!r} for {shown} (a {self.tracker.label} task type "
+                    "nothing defines yet)",
+                    self._next_key(),
+                    metadata={"type": kind},
+                )
+            )
 
     def _hidden_here(self, record_id: str) -> bool:
         """Deleted, or under a deleted record."""
@@ -334,14 +419,14 @@ class Sync:
             if kind == "subproject"
             else "",
             metadata=dict(entity.metadata),
+            canceled=entity.canceled,
         )
         if node is not None and entity.canceled:
             self._plan.findings.append(
                 Finding(
                     "canceled",
                     node.path,
-                    f"Cancelled on {self.tracker.label}; it stays in TM5 (delete it here if it "
-                    "is no longer needed).",
+                    f"Cancelled on {self.tracker.label}; it stays in TM5 until it is hidden here.",
                     entity.id,
                     node.record_id,
                 )
@@ -353,11 +438,13 @@ class Sync:
         return f"new:{self._serial}"
 
     def _link_value(
-        self, entity: str, tracker_id: str, name: str, data: dict[str, Any]
+        self, entity: str, tracker_id: str, name: str, data: dict[str, Any], status: str = ""
     ) -> dict[str, Any]:
         value: dict[str, Any] = {"entity": entity, "id": tracker_id, "name": name}
         if data:
             value["data"] = dict(sorted(data.items()))
+        if status:
+            value["status"] = status
         return value
 
     def _ensure(
@@ -370,8 +457,12 @@ class Sync:
         *,
         subproject_type: str = "",
         metadata: dict[str, Any] | None = None,
+        canceled: bool = False,
+        status: str = "",
     ) -> _Node | None:
-        """Find (by link, then by label) or plan the record mirroring one tracker entity."""
+        """Find (by link, then by label) or plan the record mirroring one tracker entity.
+        ``status`` is a tracker task's status, remembered on its category's link (the
+        publish window shows it)."""
         metadata = metadata or {}
         name = safe_name(raw_name, tracker_id) if entity != "root" else raw_name
         key = (kind, entity, tracker_id)
@@ -384,6 +475,19 @@ class Sync:
         if linked is not None:
             record = linked.record
             path = self._path_of(record.id)
+            if self._hidden_here(record.id) and linked.hidden:
+                if not canceled and index.is_deleted(record.id):
+                    self._plan.findings.append(
+                        Finding(
+                            "back",
+                            path,
+                            f"Hidden because it was {linked.hidden.get('reason') or 'gone'} on "
+                            f"{label}, and it is live there again; restore it to sync it.",
+                            tracker_id,
+                            record.id,
+                        )
+                    )
+                return None  # hidden on purpose: nothing to say until it is back
             if self._hidden_here(record.id):
                 self._plan.findings.append(
                     Finding(
@@ -406,7 +510,7 @@ class Sync:
                         record.id,
                     )
                 )
-            self._plan_update(linked, name, metadata, path, what)
+            self._plan_update(linked, name, metadata, path, what, status)
             return _Node(record.id, path, record.id)
 
         if parent is None:
@@ -442,7 +546,7 @@ class Sync:
                     self._next_key(),
                     record_id=sibling.id,
                     metadata=self._new_metadata(sibling.id, metadata),
-                    link=self._link_value(entity, tracker_id, name, metadata),
+                    link=self._link_value(entity, tracker_id, name, metadata, status),
                 )
                 self._plan.changes.append(change)
                 planned.add(naming.collision_key(name))
@@ -502,7 +606,7 @@ class Sync:
             parent=parent.ref,
             subproject_type=subproject_type,
             metadata=dict(metadata),
-            link=self._link_value(entity, tracker_id, name, metadata),
+            link=self._link_value(entity, tracker_id, name, metadata, status),
         )
         self._plan.changes.append(change)
         return _Node(change.key, path, None)
@@ -523,7 +627,13 @@ class Sync:
         return out
 
     def _plan_update(
-        self, linked: RecordLink, name: str, metadata: dict[str, Any], path: str, what: str
+        self,
+        linked: RecordLink,
+        name: str,
+        metadata: dict[str, Any],
+        path: str,
+        what: str,
+        status: str = "",
     ) -> None:
         index = self._index
         record = linked.record
@@ -567,8 +677,14 @@ class Sync:
                     changed_md[key] = value
                     before = "unset" if own is None else md.format_value(own)
                     details.append(f"{key} {before} -> {md.format_value(value)}")
-        new_link = self._link_value(linked.entity, linked.id, name, metadata or linked.data)
-        old_link = self._link_value(linked.entity, linked.id, linked.name, linked.data)
+        if status and status != linked.status:
+            details.append(f"Status on {self.tracker.label} {linked.status or 'unset'} -> {status}")
+        new_link = self._link_value(
+            linked.entity, linked.id, name, metadata or linked.data, status or linked.status
+        )
+        old_link = self._link_value(
+            linked.entity, linked.id, linked.name, linked.data, linked.status
+        )
         if not rename_to and not changed_md and new_link == old_link:
             return
         if not details:
@@ -615,13 +731,27 @@ class Sync:
 
     # Applying ---------------------------------------------------------------------------
     def apply(self, plan: SyncPlan) -> SyncResult:
-        """Write a plan through the engine. A change that fails is reported and skipped,
-        with everything planned under it."""
+        """Write a plan through the engine, as the tracker sync service person
+        (``SYNC_PRINCIPAL``, the one a tracker-driven project lets change its structure).
+        A change that fails is reported and skipped, with everything planned under it."""
+        with self.engine.acting_as(SYNC_PRINCIPAL):
+            return self._apply(plan)
+
+    def _apply(self, plan: SyncPlan) -> SyncResult:
         engine = self.engine
         result = SyncResult(plan, dry_run=False)
         ids: dict[str, str] = {}
         failed_keys: set[str] = set()
         for change in plan.changes:
+            if change.op == "define":
+                try:
+                    st.check_value("categories", change.name, dict(change.metadata), "project")
+                    engine.set_setting("categories", change.name, dict(change.metadata))
+                except (TikError, ValueError) as exc:
+                    result.failed.append(Finding("failed", change.path, str(exc), change.name))
+                    continue
+                result.applied.append(change)
+                continue
             parent = change.parent
             if parent is not None and parent.startswith("new:"):
                 if parent in failed_keys or parent not in ids:
@@ -648,7 +778,7 @@ class Sync:
             result.applied.append(change)
             for key, value in change.metadata.items():
                 try:
-                    _set_metadata(engine, record_id, key, value)
+                    set_metadata(engine, record_id, key, value)
                 except (TikError, ValueError) as exc:
                     result.failed.append(
                         Finding(
@@ -659,7 +789,39 @@ class Sync:
                             record_id,
                         )
                     )
+        result.people = self._map_people()
         return result
+
+    def _map_people(self) -> int:
+        """Match the project's people to tracker people by email: a ``tracker.<name>``
+        annotation ``{person_id, email}`` on each principal record, so a post can name who
+        published. Returns how many changed. A tracker that cannot say is skipped."""
+        find = getattr(self.tracker, "person_id", None)
+        if find is None:
+            return 0
+        index = self.engine.index
+        changed = 0
+        for person in index.records("principal"):
+            email = str(person.body.get("email") or "").strip()
+            if not email or index.is_deleted(person.id):
+                continue
+            current = index.value(person.id, self.field)
+            current = current if isinstance(current, dict) else {}
+            try:
+                person_id = str(find(email) or "")
+            except TrackerError:
+                return changed
+            if not person_id:
+                continue
+            if current.get("person_id") == person_id and current.get("email") == email:
+                continue
+            value = {**current, "person_id": person_id, "email": email}
+            try:
+                self.engine.annotate(person.id, self.field, value)
+            except (TikError, ValueError):
+                continue
+            changed += 1
+        return changed
 
     def _apply_one(self, change: Change, parent: str | None) -> str:
         engine = self.engine
@@ -684,7 +846,7 @@ class Sync:
         return record_id
 
 
-def _set_metadata(engine: Engine, record_id: str, key: str, value: Any) -> None:
+def set_metadata(engine: Engine, record_id: str, key: str, value: Any) -> None:
     """Kitsu keeps numbers as numbers or as text (``"24"``); read either by the key's type."""
     if isinstance(value, str):
         engine.set_metadata_text(record_id, key, value)

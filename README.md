@@ -37,7 +37,7 @@ assigned to them, and their publishes wait in the studio's inbox until accepted
 
 | Path | What it is | License |
 |---|---|---|
-| `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.10+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
+| `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.9+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
 | `hub/` | The desktop hub (PySide6, Python 3.11+): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Runs the engine in its own process, or drives a DCC through that DCC's sidecar. | Proprietary, see `hub/LICENSE` |
 | `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | Proprietary, see `relay/LICENSE` |
@@ -79,7 +79,12 @@ tik restore C:\Projects\MyShow Assets/Heroine
 ```
 
 Or do all of it in the hub: right-click the tree (or use the buttons above it) for New
-Subproject, New Task, Edit and Delete; tick Show deleted to restore.
+Subproject, New Task, Edit and Delete; tick Show deleted to restore. Ctrl or Shift picks
+several subprojects: their works are listed together, and + Task makes one task in each of
+them (nothing is made when any of them refuses). With nothing picked, + Task makes a task
+at the project's root. Tick Everything below to list the works of every task under a
+subproject. Each pane has a filter, and the works have Mine, Assigned to me and This DCC
+chips and a sort menu, remembered per project.
 
 ## Run the hub
 

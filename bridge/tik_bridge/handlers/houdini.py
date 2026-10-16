@@ -21,9 +21,13 @@ Python 3.9 syntax: this file runs inside Houdini.
 
 from __future__ import annotations
 
+import json
 import os
 import re
-from typing import List, Optional
+import subprocess
+import sys
+import tempfile
+from typing import Any, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
@@ -40,6 +44,16 @@ HIP_FORMATS = [".hip", ".hiplc", ".hipnc"]
 #: Spare parameter names of an input stamp.
 STAMP_ID_PARM = "tik_publish_version_id"
 STAMP_NUMBER_PARM = "tik_publish_version_number"
+#: Spare parameter noting how a stamped node came in (JSON: role, mode, ingestor).
+STAMP_INGEST_PARM = "tik_ingest_info"
+
+#: Node type -> the parameter holding the file it reads (what update repaths).
+FILE_PARMS = {
+    "alembic": "fileName",
+    "file": "file",
+    "reference": "filepath1",
+    "sublayer": "filepath1",
+}
 
 #: Network roots a merged ``.hip`` can add nodes to.
 MERGE_ROOTS = ("/obj", "/stage", "/out", "/mat", "/ch", "/shop", "/img", "/tasks")
@@ -63,6 +77,24 @@ def _hou():
     import hou
 
     return hou
+
+
+#: Run by ``hython`` for Export Selection as Work: Houdini holds one scene, so the selected
+#: items go through a file into a fresh ``hython`` that builds the new ``.hip``.
+SELECTION_SCRIPT = """
+import json, sys
+import hou
+spec = json.load(open(sys.argv[1]))
+for path, type_name in spec["chain"]:
+    if hou.node(path) is None:
+        parent, name = path.rsplit("/", 1)
+        hou.node(parent or "/").createNode(type_name, name)
+hou.node(spec["parent"]).loadItemsFromFile(spec["items"])
+hou.setFps(spec["fps"])
+hou.playbar.setFrameRange(*spec["frame_range"])
+hou.playbar.setPlaybackRange(*spec["playback_range"])
+hou.hipFile.save(file_name=spec["target"])
+"""
 
 
 def license_formats() -> List[str]:
@@ -94,6 +126,17 @@ def node_name_for(path: str) -> str:
     return "_" + name if name[0].isdigit() else name
 
 
+def set_job(project_root: Optional[str]) -> bool:
+    """Point ``$JOB`` at ``project_root`` (TM4's set project), so file parameters written as
+    ``$JOB/...`` resolve on every machine and OS. False when there is no root."""
+    if not project_root:
+        return False
+    root = str(project_root).replace("\\", "/").rstrip("/")
+    _hou().putenv("JOB", root)
+    os.environ["JOB"] = root
+    return True
+
+
 def job_relative(path: str) -> str:
     """``$JOB/...`` when ``path`` sits under ``$JOB``, as TM4's ingests; else the path."""
     path = str(path).replace("\\", "/")
@@ -108,6 +151,9 @@ def job_relative(path: str) -> str:
 class HoudiniHandler(DccHandler):
     name = "houdini"
     thumbnails_enabled = True
+
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset({"save_selection", "thumbnail", "ingest", "fps", "ranges", "project"})
 
     @property
     def formats(self) -> List[str]:  # type: ignore[override]
@@ -135,6 +181,77 @@ class HoudiniHandler(DccHandler):
 
     def _save(self, abs_path: str) -> None:
         _hou().hipFile.save()
+
+    def selection_count(self) -> int:
+        return len(_hou().selectedItems())
+
+    def _save_selection(self, abs_path: str) -> str:
+        """Save the selected items (nodes, network boxes, sticky notes of one network) to
+        a ``.hip`` of their own through ``hython``; the open scene is untouched."""
+        hou = _hou()
+        items = list(hou.selectedItems())
+        parents = {item.parent().path() for item in items}
+        if len(parents) != 1:
+            raise RuntimeError("Select items in one network to export them as a work.")
+        parent = items[0].parent()
+        chain = []
+        node = parent
+        while node is not None and node.path() not in MERGE_ROOTS and node.path() != "/":
+            chain.append((node.path(), node.type().name()))
+            node = node.parent()
+        target = self.licensed_path(abs_path)
+        folder = tempfile.mkdtemp(prefix="tik_selection_")
+        items_file = os.path.join(folder, "items.cpio")
+        parent.saveItemsToFile(items, items_file)
+        spec = {
+            "chain": list(reversed(chain)),
+            "parent": parent.path(),
+            "items": items_file,
+            "fps": hou.fps(),
+            "frame_range": list(hou.playbar.frameRange()),
+            "playback_range": list(hou.playbar.playbackRange()),
+            "target": target.replace("\\", "/"),
+        }
+        spec_file = os.path.join(folder, "spec.json")
+        script = os.path.join(folder, "export_selection.py")
+        with open(spec_file, "w") as handle:
+            json.dump(spec, handle)
+        with open(script, "w") as handle:
+            handle.write(SELECTION_SCRIPT)
+        try:
+            self._run_hython([self.hython(), script, spec_file])
+        finally:
+            for name in ("items.cpio", "spec.json", "export_selection.py"):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+        if not os.path.isfile(target):
+            raise RuntimeError("hython did not write %s" % target)
+        return target
+
+    def hython(self) -> str:
+        """This Houdini's ``hython``."""
+        hfs = _hou().getenv("HFS") or os.environ.get("HFS", "")
+        exe = "hython.exe" if sys.platform == "win32" else "hython"
+        return os.path.join(hfs, "bin", exe)
+
+    def _run_hython(self, args: List[str]) -> None:
+        flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+        done = subprocess.run(
+            args,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            creationflags=flags,
+        )
+        if done.returncode != 0:
+            tail = (done.stderr or done.stdout or "").strip().splitlines()[-3:]
+            raise RuntimeError("hython could not save the selection: %s" % " ".join(tail))
 
     def open(self, abs_path: str, force: bool = True) -> None:
         _hou().hipFile.load(str(abs_path), suppress_save_prompt=force, ignore_load_warnings=False)
@@ -198,6 +315,22 @@ class HoudiniHandler(DccHandler):
     def get_current_frame(self) -> Optional[float]:
         return float(_hou().frame())
 
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """TM4's set project: ``$JOB``. Other mounts of the projects root go into
+        ``HOUDINI_PATHMAP``, which Houdini applies to the paths it opens."""
+        hou = _hou()
+        if str(hou.getenv("JOB") or "").replace("\\", "/").rstrip("/") != root:
+            hou.putenv("JOB", root)
+            done.append("Set $JOB to %s" % root)
+        if remap:
+            try:
+                pathmap = json.loads(hou.getenv("HOUDINI_PATHMAP") or "{}")
+            except ValueError:
+                pathmap = {}
+            merged = dict(pathmap if isinstance(pathmap, dict) else {}, **remap)
+            if merged != pathmap:
+                hou.putenv("HOUDINI_PATHMAP", json.dumps(merged, sort_keys=True))
+
     def main_window(self):
         return _hou().qt.mainWindow()
 
@@ -240,6 +373,71 @@ class HoudiniHandler(DccHandler):
                 except (TypeError, ValueError):
                     number = 0
             yield publish_version_id, number, node.path()
+
+    def _node(self, node):
+        found = _hou().node(node) if isinstance(node, str) else node
+        if found is None:
+            raise LookupError("There is no node %s in the scene." % node)
+        return found
+
+    def read_input_paths(self) -> List[str]:
+        """The files this scene's own loaders read (Alembic and File SOPs, LOP references
+        and sublayers), expanded; nodes inside locked assets are left out."""
+        paths = []
+        for node in _hou().node("/").allSubChildren(recurse_in_locked_nodes=False):
+            parm = node.parm(FILE_PARMS.get(node.type().name(), ""))
+            value = parm.eval() if parm is not None else ""
+            if value:
+                paths.append(os.path.abspath(str(value)))
+        return paths
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        self._set_locked_string(
+            self._node(node), STAMP_INGEST_PARM, "Tik Ingest Info", json.dumps(dict(info))
+        )
+
+    def ingest_info(self, node) -> dict:
+        parm = self._node(node).parm(STAMP_INGEST_PARM)
+        if parm is None:
+            return {}
+        try:
+            info = json.loads(parm.eval() or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    def select_nodes(self, nodes) -> None:
+        hou = _hou()
+        hou.clearAllSelected()
+        for node in nodes:
+            self._node(node).setSelected(True)
+
+    def remove_input(self, node) -> None:
+        """Destroy the node; an ingest's geometry object goes with its only SOP."""
+        node = self._node(node)
+        parent = node.parent()
+        node.destroy()
+        if (
+            parent is not None
+            and parent.type().name() == "geo"
+            and parent.path().startswith("/obj/")
+            and not parent.children()
+        ):
+            parent.destroy()
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Point a loader (Alembic or File SOP, LOP reference or sublayer) at ``abs_path``;
+        a Tik Import loader moves to that version; a merged scene cannot be repathed."""
+        from tik_bridge.houdini_setup import loaders
+
+        node = self._node(node)
+        if loaders.is_loader(node):
+            return loaders.retarget(node, abs_path)
+        parm = node.parm(FILE_PARMS.get(node.type().name(), ""))
+        if parm is None:
+            return False
+        parm.set(job_relative(abs_path))
+        return True
 
     # -- ingest (TM4's ingest/source.py, alembic.py, stl.py, usd.py) -------------------------------
 

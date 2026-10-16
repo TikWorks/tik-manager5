@@ -8,12 +8,15 @@ writing records holds it. Logins go to the user's tracker config file
 
 from __future__ import annotations
 
+import base64
+import threading
 from typing import Any
 
 from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, record_dict
 from tik_manager5.trackers import (
     TRACKERS,
     link_project,
+    linked_tracker,
     open_tracker,
     pick_status,
     require_link,
@@ -21,12 +24,15 @@ from tik_manager5.trackers import (
     tracker_info,
     unlink_project,
 )
+from tik_manager5.trackers.auto import auto_sync, last_sync
 from tik_manager5.trackers.credentials import (
     Credentials,
     config_path,
     load_credentials,
     save_credentials,
 )
+from tik_manager5.trackers.findings import REASONS, hide, restore
+from tik_manager5.trackers.port import TrackerUnavailable
 from tik_manager5.trackers.push import push_pending, push_publish_version
 from tik_manager5.trackers.sync import Sync
 
@@ -84,6 +90,15 @@ def _tracker_credentials(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         Param("password", "string", required=False, default=""),
         Param("token", "string", required=False, default="", description="An API token."),
         Param("remember", "boolean", required=False, default=True),
+        Param(
+            "handle",
+            "string",
+            required=False,
+            nullable=True,
+            default=None,
+            description="An open project: the login is noted on your principal record there "
+            "as your verified tracker account.",
+        ),
     ),
     result="{user: TrackerUser, credentials: TrackerCredentials}",
 )
@@ -97,6 +112,12 @@ def _tracker_login(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     user = open_tracker(name, url, creds).connect()
     if p["remember"]:
         save_credentials(name, url, login=creds.login, password=creds.password, token=creds.token)
+    if p["handle"]:
+        from tik_manager5.trackers.people import remember_login
+
+        project, engine = _engine(api, p)
+        with project.lock:
+            remember_login(engine, name, user)
     return {"user": user.to_dict(), "credentials": _credentials(name, url)}
 
 
@@ -109,7 +130,35 @@ def _tracker_login(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 def _tracker_projects(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     port = open_tracker(p["tracker"], p["url"])
     user = port.connect()
-    return {"user": user.to_dict(), "projects": [x.to_dict() for x in port.projects()]}
+    found = port.projects()
+    with _LISTED_LOCK:
+        _LISTED[(p["tracker"], port.url)] = (port, {x.id: x for x in found})
+    return {"user": user.to_dict(), "projects": [x.to_dict() for x in found]}
+
+
+#: (tracker, url) -> the port and the projects tracker.projects last listed, so
+#: tracker.thumbnail fetches a picture without listing again.
+_LISTED: dict[tuple[str, str], tuple[Any, dict[str, Any]]] = {}
+_LISTED_LOCK = threading.Lock()
+
+
+@method(
+    "tracker.thumbnail",
+    "A tracker project's picture for the project browser, as base64 (null when it has "
+    "none or it cannot be fetched: a missing picture is never an error). Uses the "
+    "projects tracker.projects listed last.",
+    (TRACKER, URL, Param("project_id", "string", description="The tracker project's id.")),
+    result="{data: string | null}",
+)
+def _tracker_thumbnail(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.trackers.credentials import normalize_url
+
+    with _LISTED_LOCK:
+        listed = _LISTED.get((p["tracker"], normalize_url(p["url"])))
+    project = listed[1].get(p["project_id"]) if listed else None
+    thumbnail = getattr(listed[0], "thumbnail", None) if listed else None
+    raw = thumbnail(project) if project is not None and thumbnail is not None else None
+    return {"data": base64.b64encode(raw).decode("ascii") if raw else None}
 
 
 @method(
@@ -130,6 +179,14 @@ def _tracker_projects(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             default="",
             description="Status a publish moves the tracker task to; empty keeps it.",
         ),
+        Param(
+            "drives_structure",
+            "boolean",
+            required=False,
+            default=False,
+            description="The tracker owns the structure: subprojects, tasks and linked "
+            "categories change there and arrive by sync; changing them here is refused.",
+        ),
     ),
     result="{link: ProjectLink, record: Record}",
 )
@@ -147,6 +204,7 @@ def _tracker_link(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             found.name,
             push_on_publish=p["push_on_publish"],
             publish_status=status_name,
+            drives_structure=p["drives_structure"],
         )
         link = require_link(engine, p["tracker"])
     return {"link": link.to_dict(), "record": record_dict(record)}
@@ -175,7 +233,58 @@ def _tracker_statuses(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         link = require_link(engine, p["tracker"])
-    return {"statuses": open_tracker(link.tracker, link.url).statuses()}
+    try:
+        return {"statuses": open_tracker(link.tracker, link.url).statuses()}
+    except TrackerUnavailable:
+        # Offline: the statuses the last sync saw, so a publish can still pick one.
+        last = last_sync(engine.store, link.tracker)
+        cached = [str(s) for s in (last.extra.get("statuses") or [])] if last else []
+        if not cached:
+            raise
+        return {"statuses": cached, "offline": True}
+
+
+@method(
+    "tracker.auto_sync",
+    "The hub's automatic sync, on opening a project and on a schedule: asks the tracker "
+    "whether anything changed since the last sync (its own event cursor) and syncs only "
+    "then, on one machine at a time. Returns a state (not_linked, login, offline, busy, "
+    "up_to_date, synced, failed) with what was written and the findings to review; never "
+    "fails for the tracker's sake.",
+    (
+        HANDLE,
+        Param("tracker", "string", required=False, nullable=True, default=None),
+        Param("force", "boolean", required=False, default=False),
+    ),
+    result="AutoSyncStatus",
+)
+def _tracker_auto_sync(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    return auto_sync(engine, p["tracker"], force=p["force"], lock=project.lock).to_dict()
+
+
+@method(
+    "tracker.resolve_finding",
+    "Act on a sync finding: hide (a record cancelled or deleted on the tracker: deleted "
+    "here, reversibly, and stamped as hidden by sync) or restore (show it again).",
+    (
+        HANDLE,
+        Param("tracker", "string", required=False, nullable=True, default=None),
+        Param("record_id", "string"),
+        Param("action", "string", enum=("hide", "restore")),
+        Param("reason", "string", required=False, default="missing", enum=REASONS),
+    ),
+    result="{done: string}",
+)
+def _tracker_resolve_finding(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        name = linked_tracker(engine, p["tracker"])
+        if p["action"] == "hide":
+            hide(engine, name, p["record_id"], p["reason"])
+        else:
+            restore(engine, name, p["record_id"])
+    return {"done": p["action"]}
 
 
 @method(

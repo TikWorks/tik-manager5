@@ -20,6 +20,10 @@ route                                       used for
 ``GET  /api/data/task-status``              status names and ids
 ``GET  /api/data/tasks/<id>``               a task's current status
 ``POST /api/actions/tasks/<id>/comment``    the publish comment (and status change)
+``GET  /api/data/persons``                  who published (by email), to post as them
+``POST .../comments/<id>/add-preview``      a preview revision on the publish comment
+``POST /api/pictures/preview-files/<id>``   its movie or picture (multipart upload)
+``PUT  /api/actions/preview-files/<id>/set-main-preview``  the entity's thumbnail
 ==========================================  ================================================
 
 Every request sends ``Authorization: Bearer <token>``. A login with a password is renewed
@@ -38,6 +42,7 @@ from typing import Any
 from tik_manager5 import __version__
 from tik_manager5.trackers.credentials import Credentials, normalize_url
 from tik_manager5.trackers.port import (
+    MOVIE_SUFFIXES,
     PostedComment,
     TrackerAuthError,
     TrackerEntity,
@@ -48,6 +53,10 @@ from tik_manager5.trackers.port import (
     TrackerTask,
     TrackerUnavailable,
     TrackerUser,
+    fetch_image,
+    iso_date,
+    multipart,
+    read_media,
 )
 
 __all__ = ["KitsuTracker", "METADATA_PAIRING"]
@@ -99,13 +108,19 @@ class KitsuTracker:
         query: dict[str, str] | None = None,
         auth: bool = True,
         retry: bool = True,
+        upload: tuple[bytes, str] | None = None,
+        timeout: float | None = None,
     ) -> Any:
+        """``upload`` is a prepared ``(body, content type)``, sent instead of ``body``."""
         url = f"{self.api}/{path.lstrip('/')}"
         if query:
             url += "?" + urllib.parse.urlencode(query)
         data = None if body is None else json.dumps(body).encode("utf-8")
         headers = {"Accept": "application/json", "User-Agent": f"tik-manager5/{__version__}"}
-        if data is not None:
+        if upload is not None:
+            data = upload[0]
+            headers["Content-Type"] = upload[1]
+        elif data is not None:
             headers["Content-Type"] = "application/json"
         if auth:
             if not self._token:
@@ -113,14 +128,22 @@ class KitsuTracker:
             headers["Authorization"] = f"Bearer {self._token}"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with self._open(request, timeout=self.timeout) as response:
+            with self._open(request, timeout=timeout or self.timeout) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             detail = _error_text(exc)
             if exc.code in (401, 422) and auth:
                 if retry and self.credentials.password and not self.credentials.token:
                     self._token = ""  # an expired session: log in again once
-                    return self._request(method, path, body, query=query, retry=False)
+                    return self._request(
+                        method,
+                        path,
+                        body,
+                        query=query,
+                        retry=False,
+                        upload=upload,
+                        timeout=timeout,
+                    )
                 raise TrackerAuthError(
                     f"Kitsu at {self.url} refused the login ({detail}). Log in again."
                 ) from None
@@ -207,19 +230,44 @@ class KitsuTracker:
             s.get("id"): str(s.get("name") or "") for s in self._get_list("data/project-status")
         }
         found = [
-            TrackerProject(
-                str(p["id"]), str(p.get("name") or ""), statuses.get(p.get("project_status_id"), "")
-            )
+            _project(p, statuses.get(p.get("project_status_id"), ""))
             for p in self._get_list("data/projects")
             if p.get("id")
         ]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
 
+    def change_cursor(self, project_id: str) -> str | None:
+        """Where the project's event log stands (its newest event), to tell whether a sync
+        has anything to pull. None when this Kitsu does not say."""
+        try:
+            events = self._request(
+                "GET", "data/events/last", query={"project_id": project_id, "limit": "1"}
+            )
+        except (TrackerNotFound, _Refused):
+            return None
+        if not isinstance(events, list) or not events or not isinstance(events[0], dict):
+            return ""  # no event yet: an empty cursor still compares
+        newest = events[0]
+        return f"{newest.get('created_at') or ''}/{newest.get('id') or ''}"
+
+    def thumbnail(self, project: TrackerProject) -> bytes | None:
+        """The project's picture (its Kitsu avatar), or None."""
+        if not project.thumbnail_url:
+            return None
+        if not self._token:
+            try:
+                self._login()
+            except TrackerError:
+                return None
+        headers = {"Authorization": f"Bearer {self._token}", "User-Agent": "tik-manager5"}
+        url = f"{self.api}/{project.thumbnail_url}"
+        return fetch_image(self._open, url, headers, self.timeout)
+
     def project(self, project_id: str) -> TrackerProject:
         found = self._request("GET", f"data/projects/{_part(project_id)}")
         if not isinstance(found, dict) or not found.get("id"):
             raise TrackerNotFound(f"Kitsu has no project {project_id}")
-        return TrackerProject(str(found["id"]), str(found.get("name") or ""))
+        return _project(found, "")
 
     def pull(self, project_id: str) -> TrackerSnapshot:
         project = self.project(project_id)
@@ -307,22 +355,76 @@ class KitsuTracker:
         *,
         work: str = "",
         version: int | None = None,
+        author_email: str = "",
     ) -> PostedComment:
         """A comment on the task (Kitsu has no version to make for it): ``work`` and
-        ``version`` are already in ``text``."""
+        ``version`` are already in ``text``. Posted as the Kitsu person with
+        ``author_email`` when there is one (Kitsu lets a manager or a bot comment for
+        someone), else as the logged-in user."""
         task = self._request("GET", f"data/tasks/{_part(task_id)}")
         if not isinstance(task, dict) or not task.get("id"):
             raise TrackerNotFound(f"Kitsu has no task {task_id}")
         status_id = self._status_id(status) if status else str(task.get("task_status_id") or "")
-        comment = self._request(
-            "POST",
-            f"actions/tasks/{_part(task_id)}/comment",
-            {"task_status_id": status_id, "comment": text},
-        )
+        values = {"task_status_id": status_id, "comment": text}
+        person_id = self.person_id(author_email)
+        me = self.connect()
+        if person_id and person_id != me.id:
+            values["person_id"] = person_id
+        comment = self._request("POST", f"actions/tasks/{_part(task_id)}/comment", values)
         if not isinstance(comment, dict) or not comment.get("id"):
             raise TrackerError("Kitsu did not return the new comment")
         status_name = self._statuses_by_id().get(status_id, status or "")
         return PostedComment(str(comment["id"]), task_id, status_name)
+
+    def person_id(self, email: str) -> str:
+        """The Kitsu person with this email, or ""."""
+        wanted = email.strip().casefold()
+        if not wanted:
+            return ""
+        try:
+            persons = self._get_list("data/persons")
+        except (TrackerNotFound, _Refused):
+            return ""
+        for person in persons:
+            if str(person.get("email") or "").strip().casefold() == wanted and person.get("id"):
+                return str(person["id"])
+        return ""
+
+    def attach_media(
+        self,
+        posted: PostedComment,
+        *,
+        thumbnail=None,
+        movie=None,
+        revision: int | None = None,
+    ) -> list[str]:
+        """A preview revision on the publish comment: the movie when there is one, else the
+        thumbnail. It becomes the entity's main preview (Kitsu's thumbnail)."""
+        media = read_media(movie)
+        kind = "movie"
+        if media is None or not media[0].lower().endswith(MOVIE_SUFFIXES):
+            media, kind = read_media(thumbnail), "thumbnail"
+        if media is None:
+            return []
+        body: dict[str, Any] = {}
+        if isinstance(revision, int):
+            body["revision"] = revision
+        preview = self._request(
+            "POST",
+            f"actions/tasks/{_part(posted.task_id)}/comments/{_part(posted.id)}/add-preview",
+            body,
+        )
+        if not isinstance(preview, dict) or not preview.get("id"):
+            raise TrackerError("Kitsu did not return the new preview")
+        preview_id = _part(str(preview["id"]))
+        self._request(
+            "POST",
+            f"pictures/preview-files/{preview_id}",
+            upload=multipart("file", *media),
+            timeout=max(self.timeout, 300.0),
+        )
+        self._request("PUT", f"actions/preview-files/{preview_id}/set-main-preview", {})
+        return [kind] if kind == "thumbnail" else ["movie", "thumbnail"]
 
 
 def _error_text(exc: urllib.error.HTTPError) -> str:
@@ -384,4 +486,18 @@ def _entity(item: dict[str, Any], entity: str, parent_id: Any) -> TrackerEntity:
         str(parent_id) if parent_id else None,
         bool(item.get("canceled")),
         _metadata(item.get("data")),
+    )
+
+
+def _project(item: dict[str, Any], status: str) -> TrackerProject:
+    """A Kitsu project: its dates, and its avatar as the thumbnail when it has one."""
+    pid = str(item["id"])
+    return TrackerProject(
+        pid,
+        str(item.get("name") or ""),
+        status,
+        iso_date(item.get("start_date")),
+        iso_date(item.get("end_date")),
+        f"pictures/thumbnails/projects/{_part(pid)}.png" if item.get("has_avatar") else "",
+        {k: str(item[k]) for k in ("fps", "resolution") if item.get(k) not in (None, "")},
     )

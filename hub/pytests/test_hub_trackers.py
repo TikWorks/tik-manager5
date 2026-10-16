@@ -1,0 +1,222 @@
+"""Settings > Project > Production Tracker and Sync with <tracker>, against the local fake
+Kitsu, ftrack and Flow servers (nothing reaches a real tracker)."""
+
+from __future__ import annotations
+
+import pytest
+from tests.trackers.fake_kitsu import LOGIN, PASSWORD, FakeKitsu
+from tests.trackers.fake_trackers import (
+    FLOW_SCRIPT,
+    FLOW_SCRIPT_KEY,
+    FTRACK_KEY,
+    FakeFlow,
+    FakeFtrack,
+)
+
+from tik_manager5_hub.views.settings_dialog import SettingsDialog
+from tik_manager5_hub.views.trackers import SyncDialog, pulled_text, tracker_tooltip
+
+
+@pytest.fixture(autouse=True)
+def tracker_config(tmp_path, monkeypatch):
+    """A private trackers.json, and no tracker login from the real environment."""
+    from tik_manager5.trackers.credentials import env_names
+
+    monkeypatch.setenv("TIK_TRACKERS_CONFIG", str(tmp_path / "config" / "trackers.json"))
+    for tracker in ("kitsu", "ftrack", "flow"):
+        for name in env_names(tracker).values():
+            monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def kitsu():
+    with FakeKitsu() as server:
+        yield server
+
+
+@pytest.fixture
+def opened(window, tmp_path):
+    """An empty project, as when a show starts from its tracker."""
+    root = window.api.raw("project.create", parent_folder=str(tmp_path), name="Sintel")[
+        "project_root"
+    ]
+    window.open_project(root)
+    window.settle()
+    return root
+
+
+def _settings(window, qtbot) -> SettingsDialog:
+    dialog = SettingsDialog(
+        window.api, window.settings, parent=window, page="project/tracker", background=None
+    )
+    qtbot.addWidget(dialog)
+    return dialog
+
+
+def _connect(page, tracker: str, url: str, login: str, secret: str) -> None:
+    page.buttons[tracker].setChecked(True)
+    page.server.setText(url)
+    page._server_edited(url)
+    page.login_field.setText(login)
+    page.secret_field.setText(secret)
+    page.connect_tracker()
+    assert page.wait()
+
+
+def _link_kitsu(window, qtbot, kitsu):
+    dialog = _settings(window, qtbot)
+    page = dialog.tracker_page
+    _connect(page, "kitsu", kitsu.url, LOGIN, PASSWORD)
+    page.select_project("Sintel Shorts")
+    assert dialog.apply()
+    dialog.close()
+    window.reload()
+    window.settle()
+
+
+def test_link_a_project_to_kitsu(window, qtbot, opened, kitsu):
+    dialog = _settings(window, qtbot)
+    assert dialog.current_page() == "project/tracker"
+    page = dialog.tracker_page
+    assert "Not linked" in page.state_text.text()
+    assert page.fields_box.isVisibleTo(page)
+
+    _connect(page, "kitsu", kitsu.url, LOGIN, PASSWORD)
+    assert page.login_text.text().startswith("Connected as")
+    assert "trackers.json" in page.login_text.text()
+    assert not page.fields_box.isVisibleTo(page)
+    page.select_project("Sintel Shorts")
+    assert "Will link to Kitsu project “Sintel Shorts” on Apply" in page.state_text.text()
+    assert dialog.apply_button.isEnabled()
+
+    assert dialog.apply()
+    page = dialog.tracker_page
+    assert page.links["kitsu"]["project_name"] == "Sintel Shorts"
+    assert page.state_text.text().startswith("Linked to Kitsu project “Sintel Shorts”")
+    assert page.sync_button.isVisible() or page.sync_button.isVisibleTo(page)
+    assert not dialog.apply_button.isEnabled()
+    window.reload()
+    window.settle()
+    assert window.sync_button.text() == "Sync with Kitsu"
+    window._fill_projects_menu()
+    texts = [a.text() for a in window.projects_menu.actions()]
+    assert "Production Tracker..." in texts and "Sync with Kitsu..." in texts
+
+
+def test_a_refused_login_says_so(window, qtbot, opened, kitsu):
+    page = _settings(window, qtbot).tracker_page
+    _connect(page, "kitsu", kitsu.url, LOGIN, "wrong")
+    assert "refused" in page.login_text.text().lower()
+    assert page.fields_box.isVisibleTo(page)
+    assert not page.project.isEnabled()
+
+
+def test_a_saved_login_is_used_without_typing(window, qtbot, opened, kitsu):
+    from tik_manager5.trackers.credentials import save_credentials
+
+    save_credentials("kitsu", kitsu.url, login=LOGIN, password=PASSWORD)
+    page = _settings(window, qtbot).tracker_page
+    page.server.setText(kitsu.url)
+    page._server_edited(kitsu.url)
+    assert f"login for {LOGIN}" in page.login_text.text()
+    assert not page.fields_box.isVisibleTo(page)
+    page.connect_tracker()
+    assert page.wait()
+    assert page.login_text.text().startswith("Connected as")
+
+
+def test_sync_previews_then_applies(window, qtbot, opened, kitsu):
+    _link_kitsu(window, qtbot, kitsu)
+    dialog = SyncDialog(window.api, "kitsu", "Kitsu", window.background, parent=window)
+    qtbot.addWidget(dialog)
+    dialog.start()
+    assert dialog.wait()
+    assert "Nothing is written until you Apply" in dialog.summary.text()
+    assert dialog.pulled.text().startswith("Read from Kitsu:")
+    tree = dialog.changes
+    paths = [tree.topLevelItem(i).text(1) for i in range(tree.topLevelItemCount())]
+    assert "Assets/Character/Hero/Modeling" in paths
+    assert dialog.apply_button.text().startswith("Apply ")
+    # Nothing was written by the preview.
+    window.reload()
+    assert not [n for n in window.nodes if n["kind"] == "subproject"]
+
+    dialog.apply()
+    assert dialog.wait()
+    assert dialog.synced and dialog.result() == dialog.DialogCode.Accepted
+    window.reload()
+    window.settle()
+    hero = next(n for n in window.nodes if n["label"] == "Hero")
+    assert tracker_tooltip(hero) == "Linked to Kitsu asset “Hero”"
+    assert window.tree_panel._items[hero["id"]].toolTip(0) == "Linked to Kitsu asset “Hero”"
+
+    again = SyncDialog(window.api, "kitsu", "Kitsu", None, parent=window)
+    qtbot.addWidget(again)
+    again.start()
+    assert "in step" in again.summary.text()
+    assert not again.apply_button.isVisible()
+
+
+def test_sync_from_the_window(window, qtbot, opened, kitsu, monkeypatch):
+    _link_kitsu(window, qtbot, kitsu)
+
+    def run(dialog):
+        assert dialog.wait()
+        dialog.apply()
+        assert dialog.wait()
+        return dialog.result()
+
+    monkeypatch.setattr(SyncDialog, "exec", run)
+    window.sync_tracker()
+    window.settle()
+    assert window.status_text.text().startswith("Synced with Kitsu:")
+    assert any(n["label"] == "Shots" for n in window.nodes)
+
+
+def test_tracker_down_shows_why(window, qtbot, opened, kitsu):
+    _link_kitsu(window, qtbot, kitsu)
+    kitsu.fail_with(503)
+    dialog = SyncDialog(window.api, "kitsu", "Kitsu", None, parent=window)
+    qtbot.addWidget(dialog)
+    dialog.start()
+    assert dialog.problem.text()
+    assert dialog.summary.text() == "Could not sync with Kitsu."
+    assert not dialog.apply_button.isEnabled()
+
+
+def test_unlink_on_apply(window, qtbot, opened, kitsu):
+    _link_kitsu(window, qtbot, kitsu)
+    dialog = _settings(window, qtbot)
+    page = dialog.tracker_page
+    page.toggle_unlink()
+    assert "Will unlink from Kitsu on Apply" in page.state_text.text()
+    assert dialog.apply()
+    assert "kitsu" not in dialog.tracker_page.links
+    window.reload()
+    window.settle()
+    assert not window.sync_button.isVisible()
+
+
+def test_ftrack_and_flow_logins(window, qtbot, opened):
+    with FakeFtrack() as ftrack, FakeFlow() as flow:
+        dialog = _settings(window, qtbot)
+        page = dialog.tracker_page
+        _connect(page, "ftrack", ftrack.url, "arda", FTRACK_KEY)
+        assert page.login_field.placeholderText() == "API user"
+        assert page.login_text.text().startswith("Connected as")
+        page.select_project("Sintel Shorts")
+
+        page.buttons["flow"].setChecked(True)
+        assert page.flow_mode.currentData() == "script"
+        _connect(page, "flow", flow.url, FLOW_SCRIPT, FLOW_SCRIPT_KEY)
+        assert page.login_text.text().startswith("Connected as"), page.login_text.text()
+        page.select_project("Sintel Shorts")
+        assert dialog.apply()
+        assert set(dialog.tracker_page.links) == {"flow"}
+
+
+def test_pulled_text():
+    assert pulled_text("Kitsu", {}) == ""
+    assert pulled_text("ftrack", {"asset_type": 3, "asset": 1, "shot": 2}) == (
+        "Read from ftrack: 3 asset types, 1 asset, 2 shots"
+    )

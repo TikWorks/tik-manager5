@@ -184,6 +184,9 @@ class Step:
     requires: tuple[str, ...] = ()
     produces: tuple[str, ...] | None = None
     settings: Mapping[str, Any] = field(default_factory=dict, compare=False)
+    #: What the artist set for this one publish in the Publish window (TM5-169): applied
+    #: last, recorded as ``artist`` in the provenance, never written to the workflow.
+    run_settings: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """The step as written to disk: only the fields that differ from their default."""

@@ -14,11 +14,13 @@ Python 3.9 syntax: this file runs inside Maya.
 
 from __future__ import annotations
 
+import json
 import os
-from typing import List, Optional, Tuple
+from typing import Any, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import (
     STAMP_ID_ATTR,
+    STAMP_INGEST_ATTR,
     STAMP_NUMBER_ATTR,
     DccHandler,
     FrameRanges,
@@ -68,6 +70,20 @@ def file_type_for(path: str) -> str:
 class MayaHandler(DccHandler):
     name = "maya"
     formats = [".ma", ".mb"]
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset(
+        {
+            "save_selection",
+            "thumbnail",
+            "import",
+            "reference",
+            "ingest",
+            "fps",
+            "ranges",
+            "resolution",
+            "project",
+        }
+    )
     thumbnails_enabled = True
 
     def get_dcc_version(self) -> str:
@@ -84,6 +100,21 @@ class MayaHandler(DccHandler):
 
     def _save(self, abs_path: str) -> None:
         _cmds().file(save=True, type=file_type_for(abs_path))
+
+    def selection_count(self) -> int:
+        return len(_cmds().ls(selection=True) or [])
+
+    def _save_selection(self, abs_path: str) -> str:
+        # Export Selection keeps references as references, as Maya's own default.
+        _cmds().file(
+            abs_path,
+            force=True,
+            options="v=0;",
+            type=file_type_for(abs_path),
+            exportSelected=True,
+            preserveReferences=True,
+        )
+        return abs_path
 
     def open(self, path, force: bool = True) -> None:
         _cmds().file(os.fspath(path), open=True, force=force)
@@ -176,6 +207,19 @@ class MayaHandler(DccHandler):
     def get_current_frame(self) -> Optional[float]:
         return float(_cmds().currentTime(query=True))
 
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """TM4's set project: the workspace, plus a ``dirmap`` from every other mount of
+        the projects root, so references saved on another OS load here."""
+        cmds = _cmds()
+        current = str(cmds.workspace(query=True, rootDirectory=True) or "")
+        if current.replace("\\", "/").rstrip("/").lower() != root.rstrip("/").lower():
+            cmds.workspace(root, openWorkspace=True)
+            done.append("Set the Maya project to %s" % root)
+        if remap:
+            cmds.dirmap(enable=True)
+            for alias, local in sorted(remap.items()):
+                cmds.dirmap(mapDirectory=(alias, local))
+
     def main_window(self):
         from maya import OpenMayaUI as omui
 
@@ -219,6 +263,69 @@ class MayaHandler(DccHandler):
                 except (TypeError, ValueError):
                     number = 0
             yield publish_version_id, number, node
+
+    def read_input_paths(self) -> List[str]:
+        """This scene's own references, gpuCaches and Alembic nodes: what is inside a
+        referenced file is that file's input, not this scene's."""
+        cmds = _cmds()
+        paths = []
+        for path in cmds.file(query=True, reference=True) or []:
+            paths.append(path.split("{")[0])  # "rig.ma{2}": the second copy of rig.ma
+        for node_type, attr in (("gpuCache", "cacheFileName"), ("AlembicNode", "abc_File")):
+            for node in cmds.ls(type=node_type) or []:
+                if cmds.referenceQuery(node, isNodeReferenced=True):
+                    continue
+                paths.append(cmds.getAttr("%s.%s" % (node, attr)) or "")
+        return [p for p in paths if p]
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        self._set_locked_string(node, STAMP_INGEST_ATTR, json.dumps(dict(info), sort_keys=True))
+
+    def ingest_info(self, node) -> dict:
+        cmds = _cmds()
+        if not cmds.attributeQuery(STAMP_INGEST_ATTR, node=node, exists=True):
+            return {}
+        try:
+            info = json.loads(cmds.getAttr("%s.%s" % (node, STAMP_INGEST_ATTR)) or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    def select_nodes(self, nodes: List[Any]) -> None:
+        cmds = _cmds()
+        picked = []
+        for node in nodes:
+            if cmds.nodeType(node) == "reference":
+                # A reference node is not in the outliner: select what it brought in.
+                picked.extend(cmds.referenceQuery(node, nodes=True, dagPath=True) or [])
+            else:
+                picked.append(node)
+        cmds.select(picked, replace=True)
+
+    def remove_input(self, node) -> None:
+        cmds = _cmds()
+        if cmds.nodeType(node) == "reference":
+            path = cmds.referenceQuery(node, filename=True)
+            cmds.file(path, removeReference=True)
+        else:
+            cmds.delete(node)
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Reload a reference from ``abs_path`` (its edits stay), or point a gpuCache at
+        it; anything else cannot be repathed."""
+        cmds = _cmds()
+        path = str(abs_path).replace("\\", "/")
+        if cmds.nodeType(node) == "reference":
+            file_type = MAYA_FILE_TYPES.get(os.path.splitext(path)[1].lower())
+            options = {"type": file_type} if file_type else {}
+            cmds.file(path, loadReference=node, **options)
+            return True
+        shapes = cmds.listRelatives(node, shapes=True, type="gpuCache", fullPath=True) or []
+        if not shapes:
+            return False
+        for shape in shapes:
+            cmds.setAttr(shape + ".cacheFileName", path, type="string")
+        return True
 
     # -- ingest (TM4's ingest/source.py) ---------------------------------------------------
 

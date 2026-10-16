@@ -32,8 +32,10 @@ __all__ = [
     "thumbnail_path",
     "publish_dir",
     "publish_version_dir",
+    "PREVIEW_DIR",
     "PUBLISH_DIR",
     "THUMBNAIL_DIR",
+    "preview_dir",
 ]
 
 #: Longest path component we generate, in characters. NTFS allows 255 UTF-16
@@ -54,6 +56,7 @@ RESERVED_NAMES = frozenset(
 #: Directory inside a DCC folder that holds the publishes of its works (TM4's layout).
 PUBLISH_DIR = "publish"
 #: Directory inside a DCC folder that holds work version thumbnails.
+PREVIEW_DIR = "previews"
 THUMBNAIL_DIR = "thumbnails"
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -153,11 +156,13 @@ def construct_work_name(task_name: str, category_name: str, name: str = "") -> s
     return "_".join(parts)
 
 
-def work_version_file_name(work_name: str, number: int, file_format: str) -> str:
-    """``<work name>_v<NNN><ext>``."""
+def work_version_file_name(work_name: str, number: int, file_format: str | None) -> str:
+    """``<work name>_v<NNN><ext>``; ``<work name>_v<NNN>`` for a folder work version
+    (``file_format`` None, TM5-107)."""
     if number < 1:
         raise ValueError("work version numbers start at 1")
-    return f"{sanitize_component(work_name)}_v{number:03d}{normalize_extension(file_format)}"
+    ext = "" if file_format is None else normalize_extension(file_format)
+    return f"{sanitize_component(work_name)}_v{number:03d}{ext}"
 
 
 def _category_parts(
@@ -167,9 +172,10 @@ def _category_parts(
 
 
 def work_dir_component(work_name: str) -> str:
-    """The work's folder under its DCC folder. ``publish`` and ``thumbnails`` are taken."""
+    """The work's folder under its DCC folder. ``publish``, ``thumbnails`` and
+    ``previews`` are taken."""
     part = sanitize_component(work_name)
-    if part.casefold() in (PUBLISH_DIR, THUMBNAIL_DIR):
+    if part.casefold() in (PUBLISH_DIR, THUMBNAIL_DIR, PREVIEW_DIR):
         raise InvalidName(f"{work_name!r} cannot be a work name: that folder is reserved")
     return part
 
@@ -181,10 +187,10 @@ def work_file_path(
     dcc: str,
     work_name: str,
     number: int,
-    file_format: str,
+    file_format: str | None,
 ) -> str:
     """``<subprojects...>/<task>/<category>/<dcc>/<work>/<work>_v<NNN>.<ext>`` (TM4's layout),
-    relative to the project root."""
+    relative to the project root; no extension for a folder (``file_format`` None)."""
     parts = _category_parts(subproject_names, task_name, category_name)
     parts.append(sanitize_component(dcc))
     parts.append(work_dir_component(work_name))
@@ -209,6 +215,25 @@ def thumbnail_path(
     parts.append(THUMBNAIL_DIR)
     stem = f"{sanitize_component(work_name)}_v{number:03d}_thumbnail"
     parts.append(stem + normalize_extension(extension))
+    return "/".join(parts)
+
+
+def preview_dir(
+    subproject_names: Sequence[str],
+    task_name: str,
+    category_name: str,
+    dcc: str,
+    work_name: str,
+    number: int,
+) -> str:
+    """``<subprojects...>/<task>/<category>/<dcc>/previews/<work>_v<NNN>``: a work version's
+    previews (TM5-152), one folder per Create Preview inside it."""
+    if number < 1:
+        raise ValueError("work version numbers start at 1")
+    parts = _category_parts(subproject_names, task_name, category_name)
+    parts.append(sanitize_component(dcc))
+    parts.append(PREVIEW_DIR)
+    parts.append(f"{sanitize_component(work_name)}_v{number:03d}")
     return "/".join(parts)
 
 

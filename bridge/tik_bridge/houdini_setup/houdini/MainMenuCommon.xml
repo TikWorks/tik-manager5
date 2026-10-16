@@ -5,22 +5,15 @@
     <subMenu id="tik_manager5_menu">
       <label>Tik Manager</label>
       <insertBefore>help_menu</insertBefore>
-      <scriptItem id="tik5_panel">
-        <label>Panel</label>
+      <scriptItem id="tik5_hub">
+        <label>Tik Manager</label>
         <scriptCode><![CDATA[
 from tik_bridge.houdini_setup import launch
-launch.show_panel()
+launch.show_hub()
 ]]></scriptCode>
       </scriptItem>
-      <scriptItem id="tik5_save">
-        <label>Save</label>
-        <scriptCode><![CDATA[
-from tik_bridge.houdini_setup import launch
-launch.run_action('save')
-]]></scriptCode>
-      </scriptItem>
-      <scriptItem id="tik5_increment_version">
-        <label>Increment Version</label>
+      <scriptItem id="tik5_new_version">
+        <label>New Version</label>
         <scriptCode><![CDATA[
 from tik_bridge.houdini_setup import launch
 launch.run_action('increment_version')
@@ -31,13 +24,6 @@ launch.run_action('increment_version')
         <scriptCode><![CDATA[
 from tik_bridge.houdini_setup import launch
 launch.run_action('publish')
-]]></scriptCode>
-      </scriptItem>
-      <scriptItem id="tik5_hub">
-        <label>Hub</label>
-        <scriptCode><![CDATA[
-from tik_bridge.houdini_setup import launch
-launch.run_action('open_hub')
 ]]></scriptCode>
       </scriptItem>
     </subMenu>

@@ -1,0 +1,61 @@
+"""Turtle: no Turtle render nodes, which break scenes on machines without Turtle.
+
+Better than TM4: Fix says when the Turtle plugin cannot be unloaded, and the check
+finds the nodes by type as well as by TM4's fixed names.
+"""
+
+from __future__ import annotations
+
+from tik_bridge.plugins.maya import _checks
+from tik_bridge.plugins.maya._maya import cmds
+from tik_manager5.plugins import ValidationResult, Validator
+
+TURTLE_NODES = (
+    "TurtleDefaultBakeLayer",
+    "TurtleBakeLayerManager",
+    "TurtleRenderOptions",
+    "TurtleUIOptions",
+)
+
+
+def turtle_nodes():
+    c = cmds()
+    found = list(c.ls(list(TURTLE_NODES), long=True) or [])
+    for kind in ("ilrBakeLayer", "ilrBakeLayerManager", "ilrOptionsNode", "ilrUIOptionsNode"):
+        try:
+            found += [n for n in c.ls(type=kind, long=True) or [] if n not in found]
+        except RuntimeError:  # the type is unknown without the plugin
+            pass
+    return found
+
+
+class Turtle(Validator):
+    name = "turtle"
+    label = "Turtle Nodes"
+    dcc = "maya"
+
+    def check(self, context):
+        found = turtle_nodes()
+        if not found:
+            return ValidationResult.ok("No Turtle nodes.")
+        return ValidationResult.failed(
+            "%s in the scene." % _checks.plural(len(found), "Turtle node"), items=found
+        )
+
+    def fix(self, context, result):
+        c = cmds()
+        _checks.delete(turtle_nodes())
+        if c.pluginInfo("Turtle", query=True, loaded=True):
+            try:
+                c.unloadPlugin("Turtle", force=True)
+            except RuntimeError as exc:
+                fixed = self.check(context)
+                if fixed.passed:
+                    return ValidationResult.warning(
+                        "Turtle nodes deleted; the plugin stays loaded: %s" % exc
+                    )
+                return fixed
+        return self.check(context)
+
+    def select(self, context, result):
+        _checks.select(result.items)

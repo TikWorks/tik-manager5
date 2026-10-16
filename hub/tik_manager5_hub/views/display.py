@@ -14,6 +14,8 @@ __all__ = [
     "human_size",
     "initials",
     "local_time",
+    "omitted_text",
+    "deleted_text",
     "open_by_text",
     "resized",
     "version_meta",
@@ -57,6 +59,27 @@ def local_time(iso: str | None, *, now: datetime | None = None) -> str:
     if when.year == now.year:
         return when.strftime("%d %b %H:%M").lstrip("0")
     return when.strftime("%d %b %Y").lstrip("0")
+
+
+def omitted_text(info: dict[str, Any] | None, verb: str = "Omitted") -> str:
+    """Who omitted it, when and why ("Omitted by anil on 12 Oct 21:49: cut from the
+    edit"), or "" when not omitted."""
+    if not info:
+        return ""
+    text = f"{verb} by {info.get('by') or '?'}"
+    when = local_time(info.get("at"))
+    if when:
+        text += f" today at {when}" if " " not in when else f" on {when}"
+    reason = str(info.get("reason") or "")
+    return f"{text}: {reason}" if reason else text
+
+
+def deleted_text(info: dict[str, Any] | None) -> str:
+    """Who deleted it, when and why, and whether its files were purged."""
+    text = omitted_text(info, "Deleted")
+    if text and (info or {}).get("purged"):
+        text += f"\nIts files were purged by {info['purged'].get('by') or '?'}."
+    return text
 
 
 def human_size(size: Any) -> str:

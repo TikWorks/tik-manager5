@@ -27,6 +27,8 @@ class StartPage(QWidget):
     open_folder_requested = Signal()
     open_recent_requested = Signal(str)
     forget_recent_requested = Signal(str)
+    #: A recent project that cannot be reached: the user points at where it is now.
+    locate_requested = Signal(str)
     new_project_requested = Signal()
     import_tm4_requested = Signal()
 
@@ -97,6 +99,15 @@ class StartPage(QWidget):
         set_role(self.problem, "danger")
         self.problem.hide()
         layout.addWidget(self.problem)
+        self._missing = ""
+        self.locate_button = QPushButton("Moved? Locate it...")
+        self.locate_button.setToolTip(
+            "Pick the project's folder where it is now. It replaces the old entry in your "
+            "recent projects and bookmarks."
+        )
+        self.locate_button.clicked.connect(lambda: self.locate_requested.emit(self._missing))
+        self.locate_button.hide()
+        layout.addWidget(self.locate_button)
 
     def set_recent(self, roots: list[str]) -> None:
         self.recent.clear()
@@ -109,9 +120,13 @@ class StartPage(QWidget):
         self.recent_title.setVisible(bool(roots))
         self.recent.setVisible(bool(roots))
 
-    def set_problem(self, text: str) -> None:
+    def set_problem(self, text: str, missing: str = "") -> None:
+        """Show ``text``; with ``missing`` (a project that cannot be reached) also offer
+        to locate it."""
         self.problem.setText(text)
         self.problem.setVisible(bool(text))
+        self._missing = missing if text else ""
+        self.locate_button.setVisible(bool(self._missing))
 
     def set_opening(self, text: str) -> None:
         """Show that a project is being read (empty text: done)."""

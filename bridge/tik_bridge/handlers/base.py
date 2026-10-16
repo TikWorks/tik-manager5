@@ -13,6 +13,7 @@ writer.
 
 Subclasses set ``name`` and ``formats`` and override the hooks:
 ``get_dcc_version``, ``_save_as``, ``_save``, ``_capture_thumbnail``,
+``_save_selection`` and ``selection_count`` (Export Selection as Work),
 ``current_scene`` and the queries. Every DCC import happens inside those
 methods, so a handler module imports in any Python.
 
@@ -34,14 +35,18 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = [
+    "CAPABILITY_NAMES",
     "DccHandler",
     "FrameRanges",
     "METADATA_SCENE_KEYS",
+    "PROJECT_ENV",
+    "remap_path",
     "STAMP_ID_ATTR",
     "STAMP_NUMBER_ATTR",
+    "STAMP_INGEST_ATTR",
 ]
 
 LOG = logging.getLogger(__name__)
@@ -49,6 +54,10 @@ LOG = logging.getLogger(__name__)
 #: Attribute names of an input stamp on a DCC node.
 STAMP_ID_ATTR = "tikPublishVersionId"
 STAMP_NUMBER_ATTR = "tikPublishVersionNumber"
+#: How the stamped node came in, as JSON: ``{"role", "mode", "ingestor"}``.
+STAMP_INGEST_ATTR = "tikIngest"
+#: The open project's root, set whenever the bridge points a DCC at a project.
+PROJECT_ENV = "TIK_PROJECT"
 
 
 class FrameRanges(NamedTuple):
@@ -91,8 +100,37 @@ def _frame(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
+def remap_path(path, remap: Mapping[str, str]) -> str:
+    """``path`` with the longest ``remap`` root it starts with replaced by its target;
+    unchanged when none matches. Drive letters and UNC shares match in any case."""
+    text = str(path).replace("\\", "/")
+    for alias in sorted(remap, key=len, reverse=True):
+        root = alias.replace("\\", "/").rstrip("/")
+        head = text[: len(root)]
+        windows = root[1:2] == ":" or root.startswith("//")
+        same = head.lower() == root.lower() if windows else head == root
+        if root and same and (len(text) == len(root) or text[len(root)] == "/"):
+            return remap[alias].replace("\\", "/").rstrip("/") + text[len(root) :]
+    return str(path)
+
+
 def _norm(path) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
+
+
+#: What a handler can declare it does (``DccHandler.CAPABILITIES``).
+CAPABILITY_NAMES = (
+    "save_selection",
+    "thumbnail",
+    "import",
+    "reference",
+    "ingest",
+    "fps",
+    "ranges",
+    "resolution",
+    "project",
+    "cameras",
+)
 
 
 class DccHandler:
@@ -104,6 +142,13 @@ class DccHandler:
     formats: List[str] = []
     #: TM4's ``preview_enabled``: whether a thumbnail can be captured at all.
     thumbnails_enabled = False
+    #: What this DCC can do, declared (TM5-155): names from ``CAPABILITY_NAMES``. The
+    #: hub reads them through ``engine.hello`` instead of probing for methods; a test
+    #: keeps each declaration true to what the handler implements. None: work it out.
+    CAPABILITIES: Optional[FrozenSet[str]] = None
+    #: The DCC has one frame range, not an animation range around a playback range
+    #: (Nuke, Blender, 3ds Max): a pre-flight compares the range with handles (TM5-153).
+    single_range = False
 
     def __init_subclass__(cls, **kwargs):
         """Accept the older class attribute spellings ``dcc_name``, ``file_formats``
@@ -166,6 +211,68 @@ class DccHandler:
         else:
             self._save_as(target)
         self.post_save()
+
+    # -- capabilities (TM5-155) -------------------------------------------------------
+
+    def capabilities(self) -> FrozenSet[str]:
+        """What this DCC can do: its ``CAPABILITIES``, else what it implements."""
+        if self.CAPABILITIES is not None:
+            return frozenset(self.CAPABILITIES)
+        return self.implemented_capabilities()
+
+    def implemented_capabilities(self) -> FrozenSet[str]:
+        """What the handler's methods implement, worked out from what it overrides."""
+        cls = type(self)
+
+        def overrides(name: str) -> bool:
+            mine = getattr(cls, name, None)
+            return mine is not None and mine is not getattr(DccHandler, name, None)
+
+        found = {
+            "save_selection": overrides("_save_selection"),
+            "thumbnail": bool(getattr(cls, "thumbnails_enabled", False)),
+            "import": hasattr(cls, "import_scene"),
+            "reference": hasattr(cls, "reference_scene"),
+            "ingest": overrides("ingest"),
+            "fps": overrides("get_fps"),
+            "ranges": overrides("get_ranges"),
+            "resolution": overrides("get_resolution"),
+            "project": overrides("_set_project_context"),
+            "cameras": hasattr(cls, "cameras"),
+        }
+        return frozenset(k for k, v in found.items() if v)
+
+    # -- Export Selection as Work (TM4's save_selection) -------------------------------
+
+    @property
+    def can_save_selection(self) -> bool:
+        """True when this DCC can save its selection as a scene of its own. The hub offers
+        Export Selection as Work only then (TM4 offered it everywhere and raised)."""
+        return type(self)._save_selection is not DccHandler._save_selection
+
+    def save_selection(self, path) -> str:
+        """Save what is selected in the open scene to ``path`` as a scene of its own and
+        return the path written. The open scene keeps its name and its unsaved changes."""
+        if not self.can_save_selection:
+            raise NotImplementedError("%s cannot export the selection" % self.name)
+        abs_path = os.fspath(path)
+        ext = os.path.splitext(abs_path)[1].lower()
+        formats = [f.lower() for f in self.formats]
+        if formats and ext not in formats:
+            raise ValueError("%s cannot save %r files; it saves %s" % (self.name, ext, formats))
+        if self.selection_count() == 0:
+            raise RuntimeError("Nothing is selected. Select what to export first.")
+        parent = os.path.dirname(abs_path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent)
+        self.pre_save()
+        written = self._save_selection(abs_path)
+        self.post_save()
+        return str(written or abs_path)
+
+    def selection_count(self) -> Optional[int]:
+        """How many things are selected, or None when the DCC cannot say."""
+        return None
 
     def thumbnail(self, path, width: int, height: int) -> Optional[str]:
         """Write a JPEG thumbnail of the viewport to ``path``; return it, or None."""
@@ -235,19 +342,27 @@ class DccHandler:
 
     # -- metadata (TM4's fps, frame range and resolution) ---------------------------------
 
-    def apply_metadata(self, metadata: Mapping[str, Any]) -> List[str]:
+    def apply_metadata(
+        self, metadata: Mapping[str, Any], keys: Optional[Sequence[str]] = None
+    ) -> List[str]:
         """Set the open scene's fps, frame range and resolution from resolved metadata.
 
-        ``metadata`` is ``Engine.metadata(...).values``. Keys the DCC cannot set (no
-        timeline, no resolution) or values of the wrong shape are skipped; a failure on
-        one key never stops the others. Returns one line per change, for the panel.
+        ``metadata`` is ``Engine.metadata(...).values``; ``keys`` (``fps``,
+        ``frame_range``, ``resolution``) limits it to those, as a pre-flight's Fix does.
+        Keys the DCC cannot set (no timeline, no resolution) or values of the wrong shape
+        are skipped; a failure on one key never stops the others. Returns one line per
+        change, for the panel.
         """
         done: List[str] = []
         fps = _number(metadata.get("fps"))
+        if keys is not None and "fps" not in keys:
+            fps = None
         if fps is not None and fps > 0:
             self._try(done, "fps %s" % _frame(fps), lambda: self.set_fps(fps))
         start = _number(metadata.get("start_frame"))
         end = _number(metadata.get("end_frame"))
+        if keys is not None and "frame_range" not in keys:
+            start = end = None
         if start is not None or end is not None:
             current = self._query(self.get_ranges)
             if start is None:
@@ -255,10 +370,19 @@ class DccHandler:
             if end is None:
                 end = current.end if current is not None else None
             if start is not None and end is not None and start <= end:
-                ranges = FrameRanges(start, start, end, end)
-                text = "frame range %s-%s" % (_frame(start), _frame(end))
+                # The shot's range with handles plays; the rolls widen the animation range
+                # (TM5-153). A DCC with one range takes the range with handles.
+                from tik_manager5.engine.preflight import expected_ranges
+
+                full = dict(metadata, start_frame=start, end_frame=end)
+                ranges = FrameRanges(*expected_ranges(full, self.single_range))
+                text = "frame range %s-%s" % (_frame(ranges.min), _frame(ranges.max))
+                if (ranges.start, ranges.end) != (ranges.min, ranges.max):
+                    text += " (animation %s-%s)" % (_frame(ranges.start), _frame(ranges.end))
                 self._try(done, text, lambda: self.set_ranges(ranges))
         resolution = _resolution(metadata.get("resolution"))
+        if keys is not None and "resolution" not in keys:
+            resolution = None
         if resolution is not None:
             text = "resolution %dx%d" % resolution
             self._try(done, text, lambda: self.set_resolution(*resolution))
@@ -274,21 +398,12 @@ class DccHandler:
                 "The scene runs at %s fps; the project says %s fps."
                 % (_frame(round(float(current_fps), 3)), _frame(fps))
             )
-        start = _number(metadata.get("start_frame"))
-        end = _number(metadata.get("end_frame"))
         ranges = self._query(self.get_ranges)
-        if ranges is not None and (start is not None or end is not None):
-            if (start is not None and start != ranges.start) or (
-                end is not None and end != ranges.end
-            ):
-                want = "%s-%s" % (
-                    _frame(start) if start is not None else "?",
-                    _frame(end) if end is not None else "?",
-                )
-                out.append(
-                    "The scene's frame range is %s-%s; the project says %s."
-                    % (_frame(ranges.start), _frame(ranges.end), want)
-                )
+        if ranges is not None:
+            from tik_manager5.engine.preflight import preflight
+
+            found = preflight(metadata, dict(self.scene_facts(), fps=None, ranges=tuple(ranges)))
+            out += [f.message for f in found if f.key == "frame_range"]
         resolution = _resolution(metadata.get("resolution"))
         current = self._query(self.get_resolution)
         if resolution is not None and current is not None and tuple(current) != resolution:
@@ -297,6 +412,19 @@ class DccHandler:
                 % (tuple(current) + resolution)
             )
         return out
+
+    def scene_facts(self) -> Dict[str, Any]:
+        """What a pre-flight compares (TM5-153): ``dcc``, ``dcc_version``, ``fps``,
+        ``ranges`` (four numbers) and ``single_range``. A query that fails reads as None."""
+        ranges = self._query(self.get_ranges)
+        fps = self._query(self.get_fps)
+        return {
+            "dcc": self.name,
+            "dcc_version": str(self._query(self.get_dcc_version) or ""),
+            "fps": float(fps) if fps else None,
+            "ranges": [float(v) for v in ranges] if ranges is not None else None,
+            "single_range": bool(self.single_range),
+        }
 
     def _query(self, getter):
         try:
@@ -320,6 +448,35 @@ class DccHandler:
         """The DCC's main Qt window to parent the panel to, or None."""
         return None
 
+    # -- project context (decision 0014, item 9) -------------------------------------
+
+    def set_project_context(
+        self, project_root: str, remap: Optional[Mapping[str, str]] = None
+    ) -> List[str]:
+        """Point the DCC at the project (TM4's set project), run on open, Save New Work and
+        save. ``remap`` maps every other mount of the projects root (another OS's drive,
+        an old share) to this machine's, so a scene saved elsewhere finds its files.
+
+        ``TIK_PROJECT`` is always set, for paths and expressions that use it. Returns
+        what changed, for the panel; empty when the DCC already pointed there.
+        DCCs override :meth:`_set_project_context`."""
+        root = os.path.normpath(str(project_root)).replace("\\", "/")
+        os.environ[PROJECT_ENV] = root
+        done: List[str] = []
+        try:
+            self._set_project_context(root, dict(remap or {}), done)
+        except NotImplementedError:
+            pass
+        except Exception as exc:  # setting the project never breaks an open or a save
+            LOG.warning("%s could not set the project: %s", self.name, exc)
+            done.append("Could not set the %s project: %s" % (self.name, exc))
+        return done
+
+    def _set_project_context(self, root: str, remap: Mapping[str, str], done: List[str]):
+        """Set the DCC's project to ``root`` and map ``remap``'s roots; append what changed
+        to ``done``."""
+        raise NotImplementedError
+
     # -- input stamps (ingest) -------------------------------------------------------
 
     def iter_input_stamps(self):
@@ -329,6 +486,38 @@ class DccHandler:
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         """Mark ``node`` (a reference or an imported top node) as coming from a publish version."""
         raise NotImplementedError("%s cannot stamp scene nodes" % self.name)
+
+    def read_input_paths(self) -> List[str]:
+        """Files the open scene reads from outside itself (references, caches), absolute.
+        A save maps the ones with no stamp to publish versions by path. Optional."""
+        return []
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        """Note on a stamped ``node`` how it came in (``role``, ``mode``, ``ingestor``), so
+        the scene inventory can update or switch it the same way. Optional."""
+
+    def ingest_info(self, node) -> dict:
+        """What :meth:`write_ingest_info` noted on ``node``; empty when nothing was."""
+        return {}
+
+    def node_label(self, node) -> str:
+        """How the scene inventory names a stamped ``node`` (its name in the DCC)."""
+        return str(node)
+
+    def select_nodes(self, nodes: List[Any]) -> None:
+        """Select ``nodes`` in the scene (the inventory's Select)."""
+        raise NotImplementedError("%s cannot select scene nodes" % self.name)
+
+    def remove_input(self, node) -> None:
+        """Take a stamped ``node`` out of the scene: unload and remove a reference, delete
+        an imported node (the inventory's Remove, and Update when it cannot repath)."""
+        raise NotImplementedError("%s cannot remove scene nodes" % self.name)
+
+    def replace_input(self, node, abs_path: str) -> bool:
+        """Point a stamped ``node`` at ``abs_path`` in place (a reference or a cache that
+        reads a file), keeping the artist's edits on it. False when ``node`` cannot be
+        repathed: the inventory then removes it and brings the new version in."""
+        return False
 
     # -- hooks, as TM4's MainCore -------------------------------------------------
 
@@ -346,6 +535,9 @@ class DccHandler:
 
     def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
         return False
+
+    def _save_selection(self, abs_path: str) -> str:
+        raise NotImplementedError("%s cannot export the selection" % self.name)
 
     # -- older spellings, kept as cheap aliases --------------------------------------
 

@@ -178,10 +178,16 @@ QPushButton[role="ghost"] {{ background: transparent; border: none; color: {mute
                             padding: 5px 10px; }}
 QPushButton[role="ghost"]:hover {{ color: {text}; background: {hover}; }}
 QPushButton[role="ghost"]::menu-indicator {{ image: none; width: 0; }}
+QPushButton[role="updates"] {{ background: transparent; border: 1px solid {warning};
+                              color: {warning}; padding: 4px 10px; }}
+QPushButton[role="updates"]:hover {{ background: {hover}; }}
 QPushButton[role="tab"] {{ background: transparent; border: none; border-radius: 0;
                           padding: 6px 4px; margin-right: 14px; color: {muted};
                           font-size: 14px; border-bottom: 2px solid transparent; }}
 QPushButton[role="tab"]:checked {{ color: {text}; border-bottom: 2px solid {accent}; }}
+QPushButton[role="chip"] {{ padding: 3px 10px; border-radius: 11px; color: {muted}; }}
+QPushButton[role="chip"]:checked {{ background: {accent_soft}; color: {text};
+                               border: 1px solid {accent}; }}
 
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {surface_alt}; border: 1px solid {border}; border-radius: 6px;

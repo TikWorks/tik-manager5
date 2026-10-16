@@ -1,0 +1,50 @@
+"""Forbidden nodes: node types a publish must not carry (TM4: polyBlindData, unknown,
+blindDataTemplate).
+
+Better than TM4: the node types are a setting the studio can change per project, and a
+referenced forbidden node is reported but never deleted from here (fix it upstream).
+"""
+
+from __future__ import annotations
+
+from tik_bridge.plugins.maya import _checks
+from tik_bridge.plugins.maya._maya import cmds
+from tik_manager5.plugins import Setting, ValidationResult, Validator
+
+
+class ForbiddenNodes(Validator):
+    name = "forbidden_nodes"
+    label = "Forbidden Nodes"
+    dcc = "maya"
+    settings = {
+        "node_types": Setting(
+            ["polyBlindData", "unknown", "blindDataTemplate"],
+            type="list",
+            label="Forbidden node types",
+        )
+    }
+
+    def _found(self, context):
+        types = list(context.settings.get("node_types") or [])
+        return cmds().ls(type=types, long=True) or [] if types else []
+
+    def check(self, context):
+        found = self._found(context)
+        if not found:
+            return ValidationResult.ok("No forbidden nodes.")
+        upstream = _checks.referenced()
+        message = "%s (%s)." % (
+            _checks.plural(len(found), "forbidden node"),
+            ", ".join(sorted({cmds().nodeType(n) for n in found})),
+        )
+        if any(n in upstream for n in found):
+            message += " Referenced ones must be fixed in their own publish."
+        return ValidationResult.failed(message, items=found)
+
+    def fix(self, context, result):
+        upstream = _checks.referenced()
+        _checks.delete([n for n in result.items if n not in upstream])
+        return self.check(context)
+
+    def select(self, context, result):
+        _checks.select(result.items)

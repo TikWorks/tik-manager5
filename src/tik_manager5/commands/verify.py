@@ -7,13 +7,16 @@ Problems (exit status 1):
 - ``record.created`` events naming records that do not exist, records whose parent is missing;
 - publish versions whose ``manifest.json`` is missing or disagrees, or whose element files are
   missing or do not match their SHA-256;
+- published work versions whose scene file or folder no longer matches what the publish
+  recorded (``work_version_sha256``), with the changed files of a folder work named;
 - ``latest/<work>``, ``live/<publish>`` and ``promoted/<publish>`` pointers that name a
   missing record, a record of
   the wrong kind or a record of another parent;
 - claims marked recorded whose record is missing, and sync-tool conflict copies of claims;
 - with ``--against``: anything the snapshot lists that the store no longer has.
 
-Abandoned claims are reported as notes; they are normal after a crash.
+Abandoned claims are reported as notes; they are normal after a crash. So are unpublished
+work versions whose file changed since its save (a DCC's own Save over it).
 """
 
 from __future__ import annotations
@@ -35,7 +38,12 @@ from tik_manager5.core.errors import TikError
 from tik_manager5.engine.auth import AllowAllPolicy
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.index import ProjectIndex
-from tik_manager5.engine.publishing import Publishing
+from tik_manager5.engine.publishing import (
+    Publishing,
+    current_scene_sha256,
+    hash_tree,
+    recorded_scene_sha256,
+)
 from tik_manager5.store.port import ClaimState
 
 _POINTER_KINDS = {
@@ -66,7 +74,9 @@ def run(args: argparse.Namespace) -> int:
     notes: list[str] = []
 
     _check_records(inv, problems)
-    publish_versions = _check_publish_versions(inv, store, Path(args.project_root), problems)
+    ctx = _context(inv, store, Path(args.project_root))
+    publish_versions = _check_publish_versions(inv, ctx, problems)
+    _check_work_versions(inv, ctx, problems, notes)
     _check_pointers(inv, problems, notes)
     _check_claims(inv, problems, notes)
     if args.against:
@@ -126,13 +136,58 @@ def _check_records(inv: Inventory, problems: list[str]) -> None:
             problems.append(f"{_name(inv, record.id)} has a missing parent {record.parent_id}")
 
 
-def _check_publish_versions(inv: Inventory, store, project_root: Path, problems: list[str]) -> int:
+def _context(inv: Inventory, store, project_root: Path) -> EngineContext:
     index = ProjectIndex(store, load=False)
     for record in inv.records.values():
         index.add(record)
-    ctx = EngineContext(
+    return EngineContext(
         store=store, project_root=project_root, policy=AllowAllPolicy(), index=index
     )
+
+
+def _check_work_versions(
+    inv: Inventory, ctx: EngineContext, problems: list[str], notes: list[str]
+) -> None:
+    """A published work version must still be what its publish versions recorded (TM5-106);
+    an unpublished one that changed since its save is only a note."""
+    published: dict[str, set[str]] = {}
+    for record in inv.records.values():
+        if record.kind == "publish_version" and record.body.get("work_version_sha256"):
+            wv_id = str(record.body.get("work_version_id") or "")
+            published.setdefault(wv_id, set()).add(str(record.body["work_version_sha256"]))
+    for record in sorted(inv.records.values(), key=lambda r: r.id):
+        if record.kind != "work_version" or not record.body.get("scene_path"):
+            continue
+        recorded = published.get(record.id) or set()
+        sealed = recorded_scene_sha256(ctx, record)
+        if not recorded and not sealed:
+            continue
+        current = current_scene_sha256(ctx, record)
+        if current is None:
+            if recorded:
+                problems.append(f"{_name(inv, record.id)}: its file is missing")
+            continue
+        if recorded and current not in recorded:
+            problems.append(
+                f"{_name(inv, record.id)}: changed after it was published"
+                + _changed_files(ctx, record)
+            )
+        elif not recorded and current != sealed:
+            notes.append(f"{_name(inv, record.id)}: changed after it was saved")
+
+
+def _changed_files(ctx: EngineContext, work_version) -> str:
+    """``: a.exr, b.exr`` for a folder work version (its recorded per-file hashes)."""
+    files = work_version.body.get("scene_files") or {}
+    path = ctx.abs_path(work_version.body["scene_path"])
+    if not files or not path.is_dir():
+        return ""
+    _sha, _size, now = hash_tree(path)
+    changed = sorted(r for r in set(files) | set(now) if list(files.get(r) or []) != now.get(r))
+    return ": " + ", ".join(changed[:10]) + (" ..." if len(changed) > 10 else "")
+
+
+def _check_publish_versions(inv: Inventory, ctx: EngineContext, problems: list[str]) -> int:
     publishing = Publishing(ctx, None)
     principal = cli_principal()
     count = 0
