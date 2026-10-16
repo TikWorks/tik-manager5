@@ -218,7 +218,7 @@ def recorded_scene_sha256(ctx: EngineContext, work_version: Record) -> str | Non
 def current_scene_sha256(ctx: EngineContext, work_version: Record) -> str | None:
     """The hash of the work version's scene file as it is on disk now; None if unread."""
     try:
-        path = ctx.abs_path(work_version.body["scene_path"])
+        path = ctx.file_path(work_version, work_version.body["scene_path"])
         return hash_file(path)[0] if path.exists() else None
     except (KeyError, OSError, ValueError):
         return None
@@ -672,7 +672,7 @@ class Publishing:
         problems = []
         manifest_path = self.package_dir(record) / MANIFEST_NAME
         for element in record.body.get("elements", []):
-            path = self.ctx.abs_path(element["path"])
+            path = self.ctx.file_path(record, element["path"])
             if not (path.is_dir() if element.get("bundled") else path.is_file()):
                 problems.append(f"{element['role']}: {element['path']} is missing")
                 continue
@@ -688,7 +688,7 @@ class Publishing:
         trees = (manifest or {}).get("files") or {}
         for element in record.body.get("elements", []):
             tree = trees.get(element["role"])
-            path = self.ctx.abs_path(element["path"])
+            path = self.ctx.file_path(record, element["path"])
             if not tree or not path.is_dir() or hash_file(path)[0] == element["sha256"]:
                 continue
             _sha, _size, now = hash_tree(path)

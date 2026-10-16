@@ -1,0 +1,261 @@
+"""``Engine.locate``: the one resolver every reader uses (decision 0014, item 2).
+
+TM4 checked a localized version's absolute ``localized_path`` on the viewer's own disk, so
+every teammate saw a red sync warning for a healthy local version. Here a reader asks
+where the file is and gets a :class:`~tik_manager5.localization.storage.Location`: at the
+studio, on this machine, on another machine (with host and owner), not here yet, lost or
+missing, with a sentence instead of an exception. Lists answer from records alone
+(:func:`~tik_manager5.localization.storage.storage_state`).
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from tik_manager5.localization.area import LocalArea
+from tik_manager5.localization.db import LocalDB
+from tik_manager5.localization.policy import Effective, effective
+from tik_manager5.localization.storage import (
+    Location,
+    body_storage,
+    owner_of,
+    storage_annotation,
+    storage_state,
+)
+
+if TYPE_CHECKING:
+    from tik_manager5.core.records import Record
+    from tik_manager5.engine import Engine
+
+__all__ = ["Localizer", "version_rel_path"]
+
+#: How long the effective settings are reused before they are read again (seconds).
+SETTINGS_MAX_AGE = 2.0
+
+
+def version_rel_path(record: Record, role: str | None = None) -> tuple[str, str | None, bool]:
+    """``(project-relative path, role, is a folder)`` of a version's file: a work version's
+    scene, a publish version's element (``role``, else its entry element)."""
+    if record.kind == "work_version":
+        return str(record.body.get("scene_path") or ""), None, bool(record.body.get("folder"))
+    if record.kind != "publish_version":
+        raise ValueError(f"only versions have files to locate: {record.kind}")
+    elements = [e for e in record.body.get("elements") or () if isinstance(e, Mapping)]
+    wanted = role or record.body.get("entry")
+    for element in elements:
+        if element.get("role") == wanted:
+            return str(element.get("path") or ""), str(wanted), bool(element.get("bundled"))
+    if role is not None:
+        raise ValueError(f"publish version v{int(record.body.get('number', 0)):03d} has no {role}")
+    first = elements[0] if elements else {}
+    return str(first.get("path") or ""), first.get("role"), bool(first.get("bundled"))
+
+
+def _exists(path: Path | None, folder: bool) -> bool:
+    if path is None:
+        return False
+    try:
+        return path.is_dir() if folder else path.is_file()
+    except OSError:
+        return False
+
+
+class Localizer:
+    """Local work for one engine: the effective settings, this machine's area, the local
+    files DB, and ``locate``. ``folder`` fixes the Local Cache Folder (tests, tools)."""
+
+    def __init__(self, engine: Engine, folder: str | os.PathLike[str] | None = None):
+        self.engine = engine
+        self.folder_override = Path(folder) if folder is not None else None
+        self._effective: Effective | None = None
+        self._read_at = 0.0
+        self._lock = threading.Lock()
+        self._dbs: dict[str, LocalDB] = {}
+        self._project: Record | None = None
+
+    # Settings ---------------------------------------------------------------------
+    def effective(self, *, fresh: bool = False) -> Effective:
+        """The localization in effect for this person in this project (cached briefly)."""
+        with self._lock:
+            now = time.monotonic()
+            if fresh or self._effective is None or now - self._read_at > SETTINGS_MAX_AGE:
+                try:
+                    settings = self.engine.settings()
+                    project = self.project()
+                    self._effective = effective(settings, project.id if project else None)
+                except Exception:  # noqa: BLE001 - unreadable settings: localization off
+                    self._effective = Effective(reason="The settings could not be read.")
+                self._read_at = now
+            return self._effective
+
+    def forget_settings(self) -> None:
+        with self._lock:
+            self._effective = None
+
+    @property
+    def folder(self) -> Path:
+        """This machine's Local Cache Folder: the user's ``local_cache.cache_folder``, else
+        the default. Only the user's own settings file is read (cheap, no project scan)."""
+        if self.folder_override is not None:
+            return self.folder_override
+        from tik_manager5.engine.settings import UserSettings
+        from tik_manager5.localization.area import default_cache_folder
+
+        chosen = str(UserSettings.load().get("local_cache", "cache_folder", "") or "").strip()
+        return Path(chosen) if chosen else default_cache_folder()
+
+    def project(self, record: Record | None = None) -> Record | None:
+        """The project record (found once: it never changes). From ``record``'s lineage
+        when given, which needs no scan of the index."""
+        if self._project is None:
+            if record is not None:
+                lineage = self.engine.index.lineage(record.id)
+                root = self.engine.index.find(lineage[-1]) if lineage else None
+                if root is not None and root.kind == "project":
+                    self._project = root
+                    return root
+            projects = self.engine.index.records("project")
+            self._project = projects[0] if projects else None
+        return self._project
+
+    def area(self, record: Record | None = None) -> LocalArea | None:
+        """This project's area in this machine's Local Cache Folder (None with no project)."""
+        project = self.project(record)
+        if project is None:
+            return None
+        return LocalArea(self.folder, project.id, str(project.body.get("name") or ""))
+
+    def db(self) -> LocalDB:
+        key = str(self.folder)
+        found = self._dbs.get(key)
+        if found is None:
+            found = self._dbs[key] = LocalDB(self.folder)
+        return found
+
+    # Locating ---------------------------------------------------------------------
+    def readable_path(self, record: Record, rel_path: str | None = None) -> Path:
+        """The path this machine reads a version's file from: its local copy when this
+        machine holds one, else the studio's (whether or not it exists). Never raises."""
+        rel = rel_path if rel_path is not None else self._rel(record)
+        origin = self.engine.ctx.abs_path(rel)
+        if record.kind not in ("work_version", "publish_version"):
+            return origin
+        area = self._area_if_any(record)
+        if area is not None:
+            local = area.path(rel)
+            if local.exists():
+                return local
+        return origin
+
+    def _rel(self, record: Record) -> str:
+        try:
+            return version_rel_path(record)[0]
+        except ValueError:
+            return ""
+
+    def _area_if_any(self, record: Record | None = None) -> LocalArea | None:
+        try:
+            area = self.area(record)
+        except Exception:  # noqa: BLE001 - no project record: no area
+            return None
+        return area if area is not None and area.root.is_dir() else None
+
+    def locate(self, record_id: str, role: str | None = None) -> Location:
+        """Where a work version's scene, or a publish version's element, is for this
+        machine (see the module docstring). Runs a few stat calls; no hashing."""
+        ctx = self.engine.ctx
+        record = ctx.get(record_id)
+        rel, role, folder = version_rel_path(record, role)
+        storage = body_storage(record)
+        annotation = storage_annotation(ctx.index, record.id)
+        state = annotation.get("state") if annotation else None
+        host = str(record.host or "")
+        owner = owner_of(record)
+        name = owner
+        number = int(record.body.get("number", 0))
+        what = f"v{number:03d}"
+        origin = ctx.abs_path(rel) if rel else None
+        area = self._area_if_any(record)
+        local = area.path(rel) if area is not None and rel else None
+        at_origin = _exists(origin, folder)
+        local_copy = _exists(local, folder)
+        dirty = False
+        if local_copy and state == "origin" and area is not None:
+            try:
+                dirty = self.db().changed_since_sent(area.project_id, record.id, local, role or "")
+            except Exception:  # noqa: BLE001 - an unreadable DB never stops a read
+                dirty = False
+        common = {
+            "record_id": record.id,
+            "role": role,
+            "rel_path": rel,
+            "origin_path": origin,
+            "local_path": local if local_copy else None,
+            "host": host,
+            "owner": owner,
+            "at_origin": at_origin,
+            "local_copy": local_copy,
+            "dirty": dirty,
+            "storage": storage,
+            "state": state,
+        }
+        here = host == ctx.host
+        if at_origin:
+            # Facts beat claims: a file at the studio is there, whatever was declared.
+            path = local if local_copy else origin
+            if local_copy and storage == "local" and state is None:
+                reason = f"{what} is on this machine and at the studio (not recorded as sent)."
+            elif dirty:
+                reason = f"{what} was saved again on this machine after it was sent."
+            else:
+                reason = f"{what} is at the studio."
+            return Location(where="origin", path=path, reason=reason, **common)
+        if local_copy:
+            if state == "origin":
+                reason = f"{what} was sent, but only this machine's copy is here now."
+            else:
+                reason = f"{what} is saved on this machine; not sent to the studio yet."
+            return Location(where="local", path=local, reason=reason, **common)
+        if state == "lost":
+            why = annotation.get("reason") if annotation else ""
+            reason = f"{what} was saved on {host} by {name} and is lost" + (
+                f": {why}." if why else "."
+            )
+            return Location(where="lost", path=None, reason=reason, **common)
+        if state == "purged":
+            reason = f"{what} was purged from the studio; its file is gone."
+            return Location(where="missing", path=None, reason=reason, **common)
+        if state == "origin":
+            reason = (
+                f"{what} was sent to the studio by {name} but is not here yet; if the "
+                "project is in a synced folder it may still be copying."
+            )
+            return Location(where="not_here_yet", path=None, reason=reason, **common)
+        if storage == "local":
+            if here and area is not None:
+                reason = (
+                    f"{what} was saved on this machine ({host}) but its local copy is gone "
+                    f"from {area.root}."
+                )
+                return Location(where="missing", path=None, reason=reason, **common)
+            reason = f"{what} was saved on {host} by {name}; not sent to the studio yet."
+            return Location(where="elsewhere", path=None, reason=reason, **common)
+        shown = rel or "its file"
+        reason = f"{what} is missing: {shown} is not in the project folder."
+        return Location(where="missing", path=None, reason=reason, **common)
+
+    def storage_state(self, record_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Where each version's file is from records alone (no file system calls)."""
+        out: dict[str, dict[str, Any]] = {}
+        index = self.engine.index
+        for record_id in record_ids:
+            record = index.find(record_id)
+            if record is None or record.kind not in ("work_version", "publish_version"):
+                continue
+            out[record_id] = storage_state(index, record, self.engine.ctx.host)
+        return out

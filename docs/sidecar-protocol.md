@@ -1900,6 +1900,43 @@ mode and ingestor.
 ingestors loaded for this DCC in the project, in load order. The hub ranks them per
 element with `tik_manager5.plugins.rank_ingestors` for "Ingest with".
 
+### local (local work, decision 0014)
+
+Artists may work in a Local Cache Folder on their own machine and send only what is
+needed to the studio. Every version stays a central record; only its file may live on one
+machine. A `Location` is `{record_id, role, where, path, rel_path, origin_path,
+local_path, host, owner, at_origin, local_copy, dirty, storage, state, reachable, reason,
+badge}`: `where` is `origin`, `local`, `elsewhere`, `not_here_yet`, `lost` or `missing`;
+`path` is what this machine reads (its local copy when it holds one), null when it cannot
+reach the file, and `reason` says so in a sentence. A `StorageState` is `{storage, state,
+where, host, owner, unsent, requests, badge, tooltip}`, from records alone.
+`work_versions.details` and `publish_versions.details` carry one as `storage`.
+
+#### `local.locate`
+`{handle, record_id: Id, role?: string | null}` → `Location`. A publish version's element by
+`role`, else its entry.
+
+#### `local.storage_state`
+`{handle, record_ids: Id[]}` → `{states: {[id]: StorageState}}`. No file system calls.
+
+#### `local.request_send`
+`{handle, record_id: Id, note?: string}` → `{annotation: Record}`. Ask to Send: a
+`sync_request` annotation on a version saved on another machine and not sent. Refused
+(`InvalidParams`) when the version needs no send.
+
+#### `local.requests`
+`{handle, mine?: boolean = true}` → `{requests: SyncRequest[]}`: pending Ask to Send
+requests on unsent versions (`{record_id, kind, number, work_id, host, owner, by, at, note,
+request_id}`), this person's own or everyone's.
+
+#### `local.mark_lost`
+`{handle, record_id: Id, reason?: string}` → `{annotation: Record}`. Its owner, or
+`configure`. Refused while the file is at the studio or on this machine.
+
+#### `local.mark_host_lost`
+`{handle, host: string, reason?: string}` → `{annotations: Record[]}`: every unsent version
+saved on `host`.
+
 ### events (live refresh)
 
 Every record written by anyone produces a `record.created` event in its writer's

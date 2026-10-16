@@ -32,6 +32,9 @@ class EngineContext:
     #: The studio whose settings the project inherits (``tik_manager5.engine.settings.Studio``),
     #: looked up when first needed; None when there is no studio folder.
     studio: Callable[[], Any] = field(default=lambda: None)
+    #: Where this machine reads a version's file (``tik_manager5.localization``): its
+    #: local copy when it holds one, else the project folder's. None: the project folder.
+    locator: Callable[[Record, str | None], Path] | None = None
 
     def project_id(self) -> str | None:
         projects = self.index.records("project")
@@ -108,6 +111,14 @@ class EngineContext:
 
     def abs_path(self, rel_path: str) -> Path:
         return self.project_root.joinpath(*rel_path.split("/"))
+
+    def file_path(self, record: Record, rel_path: str | None = None) -> Path:
+        """The path this machine reads a version's file from (``rel_path``, else its scene):
+        its local copy when this machine holds one (decision 0014), else the project's."""
+        rel = rel_path if rel_path is not None else str(record.body.get("scene_path") or "")
+        if self.locator is not None:
+            return self.locator(record, rel)
+        return self.abs_path(rel)
 
     def rel_path(self, path: str | os.PathLike[str]) -> str:
         """POSIX path relative to the project root. Raises ``ValueError`` if outside it."""

@@ -259,7 +259,15 @@ class WorkVersions:
                 f"v{number:03d} is published ({len(published)} publish version(s) reference it) "
                 "and is frozen; increment the version to keep your changes"
             )
-        handler.save(str(self.ctx.abs_path(work_version.body["scene_path"])))
+        path = self.ctx.file_path(work_version)
+        if work_version.body.get("storage") == "local" and not path.exists():
+            # Its file is on another machine, or gone: saving here would write a stray file
+            # at the studio (decision 0014).
+            raise IncrementVersionRequired(
+                f"v{number:03d} is not on this machine ({work_version.host} has it); "
+                "increment the version to keep your changes"
+            )
+        handler.save(str(path))
         return work_version
 
     def scene_changed(self, work_version_id: str, principal: Principal) -> bool:
@@ -291,7 +299,7 @@ class WorkVersions:
             work_id=work_version.parent_id or "",
             number=int(work_version.body.get("number", 0)),
             scene_path=scene_path,
-            abs_path=self.ctx.abs_path(scene_path),
+            abs_path=self.ctx.file_path(work_version, scene_path),
         )
 
     def context_for_path(
@@ -309,7 +317,9 @@ class WorkVersions:
             try:
                 rel = self.ctx.rel_path(abs_path)
             except ValueError:
-                return None
+                rel = _area_rel_path(self.ctx, abs_path)
+                if rel is None:
+                    return None
         else:
             found = root_map.relative(abs_path, self.ctx.project_root)
             if found is None:
@@ -364,6 +374,21 @@ class WorkVersions:
                 streams.abandoned_claims(self.ctx.store, wid, recorded, stale_after=stale_after)
             )
         return out
+
+
+def _area_rel_path(ctx: EngineContext, abs_path: str | os.PathLike[str]) -> str | None:
+    """The project-relative path of a file in this project's area of a Local Cache Folder
+    (decision 0014): its ``.tik-local.json`` marker names the project. None otherwise."""
+    from tik_manager5.localization.area import find_area_root
+
+    found = find_area_root(abs_path)
+    if found is None or found[1].get("project_id") != ctx.project_id():
+        return None
+    root = Path(os.path.abspath(found[0]))
+    try:
+        return Path(os.path.abspath(abs_path)).relative_to(root).as_posix()
+    except ValueError:
+        return None
 
 
 def _scene_hashes(path: Path, handler: Any) -> tuple[str | None, dict[str, list] | None]:

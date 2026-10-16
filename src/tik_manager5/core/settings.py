@@ -42,6 +42,7 @@ __all__ = [
     "TM4_CATEGORIES",
     "TM4_CATEGORY_PLUGINS",
     "InvalidSetting",
+    "LOCALIZATION_POLICIES",
     "Section",
     "SettingDef",
     "check_value",
@@ -443,6 +444,138 @@ _PATHS = _keys(
     ],
 )
 
+#: The studio's and the project's localization policy (decision 0014): whether artists may
+#: work in a Local Cache Folder and send only what is needed to the studio.
+LOCALIZATION_POLICIES = ("off", "optional", "default_on", "required")
+_LOCALIZATION = _keys(
+    "localization",
+    [
+        (
+            "policy",
+            "combo",
+            "off",
+            "Localization",
+            "off: every file is saved in the project folder. optional: each artist may "
+            "turn on Localization for this project. default_on: on unless the artist turns "
+            "it off. required: on for everyone. On a plain share this is honoured by every "
+            "Tik Manager client but cannot be forced.",
+            LOCALIZATION_POLICIES,
+        ),
+        (
+            "cache_works",
+            "boolean",
+            True,
+            "Cache Work Files",
+            "Work versions may be saved in the artist's Local Cache Folder and sent to the "
+            "studio later. Their records and thumbnails go to the studio at once.",
+        ),
+        (
+            "cache_publishes",
+            "boolean",
+            False,
+            "Cache Publish Files",
+            "Publish versions may stay on the artist's machine until sent (TM4's Cache "
+            "Publish Files). Live, Promote and tracker posts wait until the package arrives.",
+        ),
+        (
+            "publish_staging",
+            "combo",
+            "local_then_send",
+            "Publish staging",
+            "local_then_send: a publish is extracted on the artist's machine and recorded "
+            "only once the whole package is at the studio and verified. direct: extracted "
+            "straight into the project folder.",
+            ("local_then_send", "direct"),
+        ),
+        (
+            "send_source_on_publish",
+            "boolean",
+            True,
+            "Send source on publish",
+            "Send the work version a publish was made from to the studio with it.",
+        ),
+        (
+            "auto_send_latest",
+            "boolean",
+            False,
+            "Auto-send latest",
+            "Send each work's newest work version to the studio in the background.",
+        ),
+        (
+            "max_unsent_days",
+            "integer",
+            0,
+            "Warn after days unsent",
+            "Warn the artist when a work version has stayed only on their machine this "
+            "many days. 0: never.",
+        ),
+        (
+            "keep_local_after_send",
+            "boolean",
+            True,
+            "Keep local copy after send",
+            "Keep the local copy as the artist's working file after it is sent; Free Local "
+            "Space removes it later.",
+        ),
+    ],
+)
+
+#: The artist's own localization choices on this machine (TM4's Localization settings),
+#: clamped by the project's or studio's policy.
+_LOCAL_CACHE = _keys(
+    "local_cache",
+    [
+        (
+            "enabled",
+            "boolean",
+            False,
+            "Localization",
+            "Work in a Local Cache Folder on this machine and send only what is needed to "
+            "the studio. The project's policy may turn it on or off for you.",
+        ),
+        (
+            "cache_folder",
+            "path",
+            "",
+            "Local Cache Folder",
+            "Where local work is kept, one folder per project. Empty uses the default "
+            "folder on this machine. Never a project, studio or Dropbox/Drive folder.",
+        ),
+        ("cache_works", "boolean", True, "Cache Work Files", "Save work versions locally."),
+        (
+            "cache_publishes",
+            "boolean",
+            False,
+            "Cache Publish Files",
+            "Keep publish versions on this machine until sent, when the project allows it.",
+        ),
+        (
+            "projects",
+            "dict",
+            {},
+            "Projects",
+            "Localization per project, by project id: true or false. A project not listed "
+            "follows the switch above.",
+        ),
+        (
+            "pull_on_open",
+            "boolean",
+            True,
+            "Make available before opening",
+            "Copy a scene into the Local Cache Folder before opening it, so it is not "
+            "opened over a VPN.",
+        ),
+        (
+            "cache_limit_gb",
+            "integer",
+            0,
+            "Cache limit (GB)",
+            "Free Local Space keeps the folder under this size, removing the least "
+            "recently used copies that are safe at the studio. 0: no limit.",
+        ),
+    ],
+)
+
 #: Every section, in the order the hub's Settings window lists them.
 SECTIONS: dict[str, Section] = {
     s.name: s
@@ -516,6 +649,21 @@ SECTIONS: dict[str, Section] = {
             "studio's, then the project's on top. A category's own settings, metadata a "
             "setting follows, and the artist's edit in the Publish window come after.",
             definitions=True,
+        ),
+        Section(
+            "local_cache",
+            "Localization",
+            ("user",),
+            "Work locally and send only what is needed to the studio (decision 0014).",
+            _LOCAL_CACHE,
+        ),
+        Section(
+            "localization",
+            "Localization Policy",
+            ("project", "studio"),
+            "Whether artists may work in a Local Cache Folder, and what goes local "
+            "(decision 0014).",
+            _LOCALIZATION,
         ),
     )
 }

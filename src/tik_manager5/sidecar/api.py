@@ -1805,18 +1805,25 @@ def _type_of(record: Record, index=None) -> str:
 
 
 def _project_file(
-    engine: Engine, rel_path: Any, check: bool = True, folder: bool = False
+    engine: Engine,
+    rel_path: Any,
+    check: bool = True,
+    folder: bool = False,
+    record: Record | None = None,
 ) -> dict[str, Any] | None:
     """``{abs_path, exists}`` for a project-relative POSIX path, or None when the path
     is empty or would leave the project root (``folder``: the path is a bundle's folder).
     Unchecked, ``exists`` is None: no file system call, which matters for hundreds of
-    versions on a share."""
+    versions on a share. With the version's ``record``, checked, the path is where this
+    machine reads it: its local copy when it holds one (decision 0014)."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         return None
     root = Path(os.path.abspath(engine.project_root))
     target = Path(os.path.abspath(engine.ctx.abs_path(rel_path)))
     if target != root and root not in target.parents:
         return None
+    if record is not None and check:
+        target = Path(os.path.abspath(engine.ctx.file_path(record, rel_path)))
     exists = (target.is_dir() if folder else target.is_file()) if check else None
     return {"abs_path": str(target), "exists": exists}
 
@@ -1847,12 +1854,14 @@ def _readable(engine: Engine, record_id: str) -> bool:
 def _files_exist(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     _project, engine = _engine(api, p)
     root = Path(os.path.abspath(engine.project_root))
+    local = engine.local._area_if_any()  # files in this machine's Local Cache Folder
+    area = Path(os.path.abspath(local.root)) if local is not None else None
     out: dict[str, bool] = {}
     for raw in p["paths"]:
         if not isinstance(raw, str) or not raw:
             continue
         target = Path(os.path.abspath(raw))
-        inside = root in target.parents
+        inside = root in target.parents or (area is not None and area in target.parents)
         out[raw] = bool(inside and (target.is_file() or target.is_dir()))
     return {"exists": out}
 
@@ -2022,6 +2031,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                 work_version.body.get("scene_path"),
                 check,
                 folder=bool(work_version.body.get("folder")),  # a folder work (TM5-107)
+                record=work_version,
             )
             out.append(
                 {
@@ -2043,6 +2053,8 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
+                    # Where its file is, from records alone (decision 0014).
+                    "storage": engine.local.storage_state([work_version.id]).get(work_version.id),
                     **_latest_preview(engine, previews_of(index, work_version)),
                 }
             )
@@ -2075,10 +2087,14 @@ def _input_dict(index, input_id: Any) -> dict[str, Any]:
 
 
 def _element_dict(
-    engine: Engine, element: Mapping[str, Any], entry: Any, check: bool = True
+    engine: Engine,
+    element: Mapping[str, Any],
+    entry: Any,
+    check: bool = True,
+    record: Record | None = None,
 ) -> dict[str, Any]:
     bundled = bool(element.get("bundled"))
-    found = _project_file(engine, element.get("path"), check, folder=bundled)
+    found = _project_file(engine, element.get("path"), check, folder=bundled, record=record)
     pieces = element.get("pieces") if isinstance(element.get("pieces"), Mapping) else {}
     return {
         "bundled": bundled,
@@ -2155,7 +2171,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         for pv in found:
             body = pv.body
             elements = [
-                _element_dict(engine, e, body.get("entry"), check)
+                _element_dict(engine, e, body.get("entry"), check, pv)
                 for e in body.get("elements") or []
                 if isinstance(e, Mapping)
             ]
@@ -2172,6 +2188,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),
+                    "storage": engine.local.storage_state([pv.id]).get(pv.id),
                 }
             )
     return {
@@ -2450,6 +2467,7 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 # (making a project before one is open), settings.* (user, project and studio settings),
 # tracker.* (production trackers) and workflows.* (publish workflows).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
+from tik_manager5.sidecar import local as _local  # noqa: E402, F401 (local work, decision 0014)
 from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
 from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401

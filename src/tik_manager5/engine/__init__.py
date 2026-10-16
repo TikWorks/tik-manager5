@@ -117,6 +117,7 @@ class Engine:
         presence_tracker: PresenceTracker | None = None,
         numbering: Numbering | None = None,
         studio: Studio | None | str = "auto",
+        local_files: str | os.PathLike[str] | None = None,
     ):
         """``index`` is any ``IndexPort``, or a ``LocalCache`` (wrapped in ``CacheIndex``).
         By default the policy's index is reused when it reads this store, else a
@@ -139,6 +140,9 @@ class Engine:
         settings give it. ``studio`` is the studio whose settings the project inherits
         (``tik_manager5.engine.settings``): ``"auto"`` finds it from the user's settings or
         ``TIK_STUDIO`` when first needed, None means none.
+
+        ``local_files`` fixes this machine's Local Cache Folder (decision 0014); by default
+        the user's ``local_cache.cache_folder`` setting, else the default folder.
         """
         if index is None:
             index = getattr(policy, "index", None)
@@ -163,6 +167,11 @@ class Engine:
         self._studio: Studio | None = None if self._studio_auto else studio  # type: ignore[assignment]
         self._studio_lock = threading.Lock()
         self.ctx.studio = self.studio
+        from tik_manager5.localization.locate import Localizer
+
+        #: Local work (decision 0014): this machine's area, its files DB and ``locate``.
+        self.local = Localizer(self, local_files)
+        self.ctx.locator = self.local.readable_path
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
@@ -196,6 +205,7 @@ class Engine:
         cache_path: str | os.PathLike[str] | None = None,
         numbering: Numbering | None = None,
         studio: Studio | None | str = "auto",
+        local_files: str | os.PathLike[str] | None = None,
         **store_options: Any,
     ) -> Engine:
         """An engine on a project folder: ``FileStore(<root>/.tik, actor_for(principal, host))``.
@@ -218,6 +228,7 @@ class Engine:
             host=host,
             numbering=numbering,
             studio=studio,
+            local_files=local_files,
         )
 
     @property
@@ -793,7 +804,15 @@ class Engine:
         return self.work_versions.scene_changed(work_version_id, self.principal)
 
     def open_work_version(self, work_version_id: str) -> OpenContext:
-        return self.work_versions.open_work_version(work_version_id, self.principal)
+        """Where the scene is, for this machine. Raises ``FileUnreachable`` (with the
+        reason) when it is on another machine, not here yet or lost (decision 0014)."""
+        opened = self.work_versions.open_work_version(work_version_id, self.principal)
+        found = self.local.locate(work_version_id)
+        if found.where in ("elsewhere", "not_here_yet", "lost"):
+            from tik_manager5.localization.storage import FileUnreachable
+
+            raise FileUnreachable(found.reason)
+        return opened
 
     def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
         """The work version whose scene file is ``abs_path``, or None. An indexed lookup.
@@ -974,6 +993,62 @@ class Engine:
         from tik_manager5.engine.dependencies import dependency_tree
 
         return dependency_tree(self, record_id, direction, depth)
+
+    # Local work (decision 0014) -------------------------------------------------
+    def localization(self, *, fresh: bool = False):
+        """The localization in effect for this person in this project
+        (``tik_manager5.localization.Effective``)."""
+        return self.local.effective(fresh=fresh)
+
+    def local_area(self):
+        """This project's area in this machine's Local Cache Folder, or None."""
+        return self.local.area()
+
+    def locate(self, record_id: str, role: str | None = None):
+        """Where a work version's scene, or a publish version's element (``role``, else its
+        entry), is for this machine: a ``tik_manager5.localization.Location`` with
+        ``where`` (origin, local, elsewhere, not_here_yet, lost, missing), the path to read
+        (or None) and a sentence. Never raises for an unreachable file."""
+        self.authorize("read", record_id)
+        return self.local.locate(record_id, role)
+
+    def storage_state(self, record_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Where each version's file is, from records alone (no file system calls): for
+        lists of hundreds of versions on a share."""
+        ids = list(record_ids)
+        for record_id in ids:
+            self.authorize("read", record_id)
+        return self.local.storage_state(ids)
+
+    def mark_lost(self, record_id: str, reason: str = "") -> Record:
+        """Declare a version's file unrecoverable (its owner, or a configure holder)."""
+        from tik_manager5.localization.actions import mark_lost
+
+        return mark_lost(self, record_id, reason)
+
+    def mark_host_lost(self, host: str, reason: str = "") -> list[Record]:
+        """Mark every unsent version saved on ``host`` as lost (a dead workstation)."""
+        from tik_manager5.localization.actions import mark_host_lost
+
+        return mark_host_lost(self, host, reason)
+
+    def request_send(self, record_id: str, note: str = "") -> Record:
+        """Ask to Send: ask the owner of a version saved on their machine to send it."""
+        from tik_manager5.localization.actions import request_send
+
+        return request_send(self, record_id, note)
+
+    def sync_requests(self, owner: str | None = None) -> list[dict[str, Any]]:
+        """Pending Ask to Send requests (on ``owner``'s versions; anyone's when None)."""
+        from tik_manager5.localization.actions import sync_requests
+
+        return sync_requests(self, owner)
+
+    def unsent_versions(self, host: str | None = None) -> list[Record]:
+        """Versions saved on a machine (``host``, else any) and never sent."""
+        from tik_manager5.localization.actions import unsent_versions
+
+        return unsent_versions(self, host)
 
     # Presence --------------------------------------------------------------
     def open_presence(self, work_id: str, work_version_id: str | None = None, **info: Any) -> None:

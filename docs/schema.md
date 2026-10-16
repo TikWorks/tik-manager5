@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `storage` and `sync_request` (work and publish versions; see Local work), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
@@ -290,6 +290,44 @@ the built-in default.
   not used and the publish says so.
 - The studio record lives in the studio folder's own store, `<studio folder>/.tik-studio`, and
   has a fixed id so concurrent first writers create one record.
+
+### Local work
+
+Decision 0014 and `docs/design/local-work.md` (`tik_manager5.localization`). Every work
+version and publish version is a central write-once record with a centrally claimed
+number; only its file may live on one machine.
+
+- `work_version.body.storage` and `publish_version.body.storage` are `origin` (the project
+  folder) or `local` (the author's Local Cache Folder), written once when the version is
+  made. Absent means `origin`. The envelope's `host` names the machine that holds a local
+  file and `body.author` its owner. `scene_path` and element paths stay project-relative;
+  records never hold an absolute or local path.
+- `storage` (a reserved annotation on a work or publish version, written only by
+  `tik_manager5.localization`): `{state: "origin", sha256, size}` after a verified Send to
+  Studio (a publish version also `elements: {role: sha256}`), `{state: "lost", reason}`
+  when its owner or a configure holder declares the file unrecoverable (action
+  `mark_lost`), `{state: "purged", sha256, size, reason}` after a purge at the studio
+  (`purge_files`). The latest change wins; facts beat claims: a file found at the studio
+  is reported there whatever the annotation says.
+- `sync_request` (on a work or publish version): `{note}`, Ask to Send. A log like `note`:
+  every request is kept, and a send satisfies them all. Needs `read_files`
+  (`request_send`).
+- `Engine.locate(record_id, role=None)` answers where the file is for this machine:
+  `origin`, `local`, `elsewhere` (with host and owner), `not_here_yet` (sent, not synced
+  here yet), `lost` or `missing`, the path to read and a sentence.
+  `Engine.storage_state(ids)` answers from records alone for lists.
+- Each machine's Local Cache Folder holds one area per project,
+  `<folder>/<project name>-<last 12 hex of the project id>/`, mirroring the project's
+  relative paths, with a `.tik-local.json` marker (`{schema_version, project_id,
+  project_name, origin_roots: {host: path}, machine_id}`), and
+  `.tik-local/local.sqlite` (the local files DB and transfer queue).
+- Settings: `localization` (project and studio) is the policy: `policy` (`off`,
+  `optional`, `default_on`, `required`), `cache_works`, `cache_publishes`,
+  `publish_staging` (`local_then_send`, `direct`), `send_source_on_publish`,
+  `auto_send_latest`, `max_unsent_days`, `keep_local_after_send`. `local_cache` (the
+  user's own file) is the artist's choice: `enabled`, `cache_folder`, `cache_works`,
+  `cache_publishes`, `projects` (`{project id: bool}`), `pull_on_open`,
+  `cache_limit_gb`. The effective value is the artist's choice clamped by the policy.
 
 ## Project templates
 

@@ -1503,8 +1503,16 @@ class Session:
         self._checked[name] = (entry, result, runner, context)
         return entry
 
+    def _scene_file(self, ctx) -> str:
+        """The open work version's scene file as this machine reads it: its local copy when
+        localized (decision 0014), else the project folder's."""
+        record = self.engine.index.find(getattr(ctx, "work_version_id", "") or "")
+        if record is None:
+            return os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        return str(self.engine.ctx.file_path(record, ctx.scene_path))
+
     def _publish_scene_copy(self, ctx, notes):
-        source = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        source = self._scene_file(ctx)
 
         def extract(directory):
             target = os.path.join(str(directory), os.path.basename(source))
@@ -1768,7 +1776,7 @@ class Session:
         """The saved scene's content hash, so unchanged steps can be reused; None if unread."""
         from tik_manager5.workflows.runs import hash_path
 
-        path = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        path = self._scene_file(ctx)
         try:
             return "sha256:" + hash_path(path)[0]
         except OSError:
@@ -2404,7 +2412,10 @@ class Session:
         if record is None or record.kind != "work_version":
             return ActionResult(mode, False, "There is no work version %s." % work_version_id)
         number = int(record.body.get("number", 0))
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(record.body["scene_path"])))
+        found = self.engine.locate(record.id)
+        if not found.reachable and found.where != "missing":
+            return ActionResult(mode, False, found.reason)
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(record)))
         if not os.path.isfile(abs_path):
             return ActionResult(mode, False, "%s is missing on disk." % abs_path)
         work = index.get(record.parent_id)
@@ -2551,7 +2562,7 @@ class Session:
         info = self.handler.ingest_info(nodes[0]) or {}
         mode = info.get("mode") or "reference"
         number = int(target.body.get("number", 0))
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(target.body["scene_path"])))
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(target)))
         rest = []
         try:
             for node in nodes:
@@ -2638,7 +2649,7 @@ class Session:
             "work_name": index.label(work.id) if work is not None else "",
             "category": index.label(category.id) if category is not None else "",
         }
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(picked[0].get("path"))))
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(record, picked[0].get("path"))))
         return record, picked[0], abs_path, source
 
     def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):

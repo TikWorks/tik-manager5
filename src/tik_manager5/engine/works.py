@@ -242,7 +242,7 @@ class Works:
             raise ValueError("say what this snapshot is: a snapshot publish needs notes")
         self.ctx.authorize(principal, "publish", work_version_id)
         work_version = self.ctx.get(work_version_id, "work_version")
-        source = self.ctx.abs_path(work_version.body["scene_path"])
+        source = self.ctx.file_path(work_version)
         if not source.exists():
             raise SourceFileError(f"the file of this work version is missing: {source}")
         # The work version must still be what was saved (TM5-106): check before a number

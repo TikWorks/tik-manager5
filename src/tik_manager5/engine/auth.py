@@ -99,6 +99,17 @@ ACTIONS: dict[str, str] = {
     "annotate.thumbnail": "review",
     "preview_own": "write_work_versions",
     "annotate.preview": "review",
+    # Local work (decision 0014). Sending a version to the studio: its author (or anyone
+    # with configure) on the machine that holds it; a publish version needs ``publish``.
+    "send_version": "write_work_versions",
+    "annotate.storage": "write_work_versions",
+    # Declaring a version's file unrecoverable: the author, or a configure holder.
+    "mark_lost": "write_work_versions",
+    # Ask to Send: anyone who may read the file asks its owner to send it.
+    "request_send": "read_files",
+    "annotate.sync_request": "read_files",
+    # Removing files at the studio for good, recorded as ``purged`` storage.
+    "purge_files": "configure",
 }
 
 
