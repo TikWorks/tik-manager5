@@ -1824,6 +1824,8 @@ def _project_file(
         return None
     if record is not None and check:
         target = Path(os.path.abspath(engine.ctx.file_path(record, rel_path)))
+    elif record is not None:  # unchecked: where the records say, no file system call
+        target = Path(os.path.abspath(engine.local.expected_path(record, rel_path)))
     exists = (target.is_dir() if folder else target.is_file()) if check else None
     return {"abs_path": str(target), "exists": exists}
 

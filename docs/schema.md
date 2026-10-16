@@ -333,6 +333,13 @@ number; only its file may live on one machine.
   (its file not in the project) to `storage: "local"`; `meta.tm4.localized` is kept but
   never TM4's absolute `localized_path`. Such a publish version is never made live or
   promoted, and the report lists each one (`localized`) with TM4's cache path.
+- What teammates see (TM5-135) comes from records: `storage_state` gives each version a
+  badge (Local (not sent), Changed since sent, At studio, On HOST (not sent), Not here yet,
+  Lost, Missing) and a sentence; never a local folder or user name of another machine.
+  A hub with the project open writes a presence note on the project record (`{user, name,
+  host, pid, interval, hub: true}`), so "Anil's hub is open now" is known.
+  `Engine.latest_work_version(work_id, reachable=True)` is the newest version this machine
+  can open.
 - `sync_request` (on a work or publish version): `{note}`, Ask to Send. A log like `note`:
   every request is kept, and a send satisfies them all. Needs `read_files`
   (`request_send`).

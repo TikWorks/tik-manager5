@@ -1909,7 +1909,8 @@ local_path, host, owner, at_origin, local_copy, dirty, storage, state, reachable
 badge}`: `where` is `origin`, `local`, `elsewhere`, `not_here_yet`, `lost` or `missing`;
 `path` is what this machine reads (its local copy when it holds one), null when it cannot
 reach the file, and `reason` says so in a sentence. A `StorageState` is `{storage, state,
-where, host, owner, unsent, requests, badge, tooltip}`, from records alone.
+where, host, owner, unsent, requests, badge, tooltip, hub_open}`, from records alone
+(`hub_open`: the owner's hub has the project open on that machine now, from presence).
 `work_versions.details` and `publish_versions.details` carry one as `storage`.
 
 #### `local.status`
@@ -1966,6 +1967,24 @@ this machine and never sent (Send All). A `SendResult` is `{record_id, ok, messa
 outcome, size, sha256, annotation_id}`; `outcome` is `sent`, `already`, `replaced` or
 `refused`. One refusal never stops the others. With neither `record_ids` nor `all`:
 `InvalidParams`.
+
+#### `local.overview`
+`{handle}` → `{counts: {[id]: integer}, mine_here: Id[], requests: SyncRequest[], hubs:
+{[host]: string[]}, effective}`. For the hub: unsent versions counted on every subproject,
+task, category, work and publish above them (the tree's and work rows' "N not sent"), this
+person's unsent versions on this machine (Send All), the Ask to Send requests waiting for
+them ("Bob asked for v009 [Send]"), whose hub is open on which machine, and the
+localization in effect. Records and presence notes only.
+
+#### `local.hub_heartbeat`
+`{handle, open?: boolean = true}` → `{}`. A presence note on the project record saying this
+person's hub has it open (the hub sends one a minute); `open: false` clears it. Liveness is
+judged from heartbeats seen to change, never from clocks.
+
+#### `local.latest_reachable`
+`{handle, work_id: Id}` → `{record: Record | null, newer: Location[]}`: the newest work
+version this machine can open, and the newer ones it cannot (each `Location` with its
+`number`). Open and Increment start from it; the hub selects it and names the newer ones.
 
 ### events (live refresh)
 

@@ -594,6 +594,14 @@ what is needed to the project folder on the share. This saves space, time and ba
    Files**, then in **User > Localization** tick **Cache Publish Files** too. Publish again:
    the panel says "It is on this machine (not sent to the studio)." and the hub does not make
    it live. Run `tik local send C:\TikTest\Demo --all`: the publish arrives and goes live.
+10. What teammates see (needs a second Windows user or machine with its own Local Cache
+    Folder, sharing `C:\TikTest\Demo`): save a work version there without sending it. In
+    your hub the tree says "1 not sent" next to the task, the version row has an orange
+    "On <their machine> (not sent)" badge (hover it: it says who has it and whether their
+    hub is open), and the details' **Open** button is greyed out with the reason. The hub
+    selects the newest version you can open. Click **Ask to Send...**, type a note, click
+    **Ask**: their hub shows "<you> asked for ... v00N" with a **Send** button. **?** next to
+    **Not sent** explains every badge; **Not sent** lists only works with unsent versions.
 
 ---
 

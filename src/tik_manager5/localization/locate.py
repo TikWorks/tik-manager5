@@ -315,13 +315,118 @@ class Localizer:
         reason = f"{what} is missing: {shown} is not in the project folder."
         return Location(where="missing", path=None, reason=reason, **common)
 
+    def expected_path(self, record: Record, rel_path: str) -> Path:
+        """Where this machine would read ``rel_path`` of ``record`` judging by records
+        alone (no file system call): its Local Cache Folder for a version saved here and
+        not sent, else the project folder."""
+        origin = self.engine.ctx.abs_path(rel_path)
+        if body_storage(record) != "local" or record.host != self.engine.ctx.host:
+            return origin
+        annotation = storage_annotation(self.engine.index, record.id)
+        if annotation and annotation.get("state") == "origin":
+            return origin
+        area = self.area(record)
+        return area.path(rel_path) if area is not None else origin
+
     def storage_state(self, record_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
-        """Where each version's file is from records alone (no file system calls)."""
+        """Where each version's file is from records alone (no file system calls), with
+        ``hub_open`` when its owner's hub is open on the machine that holds it now."""
         out: dict[str, dict[str, Any]] = {}
         index = self.engine.index
+        hubs: dict[str, list[str]] | None = None
         for record_id in record_ids:
             record = index.find(record_id)
             if record is None or record.kind not in ("work_version", "publish_version"):
                 continue
-            out[record_id] = storage_state(index, record, self.engine.ctx.host)
+            state = storage_state(index, record, self.engine.ctx.host)
+            state["hub_open"] = False
+            if state["where"] == "elsewhere":
+                hubs = self.hubs_open() if hubs is None else hubs
+                if state["owner"] in hubs.get(state["host"], []):
+                    state["hub_open"] = True
+                    state["tooltip"] += (
+                        f" {state['owner']}'s hub is open on {state['host']} now: Ask to Send "
+                        "reaches them."
+                    )
+            out[record_id] = state
         return out
+
+    # The hub's presence: "Anil's hub is open now" ------------------------------------
+
+    def hub_heartbeat(self, open_: bool = True) -> None:
+        """Say "my hub has this project open" (a presence note on the project record,
+        refreshed every ``heartbeat_interval``), or clear it."""
+        project = self.project()
+        if project is None:
+            return
+        engine = self.engine
+        if not open_:
+            engine.store.clear_presence(project.id)
+            return
+        engine.store.write_presence(
+            project.id,
+            {
+                "user": engine.principal.id,
+                "name": engine.principal.display_name,
+                "host": engine.ctx.host,
+                "pid": os.getpid(),
+                "interval": engine.heartbeat_interval,
+                "hub": True,
+            },
+        )
+
+    def hubs_open(self) -> dict[str, list[str]]:
+        """``{host: [user ids]}`` whose hub has this project open now, judged by this
+        engine's presence tracker (heartbeats seen to change, never a wall clock)."""
+        project = self.project()
+        if project is None:
+            return {}
+        engine = self.engine
+        try:
+            seen = engine.presence.observe(project.id, engine.store.read_presence(project.id))
+        except Exception:  # noqa: BLE001 - presence is advisory
+            return {}
+        out: dict[str, list[str]] = {}
+        for item in seen:
+            note = item.presence
+            if item.live and note.info.get("hub"):
+                out.setdefault(str(note.host or ""), []).append(str(note.user or ""))
+        return out
+
+    def latest_reachable(self, work_id: str) -> tuple[Record | None, list[Record]]:
+        """The newest work version of ``work_id`` this machine can open, and the newer ones
+        it cannot (saved on another machine and not sent, lost...), newest first."""
+        versions = sorted(
+            self.engine.index.work_versions(work_id),
+            key=lambda r: int(r.body.get("number", 0)),
+            reverse=True,
+        )
+        skipped: list[Record] = []
+        for record in versions:
+            if self.locate(record.id).reachable:
+                return record, skipped
+            skipped.append(record)
+        return None, skipped
+
+    def overview(self) -> dict[str, Any]:
+        """For the hub: unsent versions counted on every node and work above them,
+        this person's unsent versions on this machine, the Ask to Send requests waiting
+        for them, and whose hub is open where."""
+        from tik_manager5.localization.actions import sync_requests, unsent_versions
+
+        engine = self.engine
+        index = engine.index
+        counts: dict[str, int] = {}
+        mine_here = []
+        for record in unsent_versions(engine):
+            for ancestor in index.lineage(record.id)[1:]:
+                counts[ancestor] = counts.get(ancestor, 0) + 1
+            if record.host == engine.ctx.host and owner_of(record) == engine.principal.id:
+                mine_here.append(record.id)
+        return {
+            "counts": counts,
+            "mine_here": mine_here,
+            "requests": sync_requests(engine, engine.principal.id),
+            "hubs": self.hubs_open(),
+            "effective": self.effective().to_dict(),
+        }

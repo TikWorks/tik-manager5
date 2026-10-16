@@ -37,6 +37,7 @@ from tik_manager5_hub.actions import DccActions, StructureActions, VersionAction
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.local_work import LocalWorkActions
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
@@ -64,7 +65,7 @@ def _type_card(path_or_ext: str) -> str:
     return ext.upper()[:6]
 
 
-class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
+class MainWindow(StructureActions, LocalWorkActions, VersionActions, DccActions, QMainWindow):
     def __init__(
         self,
         api: HubApi,
@@ -149,6 +150,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.start_page.new_project_requested.connect(self.new_project)
         self.start_page.import_tm4_requested.connect(self.import_tm4_project)
         self.start_page.set_recent(settings.recent_projects)
+        self.setup_local_work()  # local work (TM5-135): badges, Send, Ask to Send
         self._update_project_ui()
 
     # -- layout --------------------------------------------------------------------------
@@ -761,6 +763,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             str((self.api.project or {}).get("actor") or ""), (self.api.dcc or {}).get("name")
         )
         self.works_panel.set_works(works, select_work)
+        self.apply_local_counts()
 
     def _category_label(self, category: dict[str, Any], node_kind: str, several: bool) -> str:
         """A work row's category line: ``Animation`` under a task, ``anim / Animation``
@@ -810,7 +813,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             else:
                 versions = [self._decorate_publish_version(v) for v in found]
             versions.sort(key=lambda v: v["number"], reverse=True)
-            self.works_panel.set_versions(versions, select_version)
+            versions, chosen = self.local_versions(versions, select_version)
+            self.works_panel.set_versions(versions, chosen)
 
         def failed(exc):
             if token == self._versions_token:
@@ -994,6 +998,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 version["source_text"] = f"Work version v{number:03d}" if number else ""
             self.details.show_publish_version(work, version)
             self.load_ingestors()
+        self.show_local_state(version)
 
     def settle(self, timeout: float = 15.0) -> bool:
         """Process events until no background read is in flight (tests, benchmarks and

@@ -135,6 +135,8 @@ class _WorkDelegate(_RowDelegate):
             line = f"{work['category_label']}  ·  {line}"
         if omitted:
             line = f"{line}  ·  {'publish ' if work.get('publish_omitted') else ''}omitted"
+        if work.get("unsent"):  # local work (TM5-135): versions only on a machine
+            line = f"{line}  ·  {work['unsent']} not sent"
         painter.setPen(QColor(palette.muted))
         metrics = painter.fontMetrics()
         room = max(0, end - x)
@@ -345,6 +347,9 @@ class WorksPanel(QFrame):
         tools.addWidget(self.sort_button)
         self._show_sort()
         layout.addLayout(tools)
+        self.tools = tools
+        #: One more test a work must pass to be listed (the hub's "Not sent", TM5-135).
+        self.extra_filter = None
 
         self.lists = QWidget()
         columns = QHBoxLayout(self.lists)
@@ -492,7 +497,7 @@ class WorksPanel(QFrame):
 
     def shown_works(self) -> list[dict[str, Any]]:
         chips = {k: c.isChecked() and c.isEnabled() for k, c in self.chips.items()}
-        return filter_works(
+        works = filter_works(
             self._all_works,
             self.work_filter.text(),
             me=self.me,
@@ -500,6 +505,9 @@ class WorksPanel(QFrame):
             sort=self.sort,
             **chips,
         )
+        if self.extra_filter is not None:
+            works = [w for w in works if self.extra_filter(w)]
+        return works
 
     def _refilter_works(self) -> None:
         self._fill_works(self.shown_works(), (self.selected_work() or {}).get("id"))
@@ -565,7 +573,9 @@ class WorksPanel(QFrame):
         for version in versions:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, version)
-            item.setToolTip(deleted_text(version.get("deleted_info")))
+            item.setToolTip(
+                deleted_text(version.get("deleted_info")) or str(version.get("tooltip") or "")
+            )
             self.versions.addItem(item)
             if version["id"] == current:
                 chosen = item

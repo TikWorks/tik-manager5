@@ -279,7 +279,10 @@ class Engine:
         project_id = self.ctx.project_id()
         if project_id is None:
             raise WrongKind("this store has no project record to hold settings")
-        return self.annotate(project_id, st.field_for(section, key), value)
+        written = self.annotate(project_id, st.field_for(section, key), value)
+        if section == "localization":
+            self.local.forget_settings()  # what a save or publish does changes at once
+        return written
 
     def refresh(self) -> None:
         self.index.refresh()
@@ -838,7 +841,12 @@ class Engine:
         """True once the work version was published: ``save`` over it is refused."""
         return self.work_versions.is_frozen(work_version_id, self.principal)
 
-    def latest_work_version(self, work_id: str) -> Record | None:
+    def latest_work_version(self, work_id: str, *, reachable: bool = False) -> Record | None:
+        """The newest work version; with ``reachable`` the newest this machine can open
+        (decision 0014: a newer one may be on another machine, not sent yet)."""
+        if reachable:
+            self.authorize("read", work_id)
+            return self.local.latest_reachable(work_id)[0]
         return self.work_versions.latest(work_id, self.principal)
 
     def abandoned_claims(

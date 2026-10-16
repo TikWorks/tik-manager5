@@ -121,6 +121,8 @@ class _NodeDelegate(QStyledItemDelegate):
             extra = (extra + "  omitted").strip()
         if node.get("conflicts"):
             extra = (extra + "  conflict").strip()
+        if node.get("unsent"):  # local work (TM5-135)
+            extra = (extra + f"  {node['unsent']} not sent").strip()
         if extra:
             small = resized(option.font, -2)
             painter.setFont(small)

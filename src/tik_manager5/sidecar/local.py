@@ -205,3 +205,57 @@ def _local_send(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 raise InvalidParams("name the versions to send, or all: true")
             results = engine.send(ids)
         return {"results": [r.to_dict() for r in results]}
+
+
+@method(
+    "local.overview",
+    "For the hub: unsent versions counted on every subproject, task, category, work and "
+    "publish above them, this person's unsent versions on this machine (Send All), the Ask "
+    "to Send requests waiting for them, whose hub is open where, and the localization in "
+    "effect. From records and presence notes only.",
+    (HANDLE,),
+    result="{counts: {[id]: integer}, mine_here: Id[], requests: SyncRequest[], "
+    "hubs: {[host]: string[]}, effective}",
+)
+def _local_overview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return engine.local.overview()
+
+
+@method(
+    "local.hub_heartbeat",
+    "Say this person's hub has the project open (a presence note, refreshed every "
+    "heartbeat interval), so the owner of an unsent version is shown as reachable; "
+    "open: false clears it.",
+    (HANDLE, Param("open", "boolean", required=False, default=True)),
+    result="{}",
+)
+def _local_hub_heartbeat(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.local.hub_heartbeat(bool(p["open"]))
+        return {}
+
+
+@method(
+    "local.latest_reachable",
+    "The newest work version of a work this machine can open, and the newer ones it "
+    "cannot (on another machine and not sent, lost...), newest first, each with its "
+    "Location. Open and Increment start from it.",
+    (HANDLE, Param("work_id", "id")),
+    result="{record: Record | null, newer: Location[]}",
+)
+def _local_latest_reachable(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        engine.authorize("read", p["work_id"])
+        record, newer = engine.local.latest_reachable(p["work_id"])
+        return {
+            "record": record_dict(record) if record is not None else None,
+            "newer": [
+                {**engine.locate(r.id).to_dict(), "number": int(r.body.get("number", 0))}
+                for r in newer
+            ],
+        }

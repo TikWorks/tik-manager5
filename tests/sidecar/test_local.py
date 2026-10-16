@@ -71,3 +71,18 @@ def test_send_and_send_all(api, opened, monkeypatch, tmp_path):
     assert [r["record_id"] for r in results] == [two.id] and results[0]["ok"]
     assert opened["call"]("local.send", all=True)["results"] == []
     assert opened["call"]("local.locate", record_id=two.id)["where"] == "origin"
+
+
+def test_overview_heartbeat_and_latest_reachable(api, opened):
+    record = _local_version(api, opened)
+    seen = opened["call"]("local.overview")
+    assert seen["counts"][opened["work"]["id"]] == 1 and seen["mine_here"] == []
+    assert seen["hubs"] == {}
+    opened["call"]("local.hub_heartbeat")
+    hubs = opened["call"]("local.overview")["hubs"]
+    assert list(hubs.values()) == [["arda"]]
+    opened["call"]("local.hub_heartbeat", open=False)
+    assert opened["call"]("local.overview")["hubs"] == {}
+    found = opened["call"]("local.latest_reachable", work_id=opened["work"]["id"])
+    assert [(n["number"], n["where"]) for n in found["newer"]] == [(7, "elsewhere")]
+    assert found["record"] is None or found["record"]["id"] != record.id
