@@ -965,6 +965,59 @@ def _publish_versions_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, An
     return {"ok": not problems, "problems": problems}
 
 
+@method(
+    "publish_versions.headless",
+    "Publish a work version without its DCC open (TM5-109): its scene opens in the DCC's "
+    "batch interpreter (mayapy, hython...) and the category's (or the named) workflow runs "
+    "with the same validators, extracts, gates and hooks as the DCC's Publish button.",
+    (
+        HANDLE,
+        Param("work_version_id", "id"),
+        Param("workflow", "string", required=False, nullable=True, default=None),
+        Param("notes", "string", required=False, default=""),
+        Param(
+            "ignore",
+            "object",
+            required=False,
+            default={},
+            description="{plugin: reason}: failed checks that may be ignored, and why.",
+        ),
+        Param("skip", "array", required=False, default=[], description="Optional extracts."),
+        Param("python", "string", required=False, nullable=True, default=None),
+    ),
+    result="{ok, message, details: string[], publish_version_id, number, steps, returncode}",
+)
+def _publish_versions_headless(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.headless import HeadlessError, publish_headless
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.authorize("publish", p["work_version_id"])
+    try:
+        done = publish_headless(
+            engine,
+            p["work_version_id"],
+            workflow=p["workflow"],
+            notes=p["notes"],
+            ignore={str(k): str(v) for k, v in (p["ignore"] or {}).items()},
+            skip=[str(s) for s in p["skip"] or ()],
+            python=p["python"],
+        )
+    except HeadlessError as exc:
+        raise InvalidParams(str(exc)) from None
+    with project.lock:
+        engine.refresh()
+    return {
+        "ok": done.ok,
+        "message": done.message,
+        "details": list(done.result.get("details") or []),
+        "publish_version_id": done.result.get("publish_version_id"),
+        "number": done.result.get("number"),
+        "steps": list(done.result.get("steps") or []),
+        "returncode": done.returncode,
+    }
+
+
 # annotations.* ----------------------------------------------------------------
 @method(
     "annotations.set",
@@ -2044,9 +2097,21 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
                     **_latest_preview(engine, previews_of(index, work_version)),
+                    **_quick_checks(index, work_version),
                 }
             )
     return {"work_versions": out}
+
+
+def _quick_checks(index, work_version: Record) -> dict[str, Any]:
+    """``checks``: what the fast validators found after the last save (TM5-108), with
+    ``stale`` true when the scene was saved again since they ran; None when none ran."""
+    found = index.value(work_version.id, "checks")
+    if not isinstance(found, dict):
+        return {"checks": None}
+    current = index.value(work_version.id, "scene_sha256") or work_version.body.get("scene_sha256")
+    checked = found.get("scene_sha256")
+    return {"checks": {**found, "stale": bool(current and checked and current != checked)}}
 
 
 def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str, Any]:

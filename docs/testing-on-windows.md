@@ -386,6 +386,17 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    "open by" your name.
 6. In the hub, select `v001` and click **Open in Maya**. Maya opens that file. If the hub
    can't find Maya, set its path in the hub's **Settings**.
+7. Publish without opening Maya. Close Maya, then in the Command Prompt run (use the work
+   name you saw in the hub, or the path of its `v002` scene file):
+
+   ```
+   tik publish C:\TikTest\MyShow\Assets\Hero\model\Model\maya\model_Model_main\model_Model_main_v002.ma --notes "from the command line"
+   ```
+
+   It says `Publishing in mayapy.exe (maya)...`, then prints Maya's start-up lines and
+   `Published model_Model_main v002 ...`. Refresh the hub: the **Publish** tab has the new
+   publish version with your notes. If it says no `mayapy` was found, add
+   `--python "C:\Program Files\Autodesk\Maya2025\bin\mayapy.exe"`.
 
 ## Step 9: Try a Tik Manager 4 project (optional)
 
@@ -513,6 +524,24 @@ as small JSON files; the hub shows them and lets you pick one.
    **Reset to inherited** takes the choice away again.
 4. After publishing from Maya (Step 8), click the publish version on the **Publish** tab:
    **MADE BY WORKFLOW** lists the workflow and each step's plugin version.
+
+### Write and test a plugin (optional)
+
+1. In a Command Prompt, write a starter check into the project:
+   `tik plugins new validator no_todo --scope project --project C:\TikTest\MyShow`.
+   It says `Wrote C:\TikTest\MyShow\.tik\plugins\no_todo.py`. Open that file in a text
+   editor: every line you may change has a comment.
+2. Try it on any file:
+   `tik plugins test no_todo C:\TikTest\brief.txt --project C:\TikTest\MyShow`. It prints
+   `No todo (validator v1, project): OK` and `All good.`
+3. In the hub, open **Projects > Plugins...**. Every validator, extractor, ingestor and hook
+   is listed with where it comes from (Tik Manager, Studio, Project, User), its version and
+   its DCCs. **No todo** shows with the scope **Project**. Click it to see its file.
+4. Make the file broken: add a line `import nothing_here` at the top and save it. Click
+   **Refresh**: the header says `1 did not load`, and **Load errors** lists the file; click
+   it to read the error. Remove the line again.
+5. **New Plugin...** in the same window writes a template the same way: pick a kind, a name,
+   a DCC and a folder, then **OK**.
 
 ## Step 13: The studio's inbox and a freelancer's seat (optional)
 

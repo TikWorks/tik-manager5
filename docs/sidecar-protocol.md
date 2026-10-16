@@ -169,6 +169,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s |
 | -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
 | -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
+| -32030 | `Veto` | a save or publish hook said no before anything was claimed (TM5-170); the message reads `<hook label> stopped the publish: <reason>` in the hub, the DCC and headless runs alike, and `data.hook` and `data.reason` say who and why |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
 `PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
@@ -697,6 +698,19 @@ DependencyNode = {
 `{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
 every file. Can be slow for large packages; use a longer HTTP timeout.
 
+#### `publish_versions.headless`
+`{handle, work_version_id, workflow?, notes?, ignore?, skip?, python?}` →
+`{ok, message, details: string[], publish_version_id, number, steps, returncode}`.
+Publishes a work version without its DCC open (TM5-109): the sidecar starts the DCC's
+batch interpreter (`mayapy`, `hython`, `Nuke -t`, `blender -b`; `python` overrides it,
+else `TIK_<DCC>_BATCH`, else the installed DCC's), which opens the scene and runs the
+category's workflow (or `workflow`) with the same validators, extracts, gates and hooks
+as the DCC's Publish button. `ignore` is `{plugin: reason}` for failed checks that may be
+ignored; `skip` names optional extracts. A failed check, extract or hook veto comes back
+as `ok: false` with the message the DCC shows (`returncode` 1); no batch interpreter is
+`-32602`. Needs the `publish` permission. Runs for as long as the publish does: use a
+long HTTP timeout.
+
 ### annotations
 
 #### `annotations.set`
@@ -1073,7 +1087,13 @@ WorkVersionDetail = {
                                   // for unstamped files, their paths
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
-  conflicts: string[]             // fields edited concurrently (see conflicts.list)
+  conflicts: string[],            // fields edited concurrently (see conflicts.list)
+  checks: {                       // validate while you work (TM5-108): what the fast
+    scene_sha256: string | null,  // validators found after the last save, or null when
+    results: Check[],             // none ran; Check as dcc.validate gives them
+    issues: number,               // failed and warning results
+    stale: boolean                // the scene was saved again since they ran
+  } | null
 }
 ```
 
@@ -1282,6 +1302,38 @@ CatalogPlugin = {
                            | {group: {...}}}
 }
 ```
+
+#### `plugins.overview`
+`{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, folders: PluginFolder[],
+plugins: OverviewPlugin[], errors: OverviewError[]}`. The hub's Plugins view and `tik
+plugins list` (TM5-110): every validator, extractor, ingestor and hook once per scope,
+loaded as a publish in each DCC loads them (default maya, houdini, nuke, blender, 3dsmax,
+standalone), including the ones a later scope replaces.
+
+```ts
+OverviewPlugin = {
+  kind: "validator" | "extractor" | "ingestor" | "hook", name: string, label: string,
+  description: string, scope: "builtin" | "package" | "studio" | "project" | "user",
+  version: string, api_version: number, dcc: string,   // "*": any DCC
+  dccs: string[], source: string, origin: string, sha256: string | null,
+  replaced_by: string,           // the scope of the plugin that wins over this one, or ""
+  fast?: boolean, target?: "scene" | "package", ignorable?: boolean,   // validators
+  role?: string, optional?: boolean,                                    // extractors
+  roles?: string[],                                                     // ingestors
+  records?: string[], stage?: string,                                   // hooks
+}
+OverviewError = {
+  source: string, origin: string, scope: string, message: string, traceback: string,
+  dcc_only: string,              // the DCC module it needs ("maya"): loads only in the DCC
+  dccs: string[],
+}
+```
+
+#### `plugins.new`
+`{handle?, kind, name, dcc? = "*", scope? = "user", label?}` → `{path, name, kind,
+scope}`. Writes a commented template that works as it is (`tik plugins new`) into the
+user's, the open project's (`.tik/plugins`) or the studio's plugin folder, under `<dcc>/`
+when `dcc` is not `*`. A bad name, no studio folder or an existing file is `-32602`.
 
 ### relay
 

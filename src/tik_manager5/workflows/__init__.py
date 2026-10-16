@@ -27,6 +27,7 @@ from tik_manager5.workflows.bind import (
     category_workflow,
     check_workflow,
     default_workflow,
+    with_hooks,
 )
 from tik_manager5.workflows.library import (
     LAYOUT_SUFFIX,
@@ -53,6 +54,7 @@ from tik_manager5.workflows.runner import (
     StepResult,
     WorkflowRunner,
     WorkflowRunResult,
+    run_action,
 )
 from tik_manager5.workflows.runs import RUNS_ENV, RunDir, default_runs_root
 
@@ -88,6 +90,8 @@ __all__ = [
     "WorkflowRunner",
     "RunDir",
     "default_runs_root",
+    "with_hooks",
+    "run_action",
 ]
 
 
