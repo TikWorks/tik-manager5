@@ -25,6 +25,7 @@ def _well_named(shape: str) -> bool:
 
 class ShapeNames(Validator):
     name = "shape_names"
+    fast = True  # runs after every save too (TM5-108)
     label = "Shape Names"
     dcc = "maya"
     ignorable = False

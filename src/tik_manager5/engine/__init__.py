@@ -807,6 +807,23 @@ class Engine:
         self._post_hooks(record, "save")
         return record
 
+    def record_checks(
+        self,
+        work_version_id: str,
+        results: Iterable[Mapping[str, Any]],
+        scene_sha256: str | None = None,
+    ) -> Record:
+        """Record what the fast validators found after a save (TM5-108, validate while you
+        work): a ``checks`` annotation ``{scene_sha256, results, issues}``. Advisory: it
+        never blocks anything; the hub shows "3 issues" on the work version while the
+        scene is still the one checked."""
+        results = [dict(r) for r in results]
+        issues = sum(1 for r in results if r.get("state") in ("failed", "warning"))
+        value = {"scene_sha256": scene_sha256, "results": results, "issues": issues}
+        return self.projects.annotate(
+            self.principal, work_version_id, "checks", value, reserved=True
+        )
+
     # Hooks (TM5-170) ---------------------------------------------------------
     def _hook_event(
         self, record_kind: str, action: str, phase: str, target_id: str, **info: Any

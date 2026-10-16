@@ -1074,7 +1074,13 @@ WorkVersionDetail = {
                                   // for unstamped files, their paths
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
-  conflicts: string[]             // fields edited concurrently (see conflicts.list)
+  conflicts: string[],            // fields edited concurrently (see conflicts.list)
+  checks: {                       // validate while you work (TM5-108): what the fast
+    scene_sha256: string | null,  // validators found after the last save, or null when
+    results: Check[],             // none ran; Check as dcc.validate gives them
+    issues: number,               // failed and warning results
+    stale: boolean                // the scene was saved again since they ran
+  } | null
 }
 ```
 

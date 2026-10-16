@@ -69,6 +69,7 @@ ANNOTATION_FIELDS = frozenset(
         "thumbnail",
         "preview",
         "hooks",
+        "checks",
     }
 )
 
@@ -79,9 +80,10 @@ ANNOTATION_FIELDS = frozenset(
 #: ``thumbnail`` (a replaced thumbnail, TM5-151) by ``tik_manager5.engine.thumbnails``;
 #: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``;
 #: ``hooks`` (what the post hooks did with a work version or publish version, TM5-170) by
-#: the engine after a save or publish.
+#: the engine after a save or publish; ``checks`` (the fast validators' results after a
+#: save, TM5-108) by ``Engine.record_checks``.
 RESERVED_ANNOTATION_FIELDS = frozenset(
-    {"ingest", "scene_sha256", "purged", "thumbnail", "preview", "hooks"}
+    {"ingest", "scene_sha256", "purged", "thumbnail", "preview", "hooks", "checks"}
 )
 
 #: A submission's states in the studio's inbox, in the order they usually come

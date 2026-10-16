@@ -300,13 +300,17 @@ class Validator(Plugin):
     """Checks the scene (``target = "scene"``) or an extracted package (``"package"``).
 
     Implement :meth:`check`. Implement :meth:`fix` and/or :meth:`select` to
-    offer those actions; the runner detects them by override.
+    offer those actions; the runner detects them by override. Set ``fast = True`` for a
+    check quick enough to run after every save (validate while you work).
     """
 
     kind: ClassVar[str] = "validator"
     target: ClassVar[str] = "scene"
     ignorable: ClassVar[bool] = True
     enabled_by_default: ClassVar[bool] = True
+    #: Quick enough to run after every save in the DCC (TM5-108): its result shows on the
+    #: work version as an advisory issue, never blocking the save.
+    fast: ClassVar[bool] = False
 
     def check(self, context: PluginContext) -> ValidationResult:
         raise NotImplementedError

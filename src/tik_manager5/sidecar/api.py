@@ -2044,9 +2044,21 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
                     **_latest_preview(engine, previews_of(index, work_version)),
+                    **_quick_checks(index, work_version),
                 }
             )
     return {"work_versions": out}
+
+
+def _quick_checks(index, work_version: Record) -> dict[str, Any]:
+    """``checks``: what the fast validators found after the last save (TM5-108), with
+    ``stale`` true when the scene was saved again since they ran; None when none ran."""
+    found = index.value(work_version.id, "checks")
+    if not isinstance(found, dict):
+        return {"checks": None}
+    current = index.value(work_version.id, "scene_sha256") or work_version.body.get("scene_sha256")
+    checked = found.get("scene_sha256")
+    return {"checks": {**found, "stale": bool(current and checked and current != checked)}}
 
 
 def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str, Any]:

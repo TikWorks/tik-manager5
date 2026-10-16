@@ -157,6 +157,9 @@ QLabel[role="badge-promoted"] {{ color: {promoted}; background: {promoted_soft};
 QLabel[role="badge-deleted"] {{ color: {danger}; background: {danger_soft};
                                border-radius: 4px; padding: 1px 6px; font-size: 11px;
                                font-weight: 600; }}
+QLabel[role="badge-warning"] {{ color: {warning}; background: {warning_soft};
+                               border-radius: 4px; padding: 1px 6px; font-size: 11px;
+                               font-weight: 600; }}
 QLabel[role="mono"] {{ font-family: "JetBrains Mono", "Cascadia Mono", Consolas, Menlo,
                       monospace; font-size: 12px; color: {muted}; }}
 

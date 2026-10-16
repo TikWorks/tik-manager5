@@ -37,10 +37,11 @@ from tik_manager5_hub.actions import DccActions, StructureActions, VersionAction
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.plugin_actions import PluginActions
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
-from tik_manager5_hub.views.details_panel import DetailsPanel
+from tik_manager5_hub.views.details_panel import DetailsPanel, issue_badge
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
 from tik_manager5_hub.views.thumbs import is_image
@@ -64,7 +65,7 @@ def _type_card(path_or_ext: str) -> str:
     return ext.upper()[:6]
 
 
-class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
+class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QMainWindow):
     def __init__(
         self,
         api: HubApi,
@@ -291,6 +292,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.snapshot_requested.connect(self.publish_snapshot)
         self.details.view_requested.connect(self.view_file)
         self.details.thumbnail_requested.connect(self.view_thumbnail)
+        self.details.check_requested.connect(self.run_quick_check)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.
         space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
         space.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -867,6 +869,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             badges.append(("deleted", "danger", "danger_soft"))
         if detail.get("conflicts"):
             badges.append(("conflict", "warning", "warning_soft"))
+        issues = issue_badge(detail.get("checks"))  # validate while you work (TM5-108)
+        if issues is not None:
+            badges.append(issues)
         open_by = self._open_by_names(work, record)
         body = record.get("body") or {}
         scene = detail.get("abs_path") or ""
@@ -974,6 +979,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.details.show_nothing()
             return
         self.details.dcc = self.api.dcc
+        context = (getattr(self, "dcc_state", None) or {}).get("context") or {}
+        self.details.open_work_version = context.get("work_version_id")
         self.details.ingestors = self.ingestors
         self.details.preferred = dict(self.settings.ingestors)
         self._check_files(version)

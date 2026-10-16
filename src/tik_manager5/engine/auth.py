@@ -83,6 +83,8 @@ ACTIONS: dict[str, str] = {
     "annotate.scene_sha256": "write_work_versions",
     # What the save and publish hooks did (TM5-170), written by whoever saved or published.
     "annotate.hooks": "write_work_versions",
+    # The quick checks a save ran (TM5-108), written by whoever saved.
+    "annotate.checks": "write_work_versions",
     "annotate.status": "review",
     # Deleting (TM5-148): your own unpublished work or work version; a lead deletes
     # published work, publish versions and other people's work.

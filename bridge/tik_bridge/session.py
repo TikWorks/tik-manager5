@@ -662,16 +662,19 @@ class Session:
                     reason,
                     result.work_version.body["number"],
                 )
+                result = self._quick_checks(result)
             return result
         except Exception as exc:
             return _failed("save", exc)
         self._track(ctx.work_id, ctx.work_version_id)
-        return ActionResult(
-            "save",
-            True,
-            "Saved v%03d." % ctx.number,
-            work_version=record,
-            details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
+        return self._quick_checks(
+            ActionResult(
+                "save",
+                True,
+                "Saved v%03d." % ctx.number,
+                work_version=record,
+                details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
+            )
         )
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
@@ -685,7 +688,7 @@ class Session:
                 False,
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
-        return self._increment_version(ctx, notes, file_format=file_format)
+        return self._quick_checks(self._increment_version(ctx, notes, file_format=file_format))
 
     def _refuse_read_only(self, action: str) -> ActionResult:
         held = self._read_only or {}
@@ -721,12 +724,14 @@ class Session:
         except Exception as exc:
             return _failed("ingest_version", exc)
         self._track(record.parent_id, record.id)
-        return ActionResult(
-            "ingest_version",
-            True,
-            "Saved v%03d." % record.body["number"],
-            work_version=record,
-            details=project + self._mismatches(work_id) + self._hook_lines(),
+        return self._quick_checks(
+            ActionResult(
+                "ingest_version",
+                True,
+                "Saved v%03d." % record.body["number"],
+                work_version=record,
+                details=project + self._mismatches(work_id) + self._hook_lines(),
+            )
         )
 
     # -- pre-flight (TM5-153) ------------------------------------------------------------
@@ -873,6 +878,7 @@ class Session:
         resolution the category's task inherits (``details`` says what was set).
         """
         applied: List[str] = self.set_project()
+        self._load_hooks()
         try:
             work = self._find_work(category_id, name)
             if apply_metadata:
@@ -898,12 +904,14 @@ class Session:
         except Exception as exc:
             return _failed("new_work", exc)
         self._track(record.parent_id, record.id)
-        return ActionResult(
-            "new_work",
-            True,
-            "Saved %s v%03d." % (work.body.get("name", name), record.body["number"]),
-            work_version=record,
-            details=applied,
+        return self._quick_checks(
+            ActionResult(
+                "new_work",
+                True,
+                "Saved %s v%03d." % (work.body.get("name", name), record.body["number"]),
+                work_version=record,
+                details=applied + self._hook_lines(),
+            )
         )
 
     def save_selection_as_work(
@@ -1328,6 +1336,69 @@ class Session:
             self._plugin_runner()
         except Exception as exc:  # a broken plugin setup never blocks a save
             LOG.debug("could not load the plugins before a save: %s", exc)
+
+    def quick_validators(self, ctx=None) -> List[str]:
+        """The scene validators a save runs at once (TM5-108): those a publish of the open
+        work version runs (``validator_names``) that say they are ``fast``."""
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        if registry is None:
+            return []
+        out = []
+        for name in self.validator_names(ctx):
+            try:
+                info = registry.get("validator", name, runner.dcc)
+            except KeyError:
+                continue
+            if getattr(info.plugin, "fast", False) and getattr(info.plugin, "target", "") in (
+                "scene",
+                "",
+            ):
+                out.append(name)
+        return out
+
+    def _quick_checks(self, result: ActionResult) -> ActionResult:
+        """Validate while you work (TM5-108): after a save, run the fast validators on the
+        saved scene, keep their results for Fix and Select, record them on the work version
+        (``Engine.record_checks``) and say how many issues they found. Advisory: it never
+        changes whether the save worked, and it never raises."""
+        record = result.work_version
+        if not result.ok or record is None:
+            return result
+        try:
+            ctx = self._context_for(self.engine.get(record.id))
+            names = self.quick_validators(ctx)
+            if not names:
+                return result
+            runner = self._plugin_runner()
+            context = runner.context(
+                category=ctx.category,
+                name=ctx.work_name,
+                metadata=self.metadata(ctx.work_id),
+                metadata_from=self.metadata_from(ctx.work_id),
+                preview=self.preview_settings(),
+            )
+            overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+            checks = [
+                self._check(runner, context, name, settings=overrides.get(name)) for name in names
+            ]
+            scene = self._scene_hash(ctx)
+            self.engine.record_checks(record.id, checks, scene.split(":", 1)[-1] if scene else None)
+        except Exception as exc:  # advisory: a broken check never fails a save
+            LOG.warning("quick checks after the save failed: %s", exc)
+            return result
+        result.checks = checks
+        issues = [c for c in checks if c["state"] in ("failed", "warning")]
+        if issues:
+            result.details.append(
+                "%d issue%s: %s. Fix them now or in the publish."
+                % (
+                    len(issues),
+                    "" if len(issues) == 1 else "s",
+                    ", ".join("%s (%s)" % (c["label"], c["message"] or c["state"]) for c in issues),
+                )
+            )
+        return result
 
     def _hook_lines(self) -> List[str]:
         """What the post-save hooks said (a failed one included), for the artist."""
