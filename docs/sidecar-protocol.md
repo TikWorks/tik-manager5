@@ -371,6 +371,7 @@ PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {
 | `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts set nothing |
 | `template?` | string \| null | a template `id` or `name` from `project.templates`. Null or absent: no structure |
 | `principal?` | string \| Principal \| null = sidecar default | who creates it |
+| `personal?` | boolean = false | a personal project (TM4's unrestricted). Otherwise the project is bound to the user's studio from both sides: the studio accepts it (a `studio_project` record) before the project record is written, then the project's `studio` annotation names it (decision 0013) |
 | `tracker?` | object \| null | `{tracker, url, project_id, push_on_publish?, publish_status?}`: make it from a tracker project (TM5-142). It is looked up before anything is written; after the project (and template) the project is linked to it, takes its `fps` and `resolution` where nothing set them, and is synced once. The answer's `sync` is that sync's result (`tracker.sync`'s shape), else null |
 
 Needs no open project. Runs `project.check_new`, reads every metadata text by TM4's
@@ -777,7 +778,7 @@ case-insensitively) fail with `NameCollision`; unusable names with `InvalidName`
 
 | method | params |
 |---|---|
-| `create.project` | `handle`, `name: string`, `settings?: object \| null` |
+| `create.project` | `handle`, `name: string`, `settings?: object \| null`, `personal?: boolean` (see `project.create`) |
 | `create.subproject` | `handle`, `parent_id: Id` (project or subproject), `name`, `subproject_type` (`asset`, `sequence`, `shot`, ... or a studio type) |
 | `create.task` | `handle`, `parent_id: Id` (subproject or project), `name`, `categories?: string[] = []` (its first categories, in order, e.g. `["Model", "Rig"]`) |
 | `create.tasks` | `handle`, `parent_ids: Id[]` (subprojects or the project), `name`, `categories?: string[] = []`. The same task under each parent; every parent is checked first, and one refusal writes nothing (`BatchRefused`, `data.problems: [{record_id, message}]`). Returns `{tasks: Record[]}` |
@@ -1250,7 +1251,31 @@ StudioStatus = {folder: string, uid: Id | null, short_uid: string,   // short_ui
 
 #### `studio.show`
 `{folder?, handle?}` → `StudioStatus | null`. The given folder, else the open project's
-studio, else the user's studio folder; null when there is none.
+studio, else the user's studio folder; null when there is none. With a `handle` (and no
+`folder`) it also says which studio the project uses and why:
+
+```ts
+StudioStatus & {choice: {
+  why: "explicit" | "accepted" | "bound" | "override" | "default" | "none",
+  binding: {uid, name, roots} | null,    // the project's own studio annotation
+  accepted: boolean,                     // the studio accepted the project (the studio lock)
+  locked: string,                        // "" or why the project is read-only here
+  refused: string,                       // "" or why TIK_STUDIO was not used
+  text: string}}                         // one sentence, as `tik studio show --project` prints
+```
+
+A project bound to a studio this machine does not know answers `exists: false` with the
+binding's `uid` and `name`, and `choice.locked` set. Every change to it then fails with
+`ReadOnlyProject` (-32001) until `studio.locate`.
+
+#### `studio.locate`
+`{handle, folder}` → as `studio.show`. Locate the studio of a project bound to an unknown
+studio: `folder` must hold a studio with the binding's uid (`WrongKind`, -32007, otherwise).
+It joins the known studios and the project can be changed again at once.
+
+#### `studio.known`
+`{}` → `{studios: {uid, name, folders, last_seen, folder}[]}`. The studios this machine has
+opened, most recent first (`folder`: this OS's).
 
 #### `studio.init`
 `{folder, name, use_as_default?}` → `StudioStatus`. Make `folder` (which must exist) a

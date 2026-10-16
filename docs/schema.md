@@ -468,15 +468,18 @@ studio raises `StudioNotFound`, and reading a studio folder never writes. A stud
 before the uid gets it once from its `studio_identity` record. A rename is a `label`
 annotation on the studio record. Nothing per user is written there.
 
-**Known studios.** The user's `general.studios` lists the studios this machine has opened,
-`[{uid, name, folders: {windows, linux, darwin}, last_seen}]`; `general.studio_folder` stays
-the default studio (the one personal projects and new projects use). `TIK_STUDIO` overrides
-the default for one process and is never saved.
+**Known studios.** `studios.json`, next to the user's settings file, lists the studios this
+machine has opened, most recent first: `{studios: [{uid, name, folders: {windows, linux,
+darwin}, last_seen}]}` (`tik_manager5.engine.studios.KnownStudios`). A studio joins it only
+after its folder opened and its uid was read. `general.studio_folder` stays the default
+studio (the one personal projects and new projects use). `TIK_STUDIO` overrides the default
+for one process and is never saved.
 
 **The studio lock.** A project is bound to its studio from both sides:
 
-- project side, a `studio` annotation on the project record: `{uid, name, roots}`, or null
-  for a personal project (TM4's unrestricted). It is a hint: it finds the studio.
+- project side, a `studio` annotation on the project record: `{uid, name, roots}` (`roots`:
+  where the studio folder was, per OS), or null for a personal project (TM4's
+  unrestricted). It is a hint: it finds the studio.
 - studio side, a `studio_project` record under the studio record. It is the authority: a
   known studio that lists the project binds it whatever the project's own annotation says,
   and a `released` annotation (true) on it unbinds the project.

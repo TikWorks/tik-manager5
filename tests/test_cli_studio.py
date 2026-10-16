@@ -35,3 +35,22 @@ def test_show_without_a_studio(tmp_path, capsys):
     UserSettings.load().set("general", "studio_folder", str(tmp_path))
     code, out, _ = _run(capsys, "studio", "show")
     assert code == 0 and "not a studio yet" in out
+
+
+def test_init_binds_and_show_says_why(tmp_path, capsys):
+    studio = tmp_path / "x_common"
+    studio.mkdir()
+    _run(capsys, "studio", "init", studio, "--name", "Studio X")
+    UserSettings.load().set("general", "studio_folder", str(studio))
+    code, out, _ = _run(capsys, "init", tmp_path / "show", "--name", "Show")
+    assert code == 0 and "studio: Studio X (bound" in out
+    code, out, _ = _run(capsys, "studio", "show", "--project", tmp_path / "show")
+    assert "Studio:   Studio X" in out and "accepted this project" in out
+    code, out, _ = _run(capsys, "init", tmp_path / "mine", "--name", "Mine", "--personal")
+    assert "studio:" not in out
+    code, out, _ = _run(capsys, "studio", "show", "--project", tmp_path / "mine")
+    assert "your default studio" in out
+    code, out, _ = _run(capsys, "studio", "known")
+    assert out.startswith("Studio X (")
+    code, _, err = _run(capsys, "studio", "locate", tmp_path / "show", tmp_path / "mine")
+    assert code == 1 and "not a studio" in err

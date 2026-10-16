@@ -367,6 +367,28 @@ tik tracker sync D:\Projects\MyShow --dry-run
 The ftrack and Flow connections have been tested against stand-in servers only so far; try
 them on a test project first (`docs/decisions/0008-ftrack-and-flow.md`).
 
+## Setting up a studio
+
+A studio folder is TM4's commons: the settings, templates, people and roles every project of
+the studio shares. Tik Manager 5 never makes one by itself, so a mistyped path stays a
+mistyped path:
+
+```
+tik studio init \\nas\studio --name "Studio X"
+```
+
+or **Settings > Studio > Create studio here** in the hub. The studio gets a permanent id that
+does not change when the share is mounted somewhere else. Each machine points at its default
+studio with **Settings > User > General > Studio folder**; a launcher can set `TIK_STUDIO` for
+one session instead (never saved).
+
+New projects are bound to the studio from both sides (the studio lists the projects it
+accepted), so every machine opens a Studio X project with Studio X's settings, even a
+freelancer's laptop whose default studio is their own. A machine that does not know the
+studio opens the project read-only until someone clicks **Locate studio...** and picks the
+studio's folder (`tik studio locate PROJECT FOLDER`). `tik studio show --project PROJECT`
+says which studio a project uses and why.
+
 ## Who can change what: what each setup guarantees
 
 People, roles and the access mode are the same records in every setup (decision 0013). What

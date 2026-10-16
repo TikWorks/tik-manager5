@@ -88,7 +88,52 @@ class StudioPage(_Page):
             row_holder.setLayout(line)
             line.setContentsMargins(0, 0, 0, 0)
             self.add(row_holder)
+        self._add_known()
         self.finish()
+
+    def _add_known(self) -> None:
+        """The other studios this machine knows: switch the default with one click (TM4's
+        recent commons, keyed by studio id rather than typed paths)."""
+        try:
+            known = self.dialog.api.raw("studio.known").get("studios", [])
+        except HubError:
+            known = []
+        others = [k for k in known if k.get("uid") != self.status.get("uid") and k.get("folder")]
+        if not others:
+            return
+        heading = QLabel("OTHER STUDIOS ON THIS MACHINE")
+        set_role(heading, "section")
+        self.add(heading)
+        self.use_buttons: dict[str, QPushButton] = {}
+        for entry in others:
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            name = QLabel(f"{entry.get('name')}  ·  {entry['uid'].replace('-', '')[-6:]}")
+            where = QLabel(entry["folder"])
+            set_role(where, "muted")
+            use = QPushButton("Use as default")
+            use.setToolTip(
+                "Your studio for personal and new projects. Projects bound to a "
+                "studio always use their own."
+            )
+            use.clicked.connect(lambda _=False, f=entry["folder"]: self.use(f))
+            line.addWidget(name)
+            line.addWidget(where, 1)
+            line.addWidget(use)
+            holder = QWidget()
+            holder.setLayout(line)
+            self.add(holder)
+            self.use_buttons[entry["uid"]] = use
+
+    def use(self, folder: str) -> None:
+        try:
+            self.dialog.api.raw(
+                "settings.set", scope="user", section="general", key="studio_folder", value=folder
+            )
+        except HubError as exc:
+            self.dialog.show_problem(exc.message)
+            return
+        self.dialog.reload("studio/studio")
 
     def create(self) -> bool:
         name = self.name_edit.text().strip() if self.name_edit is not None else ""

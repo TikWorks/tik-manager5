@@ -112,6 +112,8 @@ class Sandbox:
         return result
 
     def engine(self, principal: Principal | None = None) -> Engine:
-        """A read-only look at the mirror with a normal engine (no policy: it is a copy)."""
+        """A read-only look at the mirror with a normal engine (no policy: it is a copy).
+        It never picks up this machine's own studio: the studio's settings reach a seat
+        from its gateway, not from the freelancer's own studio folder (decision 0013)."""
         principal = principal or Principal(self.seat_id, "", "external")
-        return Engine(self.store(), self.root, principal, host="mirror")
+        return Engine(self.store(), self.root, principal, host="mirror", studio=None)

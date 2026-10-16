@@ -4,6 +4,10 @@
   random uid (or give a studio from before uids its uid).
 - ``tik studio show [PATH]``: the studio's uid, name and state; without PATH, the user's
   studio folder.
+- ``tik studio show --project ROOT``: which studio a project uses, and why.
+- ``tik studio locate ROOT FOLDER``: where the studio of a project bound to an unknown
+  studio is mounted here (it must have the binding's uid).
+- ``tik studio known``: the studios this machine knows.
 - ``tik studio rename PATH NAME``: rename it (its uid never changes).
 """
 
@@ -12,10 +16,13 @@ from __future__ import annotations
 import argparse
 import json
 import socket
+from pathlib import Path
 
 from tik_manager5.commands._common import CommandError, cli_principal
 from tik_manager5.core.errors import TikError
-from tik_manager5.engine.settings import Studio, studio_folder
+from tik_manager5.engine import METADATA_DIR
+from tik_manager5.engine.settings import Studio, short_uid, studio_folder
+from tik_manager5.engine.studios import KnownStudios
 
 
 def register(subparsers) -> None:
@@ -35,9 +42,23 @@ def register(subparsers) -> None:
 
     show = sub.add_parser("show", help="the studio's uid, name and state")
     show.add_argument("folder", nargs="?", help="a studio folder (default: yours)")
+    show.add_argument(
+        "--project", metavar="ROOT", help="the studio that applies to this project, and why"
+    )
     show.add_argument("--json", action="store_true", help="print JSON")
     show.add_argument("--user", help=argparse.SUPPRESS)
     show.set_defaults(func=run_show)
+
+    locate = sub.add_parser(
+        "locate", help="tell a project bound to an unknown studio where that studio is"
+    )
+    locate.add_argument("project_root", help="the project folder")
+    locate.add_argument("folder", help="where its studio is mounted on this machine")
+    locate.add_argument("--user", help=argparse.SUPPRESS)
+    locate.set_defaults(func=run_locate)
+
+    known = sub.add_parser("known", help="the studios this machine knows")
+    known.set_defaults(func=run_known)
 
     rename = sub.add_parser("rename", help="rename the studio")
     rename.add_argument("folder", help="the studio folder")
@@ -75,6 +96,7 @@ def run_init(args: argparse.Namespace) -> int:
         studio = Studio.init(
             args.folder, args.name, cli_principal(args.user), host=socket.gethostname()
         )
+        KnownStudios.load().remember(studio)
     except (TikError, ValueError) as exc:
         raise CommandError(str(exc)) from None
     _print_status(studio.status())
@@ -82,7 +104,45 @@ def run_init(args: argparse.Namespace) -> int:
 
 
 def run_show(args: argparse.Namespace) -> int:
+    if args.project:
+        choice = _engine(args.project, args.user).studio_choice()
+        status = choice.studio.status() if choice.studio is not None else None
+        if args.json:
+            print(json.dumps({"studio": status, "choice": choice.to_dict()}, indent=2))
+            return 0
+        if status is not None:
+            _print_status(status)
+        print(f"Why:      {choice.text()}")
+        return 0
     _print_status(_studio(args.folder, args.user).status(), args.json)
+    return 0
+
+
+def _engine(project_root: str, user: str | None):
+    from tik_manager5.engine import Engine
+
+    root = Path(project_root)
+    if not (root / METADATA_DIR).is_dir():
+        raise CommandError(f"{root} is not a tik project")
+    return Engine.open(root, cli_principal(user), host=socket.gethostname())
+
+
+def run_locate(args: argparse.Namespace) -> int:
+    engine = _engine(args.project_root, args.user)
+    try:
+        studio = engine.locate_studio(args.folder)
+    except (TikError, ValueError) as exc:
+        raise CommandError(str(exc)) from None
+    print(f"Located {studio.name} ({studio.status()['short_uid']}) at {studio.folder}")
+    return 0
+
+
+def run_known(args: argparse.Namespace) -> int:
+    entries = KnownStudios.load().entries
+    if not entries:
+        print("No known studios yet.")
+    for entry in entries:
+        print(f"{entry.name} ({short_uid(entry.uid)})  {entry.folder() or '-'}  {entry.last_seen}")
     return 0
 
 

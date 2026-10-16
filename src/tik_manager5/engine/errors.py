@@ -20,6 +20,7 @@ __all__ = [
     "Omitted",
     "BatchRefused",
     "StudioNotFound",
+    "ReadOnlyProject",
 ]
 
 
@@ -123,3 +124,8 @@ class StudioNotFound(TikError):
         super().__init__(message)
         self.folder = folder
         self.damaged = damaged
+
+
+class ReadOnlyProject(PermissionDenied):
+    """The project is bound to a studio this machine does not know (decision 0013): it
+    opens read-only until Locate studio is given a folder with that studio's uid."""

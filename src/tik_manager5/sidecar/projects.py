@@ -174,6 +174,14 @@ def _project_templates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         ),
         PRINCIPAL,
         Param(
+            "personal",
+            "boolean",
+            required=False,
+            default=False,
+            description="Make a personal project (TM4's unrestricted): not bound to the "
+            "studio. By default a new project is bound to the user's studio from both sides.",
+        ),
+        Param(
             "tracker",
             "object",
             required=False,
@@ -206,7 +214,7 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     store = api.store_factory(root, actor)
     engine = Engine(store, root, principal, AllowAllPolicy())
     settings = {} if template is None else {"template": {"id": template.id, "name": template.name}}
-    project = engine.create_project(check.name, settings)
+    project = engine.create_project(check.name, settings, personal=bool(p["personal"]))
     structure = []
     if template is not None:
         # The typed settings replace the template's; a key typed empty drops its value.

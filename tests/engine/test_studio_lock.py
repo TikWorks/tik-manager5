@@ -1,0 +1,134 @@
+"""The studio lock (TM5-122): projects bound to their studio from both sides, several known
+studios per machine, a studio chosen per project, read-only until Locate."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from tik_manager5.engine import Engine
+from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
+from tik_manager5.engine.settings import Studio, UserSettings, acceptance_id
+from tik_manager5.engine.studios import KnownStudios
+
+from .conftest import ANIL, ARDA
+
+
+@pytest.fixture
+def studios(tmp_path):
+    x_dir, my_dir = tmp_path / "x_common", tmp_path / "my_commons"
+    x_dir.mkdir()
+    my_dir.mkdir()
+    x = Studio.init(x_dir, "Studio X", ARDA)
+    mine = Studio.init(my_dir, "Mine", ARDA)
+    x.set("categories", "Groom", {"type": "asset"})
+    mine.set("categories", "Doodle", {"type": ""})
+    return x, mine
+
+
+def _project(root, name, **kwargs):
+    root.mkdir(parents=True, exist_ok=True)
+    engine = Engine.open(root, ARDA, host="ws1")
+    engine.create_project(name, **kwargs)
+    return engine
+
+
+def test_creating_a_project_binds_it_from_both_sides(tmp_path, studios):
+    x, _mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    project_id = engine.ctx.project_id()
+    binding = engine.index.value(project_id, "studio")
+    assert binding["uid"] == x.uid and binding["name"] == "Studio X"
+    assert x.acceptance(project_id).body["project_id"] == project_id
+    assert x.acceptance(project_id).id == acceptance_id(project_id)
+    choice = engine.studio_choice()
+    assert choice.why == "accepted" and choice.studio.uid == x.uid
+    assert KnownStudios.load().find(x.uid).folder() == str(x.folder)
+    personal = _project(tmp_path / "mine", "Mine", personal=True)
+    assert personal.index.value(personal.ctx.project_id(), "studio") is None
+    assert personal.studio_choice().why == "default"
+
+
+def test_one_process_two_studios(tmp_path, studios):
+    x, mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    x_project = _project(tmp_path / "x_show", "X Show")
+    UserSettings.load().set("general", "studio_folder", str(mine.folder))
+    own = _project(tmp_path / "own", "Own")
+    assert x_project.studio().uid == x.uid and own.studio().uid == mine.uid
+    assert "Groom" in x_project.settings().categories()
+    assert "Doodle" not in x_project.settings().categories()
+    assert "Doodle" in own.settings().categories() and "Groom" not in own.settings().categories()
+
+
+def test_a_studio_this_machine_does_not_know_makes_the_project_read_only(
+    tmp_path, studios, monkeypatch
+):
+    x, _mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    root = tmp_path / "show"
+    _project(root, "Show")
+    uid = x.uid
+    # Another machine: its own settings, and the studio share mounted elsewhere.
+    moved = tmp_path / "Z" / "x_common"
+    moved.parent.mkdir()
+    shutil.move(str(x.folder), str(moved))
+    monkeypatch.setenv("TIK_USER_SETTINGS", str(tmp_path / "other" / "settings.json"))
+    other = Engine.open(root, ANIL, host="ws2")
+    project_id = other.ctx.project_id()
+    reason = other.read_only_reason()
+    assert "bound to Studio X" in reason and str(tmp_path / "x_common") in reason
+    with pytest.raises(ReadOnlyProject, match="Locate studio"):
+        other.create_subproject(project_id, "Assets", "asset")
+    other.get(project_id)  # reading still works
+    wrong = tmp_path / "wrong"
+    wrong.mkdir()
+    Studio.init(wrong, "Studio Y", ANIL)
+    with pytest.raises(WrongKind, match="is Studio Y"):
+        other.locate_studio(wrong)
+    located = other.locate_studio(moved)
+    assert located.uid == uid and other.read_only_reason() == ""
+    other.create_subproject(project_id, "Assets", "asset")
+    assert KnownStudios.load().find(uid).folder() == str(moved)
+
+
+def test_the_studio_side_is_the_authority(tmp_path, studios):
+    x, _mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    project_id = engine.ctx.project_id()
+    engine.bind_studio(None)  # an artist deletes the project-side binding
+    assert engine.index.value(project_id, "studio") is None
+    assert engine.studio_choice(force=True).why == "accepted"
+    x.release(project_id)
+    engine.bind_studio(x)  # accepting again revives it
+    assert engine.studio_choice(force=True).why == "accepted"
+    x.release(project_id)
+    choice = engine.studio_choice(force=True)
+    assert choice.why == "bound" and "unconfirmed" in choice.text()
+
+
+def test_tik_studio_is_refused_for_another_studio(tmp_path, studios, monkeypatch):
+    x, mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    monkeypatch.setenv("TIK_STUDIO", str(mine.folder))
+    choice = engine.studio_choice(force=True)
+    assert choice.studio.uid == x.uid and "TIK_STUDIO" in choice.refused
+    UserSettings.load().set("general", "studio_folder", "")
+    personal = _project(tmp_path / "p", "P", personal=True)
+    assert personal.studio_choice().why == "override"
+    assert personal.studio().uid == mine.uid
+
+
+def test_no_studio_no_binding(tmp_path):
+    engine = _project(tmp_path / "show", "Show")
+    assert engine.index.value(engine.ctx.project_id(), "studio") is None
+    assert engine.studio() is None and engine.studio_choice().why == "none"
+    folder = tmp_path / "not_yet"
+    folder.mkdir()
+    UserSettings.load().set("general", "studio_folder", str(folder))
+    other = _project(tmp_path / "other", "Other")  # a folder that is not a studio binds nothing
+    assert other.index.value(other.ctx.project_id(), "studio") is None

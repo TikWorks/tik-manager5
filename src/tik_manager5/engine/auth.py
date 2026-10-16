@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CAPABILITIES",
+    "READ_CAPABILITIES",
     "PRINCIPAL_TYPES",
     "ACTIONS",
     "Principal",
@@ -42,6 +43,9 @@ __all__ = [
 CAPABILITIES = frozenset(
     {"read_meta", "read_files", "write_work_versions", "publish", "submit", "review", "configure"}
 )
+
+#: What reading needs: allowed even in a read-only project.
+READ_CAPABILITIES = frozenset({"read_meta", "read_files"})
 
 #: What an assignment grants on its task when it names no capabilities: an external seat
 #: reads, saves work versions and submits publishes to the studio's inbox (decision 0007).
@@ -73,6 +77,9 @@ ACTIONS: dict[str, str] = {
     "annotate.metadata": "configure",
     "annotate.setting": "configure",
     "annotate.relay": "configure",
+    # The studio lock (decision 0013): binding a project, a studio releasing one.
+    "annotate.studio": "configure",
+    "annotate.released": "configure",
     # Linking the project, subprojects, tasks and categories to a production tracker.
     "annotate.tracker": "configure",
     # What a publish posted to the tracker, written by whoever publishes.

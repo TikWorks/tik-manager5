@@ -10,7 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from tik_manager5.engine.settings import Studio, UserSettings, studio_folder
+from tik_manager5.engine.settings import Studio, UserSettings, short_uid, studio_folder
+from tik_manager5.engine.studios import KnownStudios
 from tik_manager5.sidecar.api import Param, SidecarApi, method
 from tik_manager5.sidecar.errors import InvalidParams
 
@@ -45,8 +46,30 @@ def studio_for(api: SidecarApi, p: dict[str, Any]) -> Studio | None:
     result="StudioStatus | null",
 )
 def _studio_show(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    if p.get("handle") and not p.get("folder"):
+        project = api.project(p["handle"])
+        with project.lock:
+            choice = project.engine.studio_choice()
+        status = choice.studio.status() if choice.studio is not None else None
+        if status is None and not choice.binding and choice.why == "none":
+            return None
+        return {**(status or _no_studio(choice)), "choice": choice.to_dict()}
     studio = studio_for(api, p)
     return None if studio is None else studio.status()
+
+
+def _no_studio(choice) -> dict[str, Any]:
+    binding = choice.binding or {}
+    return {
+        "folder": "",
+        "uid": binding.get("uid"),
+        "short_uid": short_uid(binding.get("uid")),
+        "name": binding.get("name", ""),
+        "exists": False,
+        "reachable": False,
+        "writable": False,
+        "damaged": False,
+    }
 
 
 @method(
@@ -72,6 +95,7 @@ def _studio_init(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         raise InvalidParams("give the studio a name")
     folder = Path(p["folder"])
     studio = Studio.init(folder, p["name"], api.principal, host=api.host)
+    KnownStudios.load().remember(studio)
     if p["use_as_default"]:
         user = UserSettings.load()
         if not str(user.get("general", "studio_folder", "") or "").strip():
@@ -91,3 +115,31 @@ def _studio_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         raise InvalidParams("there is no studio folder: pick one or give folder")
     studio.rename(p["name"])
     return studio.status()
+
+
+@method(
+    "studio.locate",
+    "Locate the studio the open project is bound to (Locate studio): the folder must hold a "
+    "studio with the binding's uid. It joins the known studios and the project can be "
+    "changed again at once. WrongKind (-32007) for a folder with another studio.",
+    (
+        Param("handle", "string", description="The open project's handle."),
+        Param("folder", "string", description="Where the studio is mounted on this machine."),
+    ),
+    result="StudioStatus & {choice}",
+)
+def _studio_locate(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project = api.project(p["handle"])
+    with project.lock:
+        project.engine.locate_studio(p["folder"])
+    return _studio_show(api, {"handle": p["handle"], "folder": None})
+
+
+@method(
+    "studio.known",
+    "The studios this machine has opened, most recent first: {uid, name, folders, "
+    "last_seen, folder} (folder: this OS's).",
+    result="{studios: KnownStudio[]}",
+)
+def _studio_known(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return {"studios": [{**e.to_dict(), "folder": e.folder()} for e in KnownStudios.load().entries]}

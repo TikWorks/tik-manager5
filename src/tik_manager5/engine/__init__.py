@@ -15,6 +15,7 @@ import logging
 import os
 import socket
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
@@ -161,8 +162,10 @@ class Engine:
         )
         self._studio_auto = studio == "auto"
         self._studio: Studio | None = None if self._studio_auto else studio  # type: ignore[assignment]
-        self._studio_lock = threading.Lock()
+        self._studio_lock = threading.RLock()
+        self._choice: tuple[Any, float, Any] | None = None
         self.ctx.studio = self.studio
+        self.ctx.read_only = self.read_only_reason
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
         self.publishing = Publishing(self.ctx, self.projects)
@@ -237,20 +240,96 @@ class Engine:
 
     # Settings (decision 0011) ------------------------------------------------------
     def studio(self) -> Studio | None:
-        """The studio this project inherits settings from, or None. With ``studio="auto"``
-        it follows the user's studio folder (``TIK_STUDIO`` when none), read on each call
-        from a small local file, so changing it in the hub applies at once."""
-        with self._studio_lock:
-            if self._studio_auto:
-                from tik_manager5.engine.settings import studio_folder
-
-                folder = studio_folder()
-                current = self._studio
-                if folder is None:
-                    self._studio = None
-                elif current is None or current.folder != folder:
-                    self._studio = Studio(folder, self.principal, host=self.ctx.host)
+        """The studio this project inherits settings, people and roles from, or None. With
+        ``studio="auto"`` it is chosen for this project (``tik_manager5.engine.studios``):
+        the known studio that accepted it, the one its binding names, ``TIK_STUDIO``, then
+        the user's default studio. Changing the user's settings applies at once."""
+        if not self._studio_auto:
             return self._studio
+        return self.studio_choice().studio
+
+    #: How long a studio choice is reused before the known studios are read again.
+    STUDIO_CHOICE_MAX_AGE = 5.0
+
+    def studio_choice(self, *, force: bool = False):
+        """Which studio this project uses and why (``StudioChoice``)."""
+        from tik_manager5.engine.settings import STUDIO_ENV, UserSettings
+        from tik_manager5.engine.studios import StudioChoice, choose_studio, known_studios_path
+
+        with self._studio_lock:
+            if not self._studio_auto:
+                return StudioChoice(self._studio, "explicit" if self._studio else "none")
+            project_id = self.ctx.project_id()
+            binding = self.index.value(project_id, "studio") if project_id else None
+            try:
+                known_mtime = known_studios_path().stat().st_mtime_ns
+            except OSError:
+                known_mtime = 0
+            key = (
+                project_id,
+                repr(binding),
+                os.environ.get(STUDIO_ENV, ""),
+                UserSettings.load().get("general", "studio_folder", ""),
+                known_mtime,
+            )
+            now = time.monotonic()
+            cached = self._choice
+            if (
+                not force
+                and cached is not None
+                and cached[0] == key
+                and now - cached[1] < self.STUDIO_CHOICE_MAX_AGE
+            ):
+                return cached[2]
+            choice = choose_studio(project_id, binding, self.principal, self.ctx.host, fresh=force)
+            self._choice = (key, now, choice)
+            return choice
+
+    def read_only_reason(self) -> str:
+        """Why this project cannot be changed here ("" when it can): it is bound to a studio
+        this machine does not know (the studio lock)."""
+        if not self._studio_auto:
+            return ""
+        return self.studio_choice().locked
+
+    def locate_studio(self, folder: str | os.PathLike[str]) -> Studio:
+        """Locate the studio this project is bound to: ``folder`` must hold a studio with
+        the binding's uid. It joins this machine's known studios, and the project can be
+        changed again at once."""
+        from tik_manager5.engine.studios import KnownStudios, open_studio
+
+        choice = self.studio_choice(force=True)
+        uid = (choice.binding or {}).get("uid")
+        if not uid:
+            raise WrongKind("this project is not bound to a studio")
+        studio = open_studio(folder, self.principal, self.ctx.host)
+        found = studio.uid
+        if found != uid:
+            name = (choice.binding or {}).get("name") or "its studio"
+            what = f"{studio.name} ({found})" if found else "not a studio"
+            raise WrongKind(f"{folder} is {what}; this project is bound to {name} ({uid})")
+        KnownStudios.load().remember(studio)
+        self._choice = None
+        return studio
+
+    def bind_studio(self, studio: Studio | None) -> Record:
+        """Bind this project to ``studio`` from both sides (the studio accepts it, then the
+        project's ``studio`` annotation names it), or with None make it personal (TM4's
+        unrestricted; a studio that accepted it keeps it until it releases it)."""
+        from tik_manager5.engine.studios import binding_for
+
+        project_id = self.ctx.project_id()
+        if project_id is None:
+            raise WrongKind("this store has no project record to bind")
+        value = None
+        if studio is not None:
+            self.authorize("annotate.studio", project_id)
+            name = self.index.label(project_id)
+            studio.accept(project_id, name, {_system(): str(self.project_root)})
+            value = binding_for(studio)
+        record = self.projects.annotate(self.principal, project_id, "studio", value, reserved=True)
+        self._choice = None
+        return record
 
     def chip(self) -> str:
         """Who acts and which studio applies, as every client's chip shows it
@@ -283,8 +362,35 @@ class Engine:
         self.authorize("read", record_id)
         return self.ctx.get(record_id)
 
-    def create_project(self, name: str, settings: Mapping[str, Any] | None = None) -> Record:
-        return self.projects.create_project(self.principal, name, settings)
+    def create_project(
+        self,
+        name: str,
+        settings: Mapping[str, Any] | None = None,
+        *,
+        personal: bool = False,
+    ) -> Record:
+        """Create the project record. It is bound to the studio that applies (the user's
+        default studio, or ``TIK_STUDIO``) from both sides, unless ``personal`` (TM4's
+        unrestricted) or there is no studio. The studio accepts it first, so a studio this
+        person cannot write refuses before anything is written in the project."""
+        from tik_manager5.core.ids import new_id
+
+        self.authorize("create_project", None)
+        studio = None if personal else self.studio()
+        if studio is not None and studio.record() is None:
+            studio = None  # a studio folder that is not a studio yet binds nothing
+        if studio is None:
+            return self.projects.create_project(self.principal, name, settings)
+        project_id = new_id()
+        studio.accept(project_id, name, {_system(): str(self.project_root)})
+        record = self.projects.create_project(self.principal, name, settings, id=project_id)
+        from tik_manager5.engine.studios import binding_for
+
+        self.projects.annotate(
+            self.principal, record.id, "studio", binding_for(studio), reserved=True
+        )
+        self._choice = None
+        return record
 
     def create_subproject(self, parent_id: str, name: str, subproject_type: str) -> Record:
         return self.projects.create_subproject(self.principal, parent_id, name, subproject_type)
@@ -1056,3 +1162,9 @@ class Engine:
             if (include_stale or o.live) and (include_self or o.presence.actor != mine)
         ]
         return sorted(out, key=lambda o: (o.presence.since, o.presence.actor))
+
+
+def _system() -> str:
+    from tik_manager5.core.paths import current_system
+
+    return current_system()

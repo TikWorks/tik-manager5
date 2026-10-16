@@ -188,12 +188,17 @@ class Projects:
 
     # Hierarchy -------------------------------------------------------------
     def create_project(
-        self, principal: Principal, name: str, settings: Mapping[str, Any] | None = None
+        self,
+        principal: Principal,
+        name: str,
+        settings: Mapping[str, Any] | None = None,
+        *,
+        id: str | None = None,  # noqa: A002 - the record's id, as Record.new names it
     ) -> Record:
         self.ctx.authorize(principal, "create_project", None)
         self._require_text(name, "project name")
         body = {"name": name, "settings": dict(settings or {})}
-        return self.ctx.write(Record.new("project", None, principal.id, body))
+        return self.ctx.write(Record.new("project", None, principal.id, body, id=id))
 
     def create_subproject(
         self, principal: Principal, parent_id: str, name: str, subproject_type: str
@@ -469,6 +474,14 @@ class Projects:
             value = _validate_value(field, value)
         if field == "subproject_type" and target.kind != "subproject":
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
+        if field == "studio" and target.kind != "project":
+            raise WrongKind(
+                f"a studio binding is set on the project; {target_id} is a {target.kind}"
+            )
+        if field == "released" and target.kind != "studio_project":
+            raise WrongKind(
+                f"only a studio's accepted project is released; {target_id} is a {target.kind}"
+            )
         if field == "relay" and target.kind != "project":
             raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
         if field == "thumbnail" and target.kind not in VERSION_KINDS:
@@ -871,6 +884,12 @@ def _validate_value(field: str, value: Any) -> Any:
             return json.loads(json.dumps(value, allow_nan=False))
         except (TypeError, ValueError):
             raise ValueError("ingest must hold only JSON values") from None
+    if field == "studio":
+        return _check_binding(value)
+    if field == "released":
+        if not isinstance(value, bool):
+            raise ValueError("released must be true or false")
+        return value
     if field == "relay":
         # The relay's address, or null (or "") to stop using one. Never its secret.
         if value is None or value == "":
@@ -879,3 +898,20 @@ def _validate_value(field: str, value: Any) -> Any:
     if value is not None and not isinstance(value, str):
         raise ValueError(f"{field} must be a string")
     return value
+
+
+def _check_binding(value: Any) -> dict[str, Any] | None:
+    """A project's ``studio`` binding: ``{uid, name, roots: {windows, linux, darwin}}``, or
+    null for a personal project (TM4's unrestricted)."""
+    if value is None:
+        return None
+    from tik_manager5.core.ids import is_id
+
+    if not isinstance(value, dict) or not is_id(value.get("uid")):
+        raise ValueError("studio must be {uid, name, roots} or null (a personal project)")
+    roots = value.get("roots") or {}
+    if not isinstance(roots, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in roots.items()
+    ):
+        raise ValueError("studio roots must map an OS name to a folder")
+    return {"uid": value["uid"], "name": str(value.get("name") or ""), "roots": dict(roots)}

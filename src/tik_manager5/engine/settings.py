@@ -51,6 +51,7 @@ __all__ = [
     "STUDIO_RECORD_ID",
     "StudioNotFound",
     "short_uid",
+    "acceptance_id",
     "USER_FILE_ENV",
     "ResolvedSettings",
     "SettingItem",
@@ -160,6 +161,12 @@ def studio_folder(user: UserSettings | None = None) -> Path | None:
 STUDIO_IDENTITY_ID = derived_id(STUDIO_RECORD_ID, "identity")
 
 
+def acceptance_id(project_id: str) -> str:
+    """The id of a studio's ``studio_project`` record for a project: every machine binding
+    the project computes the same, so racing writers make one."""
+    return derived_id(STUDIO_RECORD_ID, f"project:{project_id}")
+
+
 def short_uid(uid: str | None) -> str:
     """The last six hex digits of a studio uid: what the hub shows. A UUIDv7 starts with its
     time, so studios made the same day would share their first digits."""
@@ -250,6 +257,10 @@ class Studio:
                 engine.refresh()
                 self._read_at = now
             return engine
+
+    def expire(self) -> None:
+        """Read the store's new events on the next read, however recent the last one."""
+        self._read_at = 0.0
 
     def record(self) -> Record | None:
         engine = self._fresh()
@@ -433,6 +444,72 @@ class Studio:
             f"({exc.strerror or exc}): only the studio's admins can change it."
         )
 
+    # The studio lock: projects the studio accepted (decision 0013) ----------------------
+    def acceptance(self, project_id: str) -> Record | None:
+        """The studio's ``studio_project`` record for a project, unless it was released."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is None or engine.index.find(STUDIO_RECORD_ID) is None:
+                return None
+            found = engine.index.find(acceptance_id(project_id))
+            if found is None or engine.index.value(found.id, "released", False):
+                return None
+            return found
+
+    def accepted_projects(self) -> list[Record]:
+        """The projects bound to this studio and not released, oldest first."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is None:
+                return []
+            return [
+                r
+                for r in engine.index.records("studio_project")
+                if not engine.index.value(r.id, "released", False)
+            ]
+
+    def accept(self, project_id: str, name: str, roots: Mapping[str, str]) -> Record:
+        """Accept a project (the studio side of its binding): one write-once record every
+        writer computes the same id for. Accepting it again after a release revives it."""
+        with self._lock:
+            record = self._require()
+            assert record is not None
+            self._ensure_uid(record)
+            engine = self.engine()
+            found = engine.index.find(acceptance_id(project_id))
+            if found is None:
+                body = {"project_id": project_id, "name": name, "roots": dict(roots)}
+                record = Record.new(
+                    "studio_project",
+                    STUDIO_RECORD_ID,
+                    self.principal.id,
+                    body,
+                    id=acceptance_id(project_id),
+                )
+                try:
+                    found = self._write(engine, record)
+                except RecordExists:
+                    engine.refresh()
+                    found = engine.index.get(acceptance_id(project_id))
+            elif engine.index.value(found.id, "released", False):
+                self.annotate(found.id, "released", False, reserved=True)
+            self._read_at = 0.0
+            return found
+
+    def release(self, project_id: str) -> Record:
+        """Unbind a project on the studio side (a ``released`` annotation, kept in its
+        history): the studio's people, roles and grants stop applying to it."""
+        with self._lock:
+            self._require()
+            engine = self._fresh(force=True)
+            assert engine is not None
+            found = engine.index.find(acceptance_id(project_id))
+            if found is None:
+                raise StudioNotFound(
+                    f"{self.name} never accepted project {project_id}", str(self.folder)
+                )
+            return self.annotate(found.id, "released", True, reserved=True)
+
     def set(self, section: str, key: str, value: Any) -> Record:
         """Write the studio's value (null unsets it): one annotation. Raises
         ``StudioNotFound`` when the folder holds no studio."""
@@ -445,13 +522,18 @@ class Studio:
             raise ValueError("give the studio a name")
         return self.annotate(STUDIO_RECORD_ID, "label", name)
 
-    def annotate(self, target_id: str, field_name: str, value: Any) -> Record:
+    def annotate(
+        self, target_id: str, field_name: str, value: Any, *, reserved: bool = False
+    ) -> Record:
         with self._lock:
             record = self._require()
             assert record is not None
             self._ensure_uid(record)
+            engine = self.engine()
             try:
-                written = self.engine().annotate(target_id, field_name, value)
+                written = engine.projects.annotate(
+                    engine.principal, target_id, field_name, value, reserved=reserved
+                )
             except PermissionError as exc:
                 raise self._read_only(exc) from exc
             self._read_at = 0.0

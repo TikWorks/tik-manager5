@@ -10,8 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.core.records import Record
-from tik_manager5.engine.auth import Policy, Principal, authorize
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.auth import (
+    READ_CAPABILITIES,
+    Policy,
+    Principal,
+    authorize,
+    capability_for,
+)
+from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
 from tik_manager5.engine.index import IndexPort
 from tik_manager5.engine.numbering import Numbering
 from tik_manager5.store.port import Claim, StorePort
@@ -32,6 +38,9 @@ class EngineContext:
     #: The studio whose settings the project inherits (``tik_manager5.engine.settings.Studio``),
     #: looked up when first needed; None when there is no studio folder.
     studio: Callable[[], Any] = field(default=lambda: None)
+    #: Why the project is read-only right now ("" when it is not): a project bound to a
+    #: studio this machine does not know (the studio lock, decision 0013).
+    read_only: Callable[[], str] = field(default=lambda: "")
 
     def project_id(self) -> str | None:
         projects = self.index.records("project")
@@ -79,6 +88,10 @@ class EngineContext:
         )
 
     def authorize(self, principal: Principal, action: str, target_id: str | None) -> None:
+        if capability_for(action) not in READ_CAPABILITIES:
+            reason = self.read_only()
+            if reason:
+                raise ReadOnlyProject(reason)
         authorize(principal, action, target_id, self.policy)
         from tik_manager5.engine.omit import check_open
 

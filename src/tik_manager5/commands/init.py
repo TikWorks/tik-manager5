@@ -33,6 +33,11 @@ def register(subparsers) -> None:
         '("Asset-Shot Project") or a .json file; see `tik templates list`. '
         "Without it the project starts empty",
     )
+    parser.add_argument(
+        "--personal",
+        action="store_true",
+        help="a personal project, not bound to your studio (TM4's unrestricted)",
+    )
     parser.add_argument("--user", help="principal id to write as (default: $TIK_USER or login)")
     parser.set_defaults(func=run)
 
@@ -58,8 +63,14 @@ def run(args: argparse.Namespace) -> int:
         names = ", ".join(f"{p.body.get('name', '')!r} ({p.id})" for p in existing)
         raise CommandError(f"{meta} already holds a project: {names}")
     settings = {} if template is None else {"template": {"id": template.id, "name": template.name}}
-    project = engine.create_project(args.name, settings)
+    try:
+        project = engine.create_project(args.name, settings, personal=args.personal)
+    except TikError as exc:
+        raise CommandError(str(exc)) from None
     print(f"Created project {args.name!r} ({project.id})")
+    binding = engine.index.value(project.id, "studio")
+    if binding:
+        print(f"  studio: {binding['name']} (bound; the studio accepted it)")
     if template is not None:
         apply_template(engine, project.id, template)
         print(f"  template: {template.name} ({template.summary()})")

@@ -113,6 +113,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._build_header())
+        from tik_manager5_hub.views.access_chips import StudioLockBanner
+
+        self.studio_banner = StudioLockBanner(api)
+        self.studio_chip.changed.connect(self.studio_banner.show_for)
+        self.studio_banner.located.connect(lambda: self.studio_chip.load(self.api))
+        layout.addWidget(self.studio_banner)
 
         self.dcc_bar = DccBar()
         self.dcc_bar.hide()

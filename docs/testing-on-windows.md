@@ -564,7 +564,7 @@ python hub\run_hub.py C:\TikTest\InboxGateway\jane-sandbox
 8. Close the gateway's window (or press Ctrl+Z, then Enter, in it). Reopen Jane's sandbox:
    the banner says the gateway is unreachable and shows the states as last pulled.
 
-## Step 14: Make a studio (optional)
+## Step 14: Make a studio and bind projects to it (optional)
 
 A studio folder holds what every project of the studio shares: settings, templates and, later,
 people and roles (TM4's commons folder). Tik Manager 5 never turns a folder into a studio by
@@ -580,6 +580,16 @@ itself, so a mistyped path cannot become a new, empty studio.
    the full id. Click it to come back to this page.
 5. In a Command Prompt: `tik studio show` prints the same studio. Close the hub, rename the folder in
    Explorer and open the hub again: the chip says **Studio offline**. Rename it back.
+6. Click **New Project**. Under **Studio**, **Bind to Studio X** is ticked: create a project
+   `Locked`. Create a second one, `Mine`, with the box unticked (a personal project).
+7. Open `Locked` and hover the chip: "Studio X: it accepted this project". In a Command
+   Prompt, `tik studio show --project <the Locked folder>` says the same.
+8. Pretend to be another machine: rename `C:\TikTest\Studio` to `C:\TikTest\StudioMoved`,
+   then in **Settings > User > General** clear **Studio folder** and delete
+   `%APPDATA%\Tik\studios.json`. Open `Locked` again: a banner says it is bound to Studio X,
+   which this machine does not know, and nothing can be changed (New Task is refused).
+   Click **Locate studio...** and pick `C:\TikTest\Mine` (or any other folder): refused.
+   Pick `C:\TikTest\StudioMoved`: the banner goes and you can work again.
 
 ---
 

@@ -229,6 +229,7 @@ class NewProjectDialog(_Dialog):
             self.settings[key] = edit
             grid.addWidget(edit, 1, column)
         self.body.addLayout(grid)
+        self._add_studio_choice()
 
         self.name.textChanged.connect(self.recheck)
         self.parent_folder.textChanged.connect(self.recheck)
@@ -236,6 +237,30 @@ class NewProjectDialog(_Dialog):
         self._load_templates()
         self.set_tracker_source(None)
         self.recheck()
+
+    # -- studio (the studio lock, TM5-122) --------------------------------------------------
+
+    def _add_studio_choice(self) -> None:
+        """Bind the project to the user's studio (on by default), or make it personal."""
+        try:
+            studio = self.api.raw("studio.show")
+        except HubError:
+            studio = None
+        self.studio = studio if studio and studio.get("exists") else None
+        self.studio_bind = QCheckBox("")
+        self.studio_bind.setChecked(True)
+        if self.studio is None:
+            self.studio_bind.hide()
+            return
+        name = self.studio.get("name") or "the studio"
+        self.body.addWidget(_section("Studio"))
+        self.studio_bind.setText(f"Bind to {name} ({self.studio.get('short_uid', '')})")
+        self.studio_bind.setToolTip(
+            f"The project uses {name}'s settings, people and roles on every machine, and "
+            f"{name} lists it as one of its projects. A machine that does not know {name} "
+            "opens it read-only. Untick it for a personal project (TM4's unrestricted)."
+        )
+        self.body.addWidget(self.studio_bind)
 
     # -- production tracker --------------------------------------------------------------
 
@@ -407,6 +432,7 @@ class NewProjectDialog(_Dialog):
                 name=self.name.text().strip(),
                 template=template["id"] if template else None,
                 metadata=metadata,
+                personal=self.studio is not None and not self.studio_bind.isChecked(),
                 tracker=None
                 if self.tracker_source is None
                 else {

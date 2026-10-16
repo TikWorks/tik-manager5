@@ -1079,13 +1079,15 @@ def _conflicted_fields(engine: Engine) -> dict[str, list[str]]:
         HANDLE,
         Param("name", "string"),
         Param("settings", "object", required=False, nullable=True),
+        Param("personal", "boolean", required=False, default=False),
     ),
     result="Record",
 )
 def _create_project(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.create_project(p["name"], p["settings"]))
+        record = engine.create_project(p["name"], p["settings"], personal=bool(p["personal"]))
+        return record_dict(record)
 
 
 @method(

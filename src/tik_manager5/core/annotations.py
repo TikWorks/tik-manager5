@@ -68,6 +68,9 @@ ANNOTATION_FIELDS = frozenset(
         "purged",
         "thumbnail",
         "preview",
+        # The studio lock (decision 0013): a project's binding, a studio's release of it.
+        "studio",
+        "released",
     }
 )
 
@@ -77,7 +80,11 @@ ANNOTATION_FIELDS = frozenset(
 #: ``purged`` (the files a purge removed from disk, TM5-148) by ``tik_manager5.engine.purge``;
 #: ``thumbnail`` (a replaced thumbnail, TM5-151) by ``tik_manager5.engine.thumbnails``;
 #: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``.
-RESERVED_ANNOTATION_FIELDS = frozenset({"ingest", "scene_sha256", "purged", "thumbnail", "preview"})
+#: ``studio`` (a project's binding) by ``Engine.bind_studio`` and ``create_project``;
+#: ``released`` (a studio letting a project go) by ``Studio.release`` (decision 0013).
+RESERVED_ANNOTATION_FIELDS = frozenset(
+    {"ingest", "scene_sha256", "purged", "thumbnail", "preview", "studio", "released"}
+)
 
 #: A submission's states in the studio's inbox, in the order they usually come
 #: (decision 0007). ``rejected`` and ``live`` are final.
