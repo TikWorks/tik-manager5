@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub import theme
 from tik_manager5_hub.browse import tree_matches
+from tik_manager5_hub.locate import add_locate_items
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
 from tik_manager5_hub.views.display import deleted_text, omitted_text, resized
@@ -139,6 +140,8 @@ class TreePanel(QFrame):
     """``node_selected(node or None)`` fires when the selection changes."""
 
     node_selected = Signal(object)
+    #: Open folder or Copy (TM5-159): (node, "open" | "copy_folder" | "copy_id" | ...).
+    locate = Signal(object, str)
     new_subproject = Signal(object)
     new_task = Signal(object)
     new_category = Signal(object)
@@ -465,6 +468,7 @@ class TreePanel(QFrame):
         if node is None and self.root_node() is not None:
             root = self.root_node()
             menu.addAction("Project Metadata...", lambda: self.edit_metadata.emit(root))
+            add_locate_items(menu, "project", lambda what: self.locate.emit(root, what))
         if node is not None:
             menu.addSeparator()
             menu.addAction("Edit...", lambda: self.edit_node.emit(node))
@@ -476,6 +480,9 @@ class TreePanel(QFrame):
                     menu.addAction("Omit...", lambda: self.omit_node.emit(node))
             if kind in ("project", "subproject", "task") and not node.get("deleted"):
                 menu.addAction("Edit Metadata...", lambda: self.edit_metadata.emit(node))
+            menu.addSeparator()
+            add_locate_items(menu, str(kind), lambda what: self.locate.emit(node, what))
+            menu.addSeparator()
             if node.get("deleted"):
                 action = menu.addAction("Restore", lambda: self.restore_node.emit(node))
             else:

@@ -91,6 +91,9 @@ and shows the folder and file it will write before anything is claimed, and the 
 project picker can make an existing folder a project in place. `tik init` refuses a drive
 root, your home folder or a folder inside another project unless you pass `--force`.
 Setting `publish.notes_required` to `publish` or `always` makes notes compulsory.
+Every tree node, work and version has Open folder and a Copy menu (folder, file, id,
+`tik://` link); `tik path ROOT Assets/Hero/model` prints the same folder, and a renamed
+record still gives its real one.
 
 ## Run the hub
 

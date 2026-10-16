@@ -37,6 +37,7 @@ from tik_manager5_hub.actions import DccActions, StructureActions, VersionAction
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.locate import LocateActions
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
@@ -64,7 +65,7 @@ def _type_card(path_or_ext: str) -> str:
     return ext.upper()[:6]
 
 
-class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
+class MainWindow(StructureActions, VersionActions, DccActions, LocateActions, QMainWindow):
     def __init__(
         self,
         api: HubApi,
@@ -265,6 +266,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
+        self.tree_panel.locate.connect(lambda node, what: self.locate(node["id"], what))
         self.tree_panel.show_deleted_changed.connect(lambda _on: self.reload())
         self.tree_panel.show_omitted_changed.connect(lambda _on: self.reload())
         self.tree_panel.everything_below_changed.connect(

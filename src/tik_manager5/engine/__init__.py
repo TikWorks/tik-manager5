@@ -276,6 +276,13 @@ class Engine:
         self.authorize("read", record_id)
         return self.ctx.get(record_id)
 
+    def folder_of(self, record_id: str) -> dict[str, Any]:
+        """Where a record is on disk (``tik_manager5.engine.locations.locate``): its folder
+        and file from the names it was created with, its id and ``tik://`` link."""
+        from tik_manager5.engine.locations import locate
+
+        return locate(self.ctx, self.get(record_id))
+
     def create_project(self, name: str, settings: Mapping[str, Any] | None = None) -> Record:
         return self.projects.create_project(self.principal, name, settings)
 

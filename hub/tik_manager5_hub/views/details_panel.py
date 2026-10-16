@@ -555,6 +555,13 @@ class DetailsPanel(QFrame):
             view.setEnabled(bool(path) and element.get("exists", True) is not False)
             view.clicked.connect(lambda _=False, p=path: self.view_requested.emit(p))
             row.addWidget(view)
+            copy = QPushButton("Copy")
+            copy.setObjectName("copy_element_path")
+            set_role(copy, "small")
+            copy.setToolTip(f"Copy its path: {path}" if path else "It has no path")
+            copy.setEnabled(bool(path))
+            copy.clicked.connect(lambda _=False, p=path: QGuiApplication.clipboard().setText(p))
+            row.addWidget(copy)
             self.body.addLayout(row)
             made = element_text(element)
             if made:

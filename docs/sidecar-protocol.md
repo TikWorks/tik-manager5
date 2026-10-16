@@ -1223,6 +1223,20 @@ the project requires (settings `publish.notes_required`: `off`, `publish` or `al
 `publish.notes_min_length`); 0 when notes are optional. The engine refuses a publish or
 save with shorter notes (`NotesRequired`, code -32007) whatever the client checked.
 
+### where records are (TM5-159)
+
+#### `paths.of`
+`{handle, record_id}` → `{id, kind, label, link, folder, abs_folder, file: string | null,
+abs_file: string | null, metadata_root: string | null, local: string | null}`: where a
+project, subproject, task, category, work, work version, publish or publish version is on
+disk, for Open folder and the Copy menu. Built from the names records were created with
+(`Engine.folder_of`), so a renamed record still gives its real folder. `folder` and `file`
+are relative to the project root (POSIX; "" is the root); `file` is a work version's scene
+file (null for a folder work version and every other kind); a publish version's folder is
+its package. `link` is `tik://<project id>/<record id>`, which survives renames and moves.
+`local` is the local copy's folder once local work exists; null now. `tik path` prints the
+same from the command line.
+
 ### settings (user, project and studio settings)
 
 What Tik Manager 4's Settings dialog holds, at three scopes, nearest first: **user** (this

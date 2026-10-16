@@ -1106,6 +1106,7 @@ class VersionActions:
             menu.addAction("Restore", lambda: self._work_state(work, "restore"))
         else:
             menu.addAction("Delete...", lambda: self._work_state(work, "delete"))
+        self.add_locate_menu(menu, str(work.get("id") or ""), "work")  # TM5-159
         return menu
 
     def rename_work(self: MainWindow, work: dict[str, Any]) -> None:
@@ -1168,11 +1169,6 @@ class VersionActions:
                     ).setEnabled(not deleted)
             snapshot = menu.addAction("Publish Snapshot...", lambda: self.publish_snapshot(version))
             snapshot.setEnabled(not deleted and version.get("scene_exists") is not False)
-            menu.addAction("Open folder", lambda: self.reveal_path(version.get("abs_path") or ""))
-            menu.addAction(
-                "Copy path",
-                lambda: QGuiApplication.clipboard().setText(version.get("abs_path") or ""),
-            )
         else:
             if self.api.dcc:
                 menu.addAction("Import", lambda: self.import_publish(version, False))
@@ -1186,7 +1182,15 @@ class VersionActions:
             live.setEnabled(not version.get("is_live") and not deleted)
             promote = menu.addAction("Promote", lambda: self.promote(version))
             promote.setEnabled(not version.get("is_promoted") and not deleted)
-            menu.addAction("Open folder", lambda: self.reveal_path(version.get("folder") or ""))
+        copy = self.add_locate_menu(menu, version["id"], version["kind"])  # TM5-159
+        for element in version.get("elements") or ():
+            path = str(element.get("abs_path") or "")
+            if path:
+                copy.addAction(
+                    f"Element path: {element.get('role', '')}",
+                    lambda p=path: QGuiApplication.clipboard().setText(p),
+                )
+        menu.addSeparator()
         menu.addAction("Edit notes...", lambda: self.edit_notes(version))
         menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
         self.add_thumbnail_menu(menu, version)

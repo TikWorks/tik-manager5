@@ -264,6 +264,15 @@ a project yet and click **Make This Folder a Project...**: New Project runs on i
 files stay where they are (a drive, your home folder or a folder inside another project
 are refused).
 
+To try Open folder and Copy (TM5-159): right-click a subproject, a task or a category in
+the tree, a work, or a version: each has **Open folder** (Explorer opens it; a folder not
+on disk yet opens the nearest one and says so) and **Copy** with Folder path, Path in the
+project, Id and tik:// link (a work version adds File path, a publish version each
+element's path). Rename `Hero` to `Heroine` and **Open folder** still opens
+`Assets\Hero`. Each element of a publish version has a **Copy** button beside **View**.
+From a terminal, `tik path C:\Projects\MyShow Assets/Hero/model` prints the same folder
+(`--file`, `--id`, `--link`, `--json`, `--version N`).
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any

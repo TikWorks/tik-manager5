@@ -1,9 +1,10 @@
-"""``naming.check``, the save and publish dry runs and ``notes.rule``.
+"""``naming.check``, ``paths.of``, the save and publish dry runs and ``notes.rule``.
 
 Registered into ``tik_manager5.sidecar.api.REGISTRY`` when ``tik_manager5.sidecar.api`` is
 imported. They back the hub's live checks (TM5-158: a name's problem as it is typed, the
 folder and file a save or publish would write, whether notes are required). Nothing here
-writes or claims a number.
+writes or claims a number. ``paths.of`` (TM5-159) is where a record is on disk, for
+Open folder, Copy path and Copy link.
 """
 
 from __future__ import annotations
@@ -108,3 +109,18 @@ def _notes_rule(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         return {"min_length": notes_rule(engine.ctx, p["what"])}
+
+
+@method(
+    "paths.of",
+    "Where a record is on disk, from the names it was created with (renamed records "
+    "still open the right folder): its folder and, for a work version, its file, relative "
+    "and absolute; the project's metadata folder; the local copy's folder once local work "
+    "exists (null now); its id, label and tik:// link.",
+    (HANDLE, Param("record_id", "id")),
+    result="{id, kind, label, link, folder, abs_folder, file, abs_file, metadata_root, local}",
+)
+def _paths_of(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return engine.folder_of(p["record_id"])

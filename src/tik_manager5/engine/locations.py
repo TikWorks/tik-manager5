@@ -1,4 +1,9 @@
-"""Where a save or publish would write, without writing.
+"""Where records are on disk, and where a save or publish would write, without writing.
+
+``folder_of`` (TM5-159) is the folder (and, for a work version, the file) of any record,
+built from the names records were created with, so a renamed record still opens the right
+folder; ``link_for`` is its ``tik://`` link. Hub, CLI (``tik path``) and sidecar
+(``paths.of``) all use it.
 
 ``plan_new_work``, ``plan_work_version`` and ``plan_publish`` are the dry runs
 behind the hub's live path preview (TM5-158): the folder, the file name and the next number
@@ -12,15 +17,105 @@ import posixpath
 from typing import Any
 
 from tik_manager5.core.errors import TikError
+from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.publishing import publish_id_for
 
 __all__ = [
+    "TIK_LINK_PREFIX",
+    "folder_of",
+    "link_for",
+    "locate",
     "plan_new_work",
     "plan_publish",
     "plan_work_version",
+    "structure_names",
 ]
+
+
+#: ``tik://<project id>/<record id>``: a link to one record that survives renames and moves.
+TIK_LINK_PREFIX = "tik://"
+
+
+def link_for(ctx: EngineContext, record_id: str) -> str:
+    """The ``tik://`` link of a record: its project's id, then its own."""
+    return f"{TIK_LINK_PREFIX}{ctx.project_id() or 'project'}/{record_id}"
+
+
+def structure_names(ctx: EngineContext, record: Record) -> list[str]:
+    """The creation names from the top subproject down to ``record`` (a subproject, task or
+    category), as their folders are named. Renames and moves never change them."""
+    names: list[str] = []
+    current: Record | None = record
+    seen: set[str] = set()
+    while current is not None and current.kind in ("subproject", "task", "category"):
+        if current.id in seen:
+            break
+        seen.add(current.id)
+        names.append(str(current.body.get("name", "")))
+        current = ctx.index.find(current.parent_id) if current.parent_id else None
+    names.reverse()
+    return names
+
+
+def _join(*parts: str) -> str:
+    return "/".join(p for p in parts if p)
+
+
+def folder_of(ctx: EngineContext, record: Record) -> dict[str, Any]:
+    """``{folder, file}`` of a record, relative to the project root (POSIX; "" is the root):
+    the folder Open folder shows and, for a work version, its scene file (a folder work
+    version is its own folder). A publish version's folder is its package."""
+    kind = record.kind
+    file = None
+    if kind == "project":
+        folder = ""
+    elif kind in ("subproject", "task", "category"):
+        folder = _join(*(naming.sanitize_component(n) for n in structure_names(ctx, record)))
+    elif kind == "work":
+        subprojects, task, category, dcc, name = ctx.work_path_names(record)
+        base = _join(*(naming.sanitize_component(n) for n in (*subprojects, task, category)))
+        folder = _join(base, naming.sanitize_component(dcc), naming.work_dir_component(name))
+    elif kind == "work_version":
+        scene = str(record.body.get("scene_path") or "")
+        if record.body.get("folder"):
+            folder, file = scene, None
+        else:
+            folder, file = posixpath.dirname(scene), scene
+    elif kind == "publish":
+        work = ctx.get(record.parent_id or "", "work")
+        folder = naming.publish_dir(*ctx.work_path_names(work))
+    elif kind == "publish_version":
+        publish = ctx.get(record.parent_id or "", "publish")
+        work = ctx.get(publish.parent_id or "", "work")
+        number = int(record.body.get("number") or 0)
+        folder = naming.publish_version_dir(*ctx.work_path_names(work), number)
+    else:
+        raise TikError(f"a {kind} has no folder of its own")
+    return {"folder": folder, "file": file}
+
+
+def locate(ctx: EngineContext, record: Record) -> dict[str, Any]:
+    """Everything Open folder and the Copy menu need for a record: its id and ``tik://``
+    link, its folder and file relative to the project root and absolute, the project's
+    metadata folder, and its local copy's folder (None until local work exists)."""
+    found = folder_of(ctx, record)
+    store_root = getattr(ctx.store, "root", None)
+    return {
+        "id": record.id,
+        "kind": record.kind,
+        "label": ctx.index.label(record.id),
+        "link": link_for(ctx, record.id),
+        "folder": found["folder"],
+        "abs_folder": str(ctx.abs_path(found["folder"]))
+        if found["folder"]
+        else str(ctx.project_root),
+        "file": found["file"],
+        "abs_file": str(ctx.abs_path(found["file"])) if found["file"] else None,
+        "metadata_root": None if store_root is None else str(store_root),
+        "local": None,
+    }
 
 
 def _problem(exc: Exception) -> str:
