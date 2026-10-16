@@ -1337,6 +1337,9 @@ class DccActions:
         self.dcc_bar.publish_requested.connect(self.publish_scene)
         self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
         self.dcc_bar.inventory_requested.connect(self.show_inventory)
+        from tik_manager5_hub.views.tools_menu import connect_tools
+
+        connect_tools(self)  # the Tools menu (TM5-154)
         self._update_project_ui()
         self.refresh_dcc_state()
         api = self.api
@@ -1390,6 +1393,7 @@ class DccActions:
             return
         self._dcc_state = state
         self.dcc_bar.set_state(state)
+        self.dcc_bar.tools.setVisible(self.api.is_open)
         self.update_dcc_buttons()
 
     def update_dcc_buttons(self: MainWindow) -> None:

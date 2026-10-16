@@ -1,5 +1,6 @@
 """The bar that shows when the hub was opened from a DCC: the DCC, its open scene, and
-TM4's scene buttons that run inside it (Increment Version, Create Preview, Publish Scene)."""
+TM4's scene buttons that run inside it (Increment Version, Create Preview, Publish Scene),
+with the Tools menu of the DCC's extensions (TM5-154)."""
 
 from __future__ import annotations
 
@@ -7,12 +8,48 @@ import os
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton
 
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 
-__all__ = ["DccBar", "scene_text"]
+__all__ = ["DccBar", "fill_tools_menu", "scene_text"]
+
+_SCOPE_TEXT = {"builtin": "Tik Manager", "studio": "Studio", "project": "Project", "user": "Yours"}
+
+
+def fill_tools_menu(menu: QMenu, tools: list[dict[str, Any]], run) -> int:
+    """Put ``dcc.extensions``' entries into ``menu``, nested by their ``menu`` path
+    (``Rigging/Checks``), in their order; ``run(name)`` runs one. A disabled entry says why
+    in its tooltip. Returns how many entries were added."""
+    for old in getattr(menu, "tik_submenus", []):
+        old.deleteLater()
+    menu.clear()
+    menu.setToolTipsVisible(True)
+    submenus: dict[str, QMenu] = {"": menu}
+
+    def submenu(path: str) -> QMenu:
+        if path not in submenus:
+            parent_path, _, name = path.rpartition("/")
+            parent = submenu(parent_path)
+            child = QMenu(name, parent)
+            child.setToolTipsVisible(True)
+            parent.addMenu(child)
+            submenus[path] = child
+        return submenus[path]
+
+    for tool in tools:
+        path = "/".join(p.strip() for p in str(tool.get("menu") or "").split("/") if p.strip())
+        target = submenu(path)
+        label = str(tool.get("label") or tool.get("name"))
+        dots = "..." if tool.get("previews") or tool.get("confirm") else ""
+        action = target.addAction(label + dots, lambda n=tool["name"]: run(n))
+        action.setEnabled(bool(tool.get("enabled", True)))
+        scope = _SCOPE_TEXT.get(str(tool.get("scope") or ""), str(tool.get("scope") or ""))
+        tip = tool.get("reason") or tool.get("description") or ""
+        action.setToolTip(f"{tip}  ({scope})" if scope and tip else tip or scope)
+    menu.tik_submenus = [m for p, m in submenus.items() if p]  # kept alive with the menu
+    return len(tools)
 
 
 def scene_text(state: dict[str, Any] | None) -> tuple[str, str]:
@@ -52,6 +89,8 @@ class DccBar(QFrame):
     publish_requested = Signal()
     show_scene_requested = Signal()
     inventory_requested = Signal()
+    #: A Tools menu entry was picked: the extension's name.
+    tool_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -77,6 +116,15 @@ class DccBar(QFrame):
         set_role(self.inventory, "ghost")
         self.inventory.clicked.connect(self.inventory_requested.emit)
         layout.addWidget(self.inventory)
+        self.tools = QPushButton("Tools")
+        set_role(self.tools, "ghost")
+        self.tools.setToolTip(
+            "Tools for this application: project settings, inputs, and your studio's own"
+        )
+        self.tools_menu = QMenu(self.tools)
+        self.tools.setMenu(self.tools_menu)
+        self.tools.hide()  # shown once the DCC lists its tools
+        layout.addWidget(self.tools)
         self.check = QPushButton("Check Scene")
         set_role(self.check, "ghost")
         self.check.clicked.connect(self.check_requested.emit)
@@ -93,6 +141,11 @@ class DccBar(QFrame):
         layout.addWidget(self.preview)
         layout.addWidget(self.publish)
         self.state: dict[str, Any] | None = None
+
+    def set_tools(self, tools: list[dict[str, Any]], problem: str = "") -> None:
+        """The Tools menu from ``dcc.extensions`` (filled each time it opens)."""
+        if not fill_tools_menu(self.tools_menu, tools, self.tool_requested.emit):
+            self.tools_menu.addAction(problem or "No tools for this application").setEnabled(False)
 
     def set_dcc(self, dcc: dict[str, Any]) -> None:
         self.name.setText(f"{display_name(dcc.get('name'))} {dcc.get('version') or ''}".strip())

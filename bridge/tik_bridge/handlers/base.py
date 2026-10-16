@@ -130,6 +130,7 @@ CAPABILITY_NAMES = (
     "resolution",
     "project",
     "cameras",
+    "reload",
 )
 
 
@@ -239,6 +240,7 @@ class DccHandler:
             "resolution": overrides("get_resolution"),
             "project": overrides("_set_project_context"),
             "cameras": hasattr(cls, "cameras"),
+            "reload": overrides("reload_input"),
         }
         return frozenset(k for k, v in found.items() if v)
 
@@ -518,6 +520,12 @@ class DccHandler:
         reads a file), keeping the artist's edits on it. False when ``node`` cannot be
         repathed: the inventory then removes it and brings the new version in."""
         return False
+
+    def reload_input(self, node) -> bool:
+        """Read a stamped ``node``'s file again from disk (TM4's Reload All References,
+        TM5-154): a reference reloads, a cache refreshes. False when ``node`` reads nothing
+        that can be reloaded. Declared as the ``reload`` capability."""
+        raise NotImplementedError("%s cannot reload scene inputs" % self.name)
 
     # -- hooks, as TM4's MainCore -------------------------------------------------
 

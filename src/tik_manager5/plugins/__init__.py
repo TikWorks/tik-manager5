@@ -1,4 +1,4 @@
-"""TM5 plugin API v1: validators, extractors, ingestors, their discovery and their runner.
+"""TM5 plugin API v1: validators, extractors, ingestors, extensions, their discovery and runner.
 
 This package is engine side: standard library only, never imports Qt or a
 DCC module. DCC-specific plugins live in the bridge and subclass these bases.
@@ -8,6 +8,8 @@ It keeps Python 3.9 syntax at runtime because the bridge imports it inside DCCs.
 from tik_manager5.plugins.api import (
     KINDS,
     PLUGIN_API_VERSION,
+    Extension,
+    ExtensionContext,
     ExtractedElement,
     Extractor,
     Ingestor,
@@ -66,6 +68,8 @@ __all__ = [
     "Validator",
     "Extractor",
     "Ingestor",
+    "Extension",
+    "ExtensionContext",
     "PluginContext",
     "ValidationState",
     "ValidationResult",

@@ -1895,6 +1895,30 @@ mode and ingestor.
 `{handle, publish_version_id}` → `DccResult`. Select, or take out of the scene, what
 `publish_version_id` brought in.
 
+#### `dcc.reload_input`
+`{handle, publish_version_id}` → `DccResult`. Reads what `publish_version_id` brought in
+again from disk (a reference reloads, a cache refreshes), where the DCC declares the
+`reload` capability (`engine.hello`'s `dcc.capabilities`): the inventory's Reload (TM5-154).
+
+#### `dcc.extensions`
+`{handle, refresh?: bool}` → `{extensions: Extension[], skipped: [{source, message}],
+errors: [{source, message}]}`. The hub's Tools menu for this DCC (TM5-154): Tik Manager's
+own tools for every DCC (Apply Project Settings, Set FPS, Set Frame Range, Update All
+Inputs to Live, Reload All Inputs), its per-DCC ones (`tik_bridge/plugins/<dcc>/extension`:
+Maya's Reload All References), then `extension` plugins from the studio's, the project's and
+the person's plugin folders (`<folder>/<dcc>/extension` or any plugin file). A tool needing
+a capability the DCC lacks is not listed. `Extension` is `{name, label, menu, order,
+description, scope, enabled, reason, confirm, previews}`: `menu` is a `/` path of submenus,
+`reason` says why a disabled one is off, `previews` that `dcc.run_extension` with `dry_run`
+says what it would change. The list is loaded once per project; `refresh` loads it again.
+`skipped` lists TM4 extensions (Qt inside the DCC) left out, to be ported.
+
+#### `dcc.run_extension`
+`{handle, name, dry_run?: bool}` → `DccResult`. Runs one tool in the DCC; `message` is
+its sentence for the artist, a failure is `ok: false` (a crash's traceback in `details`).
+With `dry_run` nothing changes: `details` lists what it would change (empty: nothing to
+do), and the hub asks before running it.
+
 #### `dcc.ingestors`
 `{handle}` → `{ingestors: [{name, label, roles, extensions, modes, description}]}`: the
 ingestors loaded for this DCC in the project, in load order. The hub ranks them per

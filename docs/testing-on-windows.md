@@ -386,6 +386,12 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    "open by" your name.
 6. In the hub, select `v001` and click **Open in Maya**. Maya opens that file. If the hub
    can't find Maya, set its path in the hub's **Settings**.
+7. In the hub opened from Maya, click **Tools** in the bar at the top. **Scene > Set FPS...**
+   and **Set Frame Range...** show what they would change and ask first; **Apply Project
+   Settings...** does fps, frame range and resolution at once. **Inputs > Reload All
+   References** reloads every reference (TM4's extension). A studio adds its own tools as
+   Python files in `<studio folder>\plugins\maya\extension` (see
+   `tik_manager5.plugins.Extension`); they appear in the same menu.
 
 ## Step 9: Try a Tik Manager 4 project (optional)
 

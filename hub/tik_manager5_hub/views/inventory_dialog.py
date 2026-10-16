@@ -2,9 +2,9 @@
 
 TM4 had none: LIVE and PRO were its only answer to version drift. Here every publish
 version stamped in the scene is one row, with how it came in, the version it is on and
-the live one, and Update, Switch, Select and Remove. A reference or cache moves to the
-new version in place, so the artist's edits on it stay; an import is removed and
-brought in again the way it first came in.
+the live one, and Update, Switch, Reload (where the DCC can), Select and Remove. A
+reference or cache moves to the new version in place, so the artist's edits on it stay; an
+import is removed and brought in again the way it first came in.
 """
 
 from __future__ import annotations
@@ -190,7 +190,10 @@ class InventoryDialog(QDialog):
         actions = QWidget()
         layout = QHBoxLayout(actions)
         layout.setContentsMargins(0, 0, 0, 0)
-        for text, method in (("Select", "dcc.select_input"), ("Remove", "dcc.remove_input")):
+        buttons = [("Select", "dcc.select_input"), ("Remove", "dcc.remove_input")]
+        if "reload" in ((self.api.dcc or {}).get("capabilities") or []):
+            buttons.insert(0, ("Reload", "dcc.reload_input"))  # read it again (TM5-154)
+        for text, method in buttons:
             button = QPushButton(text)
             set_role(button, "small")
             button.setObjectName(f"{text.lower()}:{pv}")

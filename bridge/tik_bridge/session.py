@@ -1352,7 +1352,7 @@ class Session:
                 "plugin %s did not load: %s\n%s", error.source, error.message, error.traceback
             )
             self.plugin_errors.append("Plugin %s did not load: %s" % (error.source, error.message))
-        if not registry.plugins(None, dcc):
+        if not [i for i in registry.plugins(None, dcc) if i.kind != "extension"]:
             return None
         if not registry.plugins("extractor", dcc):
             registry.register(SceneCopy, origin="builtin")

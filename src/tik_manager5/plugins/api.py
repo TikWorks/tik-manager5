@@ -1,4 +1,4 @@
-"""Plugin API v1: the base classes every validator, extractor and ingestor subclasses.
+"""Plugin API v1: the base classes every validator, extractor, ingestor and extension subclasses.
 
 The surface here is deliberately small and versioned. A plugin declares the
 API version it was written against in ``api_version``; the registry refuses a
@@ -40,13 +40,15 @@ __all__ = [
     "Validator",
     "Extractor",
     "Ingestor",
+    "Extension",
+    "ExtensionContext",
 ]
 
 #: The plugin API this engine provides. Bump only for incompatible changes.
 PLUGIN_API_VERSION = 1
 
 #: Every plugin kind the registry knows.
-KINDS = ("validator", "extractor", "ingestor")
+KINDS = ("validator", "extractor", "ingestor", "extension")
 
 
 class PluginFailure(TikError):
@@ -397,7 +399,69 @@ class Ingestor(Plugin):
         return InputStamp(request.publish_version_id, request.number)
 
 
-_BASES = (Plugin, Validator, Extractor, Ingestor)
+@dataclass(frozen=True)
+class ExtensionContext:
+    """What an extension reads when it runs (TM5-154).
+
+    ``session`` is the bridge's ``Session`` for the open project: its
+    ``apply_project_settings``, ``inventory``, ``update_input`` and ``reload_input`` are the
+    same calls the hub's own buttons make. ``scene`` is the open work version
+    (``Session.context()`` as a dict: work, category, number, path...), None when the scene
+    is not a work version. ``metadata`` is that work's resolved metadata and ``settings``
+    this extension's settings (its defaults, then the studio's and the project's).
+    """
+
+    dcc: DccHandler | None = None
+    session: Any = None
+    scene: Mapping[str, Any] | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    settings: Mapping[str, Any] = field(default_factory=dict)
+    project_root: Path | None = None
+
+
+class Extension(Plugin):
+    """A DCC tool in the hub's Tools menu (TM4's extensions: Set FPS, Set Ranges, Reload
+    All References). It runs inside the DCC through ``dcc.run_extension``, never with Qt:
+    the hub draws the menu and shows what :meth:`run` returns.
+
+    ``menu`` is the submenu it sits in (``"Scene"``, ``"Rigging/Tools"``; "" for the top),
+    ``order`` its place there (lower first). ``needs_work`` hides nothing but disables it
+    until the scene is a work version; ``needs_capabilities`` names the DCC handler
+    capabilities it uses (``fps``, ``ranges``, ``reload``...), and a DCC without them does
+    not list it. ``confirm`` is a question the hub asks before running it. Override
+    :meth:`preview` to say what it would change: the hub shows that and asks first.
+    Studios add their own in ``<studio folder>/plugins/<dcc>/extension`` (or any plugin
+    folder), the project in ``.tik/plugins``, a person in their own plugin folder.
+    """
+
+    kind: ClassVar[str] = "extension"
+    menu: ClassVar[str] = ""
+    order: ClassVar[int] = 100
+    needs_work: ClassVar[bool] = False
+    needs_capabilities: ClassVar[tuple[str, ...]] = ()
+    confirm: ClassVar[str] = ""
+
+    def available(self, context: ExtensionContext) -> str:
+        """ "" when it can run now, else why not (shown on the disabled menu item)."""
+        if self.needs_work and not context.scene:
+            return "Open or save a work version first."
+        return ""
+
+    def preview(self, context: ExtensionContext) -> list[str] | None:
+        """What :meth:`run` would change, one line each; None when it does not say."""
+        return None
+
+    def run(self, context: ExtensionContext) -> str | None:
+        """Do the work and return a sentence for the artist. Raise :class:`PluginFailure`
+        to report a failure in the artist's words."""
+        raise NotImplementedError
+
+    @property
+    def previews(self) -> bool:
+        return _overrides(self, "preview", Extension)
+
+
+_BASES = (Plugin, Validator, Extractor, Ingestor, Extension)
 
 
 def _overrides(obj: object, method: str, base: type) -> bool:
