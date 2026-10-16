@@ -169,6 +169,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s |
 | -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
 | -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
+| -32030 | `Veto` | a save or publish hook said no before anything was claimed (TM5-170); the message reads `<hook label> stopped the publish: <reason>` in the hub, the DCC and headless runs alike, and `data.hook` and `data.reason` say who and why |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
 `PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct

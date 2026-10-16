@@ -441,6 +441,10 @@ class Session:
         self._publish_options: dict = {"skip": [], "settings": {}}
         #: The publish element open read-only (``open_read_only``), while it is open.
         self._read_only: Optional[dict] = None
+        registry = getattr(runner, "registry", None)
+        hooks = getattr(engine, "hooks", None)
+        if registry is not None and hooks is not None:  # its hooks run on saves too
+            hooks.use(registry)
 
     # -- context ------------------------------------------------------------------------
 
@@ -645,6 +649,7 @@ class Session:
             return refused
         increment_version_required = _increment_version_required()
         project = self.set_project()
+        self._load_hooks()
         try:
             record = self.engine.save(ctx.work_version_id, self.handler)
         except increment_version_required as exc:
@@ -666,7 +671,7 @@ class Session:
             True,
             "Saved v%03d." % ctx.number,
             work_version=record,
-            details=project + self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
         )
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
@@ -702,6 +707,7 @@ class Session:
         ctx = self.context()
         source = self._ingest_source()
         project = self.set_project()
+        self._load_hooks()
         try:
             record = self.engine.new_work_version(
                 work_id,
@@ -720,7 +726,7 @@ class Session:
             True,
             "Saved v%03d." % record.body["number"],
             work_version=record,
-            details=project + self._mismatches(work_id),
+            details=project + self._mismatches(work_id) + self._hook_lines(),
         )
 
     # -- pre-flight (TM5-153) ------------------------------------------------------------
@@ -831,6 +837,7 @@ class Session:
             if refused is not None:
                 return refused
         project = self.set_project() if action == "increment_version" else []
+        self._load_hooks()
         try:
             record = self.engine.new_work_version(
                 ctx.work_id,
@@ -847,7 +854,7 @@ class Session:
             True,
             "Saved v%03d." % record.body["number"],
             work_version=record,
-            details=project + self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
         )
 
     def new_work(
@@ -1314,6 +1321,18 @@ class Session:
         self._sealed.append("v%03d holds %s." % (sealed.number, held))
         return sealed, None
 
+    def _load_hooks(self) -> None:
+        """Load the plugins before a save, so the save and publish hooks of this DCC's
+        plugin folders run (TM5-170). Never raises."""
+        try:
+            self._plugin_runner()
+        except Exception as exc:  # a broken plugin setup never blocks a save
+            LOG.debug("could not load the plugins before a save: %s", exc)
+
+    def _hook_lines(self) -> List[str]:
+        """What the post-save hooks said (a failed one included), for the artist."""
+        return [str(line) for line in getattr(self.engine, "hook_messages", None) or []]
+
     def _plugin_runner(self):
         """The publish runner for this DCC: entry-point plugins, then Tik Manager's own
         plugins for this DCC (``tik_bridge.plugins``), then the studio, project and user
@@ -1352,6 +1371,9 @@ class Session:
                 "plugin %s did not load: %s\n%s", error.source, error.message, error.traceback
             )
             self.plugin_errors.append("Plugin %s did not load: %s" % (error.source, error.message))
+        hooks = getattr(self.engine, "hooks", None)
+        if hooks is not None:  # save and publish hooks of this DCC's folders (TM5-170)
+            hooks.use(registry)
         if not registry.plugins(None, dcc):
             return None
         if not registry.plugins("extractor", dcc):
@@ -1540,6 +1562,7 @@ class Session:
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
+            work_version_id=ctx.work_version_id,
             metadata=self.metadata(ctx.work_id),
             metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
@@ -1556,7 +1579,8 @@ class Session:
             if failed is not None:
                 raise _PublishStopped(failed)
             current[0] = sealed
-            ticket = self.engine.prepare_publish(sealed.work_version_id)
+            # The workflow ran the pre-publish hooks as action steps (TM5-170).
+            ticket = self.engine.prepare_publish(sealed.work_version_id, hooks=False)
             tickets.append(ticket)
             return ticket.directory, ticket.number
 
@@ -1578,6 +1602,12 @@ class Session:
                 self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
             raise
         ctx = current[0]
+        veto = result.veto
+        if veto is not None:  # a hook said no (TM5-170): the same words everywhere
+            for ticket in tickets:
+                self._abandon(ticket, veto.message)
+            said = veto.message if veto.message.endswith((".", "!", "?")) else veto.message + "."
+            return ActionResult("publish", False, said + " Nothing was published.")
         # A setting a plugin does not have, or of the wrong type, was not used: say so.
         out.extend("Setting not used: %s" % w for w in result.warnings)
         for step in result.steps:
@@ -1631,20 +1661,23 @@ class Session:
     def _workflow_for(self, runner, ctx, context, out):
         """The workflow a publish of ``ctx`` runs: one ``publish_workflow`` metadata names,
         else the category's validations and extracts, else every plugin loaded here."""
-        from tik_manager5.workflows import category_workflow, library_for
+        from tik_manager5.workflows import category_workflow, library_for, with_hooks
 
         library = library_for(self.engine)
         selection = library.select(context.metadata, ctx.category)
         if not selection.builtin:
-            return library.load(selection.name)
-        definition = self.engine.category_definition(ctx.work_version_id)
-        workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
-        for name in definition.get("extracts") or ():
-            try:
-                runner.registry.get("extractor", name, runner.dcc)
-            except KeyError:
-                out.append("%s is not available in %s." % (name, runner.dcc))
-        return workflow or runner.default_workflow()
+            workflow = library.load(selection.name)
+        else:
+            definition = self.engine.category_definition(ctx.work_version_id)
+            workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
+            for name in definition.get("extracts") or ():
+                try:
+                    runner.registry.get("extractor", name, runner.dcc)
+                except KeyError:
+                    out.append("%s is not available in %s." % (name, runner.dcc))
+            workflow = workflow or runner.default_workflow()
+        # Every pre-publish hook runs as an action step, pinned in the provenance (TM5-170).
+        return with_hooks(workflow, runner.registry, runner.dcc)[0]
 
     def publish_plan(self) -> dict:
         """What a publish of the open work version will do, for the publish window: the
@@ -1687,6 +1720,7 @@ class Session:
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
+            work_version_id=ctx.work_version_id,
             metadata=self.metadata(ctx.work_id),
             metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),

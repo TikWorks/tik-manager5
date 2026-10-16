@@ -68,6 +68,7 @@ ANNOTATION_FIELDS = frozenset(
         "purged",
         "thumbnail",
         "preview",
+        "hooks",
     }
 )
 
@@ -76,8 +77,12 @@ ANNOTATION_FIELDS = frozenset(
 #: ``scene_sha256`` (a work version's scene hash after a save over it, TM5-106) by ``Engine.save``;
 #: ``purged`` (the files a purge removed from disk, TM5-148) by ``tik_manager5.engine.purge``;
 #: ``thumbnail`` (a replaced thumbnail, TM5-151) by ``tik_manager5.engine.thumbnails``;
-#: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``.
-RESERVED_ANNOTATION_FIELDS = frozenset({"ingest", "scene_sha256", "purged", "thumbnail", "preview"})
+#: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``;
+#: ``hooks`` (what the post hooks did with a work version or publish version, TM5-170) by
+#: the engine after a save or publish.
+RESERVED_ANNOTATION_FIELDS = frozenset(
+    {"ingest", "scene_sha256", "purged", "thumbnail", "preview", "hooks"}
+)
 
 #: A submission's states in the studio's inbox, in the order they usually come
 #: (decision 0007). ``rejected`` and ``live`` are final.

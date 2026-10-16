@@ -11,6 +11,7 @@ one principal; the operation classes underneath (``Projects``, ``WorkVersions``,
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import os
 import socket
@@ -49,6 +50,8 @@ from tik_manager5.engine.scene_templates import SceneTemplate
 from tik_manager5.engine.settings import ResolvedSettings, Studio, UserSettings
 from tik_manager5.engine.work_versions import OpenContext, SceneHandler, WorkVersions
 from tik_manager5.engine.works import Works
+from tik_manager5.plugins.api import HookEvent
+from tik_manager5.plugins.hooks import HookOutcome, Hooks, load_hooks
 from tik_manager5.store.port import Claim, Presence, StorePort
 
 #: The metadata folder inside a project root (docs/decisions/0001, decision 2).
@@ -183,6 +186,12 @@ class Engine:
         #: publishes and cleared after it (``{"tracker": {"kitsu": "WIP"}}``: the status to
         #: move the tracker task to; "" leaves it).
         self.publish_options: dict[str, Any] = {}
+        #: Save and publish hooks from the plugin folders and entry points (TM5-170),
+        #: loaded the first time a save or publish needs them. A DCC session hands in its
+        #: own registry (``hooks.use``), with its DCC's plugin folders.
+        self.hooks = Hooks(loader=lambda: load_hooks(self.project_root))
+        #: What the post hooks of the last save or new work version said.
+        self.hook_messages: list[str] = []
 
     @classmethod
     def open(
@@ -508,7 +517,9 @@ class Engine:
         validations: Iterable[Mapping[str, Any]] | None = None,
     ) -> Record:
         """TM4's Publish Snapshot: publish the work version's file or folder as it is, with
-        no DCC. Notes are required; the category's publish gates apply."""
+        no DCC. Notes are required; the category's publish gates apply, and so do the
+        pre-publish hooks (TM5-170)."""
+        self._pre_hooks("publish_version", "publish", work_version_id, notes=notes)
         record = self.works.publish_snapshot(
             self.principal,
             self.publishing,
@@ -761,8 +772,12 @@ class Engine:
         ``from_publish_version``: the scene is that publish version's source (TM5-115).
         ``selection``: save only what is selected (Export Selection as Work, TM5-150).
         ``ingested_from``: ``{path, sha256, host}`` of the scene Ingest Version took in
-        (TM5-155)."""
-        return self.work_versions.new_work_version(
+        (TM5-155).
+
+        Pre hooks (TM5-170) run before the number is claimed and may veto it (``Veto``);
+        post hooks get the record."""
+        self._pre_hooks("work_version", "new_work_version", work_id, notes=notes)
+        record = self.work_versions.new_work_version(
             work_id,
             self.principal,
             handler,
@@ -773,19 +788,98 @@ class Engine:
             selection=selection,
             ingested_from=ingested_from,
         )
+        self._post_hooks(record, "new_work_version")
+        return record
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:
         """Save over a work version (its author's, unpublished). The new scene hash goes in
-        a ``scene_sha256`` annotation, so the work version stays sealed (TM5-106)."""
+        a ``scene_sha256`` annotation, so the work version stays sealed (TM5-106). Pre hooks
+        may veto the save; post hooks get the work version (TM5-170)."""
         from tik_manager5.engine.publishing import current_scene_sha256
 
+        self._pre_hooks("work_version", "save", work_version_id)
         record = self.work_versions.save(work_version_id, self.principal, handler)
         sha = current_scene_sha256(self.ctx, record)
         if sha:
             self.projects.annotate(
                 self.principal, work_version_id, "scene_sha256", sha, reserved=True
             )
+        self._post_hooks(record, "save")
         return record
+
+    # Hooks (TM5-170) ---------------------------------------------------------
+    def _hook_event(
+        self, record_kind: str, action: str, phase: str, target_id: str, **info: Any
+    ) -> HookEvent:
+        """An event with what is cheap to know: the work, its category and DCC."""
+        found = self.index.find(target_id) if target_id else None
+        work = found
+        if found is not None and found.kind in ("work_version", "publish_version"):
+            info.setdefault("number", found.body.get("number"))
+            if found.kind == "work_version":
+                info.setdefault("work_version_id", found.id)
+            else:
+                info.setdefault("work_version_id", found.body.get("work_version_id"))
+            parent = self.index.find(found.parent_id or "")
+            if parent is not None and parent.kind == "publish":
+                parent = self.index.find(str(parent.body.get("work_id") or parent.parent_id or ""))
+            work = parent
+        dcc = ""
+        if work is not None and work.kind == "work":
+            dcc = str(work.body.get("dcc") or "")
+            info.setdefault("work_id", work.id)
+            info.setdefault("work", self.index.label(work.id))
+            category = self.index.find(work.parent_id or "")
+            if category is not None:
+                info.setdefault("category", self.index.label(category.id))
+        return HookEvent(
+            record_kind=record_kind,
+            action=action,
+            phase=phase,
+            target_id=target_id,
+            principal=self.principal.id,
+            dcc=dcc,
+            info=info,
+            engine=self,
+        )
+
+    def _pin_post_hooks(
+        self, workflow: Mapping[str, Any] | None, work_version_id: str
+    ) -> Mapping[str, Any] | None:
+        if workflow is None:
+            return None
+        dcc = self._hook_event("publish_version", "publish", "pre", work_version_id).dcc
+        pins = self.hooks.pins("publish_version", "publish", "post", dcc or None)
+        return {**workflow, "post_hooks": pins} if pins else workflow
+
+    def _pre_hooks(self, record_kind: str, action: str, target_id: str, **info: Any) -> None:
+        """Run the pre hooks; a ``Veto`` propagates before anything is claimed."""
+        if not self.hooks.subscribed(record_kind, action, "pre"):
+            return
+        self.hooks.pre(self._hook_event(record_kind, action, "pre", target_id, **info))
+
+    def _post_hooks(self, record: Record, action: str) -> list[HookOutcome]:
+        """Run the post hooks on a written record, record what they did on it (a ``hooks``
+        annotation, pinned by version and hash) and keep their lines for the artist."""
+        if record.kind == "work_version":
+            self.hook_messages = []
+        event = self._hook_event(record.kind, action, "post", record.id)
+        event = dataclasses.replace(event, record=record)
+        outcomes = self.hooks.post(event)
+        if record.kind == "work_version":
+            self.hook_messages = [o.line for o in outcomes if o.line]
+        if outcomes:
+            try:
+                self.projects.annotate(
+                    self.principal,
+                    record.id,
+                    "hooks",
+                    {"action": action, "ran": [o.to_dict() for o in outcomes]},
+                    reserved=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - the record stands either way
+                _log.warning("could not record the hooks of %s: %s", record.id, exc)
+        return outcomes
 
     def scene_changed(self, work_version_id: str) -> bool:
         """True when the work version's scene file is not what was saved: publish from a
@@ -832,7 +926,12 @@ class Engine:
         self.ctx.get(work_id, "work")
         return self.publishing.publish_of(work_id)
 
-    def prepare_publish(self, work_version_id: str) -> PublishTicket:
+    def prepare_publish(self, work_version_id: str, *, hooks: bool = True) -> PublishTicket:
+        """Claim the next publish version number. Pre-publish hooks run first and may veto
+        it (TM5-170); ``hooks=False`` when a publish workflow already ran them as action
+        steps."""
+        if hooks:
+            self._pre_hooks("publish_version", "publish", work_version_id)
         return self.publishing.prepare_publish(work_version_id, self.principal)
 
     def commit_publish(
@@ -852,7 +951,9 @@ class Engine:
         (``tik_manager5.workflows.WorkflowRunResult.provenance()``), recorded on the publish
         version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``);
         ``validations`` the validators' results, checked against the category's required
-        validators (``tik_manager5.engine.gates``) and recorded."""
+        validators (``tik_manager5.engine.gates``) and recorded. The post-publish hooks
+        that will run are pinned in the workflow provenance (``post_hooks``, TM5-170)."""
+        workflow = self._pin_post_hooks(workflow, ticket.work_version_id)
         record = self.publishing.commit_publish(
             ticket,
             self.principal,
@@ -882,7 +983,9 @@ class Engine:
         thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
         """Publish a work version into its work's publish; returns the publish version.
-        ``validations`` and ``thumbnail`` as for :meth:`commit_publish`."""
+        ``validations`` and ``thumbnail`` as for :meth:`commit_publish`. Pre-publish hooks
+        run before the number is claimed and may veto it (TM5-170)."""
+        self._pre_hooks("publish_version", "publish", work_version_id)
         record = self.publishing.publish(
             work_version_id,
             self.principal,
@@ -933,6 +1036,10 @@ class Engine:
 
     def _after_publish(self, record: Record) -> None:
         self.publish_messages = []
+        # Studio and project post-publish hooks (TM5-170) first: they get the record.
+        for outcome in self._post_hooks(record, "publish"):
+            if outcome.line:
+                self.publish_messages.append(outcome.line)
         for hook in list(self.publish_hooks):
             try:
                 line = hook(self, record)

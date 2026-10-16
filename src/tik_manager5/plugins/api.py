@@ -40,13 +40,25 @@ __all__ = [
     "Validator",
     "Extractor",
     "Ingestor",
+    "HOOK_RECORD_KINDS",
+    "HOOK_STAGES",
+    "Veto",
+    "HookEvent",
+    "Hook",
 ]
 
 #: The plugin API this engine provides. Bump only for incompatible changes.
 PLUGIN_API_VERSION = 1
 
 #: Every plugin kind the registry knows.
-KINDS = ("validator", "extractor", "ingestor")
+KINDS = ("validator", "extractor", "ingestor", "hook")
+
+#: The write-once records a hook can subscribe to (TM5-170).
+HOOK_RECORD_KINDS = ("work_version", "publish_version")
+#: Where a publish hook runs in a built-in workflow: before the first extractor (it can
+#: still stop the publish before a number is claimed) or after the last one (it sees the
+#: files; a veto releases the number).
+HOOK_STAGES = ("before_extract", "after_extract")
 
 
 class PluginFailure(TikError):
@@ -60,6 +72,28 @@ class PluginFailure(TikError):
 
 class PluginSkipped(PluginFailure):
     """The plugin cannot run here (missing DCC feature or licence) and wrote nothing."""
+
+
+class Veto(TikError):
+    """A pre-hook stopped a save or a publish. ``reason`` is the hook's own words; the
+    message reads the same in the hub, the DCC's shelf and a headless run:
+    ``"<hook label> stopped the publish: <reason>"``."""
+
+    def __init__(self, reason: str, hook: str = "", label: str = "", action: str = ""):
+        self.reason = str(reason)
+        self.hook = hook
+        self.label = label or hook
+        self.action = action
+        super().__init__(self.text())
+
+    def text(self) -> str:
+        verb = "publish" if self.action == "publish" else "save"
+        who = self.label or "A hook"
+        return f"{who} stopped the {verb}: {self.reason}"
+
+    def bound(self, hook: str, label: str, action: str) -> Veto:
+        """This veto with the hook and action filled in where the hook left them out."""
+        return Veto(self.reason, self.hook or hook, self.label or label, self.action or action)
 
 
 class ValidationState(str, Enum):  # noqa: UP042 - StrEnum is 3.11+, the bridge runs 3.9
@@ -198,6 +232,9 @@ class PluginContext:
     #: Which record set each ``metadata`` key (``{"start_frame": "SH010"}``), so the
     #: Publish window and the publish's provenance can say where a value came from.
     metadata_from: Mapping[str, str] = field(default_factory=dict)
+    #: The work version being published or checked, when the caller knows it (hooks read
+    #: it from an action step's event).
+    work_version_id: str = ""
 
     def with_settings(self, settings: Mapping[str, Any]) -> PluginContext:
         return replace(self, settings=dict(settings))
@@ -397,7 +434,80 @@ class Ingestor(Plugin):
         return InputStamp(request.publish_version_id, request.number)
 
 
-_BASES = (Plugin, Validator, Extractor, Ingestor)
+@dataclass(frozen=True)
+class HookEvent:
+    """What a hook hears (TM5-170).
+
+    ``record_kind`` is ``work_version`` or ``publish_version``; ``action`` is ``save`` (over
+    a work version), ``new_work_version`` or ``publish``. ``phase`` is ``pre`` (before a
+    number is claimed: ``record`` is None and ``target_id`` is the work for a new work
+    version, the work version for a save or a publish), ``step`` (an action step of a
+    publish workflow: ``context`` is the publish's plugin context with the elements written
+    so far) or ``post`` (``record`` is the write-once record just written).
+
+    ``info`` holds what is cheap to know: ``work``, ``category``, ``work_version_id``,
+    ``number``, ``notes``. ``engine`` is there to read the project; a hook never writes
+    through it in ``pre``.
+    """
+
+    record_kind: str
+    action: str
+    phase: str
+    target_id: str = ""
+    record: Any = None
+    principal: str = ""
+    dcc: str = ""
+    info: Mapping[str, Any] = field(default_factory=dict)
+    context: PluginContext | None = None
+    engine: Any = field(default=None, compare=False, repr=False)
+
+
+class Hook(Plugin):
+    """Runs around saves and publishes (TM5-170): TM4's ``pre_publish``, ``post_publish``
+    and ``post_save``, with the record and a veto.
+
+    ``records`` names the record kinds it subscribes to (``HOOK_RECORD_KINDS``),
+    ``actions`` the actions (empty: all). Implement :meth:`pre` to check before a number is
+    claimed (raise :class:`Veto`, or call :meth:`veto`, to stop it) and/or :meth:`post` to
+    act on the record once it is written (return a line for the artist, or None). A post
+    hook that fails is logged and shown; it never undoes the record.
+
+    In a publish workflow a hook is an ``action`` step: :meth:`pre` runs at its place in
+    the list (``stage`` places it in the built-in workflows) and is pinned in the publish
+    version's provenance like every other step.
+    """
+
+    kind: ClassVar[str] = "hook"
+    records: ClassVar[tuple[str, ...]] = HOOK_RECORD_KINDS
+    actions: ClassVar[tuple[str, ...]] = ()
+    stage: ClassVar[str] = "before_extract"
+
+    def pre(self, event: HookEvent) -> None:
+        raise NotImplementedError
+
+    def post(self, event: HookEvent) -> str | None:
+        raise NotImplementedError
+
+    @property
+    def has_pre(self) -> bool:
+        return _overrides(self, "pre", Hook)
+
+    @property
+    def has_post(self) -> bool:
+        return _overrides(self, "post", Hook)
+
+    @classmethod
+    def subscribes(cls, record_kind: str, action: str = "") -> bool:
+        if record_kind not in cls.records:
+            return False
+        return not cls.actions or not action or action in cls.actions
+
+    def veto(self, reason: str) -> None:
+        """Stop the save or publish this pre hook is looking at."""
+        raise Veto(reason, self.name, self.label)
+
+
+_BASES = (Plugin, Validator, Extractor, Ingestor, Hook)
 
 
 def _overrides(obj: object, method: str, base: type) -> bool:
