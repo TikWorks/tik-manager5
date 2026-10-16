@@ -591,6 +591,22 @@ itself, so a mistyped path cannot become a new, empty studio.
    Click **Locate studio...** and pick `C:\TikTest\Mine` (or any other folder): refused.
    Pick `C:\TikTest\StudioMoved`: the banner goes and you can work again.
 
+## Step 15: People and who you are (optional)
+
+Tik Manager 5 knows who you are from your Windows login, the same in the hub, `tik` and
+Maya. Use the studio from Step 14.
+
+1. In a Command Prompt: `tik people whoami`. It shows your login and "a newcomer": the
+   studio does not know you yet.
+2. `tik people add "Your Name" --login %USERNAME%` (here `%USERNAME%` is only typing help).
+   `tik people whoami` now shows **Your Name** and "bound to this studio person".
+3. `set USERNAME=someone` then `tik people whoami` again: nothing changes. Tik Manager reads
+   the login from Windows itself.
+4. Open the `Locked` project in the hub and make a task; in Maya (Step 8) save a work version.
+   In **Info** both say they were made by **Your Name**.
+5. `tik people deactivate "Your Name"`, then `tik people list`: you show as "(inactive)" and
+   your work is still yours. `tik people reactivate "Your Name"` brings you back.
+
 ---
 
 ## If something goes wrong

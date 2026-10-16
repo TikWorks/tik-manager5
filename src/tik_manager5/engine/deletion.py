@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from tik_manager5.engine.auth import is_me
+
 __all__ = ["DELETE_PREFIX", "IMPACT_KINDS", "deleted_info", "impact", "delete_action"]
 
 DELETE_PREFIX = "Deleted: "
@@ -64,7 +66,7 @@ def _has_publish_versions(index, work_id: str) -> bool:
     return publish is not None and bool(index.publish_versions(publish.id, include_deleted=True))
 
 
-def delete_action(index, principal_id: str, target) -> str | None:
+def delete_action(index, principal_id, target) -> str | None:
     """The action deleting (or restoring) ``target`` needs, or None for the field's own
     (``annotate.deleted``: configure, as for the structure).
 
@@ -73,10 +75,10 @@ def delete_action(index, principal_id: str, target) -> str | None:
     work need ``publish`` (a lead)."""
     if target.kind == "work_version":
         published = bool(index.publish_versions_of_work_version(target.id))
-        mine = target.body.get("author") == principal_id
+        mine = is_me(principal_id, target.body.get("author"))
         return "delete_own" if mine and not published else "delete_any"
     if target.kind == "work":
-        mine = target.created_by == principal_id
+        mine = is_me(principal_id, target.created_by)
         return (
             "delete_own" if mine and not _has_publish_versions(index, target.id) else "delete_any"
         )

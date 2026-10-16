@@ -503,7 +503,10 @@ hub, sidecar, CLI and bridge. The login is read from the process token (`pwd` on
 a person acts as that person (`created_by` is the person id); an unknown login is a
 newcomer `login:<login>` with the studio's `access.newcomer_role`; a personal project keeps
 the casefolded login as the id. `TIK_USER` and the sidecar's `principal` are honoured only
-in open mode, or for a service principal that holds `act_for`.
+in open mode, or for a service principal that holds `act_for`; every record written then
+carries `meta.identity` (`{login, host, source, acting_for?}`: who really wrote it). The
+sidecar takes RPC `principal` and `policy` as given only when started with `--test-mode`
+(`policy` also with `--service`). A deactivated person's login is a newcomer again.
 `Principal.is_me(author)` accepts the id and every alias, so work versions saved before a
 person existed stay theirs.
 

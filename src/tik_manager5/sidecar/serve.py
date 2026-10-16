@@ -55,8 +55,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit when stdin reaches end of file (the launching hub died)",
     )
-    parser.add_argument("--principal", default=None, help="Default principal id (login name)")
+    parser.add_argument(
+        "--principal",
+        default=None,
+        help="Who to act as: a request, honoured only in open access mode or with --service "
+        "(--test-mode trusts it as given)",
+    )
     parser.add_argument("--principal-name", default="", help="Display name of the principal")
+    parser.add_argument(
+        "--service",
+        action="store_true",
+        help="Run as a service (the farm): a service person may act for people",
+    )
+    parser.add_argument(
+        "--test-mode",
+        action="store_true",
+        help="Tests only: trust --principal and RPC principal and policy as given",
+    )
     parser.add_argument(
         "--max-body", type=int, default=DEFAULT_MAX_BODY, help="Largest request body in bytes"
     )
@@ -92,7 +107,10 @@ def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
             if args.principal
             else default_principal()
         )
-        api = SidecarApi(principal)
+        if args.test_mode and args.principal:
+            api = SidecarApi(principal, service=args.service)
+        else:
+            api = SidecarApi(None, service=args.service, requested=args.principal)
     server = SidecarServer(
         Dispatcher(api),
         port=args.port,

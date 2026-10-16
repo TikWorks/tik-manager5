@@ -268,6 +268,7 @@ def test_resolve_without_a_project(studio_dir):
         "publish",
         "categories",
         "metadata",
+        "access",
         "plugins",
     ]
 

@@ -13,13 +13,12 @@ last one; the ones in between get ``global``, as TM4 does for untyped subproject
 from __future__ import annotations
 
 import argparse
-import socket
 
 from tik_manager5.commands._common import (
     CommandError,
     add_project_arguments,
-    cli_principal,
     metadata_root,
+    open_engine,
 )
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine
@@ -69,9 +68,7 @@ def _open(args: argparse.Namespace) -> tuple[Engine, Record]:
     meta = metadata_root(args)
     if not meta.is_dir():
         raise CommandError(f"{meta} does not exist; run `tik init` first")
-    engine = Engine.open(
-        args.project_root, cli_principal(args.user), metadata_root=meta, host=socket.gethostname()
-    )
+    engine = open_engine(args.project_root, args.user, metadata_root=meta)
     projects = engine.index.records("project")
     if not projects:
         raise CommandError(f"{meta} holds no project; run `tik init` first")

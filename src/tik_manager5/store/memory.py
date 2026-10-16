@@ -62,6 +62,10 @@ class MemoryStore:
     def actor(self) -> str:
         return self._actor
 
+    def with_actor(self, actor: str) -> MemoryStore:
+        """The same backend written as another actor (the engine adopting who acts)."""
+        return MemoryStore(actor, self._backend)
+
     @property
     def backend(self) -> MemoryBackend:
         return self._backend

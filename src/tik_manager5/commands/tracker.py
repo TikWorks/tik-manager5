@@ -261,11 +261,9 @@ def run_projects(args: argparse.Namespace) -> int:
 
 
 def run_new_project(args: argparse.Namespace) -> int:
-    import socket
     from pathlib import Path
 
-    from tik_manager5.commands._common import METADATA_DIR, cli_principal
-    from tik_manager5.engine import Engine
+    from tik_manager5.commands._common import METADATA_DIR, open_engine
     from tik_manager5.engine.new_project import check_new_project
     from tik_manager5.engine.templates import apply_template, find_templates
     from tik_manager5.trackers.create import find_project, start_from_tracker
@@ -282,9 +280,7 @@ def run_new_project(args: argparse.Namespace) -> int:
         root = Path(check.project_root or "")
         meta = root / METADATA_DIR
         meta.mkdir(parents=True, exist_ok=True)
-        engine = Engine.open(
-            root, cli_principal(args.user), metadata_root=meta, host=socket.gethostname()
-        )
+        engine = open_engine(root, args.user, metadata_root=meta)
         settings = {}
         if template is not None:
             settings = {"template": {"id": template.id, "name": template.name}}

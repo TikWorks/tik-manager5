@@ -148,6 +148,18 @@ class FileStore:
     def actor(self) -> str:
         return self._actor
 
+    def with_actor(self, actor: str) -> FileStore:
+        """The same folder written as another actor (the engine adopting who acts)."""
+        return FileStore(
+            self._root,
+            actor,
+            visibility=self._visibility,
+            abandon_after=self._abandon_after,
+            events_per_segment=self._per_segment,
+            hardlinks=self._use_link,
+            lock_stale_after=self._lock_stale_after,
+        )
+
     @property
     def root(self) -> Path:
         return self._root

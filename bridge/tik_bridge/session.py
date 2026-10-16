@@ -48,7 +48,6 @@ Python 3.9 syntax. ``tik`` is imported lazily so this module imports in any DCC.
 from __future__ import annotations
 
 import dataclasses
-import getpass
 import logging
 import os
 import shlex
@@ -266,21 +265,34 @@ def open_engine(
     display_name: str = "",
     metadata_root: Optional[str] = None,
 ):
-    """An in-process ``Engine`` on the project's ``FileStore``.
-
-    ``user`` defaults to ``TIK_USER`` or the login name; the store actor is
-    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.9.
+    """An in-process ``Engine`` on the project's ``FileStore``, acting as whoever this
+    login is in the project's studio: the engine's one identity resolver
+    (``tik_manager5.engine.identity``), so the DCC writes under the same person id as the
+    hub and ``tik``. ``user`` (or ``TIK_USER``) is a request, honoured only where the
+    project's access mode allows it. Raises ``EngineUnavailable`` on Python < 3.9.
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason
     from tik_manager5.engine import Engine, Principal
+    from tik_manager5.engine.identity import apply, host_name, os_login
     from tik_manager5.store.fs import FileStore
 
-    user = user or os.environ.get("TIK_USER") or getpass.getuser()
-    host = socket.gethostname().split(".")[0] or "localhost"
+    login = os_login()
+    host = host_name()
     root = metadata_root or os.path.join(project_root, METADATA_DIR)
-    store = FileStore(root, "%s@%s" % (user, host))
-    return Engine(store, project_root, Principal(user, display_name or user))
+    store = FileStore(root, "%s@%s" % (login, host))
+    engine = Engine(store, project_root, Principal(login, display_name or login))
+    apply(engine, requested=user or os.environ.get("TIK_USER") or None)
+    return engine
+
+
+def _is_me(principal, author) -> bool:
+    """The engine's ``Principal.is_me`` (aliases, case-insensitive logins), or id equality
+    for an engine without it."""
+    is_me = getattr(principal, "is_me", None)
+    if is_me is not None:
+        return bool(is_me(author))
+    return author == getattr(principal, "id", None)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -472,7 +484,7 @@ class Session:
             task_id=task.id,
             number=int(work_version.body.get("number", 0)),
             author=author,
-            mine=author == self.engine.principal.id,
+            mine=_is_me(self.engine.principal, author),
             frozen=self.engine.is_frozen(work_version.id),
             path=subprojects + [index.label(task.id)],
             category=index.label(category.id),
@@ -806,7 +818,6 @@ class Session:
         as it was last saved on disk, hashed before the new version is written. None for
         an untitled scene. Never raises."""
         import hashlib
-        import socket
 
         try:
             scene = self.handler.get_scene_file()

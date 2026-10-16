@@ -23,7 +23,8 @@ Launch:
 
 ```
 tik sidecar [--port 0] [--runtime-dir DIR] [--idle-timeout SECONDS] [--parent-stdin]
-            [--principal ID] [--principal-name NAME] [--max-body BYTES] [--log-level LEVEL]
+            [--principal ID] [--principal-name NAME] [--service] [--test-mode]
+            [--max-body BYTES] [--log-level LEVEL]
 python -m tik_manager5.sidecar ...   # same arguments
 ```
 
@@ -36,7 +37,9 @@ then use `python -m tik_manager5.sidecar`.)
 | `--runtime-dir` | per-user (below) | Where the discovery file goes. |
 | `--idle-timeout` | `0` (never) | Exit after this many seconds with no request in flight and none received. |
 | `--parent-stdin` | off | Exit when stdin reaches end of file. The hub launches with a stdin pipe and never writes to it; when the hub dies the OS closes the pipe and the sidecar exits. |
-| `--principal` | login name, lower-cased | Default principal id for `project.open`. |
+| `--principal` | none | Who to act as when `project.open` names no one: only a request, honoured in access mode `open` or for a service person (below). Without it, who acts comes from the OS login (`access.whoami`). |
+| `--service` | off | A service (the farm): when its login is a studio `service` person it may act for others; records carry `meta.identity`. |
+| `--test-mode` | off | Tests only: `--principal`, RPC `principal` and `policy` are trusted as given. |
 | `--max-body` | `1048576` | Largest accepted request body in bytes. |
 | `--log-level` | `WARNING` | Logs go to stderr. Tracebacks are logged there, never sent to clients. |
 
@@ -291,11 +294,12 @@ removing the discovery file. All handles are closed.
 | param | type | |
 |---|---|---|
 | `project_root` | string | absolute path of an existing project folder |
-| `principal?` | string \| Principal \| null = sidecar default | who acts. A string is a user id. `type` defaults to `"user"` |
-| `policy?` | `"allow_all"` \| `"grants"` = `"allow_all"` | `allow_all` for solo/plain share mode; `grants` evaluates grant records |
+| `principal?` | string \| Principal \| null = sidecar default | who to act as: a request (see `access`), honoured in access mode `open` or for a service; `PermissionDenied` otherwise. A string is a user id. `type` defaults to `"user"` |
+| `policy?` | `"allow_all"` \| `"grants"` = `"allow_all"` | only with `--service` or `--test-mode` (`PermissionDenied` otherwise): the policy comes from the project's access mode |
 
-Metadata lives at `<project_root>/.tik` and is created on the first write. The
-store's actor is `<principal id>@<host>`. Every `open` returns a new handle, even
+Metadata lives at `<project_root>/.tik` and is created on the first write. Who acts is
+resolved from the OS login and the project's studio (`access.whoami`); the store's actor is
+`<principal id>@<host>`. Every `open` returns a new handle, even
 for the same root.
 
 Result: `OpenProject & { projects: Record[] }`: the project records found at the
@@ -1284,6 +1288,70 @@ studio named `name`, with a new uid; on a studio from before uids, only its uid 
 
 #### `studio.rename`
 `{folder?, handle?, name}` → `StudioStatus`. A `label` annotation; the uid never changes.
+
+### access and principals (who acts, and the studio's people)
+
+Who acts is decided by the sidecar, not the caller (decision 0013, docs/schema.md, People,
+access and studios). The OS login comes from the process token (never `USERNAME`, `USER` or
+`LOGNAME`); a login bound to a studio person acts as that person on every machine, an
+unknown login in a studio is a newcomer `login:<login>`, and a personal project (no studio)
+acts as the login itself. A requested principal (`TIK_USER`, `--user`) is honoured only in
+access mode `open` or when a service (`tik-sidecar --service`) acts for someone; otherwise
+`project.open` fails with `PermissionDenied` (-32001) naming the login. The same login gives
+the same principal id and the same record actor in the hub, the CLI and every DCC.
+
+```ts
+Identity = {principal: {id, name, type}, login: string, host: string,
+            source: "person" | "newcomer" | "login" | "requested" | "explicit",
+            assured: boolean,          // false when the login is not the evidence
+            acting_for: string,        // the service acting for principal, or ""
+            studio_uid: string, notes: string[]}
+Person = {id: Id, name: string, type: "user" | "service" | "external", email: string,
+          initials: string, logins: string[], aliases: string[], restricted: boolean,
+          active: boolean, display_name: string}   // "Name (inactive)" once deactivated
+Seen = {id: string, login: string, name: string, hosts: string[], requested: boolean,
+        message: string, records: number}
+```
+
+People live in the studio store: changing them needs write access to the studio folder
+(`PermissionDenied` otherwise), so a studio folder only admins can write really protects
+them. Names and logins are unique (`NameCollision`, -32004).
+
+#### `access.whoami`
+`{handle?}` → `{principal, identity: Identity | null, studio: StudioStatus | null, mode,
+mode_label, chip}`. Who acts in the open project (else in the user's studio), how they were
+found, the access mode (`open`, `guardrails`, `enforced`) with its fixed label, and the chip
+text every client shows. `identity` is null for a sidecar given an explicit principal.
+
+#### `access.request`
+`{handle, message?}` → `{requested: true}`. A newcomer's Request access: an advisory note
+in the project that the People page lists through `principals.seen`.
+
+#### `principals.seen`
+`{handle}` → `{seen: Seen[]}`. Who works in the open project but is not a person of its
+studio: access requests first, then the logins records were written by. Each can be added
+as a person or bound to an existing one.
+
+#### `principals.list`
+`{handle?, folder?}` → `{people: Person[]}`. The studio's people by name, inactive last.
+
+#### `principals.create`
+`{handle?, folder?, name, logins?, email?, initials?, principal_type?}` → `Person`. A
+principal record with a new id in the studio.
+
+#### `principals.update`
+`{handle?, folder?, id, name?, email?, initials?, restricted?}` → `Person`. Only what is
+given changes; a rename is a `label` annotation, the id never changes.
+
+#### `principals.bind_login`
+`{handle?, folder?, id, login, unbind?}` → `Person`. Bind an OS login to a person (Bind to
+existing person), or with `unbind` take it away. Records written earlier as that login
+stay theirs (the login becomes an alias).
+
+#### `principals.deactivate`
+`{handle?, folder?, id, reactivate?}` → `Person`. A person who left: their records stay
+theirs and read "Name (inactive)", and their login acts as a newcomer again. `reactivate`
+brings them back.
 
 ### plugins (publish plugins)
 

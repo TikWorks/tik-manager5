@@ -18,14 +18,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import socket
 from pathlib import Path
 
 from tik_manager5.commands._common import (
     CommandError,
     add_project_arguments,
-    cli_principal,
     metadata_root,
+    open_engine,
 )
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
@@ -77,12 +76,7 @@ def _open(args: argparse.Namespace) -> tuple[Engine, Record]:
     meta = metadata_root(args)
     if not meta.is_dir():
         raise CommandError(f"{meta} does not exist; is {args.project_root} a tik project?")
-    engine = Engine.open(
-        args.project_root,
-        cli_principal(getattr(args, "user", None)),
-        metadata_root=meta,
-        host=socket.gethostname(),
-    )
+    engine = open_engine(args.project_root, getattr(args, "user", None), metadata_root=meta)
     projects = engine.index.records("project")
     if not projects:
         raise CommandError(f"{meta} holds no project; run `tik init` first")

@@ -8,9 +8,7 @@ unreadable record files, streams whose records are gone, every pointer name.
 from __future__ import annotations
 
 import argparse
-import getpass
 import os
-import socket
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -30,6 +28,7 @@ __all__ = [
     "add_project_arguments",
     "metadata_root",
     "cli_principal",
+    "open_engine",
     "open_store",
     "Inventory",
     "take_inventory",
@@ -60,8 +59,36 @@ def metadata_root(args: argparse.Namespace) -> Path:
 
 
 def cli_principal(user: str | None = None) -> Principal:
-    name = user or os.environ.get("TIK_USER") or getpass.getuser() or "tik"
+    """Who a read-only command names in its store actor: ``--user``, ``TIK_USER``, else the
+    login from the process token. Commands that write use :func:`open_engine`, which
+    resolves the studio person (decision 0013)."""
+    from tik_manager5.engine.identity import os_login
+
+    name = user or os.environ.get("TIK_USER") or os_login() or "tik"
     return Principal(name)
+
+
+def open_engine(
+    project_root: str | os.PathLike[str],
+    user: str | None = None,
+    *,
+    metadata_root: str | os.PathLike[str] | None = None,
+):
+    """An engine on the project acting as whoever runs the command: the studio person this
+    login is (``tik_manager5.engine.identity``). ``--user`` or ``TIK_USER`` is honoured only
+    where the project's access mode allows it; elsewhere the command stops with why."""
+    from tik_manager5.core.errors import PermissionDenied
+    from tik_manager5.engine import Engine
+    from tik_manager5.engine.identity import apply, host_name, login_principal
+
+    engine = Engine.open(
+        project_root, login_principal(), metadata_root=metadata_root, host=host_name()
+    )
+    try:
+        apply(engine, requested=user or os.environ.get("TIK_USER") or None)
+    except PermissionDenied as exc:
+        raise CommandError(str(exc)) from None
+    return engine
 
 
 def open_store(args: argparse.Namespace, *, must_exist: bool = True) -> FileStore:
@@ -73,7 +100,9 @@ def open_store(args: argparse.Namespace, *, must_exist: bool = True) -> FileStor
     if must_exist and not meta.is_dir():
         raise CommandError(f"{meta} does not exist; is {args.project_root} a tik project?")
     user = getattr(args, "user", None)
-    return FileStore(meta, actor_for(cli_principal(user), socket.gethostname()))
+    from tik_manager5.engine.identity import host_name
+
+    return FileStore(meta, actor_for(cli_principal(user), host_name()))
 
 
 # Inventory ----------------------------------------------------------------

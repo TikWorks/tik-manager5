@@ -6,17 +6,15 @@ studio's own; ``tik templates list``)."""
 from __future__ import annotations
 
 import argparse
-import socket
 from pathlib import Path
 
 from tik_manager5.commands._common import (
     CommandError,
     add_project_arguments,
-    cli_principal,
     metadata_root,
+    open_engine,
 )
 from tik_manager5.core.errors import TikError
-from tik_manager5.engine import Engine
 from tik_manager5.engine.templates import apply_template, find_templates
 
 
@@ -55,9 +53,7 @@ def run(args: argparse.Namespace) -> int:
             raise CommandError(str(exc)) from None
     root.mkdir(parents=True, exist_ok=True)
     meta.mkdir(parents=True, exist_ok=True)
-    engine = Engine.open(
-        root, cli_principal(args.user), metadata_root=meta, host=socket.gethostname()
-    )
+    engine = open_engine(root, args.user, metadata_root=meta)
     existing = list(engine.store.iter_records("project"))
     if existing:
         names = ", ".join(f"{p.body.get('name', '')!r} ({p.id})" for p in existing)

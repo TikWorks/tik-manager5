@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.ids import is_id
 
 if TYPE_CHECKING:
     from tik_manager5.cache.local import LocalCache
@@ -29,6 +30,7 @@ __all__ = [
     "PRINCIPAL_TYPES",
     "ACTIONS",
     "Principal",
+    "is_me",
     "Policy",
     "AllowAllPolicy",
     "GrantPolicy",
@@ -80,6 +82,12 @@ ACTIONS: dict[str, str] = {
     # The studio lock (decision 0013): binding a project, a studio releasing one.
     "annotate.studio": "configure",
     "annotate.released": "configure",
+    # Studio people (decision 0013).
+    "annotate.login": "configure",
+    "annotate.email": "configure",
+    "annotate.initials": "configure",
+    "annotate.aliases": "configure",
+    "annotate.restricted": "configure",
     # Linking the project, subprojects, tasks and categories to a production tracker.
     "annotate.tracker": "configure",
     # What a publish posted to the tracker, written by whoever publishes.
@@ -111,21 +119,50 @@ ACTIONS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class Principal:
-    """Who is acting. ``id`` goes into ``created_by`` and a work version's ``author``."""
+    """Who is acting. ``id`` goes into ``created_by`` and a work version's ``author``.
+
+    ``aliases`` are other ids that are this person too (decision 0013): the bare login
+    their work was saved as before they became a studio person, ``login:<login>`` from
+    when they were a newcomer, ``tm4:<name>`` from an import. :meth:`is_me` accepts them,
+    so nobody loses their own work versions when they join a studio.
+    """
 
     id: str
     name: str = ""
     type: str = "user"
+    aliases: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id:
             raise ValueError("a principal needs an id")
         if self.type not in PRINCIPAL_TYPES:
             raise ValueError(f"principal type must be one of {sorted(PRINCIPAL_TYPES)}")
+        if not isinstance(self.aliases, tuple):
+            object.__setattr__(self, "aliases", tuple(self.aliases))
 
     @property
     def display_name(self) -> str:
         return self.name or self.id
+
+    def is_me(self, author: object) -> bool:
+        """``author`` (a ``created_by`` or ``author``) is this person: the id or an alias.
+        Bare logins compare case-insensitively (the sidecar lower-cased them, the DCC
+        bridge did not)."""
+        if not isinstance(author, str) or not author:
+            return False
+        if author == self.id or author in self.aliases:
+            return True
+        if is_id(author):
+            return False
+        folded = author.casefold()
+        return any(folded == known.casefold() for known in (self.id, *self.aliases))
+
+
+def is_me(principal: Principal | str, author: object) -> bool:
+    """:meth:`Principal.is_me`, also for a bare principal id."""
+    if isinstance(principal, Principal):
+        return principal.is_me(author)
+    return isinstance(author, str) and author == principal
 
 
 #: The service person production tracker sync writes as: the only one who may change a

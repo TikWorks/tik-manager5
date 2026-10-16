@@ -249,7 +249,7 @@ class WorkVersions:
         self.ctx.index.refresh()  # another machine may have published it meanwhile
         number = int(work_version.body.get("number", 0))
         author = work_version.body.get("author")
-        if author != principal.id:
+        if not principal.is_me(author):
             raise IncrementVersionRequired(
                 f"v{number:03d} was saved by {author}; increment the version to keep your changes"
             )

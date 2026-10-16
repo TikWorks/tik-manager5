@@ -57,6 +57,9 @@ STRUCTURE_KINDS = ("subproject", "task", "category")
 VERSION_KINDS = ("work_version", "publish_version")
 
 
+#: Annotation fields only a person (a ``principal`` record) has (decision 0013).
+_PERSON_FIELDS = ("login", "email", "initials", "aliases", "restricted")
+
 #: How the structure lock names a tracker.
 _TRACKER_LABELS = {"kitsu": "Kitsu", "flow": "Flow", "ftrack": "ftrack"}
 
@@ -478,6 +481,8 @@ class Projects:
             raise WrongKind(
                 f"a studio binding is set on the project; {target_id} is a {target.kind}"
             )
+        if field in _PERSON_FIELDS and target.kind != "principal":
+            raise WrongKind(f"{field} is set on a person; {target_id} is a {target.kind}")
         if field == "released" and target.kind != "studio_project":
             raise WrongKind(
                 f"only a studio's accepted project is released; {target_id} is a {target.kind}"
@@ -602,7 +607,7 @@ class Projects:
         """Tombstone a record. It and everything under it are hidden; no file is touched.
         ``reason`` is kept as a note ("Deleted: ...", TM5-148)."""
         target = self.ctx.get(target_id)
-        action = delete_action(self.ctx.index, principal.id, target)
+        action = delete_action(self.ctx.index, principal, target)
         if not isinstance(reason, str):
             raise ValueError("the reason must be a string")
         record = self.annotate(principal, target_id, "deleted", True, action=action)
@@ -618,7 +623,7 @@ class Projects:
 
     def revive(self, principal: Principal, target_id: str) -> Record:
         target = self.ctx.get(target_id)
-        action = delete_action(self.ctx.index, principal.id, target)
+        action = delete_action(self.ctx.index, principal, target)
         return self.annotate(principal, target_id, "deleted", False, action=action)
 
     def _check_not_purged(self, target: Record) -> None:
@@ -733,7 +738,7 @@ class Projects:
         work = target
         if target.kind == "publish":
             work = self.ctx.index.find(target.parent_id or "") or target
-        mine = principal.id in (target.created_by, work.created_by)
+        mine = principal.is_me(target.created_by) or principal.is_me(work.created_by)
         return "omit_own" if target.kind != "task" and mine else "annotate.status"
 
     def omit(self, principal: Principal, target_id: str, reason: str = "") -> Record:
@@ -886,6 +891,29 @@ def _validate_value(field: str, value: Any) -> Any:
             raise ValueError("ingest must hold only JSON values") from None
     if field == "studio":
         return _check_binding(value)
+    if field in ("login", "aliases"):
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, (list, tuple)) or not all(
+            isinstance(v, str) and v.strip() for v in value
+        ):
+            raise ValueError(f"{field} must be a list of names")
+        values = [v.strip().casefold() if field == "login" else v.strip() for v in value]
+        return list(dict.fromkeys(values))
+    if field == "restricted":
+        if not isinstance(value, bool):
+            raise ValueError("restricted must be true or false")
+        return value
+    if field == "email":
+        if value in (None, ""):
+            return ""
+        if not isinstance(value, str) or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+            raise ValueError(f"{value!r} is not an email address")
+        return value.strip()
+    if field == "initials":
+        if not isinstance(value, str) or len(value.strip()) > 4:
+            raise ValueError("initials are up to four letters")
+        return value.strip()
     if field == "released":
         if not isinstance(value, bool):
             raise ValueError("released must be true or false")

@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import socket
 from pathlib import Path
 
 from tik_manager5.commands._common import CommandError, cli_principal
 from tik_manager5.core.errors import TikError
 from tik_manager5.engine import METADATA_DIR
+from tik_manager5.engine.identity import host_name
 from tik_manager5.engine.settings import Studio, short_uid, studio_folder
 from tik_manager5.engine.studios import KnownStudios
 
@@ -71,7 +71,7 @@ def _studio(folder: str | None, user: str | None = None) -> Studio:
     chosen = folder or studio_folder()
     if chosen is None:
         raise CommandError("no studio folder: give one, or set yours in the hub's Settings")
-    return Studio(chosen, cli_principal(user), host=socket.gethostname(), max_age=0)
+    return Studio(chosen, cli_principal(user), host=host_name(), max_age=0)
 
 
 def _print_status(status: dict, as_json: bool = False) -> None:
@@ -93,9 +93,7 @@ def _print_status(status: dict, as_json: bool = False) -> None:
 
 def run_init(args: argparse.Namespace) -> int:
     try:
-        studio = Studio.init(
-            args.folder, args.name, cli_principal(args.user), host=socket.gethostname()
-        )
+        studio = Studio.init(args.folder, args.name, cli_principal(args.user), host=host_name())
         KnownStudios.load().remember(studio)
     except (TikError, ValueError) as exc:
         raise CommandError(str(exc)) from None
@@ -124,7 +122,7 @@ def _engine(project_root: str, user: str | None):
     root = Path(project_root)
     if not (root / METADATA_DIR).is_dir():
         raise CommandError(f"{root} is not a tik project")
-    return Engine.open(root, cli_principal(user), host=socket.gethostname())
+    return Engine.open(root, cli_principal(user), host=host_name())
 
 
 def run_locate(args: argparse.Namespace) -> int:

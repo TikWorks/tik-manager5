@@ -71,6 +71,12 @@ ANNOTATION_FIELDS = frozenset(
         # The studio lock (decision 0013): a project's binding, a studio's release of it.
         "studio",
         "released",
+        # Studio people (decision 0013): their OS logins, contact and older ids.
+        "login",
+        "email",
+        "initials",
+        "aliases",
+        "restricted",
     }
 )
 
@@ -82,8 +88,23 @@ ANNOTATION_FIELDS = frozenset(
 #: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``.
 #: ``studio`` (a project's binding) by ``Engine.bind_studio`` and ``create_project``;
 #: ``released`` (a studio letting a project go) by ``Studio.release`` (decision 0013).
+#: The person fields (``login``, ``email``, ``initials``, ``aliases``, ``restricted``) by
+#: ``tik_manager5.engine.people``, which checks that names and logins stay unique.
 RESERVED_ANNOTATION_FIELDS = frozenset(
-    {"ingest", "scene_sha256", "purged", "thumbnail", "preview", "studio", "released"}
+    {
+        "ingest",
+        "scene_sha256",
+        "purged",
+        "thumbnail",
+        "preview",
+        "studio",
+        "released",
+        "login",
+        "email",
+        "initials",
+        "aliases",
+        "restricted",
+    }
 )
 
 #: A submission's states in the studio's inbox, in the order they usually come

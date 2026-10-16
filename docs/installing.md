@@ -389,6 +389,20 @@ studio opens the project read-only until someone clicks **Locate studio...** and
 studio's folder (`tik studio locate PROJECT FOLDER`). `tik studio show --project PROJECT`
 says which studio a project uses and why.
 
+People are studio records too. Add each person once and bind their OS logins, and the same
+person id is written from the hub, `tik` and every DCC, on every machine:
+
+```
+tik people add "Anil Yilmaz" --login anil --login STUDIOX\anil --email anil@studiox.com
+tik people list
+tik people whoami --project \\nas\jobs\Show
+```
+
+A login the studio does not know works as a newcomer (`login:<login>`) and can ask for
+access; `tik people deactivate NAME` keeps a leaver's history theirs. Logins come from the
+operating system, never from `USERNAME`; `TIK_USER` and `--user` count only in access mode
+open, or for the farm's service person started with `tik sidecar --service`.
+
 ## Who can change what: what each setup guarantees
 
 People, roles and the access mode are the same records in every setup (decision 0013). What

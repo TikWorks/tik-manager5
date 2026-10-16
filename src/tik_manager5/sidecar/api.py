@@ -21,7 +21,6 @@ import logging
 import os
 import platform
 import secrets
-import socket
 import sqlite3
 import sys
 import threading
@@ -41,6 +40,7 @@ from tik_manager5.core.records import Record
 from tik_manager5.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
 from tik_manager5.engine.deletion import deleted_info
 from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.identity import host_name
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
 from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
 from tik_manager5.engine.presence import OpenBy
@@ -302,10 +302,21 @@ class SidecarApi:
         host: str | None = None,
         on_shutdown: Callable[[], None] | None = None,
         cache_dir: str | os.PathLike[str] | None = None,
+        service: bool = False,
+        requested: str | None = None,
     ):
+        #: A principal given here is trusted as it is (tests, ``--principal``); without
+        #: one, each opened project resolves who acts from the OS login and its studio
+        #: (``tik_manager5.engine.identity``), and RPC ``principal`` is only a request.
+        self.trusted = principal is not None
+        #: Started as a service (``--service``, the farm): a service person may act for
+        #: people (``act_for``).
+        self.service = service
+        #: Who to act as when a call does not say (``--principal``): only a request.
+        self.requested = requested or None
         self.principal = principal or default_principal()
         self.store_factory = store_factory
-        self.host = host or socket.gethostname()
+        self.host = host or host_name()
         #: Where opened projects keep a local SQLite index (``cache.location``); None
         #: indexes in memory, which re-reads every record from the share on open.
         self.cache_dir = None if cache_dir is None else Path(cache_dir)
@@ -323,7 +334,13 @@ class SidecarApi:
         root = Path(project_root)
         if not root.is_dir():
             raise ProjectRootNotFound(f"project root {str(root)!r} is not an existing directory")
-        principal = principal or self.principal
+        requested = principal
+        if policy not in (None, "allow_all") and not (self.trusted or self.service):
+            raise PermissionDenied(
+                "the access policy comes from the project's access mode, not from the call "
+                "(only a sidecar started with --service or --test-mode takes policy)"
+            )
+        principal = (requested if self.trusted else None) or self.principal
         actor = f"{principal.id}@{self.host}"
         store = self.store_factory(root, actor)
         if policy == "grants":
@@ -333,7 +350,15 @@ class SidecarApi:
         engine = Engine(
             store, root, principal, engine_policy, index=self._cache_for(root, actor, store)
         )
-        return self.attach(engine, actor=actor)
+        if not self.trusted:
+            self.resolve_identity(engine, requested.id if requested is not None else self.requested)
+        return self.attach(engine, actor=engine.store.actor)
+
+    def resolve_identity(self, engine: Engine, requested: str | None = None):
+        """Make ``engine`` act as whoever this login is in its project's studio."""
+        from tik_manager5.engine.identity import apply
+
+        return apply(engine, requested=requested, service=self.service)
 
     def _cache_for(self, root: Path, actor: str, store):
         """A ``LocalCache`` for this project on local disk, or None to index in memory."""
@@ -379,13 +404,11 @@ class SidecarApi:
 
 
 def default_principal() -> Principal:
-    import getpass
+    """This login, read from the process token (never ``USERNAME`` or ``LOGNAME``): who
+    acts outside any project, and the starting point for each project's identity."""
+    from tik_manager5.engine.identity import login_principal
 
-    try:
-        user = getpass.getuser()
-    except Exception:  # noqa: BLE001 - no login name in some service contexts
-        user = "unknown"
-    return Principal(user.lower() or "unknown", user, "user")
+    return login_principal()
 
 
 def parse_principal(value: Any) -> Principal | None:
@@ -2450,9 +2473,10 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 # Families registered by their own modules: inbox.* and seat.* (external seats'
 # submissions, this machine's seats), project.check_new / project.create and tm4.*
 # (making a project before one is open), settings.* (user, project and studio settings),
-# studio.* (the studio's identity),
+# studio.* (the studio's identity), access.* and principals.* (who acts, the studio's people),
 # tracker.* (production trackers) and workflows.* (publish workflows).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
+from tik_manager5.sidecar import people as _people  # noqa: E402, F401
 from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
 from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401

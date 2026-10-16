@@ -314,6 +314,7 @@ def test_parent_stdin_closed_exits(tmp_path):
             "--runtime-dir",
             str(runtime),
             "--parent-stdin",
+            "--test-mode",
             "--principal",
             "arda",
         ],

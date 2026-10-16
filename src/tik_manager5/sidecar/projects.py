@@ -213,6 +213,9 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     actor = f"{principal.id}@{api.host}"
     store = api.store_factory(root, actor)
     engine = Engine(store, root, principal, AllowAllPolicy())
+    if not api.trusted:
+        requested = p["principal"]
+        api.resolve_identity(engine, parse_principal(requested).id if requested else None)
     settings = {} if template is None else {"template": {"id": template.id, "name": template.name}}
     project = engine.create_project(check.name, settings, personal=bool(p["personal"]))
     structure = []

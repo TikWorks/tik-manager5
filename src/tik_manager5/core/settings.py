@@ -443,6 +443,41 @@ _PATHS = _keys(
     ],
 )
 
+_ACCESS = _keys(
+    "access",
+    [
+        (
+            "mode",
+            "combo",
+            "open",
+            "Access mode",
+            "open: nothing is refused, every change is still attributed (personal projects, "
+            "solo work). guardrails: roles, grants and ownership rules are checked on every "
+            "machine; it prevents mistakes, not malice. enforced: only the studio's gateway "
+            "or server writes. The studio's mode is a floor: a project can raise it, never "
+            "lower it.",
+            ("open", "guardrails", "enforced"),
+        ),
+        (
+            "newcomer_role",
+            "string",
+            "artist",
+            "Newcomers' role",
+            "The role of someone whose login the studio does not know yet: artist lets "
+            "everyone who can reach the studio folder work; observer lets them look and ask "
+            "for access.",
+        ),
+        (
+            "member_role",
+            "string",
+            "artist",
+            "Members' role",
+            "The role every studio person has in the studio's projects unless a grant says "
+            "otherwise.",
+        ),
+    ],
+)
+
 #: Every section, in the order the hub's Settings window lists them.
 SECTIONS: dict[str, Section] = {
     s.name: s
@@ -507,6 +542,14 @@ SECTIONS: dict[str, Section] = {
             "The metadata keys the project knows: each key's type, the value it starts "
             "with, and its choices.",
             definitions=True,
+        ),
+        Section(
+            "access",
+            "Access",
+            ("project", "studio"),
+            "Who may change what (decision 0013): the access mode and the roles of people "
+            "the studio has not given one.",
+            _ACCESS,
         ),
         Section(
             "plugins",

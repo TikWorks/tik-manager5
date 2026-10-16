@@ -152,6 +152,8 @@ class Engine:
             actor = store.actor
             host = actor[len(prefix) :] if actor.startswith(prefix) else socket.gethostname()
         self.principal = principal
+        #: How ``principal`` was found (``tik_manager5.engine.identity``), when it was.
+        self.identity = None
         self.ctx = EngineContext(
             store=store,
             project_root=Path(os.path.abspath(project_root)),
@@ -237,6 +239,24 @@ class Engine:
 
     def authorize(self, action: str, target_id: str | None) -> None:
         self.ctx.authorize(self.principal, action, target_id)
+
+    def adopt(self, principal: Principal) -> None:
+        """Act as ``principal`` from now on: records name them, and the store writes as
+        ``<their id>@<host>`` (a store that cannot change actor keeps its own)."""
+        if principal == self.principal:
+            return
+        self.principal = principal
+        actor = actor_for(principal, self.ctx.host)
+        with_actor = getattr(self.store, "with_actor", None)
+        if with_actor is not None and self.store.actor != actor:
+            store = with_actor(actor)
+            self.ctx.store = store
+            if getattr(self.ctx.index, "store", None) is not None:
+                try:
+                    self.ctx.index.store = store
+                except AttributeError:
+                    pass
+        self._choice = None
 
     # Settings (decision 0011) ------------------------------------------------------
     def studio(self) -> Studio | None:

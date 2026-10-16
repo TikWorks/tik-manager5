@@ -17,14 +17,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import socket
 from typing import Any
 
 from tik_manager5.commands._common import (
     CommandError,
     add_project_arguments,
-    cli_principal,
     metadata_root,
+    open_engine,
 )
 from tik_manager5.core.annotations import INGEST_STATES
 from tik_manager5.core.errors import TikError
@@ -93,12 +92,7 @@ def _open(args: argparse.Namespace) -> Engine:
     meta = metadata_root(args)
     if not meta.is_dir():
         raise CommandError(f"{meta} does not exist; is {args.project_root} a tik project?")
-    return Engine.open(
-        args.project_root,
-        cli_principal(getattr(args, "user", None)),
-        metadata_root=meta,
-        host=socket.gethostname(),
-    )
+    return open_engine(args.project_root, getattr(args, "user", None), metadata_root=meta)
 
 
 def _find(engine: Engine, ref: str) -> Submission:
