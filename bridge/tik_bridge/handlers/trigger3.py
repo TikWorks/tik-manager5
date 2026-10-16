@@ -1,0 +1,273 @@
+"""Trigger3 (``tik.trigger``, workflow v3): the rigging tool that runs inside Maya, as a
+DCC of its own (TM4's ``dcc/trigger3``, TM5-168).
+
+A work is a Trigger session (``.tr``). Everything goes through Trigger's version
+control host (``tik.trigger.vcs.host``): its session, ``save_as``, ``open``,
+``is_modified`` and ``refresh``. Each handler holds its own host and its own publish set,
+so Trigger3 and the Maya integration live side by side in one Maya: nothing is
+re-initialised globally (TM4 re-initialised tik_manager4 for Trigger before every call).
+
+A publish is the session bundle (a folder: the ``.tr`` with its paths rewritten and its
+dependencies kept once under ``_store``), the guides (``.trg``) and the built rig (a Maya
+binary scene). When Trigger's own **Tik Publish** action runs, it hands its publish set
+over (``publish_set``) and the extracts copy from it instead of collecting or building
+again.
+
+Ingest brings published guides into the session's guides; a published session bundle is
+opened (TM4's Open Trigger Session). Guides imported are stamped in
+``<session>.tr.tik.json`` beside the session, written with every save.
+
+Python 3.9 syntax: this runs inside Maya. ``tik.trigger`` and ``maya`` are imported
+inside methods, so the module imports anywhere.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+
+from tik_bridge.handlers.base import DccHandler
+
+__all__ = ["STAMPS_SUFFIX", "Trigger3Handler", "default_host", "session_file_in"]
+
+STAMPS_SUFFIX = ".tik.json"
+#: Where the bundle's shared dependencies go, beside it in the publish folder.
+STORE_DIR = "_store"
+
+
+def default_host():
+    """``tik.trigger.vcs.host``: Trigger's session, open, save and refresh."""
+    from tik.trigger import vcs
+
+    return vcs.host
+
+
+def session_file_in(path) -> str:
+    """The session file for ``path``: the first ``.tr`` inside a bundle folder; anything
+    that is not a folder comes back as it is."""
+    found = Path(path)
+    if found.is_dir():
+        inside = sorted(found.glob("*.tr"))
+        if not inside:
+            raise ValueError("There is no .tr inside %s" % found)
+        found = inside[0]
+    return str(found)
+
+
+class Trigger3Handler(DccHandler):
+    """The session open in Trigger."""
+
+    name = "trigger3"
+    formats = [".tr"]
+    #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
+    CAPABILITIES = frozenset({"ingest"})
+
+    def __init__(self, host=None, publish_set=None, session_path: Optional[str] = None):
+        #: Trigger's version control host (``tik.trigger.vcs.host`` unless given).
+        self._host = host
+        #: The publish set Trigger's Tik Publish action built, when it runs the publish.
+        self.publish_set = publish_set
+        #: Look at this session instead of the host's (the provider's ``context``).
+        self.session_path = session_path
+
+    @property
+    def host(self):
+        if self._host is None:
+            self._host = default_host()
+        return self._host
+
+    # -- identity and the session -----------------------------------------------------------
+
+    def get_dcc_version(self) -> str:
+        from tik.trigger import VERSION
+
+        return str(VERSION)
+
+    def current_scene(self) -> Optional[str]:
+        path = self.session_path or self.host.session_path
+        return os.path.normpath(str(path)) if path else None
+
+    def is_modified(self) -> bool:
+        return bool(self.host.is_modified)
+
+    def session(self):
+        session = self.host.session
+        if session is None:
+            raise RuntimeError("No Trigger session is open.")
+        return session
+
+    def _save_as(self, abs_path: str) -> str:
+        written = str(self.host.save_as(abs_path) or abs_path)
+        self._write_stamps(written)
+        return written
+
+    def _save(self, abs_path: str) -> None:
+        self._save_as(abs_path)
+
+    def post_save(self) -> None:
+        """Trigger's version control panel shows the new version."""
+        self.host.refresh()
+
+    def open(self, path, force: bool = True) -> None:
+        """Open a session, or the session inside a published bundle folder."""
+        if not force and self.is_modified():
+            raise RuntimeError("The Trigger session has unsaved changes.")
+        self.host.open(session_file_in(path))
+        self.host.refresh()
+
+    # -- what a publish writes -----------------------------------------------------------------
+
+    def _artifact(self, kind: str):
+        if self.publish_set is None:
+            return None
+        for item in self.publish_set.artifacts:
+            if item.kind == kind:
+                return item
+        raise RuntimeError("Trigger's publish set carries no %s." % kind)
+
+    def export_guides(self, abs_path: str) -> str:
+        """The session's guides as a ``.trg``. The guides are drawn from the document for
+        the export (a build deletes the joints) and taken away again when the scene had
+        none, so an export never changes what the rigger sees."""
+        found = self._artifact("guides")
+        if found is not None:
+            shutil.copy2(str(found.path), abs_path)
+            return abs_path
+        from tik.trigger.guides.snapshot import snapshot
+
+        session = self.session()
+        was_drawn = bool(snapshot())
+        session.guides.draw(poses="discard")
+        session.guides.export(abs_path)
+        if not was_drawn:
+            session.guides.clear_rendering()
+        return abs_path
+
+    def write_bundle(self, abs_path: str) -> str:
+        """The session bundle: a folder with the ``.tr`` (its paths rewritten) and its
+        dependencies, kept once under ``_store`` beside it."""
+        from tik.trigger.core.publish_set import PublishSet, write_bundle
+
+        target = Path(abs_path)
+        if self.publish_set is not None:
+            write_bundle(self.publish_set, target, store_root=target.parent / STORE_DIR)
+            return abs_path
+        session = self.session()
+        if session.file_path is None:
+            raise RuntimeError("Save the Trigger session before publishing it.")
+        scratch = tempfile.mkdtemp(prefix="tik_trigger_")
+        try:
+            guides = Path(scratch) / (target.name + ".trg")
+            self.export_guides(str(guides))
+            collected = PublishSet.collect(session.file_path, session.document, guides=guides)
+            write_bundle(collected, target, store_root=target.parent / STORE_DIR)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        return abs_path
+
+    def build_rig(self, abs_path: str) -> str:
+        """The rig as a Maya binary scene: Trigger's built rig, or built now and saved; the
+        Maya scene keeps its name."""
+        found = self._artifact("rig")
+        if found is not None:
+            shutil.copy2(str(found.path), abs_path)
+            return abs_path
+        from maya import cmds
+
+        self.session().build()
+        original = cmds.file(query=True, sceneName=True) or ""
+        cmds.file(rename=abs_path)
+        try:
+            cmds.file(save=True, type="mayaBinary", force=True)
+        finally:
+            cmds.file(rename=original)
+        return abs_path
+
+    # -- inputs ----------------------------------------------------------------------------------
+
+    def _stamps_file(self, scene: Optional[str] = None) -> Optional[str]:
+        scene = scene or self.current_scene()
+        return scene + STAMPS_SUFFIX if scene else None
+
+    def _stamps(self) -> List[Dict[str, Any]]:
+        path = self._stamps_file()
+        if not path:
+            return []
+        try:
+            with open(path, encoding="utf-8") as handle:
+                found = json.load(handle)
+        except (OSError, ValueError):
+            return []
+        return [s for s in found if isinstance(s, dict)] if isinstance(found, list) else []
+
+    def _pending(self) -> List[Dict[str, Any]]:
+        """Stamps of this session not saved yet, kept on the session object itself."""
+        session = self.host.session
+        if session is None:
+            return []
+        if not hasattr(session, "_tik_stamps"):
+            session._tik_stamps = self._stamps()
+        return session._tik_stamps
+
+    def _write_stamps(self, scene: str) -> None:
+        stamps = self._pending()
+        path = self._stamps_file(scene)
+        if not stamps:
+            if path and os.path.isfile(path):
+                os.remove(path)
+            return
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(stamps, handle, indent=1, sort_keys=True)
+
+    def _find(self, node: str) -> Dict[str, Any]:
+        for stamp in self._pending():
+            if stamp.get("node") == node:
+                return stamp
+        stamp = {"node": str(node)}
+        self._pending().append(stamp)
+        return stamp
+
+    def iter_input_stamps(self):
+        for stamp in list(self._pending()):
+            if stamp.get("id"):
+                yield str(stamp["id"]), int(stamp.get("number") or 0), str(stamp["node"])
+
+    def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
+        self._find(node).update(id=str(publish_version_id), number=int(number))
+
+    def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
+        self._find(node)["ingest"] = dict(info)
+
+    def ingest_info(self, node) -> dict:
+        found = [s for s in self._pending() if s.get("node") == node]
+        info = found[0].get("ingest") if found else None
+        return dict(info) if isinstance(info, dict) else {}
+
+    def read_input_paths(self) -> List[str]:
+        return [str(s["path"]) for s in self._pending() if s.get("path")]
+
+    def remove_input(self, node) -> None:
+        """Forget the stamp; the guides stay in the session for the rigger to delete."""
+        pending = self._pending()
+        pending[:] = [s for s in pending if s.get("node") != node]
+
+    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "import"):
+        """Import published guides (``.trg``) into the session and stamp them; a session
+        bundle (or ``.tr``) is opened instead."""
+        if mode != "import":
+            raise ValueError("Trigger only imports, not %r" % mode)
+        path = os.fspath(abs_path)
+        if os.path.isdir(path) or path.lower().endswith(".tr"):
+            self.open(path)
+            return None
+        if not path.lower().endswith(".trg"):
+            raise ValueError("Trigger cannot ingest %s" % os.path.basename(path))
+        self.session().guides.import_(path)
+        node = os.path.splitext(os.path.basename(path))[0]
+        self.write_input_stamp(node, publish_version_id, number)
+        self._find(node)["path"] = path
+        return node

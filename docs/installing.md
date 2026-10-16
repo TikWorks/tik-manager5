@@ -109,6 +109,7 @@ What it writes, all in your own user folders:
 | Cinema 4D | the `tik_manager5` plugin (`tik_manager5.pyp`) in the `plugins` folder of each version's preferences (`%APPDATA%\Maxon\Maxon Cinema 4D 2025_<id>`, macOS `~/Library/Preferences/Maxon/...`); start Cinema 4D once first, so that folder exists |
 | ZBrush | `tik_manager5.py` in `%LOCALAPPDATA%\Tik\zbrush` (macOS `~/Library/Application Support/Tik/zbrush`); ZBrush runs it from `ZBRUSH_PLUGIN_PATH`, which the hub sets when it starts ZBrush |
 | Affinity | nothing in Affinity (it takes no plugins): the **Tik Manager Affinity** launcher in `%LOCALAPPDATA%\Tik\affinity` (macOS `~/Library/Application Support/Tik/affinity`) |
+| Trigger | only when named (`tik dcc install trigger3`): the `tik_manager` provider and `tik_publish` action under `plugins` in `%LOCALAPPDATA%\Tik\trigger3` (macOS `~/Library/Application Support/Tik/trigger3`, Linux `~/.local/share/tik/trigger3`); put that `plugins` folder on `TRIGGER_PLUGIN_PATH` |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -311,6 +312,39 @@ pin it to the taskbar or Dock). It opens the hub attached to Affinity:
 Publishing writes the source document. Thumbnails, image or PDF exports and ingest need
 Affinity to act, so they are not offered; export from Affinity and bring the file in with
 **New Work from File** or a dropped delivery.
+
+### Trigger
+
+Trigger (`tik.trigger`, the rigging tool, workflow v3) runs inside Maya, so there is no
+Trigger to detect: install it by name with `tik dcc install trigger3`, then add the
+`plugins` folder it names to `TRIGGER_PLUGIN_PATH` (Maya's `Maya.env`, or the studio's
+launcher). Trigger v1 is retired: works made for "trigger" open as Trigger3 works.
+
+- **Tik Manager** is Trigger's version control provider: Trigger's version control panel
+  shows the work, the version and whether a newer one exists; **New Version** saves the
+  next work version; **Open** and the Tik Manager button beside every file field show
+  the version picker (below); a file Trigger makes (weights, guides) can be filed as a
+  work of its own in the session's category.
+- **Tik Publish**, in Trigger's Finish actions, publishes what Trigger built: the session
+  bundle (a `SOURCE_<name>_vNNN` folder with its shared files in `_store` beside it), the
+  guides (`.trg`) and the rig (a Maya binary scene). Nothing is built twice, and a failed
+  publish leaves nothing behind.
+- Ingest imports published guides into the session (stamped, so the inventory lists them)
+  or opens a published session bundle.
+
+#### The version picker
+
+Any tool can ask for a version's path without opening it:
+
+```
+tik-hub --pick guides --extensions .trg,.tr /projects/demo
+```
+
+shows the project tree and the chosen work's publish versions and work versions (newest
+first, only those with a file of those extensions; a bundle folder offers the first
+fitting file inside). **Use** prints the choice as one JSON line (`id`, `kind`, `number`,
+`role`, `label`, `path`) and exits 0; **Cancel** prints nothing and exits 1. From Python,
+`tik_bridge.picker.pick(root, kind, extensions)` runs it and returns the dictionary.
 
 ### Photoshop
 

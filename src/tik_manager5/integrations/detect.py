@@ -74,6 +74,8 @@ _VERSION_DIR = {
     "affinity": re.compile(
         r"^(?:affinity )?(?:photo|designer|publisher) ?(\d+)(?:\.app)?$", re.IGNORECASE
     ),
+    # Trigger3 runs inside Maya and has no executable of its own to find.
+    "trigger3": re.compile(r"^trigger ?(\d+(?:\.\d+)*)$", re.IGNORECASE),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -317,6 +319,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
                 "Affinity/Designer */Designer.exe",
                 "Affinity/Publisher */Publisher.exe",
             ],
+            "trigger3": [],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -351,6 +354,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
                 "Affinity Designer *.app/Contents/MacOS/Affinity Designer *",
                 "Affinity Publisher *.app/Contents/MacOS/Affinity Publisher *",
             ],
+            "trigger3": [],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -373,6 +377,7 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "cinema4d": [],
             "zbrush": [],
             "affinity": [],
+            "trigger3": [],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -398,6 +403,7 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "cinema4d": ["Cinema 4D.exe"],
         "zbrush": ["ZBrush.exe"],
         "affinity": ["Affinity.exe", "Photo.exe", "Designer.exe", "Publisher.exe"],
+        "trigger3": [],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -421,6 +427,7 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "cinema4d": [],
         "zbrush": [],
         "affinity": [],
+        "trigger3": [],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -508,7 +515,7 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [exe.parent, exe.parent / "lib", exe.parent.parent / framework]
     if dcc == "3dsmax":
         return [install_dir, install_dir / "Python"]
-    if dcc in ("photoshop", "affinity", "cinema4d", "zbrush"):
+    if dcc in ("photoshop", "affinity", "cinema4d", "zbrush", "trigger3"):
         return []  # Affinity has no Python; Cinema 4D's and ZBrush's come from the table
     if dcc == "gaffer":
         return [install_dir / "bin", install_dir / "lib"]
@@ -558,6 +565,7 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "cinema4d": (_CINEMA4D_PYTHON, version.split(".")[0].upper()),
         "zbrush": (_ZBRUSH_PYTHON, version.split(".")[0]),
         "affinity": ({}, version),
+        "trigger3": ({}, version),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -580,6 +588,7 @@ _UNINSTALL_NAMES = {
     "cinema4d": re.compile(r"^(?:Maxon )?Cinema 4D", re.IGNORECASE),
     "zbrush": re.compile(r"^(?:Maxon |Pixologic )?ZBrush", re.IGNORECASE),
     "affinity": re.compile(r"^Affinity", re.IGNORECASE),
+    "trigger3": re.compile(r"^Tik Trigger", re.IGNORECASE),
 }
 
 

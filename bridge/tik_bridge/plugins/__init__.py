@@ -45,6 +45,7 @@ DCC_MODULES = {
     "photoshop": "tik_bridge.photoshop_link",
     # Affinity runs no Python and takes no plugins: its plugins run in Tik Manager's own.
     "affinity": "tik_bridge.handlers.affinity",
+    "trigger3": "tik.trigger",
 }
 
 

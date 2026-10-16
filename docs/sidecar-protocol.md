@@ -1169,6 +1169,24 @@ WorkHit = {
 }
 ```
 
+#### `pick.candidates`
+`{handle, work_id: Id, extensions?: string[] = []}` → `{candidates: PickCandidate[]}`.
+What a version picker offers for one work (TM5-168): each publish version's elements,
+then each work version, newest first, whose file has one of `extensions` (any, when
+empty). A bundle element (a folder) offers the first fitting file inside it. Deleted and
+omitted versions are left out. Nothing is loaded. The hub's picker
+(`tik-hub --pick KIND [--extensions .tr,.trg] [PROJECT]`) shows these and prints the
+chosen one as a JSON line on its standard output; `tik_bridge.picker.pick` runs it for a
+DCC or a tool.
+
+```ts
+PickCandidate = {
+  id: Id, kind: "work_version" | "publish_version", number: integer,
+  role: string,                         // the element's role; "" for a work version
+  label: string, path: string           // absolute, "/" separated
+}
+```
+
 #### `work_versions.context_for_path`
 `{handle, path: string}` → `WorkVersionLocation | null`: the work version whose
 scene file is `path` (absolute). Null when the file is outside the project,

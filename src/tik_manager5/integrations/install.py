@@ -34,6 +34,10 @@ running:
 - Affinity: the "Tik Manager Affinity" launcher in Tik Manager's Affinity folder
   (``%LOCALAPPDATA%\\Tik\\affinity``): Affinity runs no Python and takes no plugins, so
   Tik Manager drives it from outside (``tik_bridge.affinity_setup``).
+- Trigger: the ``tik_manager`` provider and ``tik_publish`` action plugins under
+  ``plugins`` in Tik Manager's Trigger folder (``%LOCALAPPDATA%\\Tik\\trigger3``), the
+  folder to put on ``TRIGGER_PLUGIN_PATH``. Trigger runs inside Maya, so nothing is
+  detected: it is installed only when named (``tik dcc install trigger3``).
 - Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
   talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
   the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
@@ -303,6 +307,12 @@ def affinity_dir(host: Host) -> Path:
     return tik_app_dir(host, "affinity")
 
 
+def trigger3_dir(host: Host) -> Path:
+    """Tik Manager's Trigger folder: ``plugins`` holds the provider and the Tik Publish
+    action, the folder to put on ``TRIGGER_PLUGIN_PATH``."""
+    return tik_app_dir(host, "trigger3")
+
+
 def cinema4d_prefs_dir(host: Host) -> Path:
     """The folder holding one preferences folder per Cinema 4D version."""
     if host.system == "windows":
@@ -345,6 +355,9 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
             Target(dcc, f"{name} {_C4D_PREF.match(f.parent.name).group(1)}", f)
             for f in cinema4d_plugin_dirs(host)
         ]
+    if dcc == "trigger3":
+        # Trigger runs inside Maya, so there is nothing to detect: install when asked.
+        return [Target(dcc, name, trigger3_dir(host))]
     if dcc in ("zbrush", "affinity"):
         folder = tik_app_dir(host, dcc)
         return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
@@ -430,7 +443,15 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "krita":
             paths = setup.install(folder, str(bridge), engine_path, str(kritarc_path(host)))
-        elif target.dcc in ("substance", "mari", "katana", "gaffer", "cinema4d", "zbrush"):
+        elif target.dcc in (
+            "substance",
+            "mari",
+            "katana",
+            "gaffer",
+            "cinema4d",
+            "zbrush",
+            "trigger3",
+        ):
             paths = setup.install(folder, str(bridge), engine_path)
         elif target.dcc == "affinity":
             paths = list(setup.install(folder, str(bridge), engine_path))
@@ -527,7 +548,7 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
             if removed and bridge is not None and PHOTOSHOP_REGISTER.get("enabled"):
                 note = _setup_module(bridge, "photoshop").unregister()
                 return Action(target.dcc, target.label, "removed", removed, note=note)
-        elif target.dcc in ("cinema4d", "zbrush", "affinity"):
+        elif target.dcc in ("cinema4d", "zbrush", "affinity", "trigger3"):
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
             removed = list(_setup_module(bridge, target.dcc).uninstall(str(folder)))
@@ -583,6 +604,8 @@ def is_installed(host: Host, install: DccInstall) -> bool:
         return (zbrush_dir(host) / "tik_manager5.py").is_file()
     if install.dcc == "affinity":
         return (affinity_dir(host) / "tik.json").is_file()
+    if install.dcc == "trigger3":
+        return (trigger3_dir(host) / "plugins" / "tik_manager" / "tik_manager.py").is_file()
     if install.dcc == "katana":
         return (katana_dir(host) / "Shelves" / "tik_manager5").is_dir()
     if install.dcc == "mari":
