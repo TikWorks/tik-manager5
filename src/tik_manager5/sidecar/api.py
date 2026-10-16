@@ -2465,7 +2465,8 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 # tracker.* (production trackers) and workflows.* (publish workflows); locations: naming.check,
 # the save and publish dry runs, paths.of and notes.rule (TM5-158, TM5-159); record_info:
 # records.info and work_versions.continue_from (TM5-160); structure_moves: structure.move,
-# structure.duplicate and structure.order_categories (TM5-171).
+# structure.duplicate and structure.order_categories (TM5-171); support: diagnostics and
+# the opt-in update check (TM5-162).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
 from tik_manager5.sidecar import locations as _locations  # noqa: E402, F401
 from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
@@ -2473,5 +2474,6 @@ from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
 from tik_manager5.sidecar import record_info as _record_info  # noqa: E402, F401
 from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401
 from tik_manager5.sidecar import structure_moves as _structure_moves  # noqa: E402, F401
+from tik_manager5.sidecar import support as _support  # noqa: E402, F401
 from tik_manager5.sidecar import trackers as _trackers  # noqa: E402, F401
 from tik_manager5.sidecar import workflows as _workflows  # noqa: E402, F401

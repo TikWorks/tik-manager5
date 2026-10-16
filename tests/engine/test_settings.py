@@ -263,6 +263,8 @@ def test_resolve_without_a_project(studio_dir):
         "categories",
         "metadata",
         "plugins",
+        "updates",
+        "help",
     ]
 
 

@@ -104,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
         app.setWindowIcon(QIcon(icon))
     settings = HubSettings.load()
     theme.apply_theme(app, settings.theme)
+    from tik_manager5.support import logs
+
+    logs.start("hub")
 
     api = None
     if args.runtime_dir and not args.no_attach:

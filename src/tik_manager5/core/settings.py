@@ -192,6 +192,91 @@ _GENERAL = _keys(
             "comp scripts. The project's .tik/templates/scenes and the studio's "
             "templates/scenes come first. Empty uses scene_templates next to your settings.",
         ),
+        (
+            "log_level",
+            "combo",
+            "info",
+            "Log level",
+            "How much the hub, the sidecar and each DCC write to their log files (Help > "
+            "Show Log Folder). debug is for chasing a problem; it writes a lot.",
+            ("debug", "info", "warning", "error"),
+        ),
+    ],
+)
+
+_UPDATES = _keys(
+    "updates",
+    [
+        (
+            "check",
+            "boolean",
+            False,
+            "Check for updates",
+            "Off by default: nothing is fetched from the network unless this is on. Studios "
+            "that work offline leave it off.",
+        ),
+        (
+            "automatic",
+            "boolean",
+            False,
+            "Check when the hub starts",
+            "Also check at most once a day when the standalone hub starts (only when the "
+            "check is on). The result shows in the status bar; nothing pops up.",
+        ),
+        (
+            "channel",
+            "combo",
+            "stable",
+            "Channel",
+            "stable: releases only. beta: pre-releases too.",
+            ("stable", "beta"),
+        ),
+        (
+            "feed",
+            "string",
+            "",
+            "Feed",
+            "Where to look: empty for Tik Manager's public releases, an https:// URL of the "
+            "studio's own feed, or a feed file in the studio folder (no network at all).",
+        ),
+        (
+            "pinned",
+            "string",
+            "",
+            "Approved version",
+            "The version the studio rolls out (for example 5.1.2). The hub offers this one, "
+            "and no other, whatever newer releases exist.",
+        ),
+    ],
+)
+
+_HELP = _keys(
+    "help",
+    [
+        (
+            "docs_url",
+            "string",
+            "",
+            "Documentation",
+            "Help > Documentation opens this. Empty opens Tik Manager's own documentation; "
+            "a studio can point it at its own wiki.",
+        ),
+        (
+            "issues_url",
+            "string",
+            "",
+            "Report a problem",
+            "Help > Report a Problem opens this. Empty opens Tik Manager's issue tracker; a "
+            "studio can point it at its own support desk.",
+        ),
+        (
+            "support_link",
+            "boolean",
+            True,
+            "Show the support link",
+            "Help > Support Tik Manager (a link to the project's donation page). It only "
+            "ever appears in the Help menu; a studio can turn it off.",
+        ),
     ],
 )
 
@@ -533,6 +618,21 @@ SECTIONS: dict[str, Section] = {
             "studio's, then the project's on top. A category's own settings, metadata a "
             "setting follows, and the artist's edit in the Publish window come after.",
             definitions=True,
+        ),
+        Section(
+            "updates",
+            "Updates",
+            ("user", "studio"),
+            "The update check: off unless turned on. The studio can choose the channel, "
+            "its own feed and the version it approves.",
+            _UPDATES,
+        ),
+        Section(
+            "help",
+            "Help and Support",
+            ("user", "studio"),
+            "Where Help > Documentation and Report a Problem go, and the support link.",
+            _HELP,
         ),
     )
 }

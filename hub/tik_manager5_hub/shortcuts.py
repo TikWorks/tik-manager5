@@ -103,6 +103,13 @@ COMMANDS: tuple[Command, ...] = (
     Command("settings", "Settings...", "open_settings", "Ctrl+,"),
     Command("header", "Show or Hide the Header", "toggle_header", "Ctrl+Shift+H", None, "View"),
     Command("shortcuts", "Keyboard Shortcuts", "show_shortcuts", "F1", None, "Help"),
+    Command("docs", "Documentation", "open_documentation", "", None, "Help"),
+    Command("report", "Report a Problem...", "report_problem", "", None, "Help"),
+    Command("diagnostics", "Copy Diagnostics", "copy_diagnostics", "", None, "Help"),
+    Command("save_diagnostics", "Save Diagnostics...", "save_diagnostics", "", None, "Help"),
+    Command("logs", "Show Log Folder", "show_log_folder", "", None, "Help"),
+    Command("updates", "Check for Updates...", "check_for_updates", "", None, "Help"),
+    Command("about", "About Tik Manager", "show_about", "", None, "Help"),
 )
 
 

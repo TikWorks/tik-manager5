@@ -175,3 +175,13 @@ class DialogDriver:
 @pytest.fixture
 def dialogs(monkeypatch) -> DialogDriver:
     return DialogDriver(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _log_folder(tmp_path_factory, monkeypatch):
+    """Log files (TM5-162) go to a scratch folder, and no test leaves a handler behind."""
+    monkeypatch.setenv("TIK_LOG_DIR", str(tmp_path_factory.mktemp("logs")))
+    yield
+    from tik_manager5.support import logs
+
+    logs.shutdown()

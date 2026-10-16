@@ -1,0 +1,97 @@
+"""Rotating JSON-lines log files per kind of process (TM5-162)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+
+from tik_manager5.support import logs
+
+
+def _lines(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_setup_writes_json_lines_with_session_and_context(tmp_path):
+    path = logs.setup("hub", "info", directory=tmp_path)
+    assert path == tmp_path / "hub.jsonl"
+    log = logging.getLogger("tik_manager5_hub.thing")
+    log.info("opened %s", "demo", extra={"context": {"project": "p1"}})
+    log.debug("not written at info")
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError:
+        logging.getLogger("tik_manager5").exception("failed")
+    rows = _lines(path)
+    assert rows[0]["message"].startswith("hub started") and rows[0]["context"]["engine"]
+    opened = next(r for r in rows if r["message"] == "opened demo")
+    assert opened["process"] == "hub" and opened["session"] == logs.SESSION_ID
+    assert opened["context"] == {"project": "p1"} and opened["time"].endswith("Z")
+    assert not any(r["message"] == "not written at info" for r in rows)
+    failed = next(r for r in rows if r["message"] == "failed")
+    assert failed["level"] == "ERROR" and "RuntimeError: boom" in failed["exception"]
+    assert logs.current_log_file() == path
+
+
+def test_level_changes_and_root_logger_is_left_alone(tmp_path):
+    path = logs.setup("maya", "warning", directory=tmp_path)
+    logging.getLogger("tik_bridge.x").info("quiet")
+    logging.getLogger("some_dcc").warning("not ours")
+    logs.set_level("debug")
+    logging.getLogger("tik_bridge.x").debug("loud")
+    messages = [r["message"] for r in _lines(path)]
+    assert "quiet" not in messages and "not ours" not in messages and "loud" in messages
+    assert logs.current_level() == "debug"
+
+
+def test_one_file_per_process_kind_and_rotation(tmp_path):
+    logs.setup("sidecar", "info", directory=tmp_path, max_bytes=2000, backups=2)
+    for i in range(80):
+        logging.getLogger("tik_manager5").info("line %d %s", i, "x" * 40)
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["sidecar.jsonl", "sidecar.jsonl.1", "sidecar.jsonl.2"]
+    logs.setup("houdini", "info", directory=tmp_path)
+    assert (tmp_path / "houdini.jsonl").exists()
+    assert logs.log_file("Max 2025!", tmp_path).name == "max_2025_.jsonl"
+
+
+def test_tail_and_unwritable_folder(tmp_path):
+    path = tmp_path / "hub.jsonl"
+    path.write_text("".join(f"line {i}\n" for i in range(100)))
+    assert logs.tail(path, 3) == ["line 97", "line 98", "line 99"]
+    assert logs.tail(tmp_path / "missing.jsonl") == [] and logs.tail(None) == []
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    assert logs.setup("hub", directory=blocker / "logs") is None
+
+
+def test_log_dir_follows_the_cache_or_its_own_variable(tmp_path, monkeypatch):
+    monkeypatch.delenv("TIK_LOG_DIR")
+    monkeypatch.setenv("TIK_CACHE_DIR", str(tmp_path / "Tik" / "cache"))
+    assert logs.log_dir() == tmp_path / "Tik" / "logs"
+    monkeypatch.setenv("TIK_LOG_DIR", str(tmp_path / "elsewhere"))
+    assert logs.log_dir() == tmp_path / "elsewhere"
+
+
+def test_user_level_comes_from_the_settings(tmp_path):
+    from tik_manager5.engine.settings import UserSettings
+
+    assert logs.user_level() == "info"
+    UserSettings.load().set("general", "log_level", "debug")
+    assert logs.user_level() == "debug"
+
+
+def test_crash_handler_logs_then_calls_the_previous_hook(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sys, "excepthook", lambda *a: seen.append(a[0]))
+    path = logs.setup("hub", directory=tmp_path)
+    logs.install_excepthook("hub")
+    logs.install_excepthook("hub")  # once is enough
+    try:
+        raise ValueError("uncaught")
+    except ValueError:
+        sys.excepthook(*sys.exc_info())
+    assert seen == [ValueError]
+    crash = [r for r in _lines(path) if r["level"] == "CRITICAL"]
+    assert len(crash) == 1 and "ValueError: uncaught" in crash[0]["exception"]

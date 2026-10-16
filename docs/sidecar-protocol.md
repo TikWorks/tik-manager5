@@ -1303,6 +1303,48 @@ annotation): the task's categories in this order everywhere (`records.children`,
 `project.tree`'s `order`); categories it leaves out follow in creation order. Each id once,
 and only the task's own.
 
+### support: diagnostics, logs and the opt-in update check (TM5-162)
+
+Every process (the hub, the standalone sidecar, each DCC's sidecar) writes its own rotating
+JSON-lines log, `<kind>.jsonl` (2 MB, five old files kept), in the user's Tik folder beside
+the local cache (`%LOCALAPPDATA%\Tik\logs`, `~/Library/Caches/Tik/logs`,
+`~/.cache/tik/logs`; `TIK_LOG_DIR` overrides it), at the `general.log_level` setting. Only
+Tik's own loggers write there, never a DCC's. Each line holds `time` (this machine's
+clock, for reading only), `level`, `logger`, `message`, `process`, `session` (new every
+run), `pid`, and `context` or `exception` when there is one. An uncaught exception is
+written there before Python reports it.
+
+#### `support.diagnostics`
+`{handle?}` → `Diagnostics`: `engine_version`, `python_version`, `os`, `platform`,
+`machine`, `pid`, `host`, `principal`, `studio_folder`, `project` (`{id, label, root}`
+with a handle), `log_file`, `log_folder`, `log_level`, `log_session` and `log_tail` (this
+process's last 40 log lines). The hub adds its own version, PySide6 and Qt, the DCC and
+its version, the access mode and its own log file (Help > Copy Diagnostics).
+
+#### `support.bundle`
+`{handle?, path, extra?, verify?: true}` → `{path, files}`: a zip at `path` with
+`diagnostics.json` and `.txt` (support.diagnostics plus `extra`), `settings.json` (every
+setting resolved, any field named like a token, password, secret or API key replaced by
+`<redacted>`), `verify.txt` (`tik verify` on the open project) and `logs/` (the end of
+every `*.jsonl*` file in the logs folder). Nothing is sent anywhere.
+
+#### `support.check_updates`
+`{handle?}` → `{status, current, message, release, approved, channel}`. **Makes no
+network call unless `updates.check` is on**; off, `status` is `off`. `updates.feed` is
+empty (Tik Manager's public GitHub releases), an `https://` URL of the studio's own feed,
+or a feed file (read with no network). A studio feed is `{approved?, releases: [{version,
+channel, url, installer, sha256, notes}]}`. `approved` or `updates.pinned` is the version
+the studio rolls out: it is the only one offered (`approved: true`, "your studio approved
+5.1.2"). Otherwise the newest release of `updates.channel` (`stable` skips pre-releases).
+`status` is `off`, `offline` (no DNS, proxy, timeout: never an error), `error` (the feed
+is not valid JSON), `current` or `newer`.
+
+#### `support.download_update`
+`{handle?, release, folder?}` → `{path, sha256}`: fetch `release.installer` (into the
+temp folder's `tik-updates` by default) and keep it only when its SHA-256 matches the
+feed's `sha256` or its `sha256_url` (the `.sha256` file the packaging publishes). Refused
+(`InvalidParams`) when the check is off, with no installer or hash, or on a mismatch.
+
 ### settings (user, project and studio settings)
 
 What Tik Manager 4's Settings dialog holds, at three scopes, nearest first: **user** (this
@@ -1335,7 +1377,10 @@ SettingItem = {
 }
 ```
 
-Sections: `general` (user: `studio_folder`, `user_templates`), `viewers` (user: the
+Sections: `general` (user: `studio_folder`, `user_templates`, `log_level`: `debug`, `info`,
+`warning` or `error`, how much each process writes to its log file), `updates` (user or
+studio: `check`, off by default, `automatic`, `channel`, `feed`, `pinned`; see support),
+`help` (user or studio: `docs_url`, `issues_url`, `support_link`), `viewers` (user: the
 programs that open Alembic, USD, FBX, image, sequence and video files), `preview` (project or
 studio: TM4's preview settings, `thumbnail_resolution` included), `categories` (project or
 studio definitions: `{name: {type: "" | "asset" | "shot", archived: boolean}}`, TM4's order

@@ -126,4 +126,14 @@ project opens once it has been imported with `tik import-tm4`. A DCC's "Open hub
 hub with `TIK_HUB_PYTHON`, else the Python an installer put beside it, else the DCC's own
 Python when it has 3.11+ and PySide6; `TIK_HUB_COMMAND` replaces the whole command.
 
+Help (TM5-162) has Documentation, Report a Problem (copies the diagnostics and opens a
+prefilled issue, or the studio's own desk), Copy Diagnostics, Save Diagnostics (a zip with
+the logs, settings with secrets redacted and a `tik verify` summary), Show Log Folder,
+Check for Updates and About. Each process logs to its own rotating `<kind>.jsonl` beside
+the local cache (`%LOCALAPPDATA%\Tik\logs` on Windows; `TIK_LOG_DIR` overrides it) at the
+`general.log_level` setting. The update check is off by default and makes no network
+call until it is turned on (Settings > Updates); a studio can name its own feed, a
+channel and the one version it approves, and an installer is only offered when its
+SHA-256 matches.
+
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.

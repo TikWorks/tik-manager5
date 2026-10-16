@@ -169,7 +169,11 @@ class DccHost:
         from tik_manager5.sidecar.api import PROTOCOL_VERSION, Dispatcher, SidecarApi
         from tik_manager5.sidecar.discovery import write_discovery
         from tik_manager5.sidecar.server import SidecarServer
+        from tik_manager5.support import logs
 
+        # Each DCC writes its own log file (maya.jsonl, houdini.jsonl...), never one the
+        # hub or another DCC writes (TM5-162). The DCC's own logging is left alone.
+        logs.setup(self.handler.name, logs.user_level())
         # The hub's project index lives in a local cache: a project on a share opens
         # without re-reading every record.
         api = SidecarApi(self._principal, cache_dir=default_cache_dir())

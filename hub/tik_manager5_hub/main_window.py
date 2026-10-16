@@ -38,6 +38,7 @@ from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
 from tik_manager5_hub.first_run import FirstRunActions
+from tik_manager5_hub.help import HelpActions
 from tik_manager5_hub.layout import LayoutActions
 from tik_manager5_hub.locate import LocateActions
 from tik_manager5_hub.settings import HubSettings
@@ -80,6 +81,7 @@ class MainWindow(
     LayoutActions,
     ShortcutActions,
     FirstRunActions,
+    HelpActions,
     QMainWindow,
 ):
     def __init__(
@@ -172,6 +174,7 @@ class MainWindow(
         self.install_commands()
         self.restore_window_layout()
         QTimer.singleShot(0, self.maybe_show_first_run)
+        QTimer.singleShot(1500, self.maybe_check_updates)  # TM5-162: only when opted in
 
     # -- layout --------------------------------------------------------------------------
 
@@ -237,6 +240,11 @@ class MainWindow(
         self.view_menu = QMenu(view_button)
         self.view_menu.aboutToShow.connect(lambda: self.build_view_menu(self.view_menu))
         view_button.setMenu(self.view_menu)
+        help_button = QPushButton("Help")  # TM5-162
+        help_button.setObjectName("help_button")
+        self.help_menu = QMenu(help_button)
+        self.help_menu.aboutToShow.connect(lambda: self.build_help_menu(self.help_menu))
+        help_button.setMenu(self.help_menu)
         self.settings_button = QPushButton("Settings")
         self.settings_button.setToolTip("Your settings, the project's and the studio's")
         self.settings_button.clicked.connect(lambda: self.open_settings())
@@ -247,6 +255,7 @@ class MainWindow(
             view_button,
             theme_button,
             self.settings_button,
+            help_button,
         ):
             set_role(button, "ghost")
             row.addWidget(button)

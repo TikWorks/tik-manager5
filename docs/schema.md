@@ -291,7 +291,14 @@ the built-in default.
   enum}` (TM4's types). `plugins` (Plugin Settings, project and studio, TM5-169) holds
   one definition per plugin name, `{setting: value}` with groups as nested objects; the
   project's entry goes on top of the studio's setting by setting, never replacing it whole.
-  The user's own file holds `general` (`studio_folder`, `user_templates`) and `viewers`.
+  The user's own file holds `general` (`studio_folder`, `user_templates`, `log_level`) and
+  `viewers`. `updates` (user or studio, TM5-162: `check` off by default, `automatic`,
+  `channel`, `feed`, `pinned`) and `help` (user or studio: `docs_url`, `issues_url`,
+  `support_link`) are set by the person or the studio, never per project.
+- Log files (TM5-162) are not records and never part of a project: each kind of process
+  (`hub`, `sidecar`, each DCC) writes its own rotating `<kind>.jsonl` in the user's Tik
+  folder (`TIK_LOG_DIR` overrides it), one JSON object per line with a per-process
+  `session`. The project's event log stays the data audit.
 - A publish resolves each plugin's settings in this order, nearest last: the plugin's
   default, the studio's `plugins` entry, the project's, the step's own (the category's
   `settings`, or a workflow file's), the metadata a setting follows, then the artist's

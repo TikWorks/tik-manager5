@@ -1025,6 +1025,14 @@ class SettingsDialog(QDialog):
             self._add_page(
                 user, "user/viewers", "Viewers", _KeysPage(self, "user", sections["viewers"], items)
             )
+        for name in ("updates", "help"):  # TM5-162
+            if name in sections:
+                self._add_page(
+                    user,
+                    f"user/{name}",
+                    sections[name]["label"],
+                    _KeysPage(self, "user", sections[name], items),
+                )
 
         groups = (
             ("project", "Project", project["name"] if project else "", project is not None),
@@ -1051,7 +1059,8 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
-            for name in ("preview", "checks", "publish", "categories", "metadata", "plugins"):
+            names = ("preview", "checks", "publish", "categories", "metadata", "plugins")
+            for name in (*names, "updates", "help"):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
                     continue

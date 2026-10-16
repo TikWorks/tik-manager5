@@ -303,6 +303,18 @@ Delete deletes the selection after its confirm, Ctrl+S increments in a DCC). Wit
 beside Open a project: the projects folder, the studio folder and how people are known,
 each skippable.
 
+To try Help (TM5-162): open **Help > About Tik Manager** for the versions, then **Help >
+Copy Diagnostics** and paste into Notepad: hub, engine, Python, PySide6, Windows, the
+project and the last log lines. **Help > Show Log Folder** opens
+`%LOCALAPPDATA%\Tik\logs` with `hub.jsonl` (and `maya.jsonl` once Maya has started the
+sidecar). **Help > Check for Updates...** says the check is off and fetched nothing; with
+the network unplugged, click **Turn On the Update Check**: it says it could not reach the
+feed, and the hub keeps working. To try a studio rollout, put a `feed.json` like
+`{"approved": "5.1.2", "releases": [{"version": "5.1.2", "installer": "\\\\server\\tik\\TikManager5-5.1.2.exe", "sha256": "<its hash>"}]}`
+in the studio folder and set **Settings > Updates > Feed** to it: the dialog says "Your
+studio approved 5.1.2"; **Download Installer** keeps the file only when its SHA-256
+matches. **Help > Save Diagnostics...** writes a zip to attach to a report.
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any
