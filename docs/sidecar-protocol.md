@@ -1969,12 +1969,17 @@ outcome, size, sha256, annotation_id}`; `outcome` is `sent`, `already`, `replace
 `InvalidParams`.
 
 #### `local.overview`
-`{handle}` → `{counts: {[id]: integer}, mine_here: Id[], requests: SyncRequest[], hubs:
-{[host]: string[]}, effective}`. For the hub: unsent versions counted on every subproject,
+`{handle}` → `{counts: {[id]: integer}, mine_here: Id[], summary: UnsentSummary, jobs:
+JobsSummary, requests: SyncRequest[], hubs: {[host]: string[]}, effective}`. For the hub: unsent versions counted on every subproject,
 task, category, work and publish above them (the tree's and work rows' "N not sent"), this
 person's unsent versions on this machine (Send All), the Ask to Send requests waiting for
 them ("Bob asked for v009 [Send]"), whose hub is open on which machine, and the
-localization in effect. Records and presence notes only.
+localization in effect. Records and presence notes only, plus this machine's local files
+DB for `summary` and `jobs`. An `UnsentSummary` is the status bar's `{count, size,
+oldest_days, max_unsent_days, level}` for this person's versions only on this machine;
+`level` is `none`, `ok`, `approaching` (a day before `max_unsent_days`) or `over`. The age
+compares a record this machine wrote with this machine's clock. A `JobsSummary` is
+`{pending, running: Job[], failed}`.
 
 #### `local.hub_heartbeat`
 `{handle, open?: boolean = true}` → `{}`. A presence note on the project record saying this
@@ -2028,6 +2033,45 @@ Localization), find this project's area in the new folder and remember its copie
 `{handle}` → `{groups: {owner, host, oldest, versions: {record_id, kind, number, work_id,
 requests}[]}[]}`: the Unsent Work report for leads, per artist and machine. `oldest` is the
 writer's own time, for display only.
+
+#### `local.queue`
+`{handle, record_ids: Id[], kind?: "send" | "pull" = "send"}` → `{jobs: Job[]}`. The
+per-machine transfer queue (TM5-137), in the `jobs` table of the Local Cache Folder's
+`local.sqlite`: any process here (this sidecar, a DCC bridge, `tik local run`) works it. A
+version already queued or running is not queued twice. Each id is checked now (a send
+needs the version's owner). Starts this sidecar's worker: a thread with its own engine, so
+a long copy never holds the project. A `Job` is `{id, project_id, project_root, kind,
+record_id, state, attempts, next_try, lease_until, bytes_done, bytes_total, error,
+created}`; `state` is `queued`, `running`, `done`, `failed` or `cancelled`.
+
+A worker **leases** a job in one `BEGIN IMMEDIATE` transaction (a queued job that is due,
+or a running one whose 60 s lease ran out because its worker died); progress renews the
+lease. Before running a job it removes the hidden temps a dead worker left for it (each
+temp a copy starts is remembered on the job). A problem that may pass (the share
+dropped) is retried after 5 s doubling to 10 min, with jitter, up to 6 attempts; a
+refusal fails at once with its sentence. Leases and backoff use this machine's clock
+only.
+
+#### `local.run_queue`
+`{handle, idle?: boolean = false, wait?: boolean = false}` → `{queued: integer, started:
+boolean, running: boolean, results: {job, ok, state, message}[]}`. Work the queue in the
+background; poll `local.jobs`. First queues what the policies ask: with `idle` (the hub
+has been idle `send_when_idle_minutes`) every unsent version of this person's on this
+machine, else with `auto_send_latest` the newest unsent work version of each work. `wait`
+returns only once the worker is done (tools, tests). The hub calls it every 30 s.
+
+#### `local.jobs`
+`{handle}` → `{jobs: Job[], summary: UnsentSummary, running: boolean, progress: {job,
+record_id, done, total}, results: object[]}`: this project's jobs on this machine, the
+status bar's summary and the running worker's progress (bytes of the current file).
+
+#### `local.retry_jobs`
+`{handle, job_ids: integer[]}` → `{retried: integer}`: failed or cancelled jobs queued
+again now, attempts reset; starts the worker.
+
+#### `local.cancel_jobs`
+`{handle, job_ids: integer[]}` → `{cancelled: integer}`: queued or running jobs cancelled;
+a running copy stops at its next step and its temp at the studio is removed.
 
 ### events (live refresh)
 

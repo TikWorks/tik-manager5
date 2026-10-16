@@ -14,6 +14,7 @@ import os
 import threading
 import time
 from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -89,6 +90,8 @@ class Localizer:
         self._lock = threading.Lock()
         self._dbs: dict[str, LocalDB] = {}
         self._project: Record | None = None
+        #: This machine's clock for the transfer queue's leases and backoff (tests move it).
+        self.queue_clock = time.time
 
     # Settings ---------------------------------------------------------------------
     def effective(self, *, fresh: bool = False) -> Effective:
@@ -207,6 +210,12 @@ class Localizer:
             self.db().record_file(area.project_id, record.id, rel, path, role=role)
         except Exception:  # noqa: BLE001 - the DB is a cache of facts about local files
             pass
+
+    def queue(self):
+        """This machine's transfer queue (``tik_manager5.localization.queue``)."""
+        from tik_manager5.localization.queue import TransferQueue
+
+        return TransferQueue(self.db(), self.queue_clock)
 
     def db(self) -> LocalDB:
         key = str(self.folder)
@@ -455,7 +464,80 @@ class Localizer:
         return {
             "counts": counts,
             "mine_here": mine_here,
+            "summary": self.unsent_summary([index.find(i) for i in mine_here]),
+            "jobs": self.jobs_summary(),
             "requests": sync_requests(engine, engine.principal.id),
             "hubs": self.hubs_open(),
             "effective": self.effective().to_dict(),
+        }
+
+    def unsent_summary(self, records: list[Record | None] | None = None) -> dict[str, Any]:
+        """The hub's status bar: this person's versions only on this machine, their size
+        and the age of the oldest ("This machine only: 7 versions, 2.1 GB, oldest 4
+        days"), and ``level``: ``none``, ``ok``, ``approaching`` (a day before
+        ``max_unsent_days``) or ``over``. The age compares a record this machine wrote with
+        this machine's clock, never another machine's."""
+        from tik_manager5.localization.actions import unsent_versions
+
+        engine = self.engine
+        if records is None:
+            records = [
+                r
+                for r in unsent_versions(engine, engine.ctx.host)
+                if owner_of(r) == engine.principal.id
+            ]
+        found = [r for r in records if r is not None]
+        ids = {r.id for r in found}
+        size = 0
+        try:
+            area = self.area()
+            if area is not None and ids:
+                size = sum(
+                    int(row.size or 0)
+                    for row in self.db().files(area.project_id)
+                    if row.record_id in ids
+                )
+        except Exception:  # noqa: BLE001 - the DB is a cache; the count still holds
+            size = 0
+        oldest_days = 0.0
+        now = datetime.now(timezone.utc)
+        for record in found:
+            try:
+                made = datetime.fromisoformat(str(record.created_at).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if made.tzinfo is None:
+                made = made.replace(tzinfo=timezone.utc)
+            oldest_days = max(oldest_days, (now - made).total_seconds() / 86400.0)
+        limit = int(self.effective().max_unsent_days or 0)
+        if not found:
+            level = "none"
+        elif limit and oldest_days >= limit:
+            level = "over"
+        elif limit and oldest_days >= max(0, limit - 1):
+            level = "approaching"
+        else:
+            level = "ok"
+        return {
+            "count": len(found),
+            "size": size,
+            "oldest_days": round(oldest_days, 2),
+            "max_unsent_days": limit,
+            "level": level,
+        }
+
+    def jobs_summary(self) -> dict[str, Any]:
+        """This project's transfers waiting or running on this machine, for progress."""
+        try:
+            area = self.area()
+            if area is None:
+                return {"pending": 0, "running": [], "failed": 0}
+            queue = self.queue()
+            jobs = queue.jobs(area.project_id, ("queued", "running", "failed"))
+        except Exception:  # noqa: BLE001 - progress is display only
+            return {"pending": 0, "running": [], "failed": 0}
+        return {
+            "pending": sum(1 for j in jobs if j.state in ("queued", "running")),
+            "running": [j.to_dict() for j in jobs if j.state == "running"],
+            "failed": sum(1 for j in jobs if j.state == "failed"),
         }

@@ -13,6 +13,9 @@
 - ``tik local report ROOT``: the Unsent Work report per artist and machine.
 - ``tik local lost ROOT ID [--reason R]`` / ``tik local lost ROOT --host HOST``: Mark as
   Lost.
+- ``tik local queue ROOT ID... [--pull]`` / ``--unsent [--latest]``: queue sends (or pulls)
+  on this machine's transfer queue; ``tik local run ROOT [--budget S]`` works it (resuming
+  what a closed DCC left); ``tik local jobs ROOT [--retry ID...] [--cancel ID...]``.
 """
 
 from __future__ import annotations
@@ -187,8 +190,67 @@ def run_lost(args: argparse.Namespace) -> int:
     return 0
 
 
+def _register_queue(sub) -> None:
+    queue = sub.add_parser("queue", help="queue sends or pulls on this machine's queue")
+    _common(queue)
+    queue.add_argument("record_ids", nargs="*", help="work or publish version ids")
+    queue.add_argument("--pull", action="store_true", help="queue Make Available Locally")
+    queue.add_argument("--unsent", action="store_true", help="every version of yours not sent")
+    queue.add_argument("--latest", action="store_true", help="with --unsent: newest per work")
+    queue.set_defaults(func=run_queue)
+    run = sub.add_parser("run", help="work the transfer queue until nothing is due")
+    _common(run)
+    run.add_argument("--budget", type=float, default=None, help="stop after S seconds")
+    run.set_defaults(func=run_run)
+    jobs = sub.add_parser("jobs", help="the transfer queue: queued, running, done, failed")
+    _common(jobs)
+    jobs.add_argument("--retry", type=int, nargs="*", default=[], help="queue failed jobs again")
+    jobs.add_argument("--cancel", type=int, nargs="*", default=[], help="cancel jobs")
+    jobs.set_defaults(func=run_jobs_command)
+
+
+def run_queue(args: argparse.Namespace) -> int:
+    engine = open_engine(args)
+    if args.unsent:
+        jobs = engine.queue_unsent(latest_only=args.latest)
+    elif args.record_ids:
+        try:
+            jobs = engine.queue_transfers("pull" if args.pull else "send", args.record_ids)
+        except ValueError as exc:
+            raise CommandError(str(exc)) from None
+    else:
+        raise CommandError("name the versions to queue, or use --unsent")
+    lines = [f"queued {j.kind} of {j.record_id} (job {j.id})" for j in jobs]
+    _print(args, [j.to_dict() for j in jobs], lines or ["Nothing to queue."])
+    return 0
+
+
+def run_run(args: argparse.Namespace) -> int:
+    results = open_engine(args).run_transfers(budget_seconds=args.budget)
+    lines = [f"{r['state']:<9} job {r['job']}: {r['message']}" for r in results]
+    _print(args, results, lines or ["Nothing is due."])
+    return 0 if all(r["ok"] for r in results) else 1
+
+
+def run_jobs_command(args: argparse.Namespace) -> int:
+    engine = open_engine(args)
+    queue = engine.local.queue()
+    if args.retry:
+        queue.retry(args.retry)
+    if args.cancel:
+        queue.cancel(args.cancel)
+    jobs = engine.transfer_jobs()
+    lines = []
+    for job in jobs:
+        size = f" {job.bytes_done}/{job.bytes_total} bytes" if job.state == "running" else ""
+        why = f": {job.error}" if job.error and job.state != "done" else ""
+        lines.append(f"{job.id:>4} {job.state:<9} {job.kind} {job.record_id}{size}{why}")
+    _print(args, [j.to_dict() for j in jobs], lines or ["The transfer queue is empty."])
+    return 0
+
+
 #: Subcommand registrars, in order.
-_EXTRA: list = [_register_send, _register_files]
+_EXTRA: list = [_register_send, _register_files, _register_queue]
 
 
 def _common(parser: argparse.ArgumentParser) -> None:

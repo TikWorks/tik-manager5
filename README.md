@@ -115,5 +115,7 @@ Folder on their own disk; only what is needed is sent to the project folder.
 Publishes are extracted locally and recorded only once the whole package is at the studio.
 `tik local pull PROJECT_ROOT ID...` makes versions available on this machine and
 `tik local clean PROJECT_ROOT` lists what Free Local Space would remove (`--apply` removes it).
+Sends and pulls can go through a per-machine transfer queue that survives closing the DCC:
+`tik local queue PROJECT_ROOT --unsent`, `tik local run PROJECT_ROOT`, `tik local jobs PROJECT_ROOT`.
 
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.

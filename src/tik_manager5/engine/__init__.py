@@ -778,7 +778,7 @@ class Engine:
         ``selection``: save only what is selected (Export Selection as Work, TM5-150).
         ``ingested_from``: ``{path, sha256, host}`` of the scene Ingest Version took in
         (TM5-155)."""
-        return self.work_versions.new_work_version(
+        record = self.work_versions.new_work_version(
             work_id,
             self.principal,
             handler,
@@ -789,6 +789,19 @@ class Engine:
             selection=selection,
             ingested_from=ingested_from,
         )
+        self._auto_send(record)
+        return record
+
+    def _auto_send(self, record: Record) -> None:
+        """Auto-send latest (decision 0014): queue a send of a work version saved on this
+        machine; a worker here sends it in the background. Never fails the save."""
+        if record.body.get("storage") != "local":
+            return
+        try:
+            if self.localization().auto_send_latest:
+                self.queue_transfers("send", [record.id])
+        except Exception as exc:  # noqa: BLE001 - the save is done; the send can wait
+            _log.debug("could not queue the send of %s: %s", record.id, exc)
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:
         """Save over a work version (its author's, unpublished). The new scene hash goes in
@@ -875,6 +888,64 @@ class Engine:
         from tik_manager5.localization.files import unsent_report
 
         return unsent_report(self)
+
+    # The transfer queue (TM5-137) ---------------------------------------------------
+    def queue_transfers(self, kind: str, record_ids: Iterable[str]) -> list[Any]:
+        """Queue sends (``kind`` ``send``) or pulls (``pull``) on this machine's transfer
+        queue; any worker here (the hub, a DCC, ``tik local run``) runs them. Each id is
+        checked now: a send needs the version's owner, a pull needs ``read_files``."""
+        from tik_manager5.localization.send import _authorize_send
+
+        area = self.local_area()
+        if area is None:
+            raise ValueError("Localization is off for this project; nothing is queued.")
+        ids = list(record_ids)
+        for record_id in ids:
+            if kind == "send":
+                _authorize_send(self, self.ctx.get(record_id))
+            else:
+                self.authorize("read_files", record_id)
+        return self.local.queue().enqueue(area.project_id, str(self.project_root), kind, ids)
+
+    def transfer_jobs(self, states: Iterable[str] | None = None) -> list[Any]:
+        """This project's transfer jobs on this machine, oldest first."""
+        area = self.local_area()
+        if area is None:
+            return []
+        return self.local.queue().jobs(area.project_id, states)
+
+    def run_transfers(self, **options: Any) -> list[dict[str, Any]]:
+        """Work this project's transfer queue here (``localization.queue.run_jobs``)."""
+        from tik_manager5.localization.queue import run_jobs
+
+        return run_jobs(self, **options)
+
+    def queue_unsent(self, *, latest_only: bool = False) -> list[Any]:
+        """Queue a send of this person's versions only on this machine: every one, or with
+        ``latest_only`` the newest work version of each work (Auto-send latest)."""
+        mine = [
+            r
+            for r in self.unsent_versions(self.ctx.host)
+            if (r.body.get("author") or r.created_by) == self.principal.id
+        ]
+        if latest_only:
+            newest: dict[str, Record] = {}
+            for record in mine:
+                if record.kind != "work_version":
+                    continue
+                held = newest.get(record.parent_id or "")
+                if held is None or int(record.body.get("number", 0)) > int(
+                    held.body.get("number", 0)
+                ):
+                    newest[record.parent_id or ""] = record
+            mine = list(newest.values())
+        if not mine:
+            return []
+        return self.queue_transfers("send", [r.id for r in mine])
+
+    def unsent_summary(self) -> dict[str, Any]:
+        """This person's versions only on this machine: count, size, oldest, level."""
+        return self.local.unsent_summary()
 
     def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
         """The work version whose scene file is ``abs_path``, or None. An indexed lookup.

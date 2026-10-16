@@ -22,6 +22,7 @@ work version. The local copy stays as the working file.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import secrets
 import shutil
@@ -47,6 +48,10 @@ __all__ = [
 
 _CHUNK = 1024 * 1024
 TEMP_SUFFIX = ".tiksend"
+
+#: Called with every temp a copy starts (``tik_manager5.localization.queue`` remembers
+#: them on the job, so whoever resumes a job a dead worker held removes its partial temp).
+ON_TEMP: contextvars.ContextVar = contextvars.ContextVar("tik_send_on_temp", default=None)
 
 
 class SendRefused(TikError):
@@ -88,6 +93,14 @@ def _temp_beside(target: Path) -> Path:
     return target.parent / f".{target.name}.{secrets.token_hex(6)}{TEMP_SUFFIX}"
 
 
+def note_temp(temp: Path) -> Path:
+    """Tell the transfer queue (``ON_TEMP``) about a temp a copy is about to fill."""
+    hook = ON_TEMP.get()
+    if hook is not None:
+        hook(temp)
+    return temp
+
+
 def _copy_file(src: Path, dst: Path, progress=None) -> None:
     with open(src, "rb") as reader, open(dst, "xb") as writer:
         while True:
@@ -106,7 +119,7 @@ def copy_verified(src: Path, target: Path, sha256: str, size: int, progress=None
     size and sha256. Returns the temp path; raises ``SendRefused`` (and removes the temp)
     when the copy does not match."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = _temp_beside(target)
+    temp = note_temp(_temp_beside(target))
     try:
         if src.is_dir():
             temp.mkdir()

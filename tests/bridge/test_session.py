@@ -1091,6 +1091,27 @@ def test_a_local_save_says_it_is_on_this_machine_and_sends(
     assert engine.unsent_versions() == []
 
 
+def test_a_closing_dcc_sends_what_it_saved(session, project, handler, monkeypatch, tmp_path):
+    """send_on_close (TM5-137): at exit every session queues this artist's unsent versions
+    and sends them within the budget; what is left stays queued."""
+    from tik_bridge import session as session_module
+
+    engine = _go_local(project, monkeypatch, tmp_path)
+    assert session.send_on_exit() is None  # nothing saved here yet
+    record = start(session, project).work_version
+    assert session in session_module._EXIT_SESSIONS
+    assert session.send_on_exit(budget=0.0).endswith("1 left in the queue; the hub sends them.")
+    session_module._send_all_on_exit()
+    assert (project["root"] / record.body["scene_path"]).exists()
+    assert engine.unsent_versions() == []
+    assert [j.state for j in engine.transfer_jobs()] == ["done"]
+    engine.set_setting("localization", "send_on_close", False)
+    engine.local.forget_settings()
+    increment = session.increment_version("more")
+    assert increment.ok and session.send_on_exit() is None
+    assert engine.unsent_versions() != []
+
+
 def test_send_to_studio_without_a_context(session):
     result = session.send_to_studio()
     assert not result.ok and "not a Tik Manager work version" in result.message

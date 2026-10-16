@@ -351,6 +351,23 @@ number; only its file may live on one machine.
   version goes only when asked and gets a `storage` `{state: lost}` annotation.
   `verify_local`, `relink_local` and `unsent_report` complete the Local Files page. A
   `purged` annotation (TM5-148) reads as storage `purged`.
+- The transfer queue (TM5-137): `jobs` in `local.sqlite` (`{id, project_id, project_root,
+  kind: send | pull, record_id, state: queued | running | done | failed | cancelled,
+  attempts, next_try, lease_owner, lease_until, bytes_done, bytes_total, error, created,
+  temps}`), leased with `BEGIN IMMEDIATE` by the hub's sidecar, DCC bridges and `tik local
+  run` (`tik_manager5.localization.queue`). A lease lasts 60 s and progress renews it; a
+  job whose worker died is resumed once it lapses, after its partial temps (`temps`) are
+  removed. Retries back off 5 s doubling to 10 min with jitter, 6 attempts. `queue_clock`,
+  leases and backoff are this machine's clock; nothing is ordered across machines by them.
+  Auto-send latest queues a send at each local save (`Engine.queue_transfers`); a DCC
+  queues and sends for up to 30 s when it exits (`send_on_close`); the hub works the queue
+  every 30 s and, after `send_when_idle_minutes` without input, queues everything of this
+  person's. `Engine.unsent_summary` gives the status bar's count, size, oldest age and
+  level.
+  `LocalCacheTransport` (`tik_manager5.localization.transport`) is the plugins'
+  `Transport` in DCC sessions: `ensure_local` reads this machine's copy, or pulls the
+  version first with `pull_on_open`; `after_write` queues a send of a local unsent version
+  with Auto-send latest (never publish staging).
 - `sync_request` (on a work or publish version): `{note}`, Ask to Send. A log like `note`:
   every request is kept, and a send satisfies them all. Needs `read_files`
   (`request_send`).
@@ -366,7 +383,8 @@ number; only its file may live on one machine.
 - Settings: `localization` (project and studio) is the policy: `policy` (`off`,
   `optional`, `default_on`, `required`), `cache_works`, `cache_publishes`,
   `publish_staging` (`local_then_send`, `direct`), `send_source_on_publish`,
-  `auto_send_latest`, `max_unsent_days`, `keep_local_after_send`. `local_cache` (the
+  `auto_send_latest`, `send_on_close`, `send_when_idle_minutes`, `max_unsent_days`,
+  `keep_local_after_send`. `local_cache` (the
   user's own file) is the artist's choice: `enabled`, `cache_folder`, `cache_works`,
   `cache_publishes`, `projects` (`{project id: bool}`), `pull_on_open`,
   `cache_limit_gb`. The effective value is the artist's choice clamped by the policy.

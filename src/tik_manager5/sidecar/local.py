@@ -1,7 +1,9 @@
 """``local.*`` sidecar methods: local work (decision 0014).
 
 Where each version's file is, Ask to Send and Mark as Lost; the localization in effect
-and this machine's Local Cache Folder; Send to Studio.
+and this machine's Local Cache Folder; Send to Studio; Local Files; the transfer queue
+(TM5-137), worked on a background thread with its own engine so a long send never holds
+the project.
 
 Registered into ``tik_manager5.sidecar.api.REGISTRY`` when ``tik_manager5.sidecar.api`` is
 imported.
@@ -9,6 +11,7 @@ imported.
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, record_dict
@@ -214,8 +217,8 @@ def _local_send(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "to Send requests waiting for them, whose hub is open where, and the localization in "
     "effect. From records and presence notes only.",
     (HANDLE,),
-    result="{counts: {[id]: integer}, mine_here: Id[], requests: SyncRequest[], "
-    "hubs: {[host]: string[]}, effective}",
+    result="{counts: {[id]: integer}, mine_here: Id[], summary: UnsentSummary, jobs: "
+    "JobsSummary, requests: SyncRequest[], hubs: {[host]: string[]}, effective}",
 )
 def _local_overview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
@@ -367,3 +370,197 @@ def _local_report(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         return {"groups": engine.unsent_report()}
+
+
+# The transfer queue (TM5-137) -----------------------------------------------------------
+
+
+class _Transfers:
+    """The background worker of one open project: a thread with its own engine (same
+    store, principal, host and Local Cache Folder) that works the queue until nothing is
+    due, so the project's engine and its lock stay free for the hub."""
+
+    def __init__(self, api: SidecarApi, project: Any):
+        self.api = api
+        self.project = project
+        self.lock = threading.Lock()
+        self.thread: threading.Thread | None = None
+        self.stop = threading.Event()
+        self.results: list[dict[str, Any]] = []
+        self.progress: dict[str, Any] = {}
+        self._engine = None
+
+    def running(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def engine(self):
+        if self._engine is None:
+            from tik_manager5.engine import Engine
+            from tik_manager5.engine.auth import GrantPolicy
+
+            main = self.project.engine
+            store = self.api.store_factory(self.project.project_root, self.project.actor)
+            policy = main.ctx.policy
+            if isinstance(policy, GrantPolicy):
+                policy = GrantPolicy(store)
+            self._engine = Engine(
+                store,
+                self.project.project_root,
+                main.principal,
+                policy,
+                host=main.ctx.host,
+                local_files=main.local.folder,
+            )
+            self._engine.local.queue_clock = main.local.queue_clock
+        return self._engine
+
+    def start(self) -> bool:
+        with self.lock:
+            if self.running():
+                return False
+            self.stop.clear()
+            self.thread = threading.Thread(
+                target=self._run, name=f"tik-transfers-{self.project.handle}", daemon=True
+            )
+            self.thread.start()
+            return True
+
+    def _run(self) -> None:
+        def on_progress(job, done, total):
+            self.progress = {
+                "job": job.id,
+                "record_id": job.record_id,
+                "done": done,
+                "total": total,
+            }
+
+        try:
+            results = self.engine().run_transfers(stop=self.stop.is_set, on_progress=on_progress)
+        except Exception as exc:  # noqa: BLE001 - reported to the hub, never lost
+            results = [{"job": None, "ok": False, "state": "error", "message": str(exc)}]
+        self.progress = {}
+        self.results = (self.results + results)[-50:]
+
+
+def _transfers(api: SidecarApi, project: Any) -> _Transfers:
+    workers = api.__dict__.setdefault("local_transfers", {})
+    with api._lock:
+        found = workers.get(project.handle)
+        if found is None or found.project is not project:
+            found = workers[project.handle] = _Transfers(api, project)
+        return found
+
+
+def _jobs_payload(engine: Any, worker: _Transfers) -> dict[str, Any]:
+    return {
+        "jobs": [j.to_dict() for j in engine.transfer_jobs()],
+        "summary": engine.unsent_summary(),
+        "running": worker.running(),
+        "progress": dict(worker.progress),
+        "results": list(worker.results),
+    }
+
+
+@method(
+    "local.queue",
+    "Queue transfers on this machine's transfer queue (kind send or pull); a worker here "
+    "(the hub, a DCC, tik local run) runs them. A version already queued is not queued "
+    "twice. Starts this sidecar's worker.",
+    (
+        HANDLE,
+        Param("record_ids", "array"),
+        Param("kind", "string", required=False, default="send"),
+    ),
+    result="{jobs: Job[]}",
+)
+def _local_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    ids = [i for i in p["record_ids"] or [] if isinstance(i, str)]
+    if not ids:
+        raise InvalidParams("name the versions to queue")
+    if p["kind"] not in ("send", "pull"):
+        raise InvalidParams("kind is send or pull")
+    with project.lock:
+        engine.refresh()
+        jobs = _checked(engine.queue_transfers, p["kind"], ids)
+    _transfers(api, project).start()
+    return {"jobs": [j.to_dict() for j in jobs]}
+
+
+@method(
+    "local.run_queue",
+    "Work the transfer queue in the background (returns at once; poll local.jobs). First "
+    "queues what the policies ask: the newest unsent work version of each work with "
+    "auto_send_latest; every unsent version of this person's with idle (the hub has been "
+    "idle send_when_idle_minutes). wait: run to the end before returning (tools, tests).",
+    (
+        HANDLE,
+        Param("idle", "boolean", required=False, default=False),
+        Param("wait", "boolean", required=False, default=False),
+    ),
+    result="{queued: integer, started: boolean, running: boolean, results: object[]}",
+)
+def _local_run_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    queued = []
+    with project.lock:
+        engine.refresh()
+        found = engine.localization()
+        if found.enabled:
+            if p["idle"] and found.send_when_idle_minutes > 0:
+                queued = engine.queue_unsent()
+            elif found.auto_send_latest:
+                queued = engine.queue_unsent(latest_only=True)
+        due = bool(engine.transfer_jobs(("queued", "running")))
+    worker = _transfers(api, project)
+    started = worker.start() if due else False
+    if p["wait"] and worker.thread is not None:
+        worker.thread.join()
+    return {
+        "queued": len(queued),
+        "started": started,
+        "running": worker.running(),
+        "results": list(worker.results),
+    }
+
+
+@method(
+    "local.jobs",
+    "This project's transfer jobs on this machine (queued, running with bytes done of "
+    "total, done, failed with the sentence), the status bar's unsent summary and the "
+    "worker's progress.",
+    (HANDLE,),
+    result="{jobs: Job[], summary: UnsentSummary, running: boolean, progress: object, "
+    "results: object[]}",
+)
+def _local_jobs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return _jobs_payload(engine, _transfers(api, project))
+
+
+@method(
+    "local.retry_jobs",
+    "Queue failed or cancelled transfer jobs again now (attempts reset) and start the worker.",
+    (HANDLE, Param("job_ids", "array")),
+    result="{retried: integer}",
+)
+def _local_retry_jobs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    ids = [int(i) for i in p["job_ids"] or [] if isinstance(i, int)]
+    count = engine.local.queue().retry(ids)
+    _transfers(api, project).start()
+    return {"retried": count}
+
+
+@method(
+    "local.cancel_jobs",
+    "Cancel queued or running transfer jobs; a running copy stops at its next step and "
+    "its temp at the studio is removed.",
+    (HANDLE, Param("job_ids", "array")),
+    result="{cancelled: integer}",
+)
+def _local_cancel_jobs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    _project, engine = _engine(api, p)
+    ids = [int(i) for i in p["job_ids"] or [] if isinstance(i, int)]
+    return {"cancelled": engine.local.queue().cancel(ids)}

@@ -42,11 +42,17 @@ clears the note. ``SessionContext.open_by`` lists the others who have the work
 open, and the label says "also open by Anil since 10:02". Presence is advisory:
 it never blocks an action, and a presence failure never fails one.
 
+Local work (decision 0014): with the project's ``send_on_close``, when the DCC's Python
+exits every session queues what this artist saved on this machine and never sent and
+works the transfer queue for up to ``EXIT_SEND_BUDGET`` seconds (``send_on_exit``);
+whatever is left stays queued, and the hub or ``tik local run`` finishes it.
+
 Python 3.9 syntax. ``tik`` is imported lazily so this module imports in any DCC.
 """
 
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import getpass
 import logging
@@ -57,6 +63,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import weakref
 from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
@@ -366,6 +373,30 @@ class CategoryChoice:
     label: str
 
 
+#: How long a DCC that is closing keeps sending (seconds); the rest stays queued.
+EXIT_SEND_BUDGET = 30.0
+_EXIT_SESSIONS: "weakref.WeakSet" = weakref.WeakSet()
+_EXIT_HOOK = [False]
+
+
+def _send_all_on_exit() -> None:
+    """``atexit``: every live session sends what it can (``Session.send_on_exit``)."""
+    seen = set()
+    for session in list(_EXIT_SESSIONS):
+        key = id(session.engine)
+        if key in seen:
+            continue
+        seen.add(key)
+        session.send_on_exit()
+
+
+def _watch_exit(session: "Session") -> None:
+    _EXIT_SESSIONS.add(session)
+    if not _EXIT_HOOK[0]:
+        atexit.register(_send_all_on_exit)
+        _EXIT_HOOK[0] = True
+
+
 def _saved_text(record: Any, number: Optional[int] = None) -> str:
     """``Saved v008.``, or where it is when it was saved on this machine (decision 0014)."""
     number = int(record.body.get("number", 0)) if number is None else number
@@ -449,6 +480,7 @@ class Session:
         self._publish_options: dict = {"skip": [], "settings": {}}
         #: The publish element open read-only (``open_read_only``), while it is open.
         self._read_only: Optional[dict] = None
+        _watch_exit(self)
 
     # -- context ------------------------------------------------------------------------
 
@@ -700,6 +732,35 @@ class Session:
         except Exception as exc:
             return _failed("send", exc)
         return ActionResult("send", bool(result.ok), result.message)
+
+    def send_on_exit(self, budget: float = EXIT_SEND_BUDGET) -> Optional[str]:
+        """The DCC is closing (decision 0014, ``send_on_close``): queue every version this
+        artist saved on this machine and never sent, and send for up to ``budget``
+        seconds. A send cut short is given back to the queue and its temp removed; the hub
+        or ``tik local run`` resumes it. Returns a sentence, or None when nothing was to
+        send. Never raises."""
+        if getattr(self.engine, "run_transfers", None) is None:
+            return None  # an engine without local work (a remote one)
+        try:
+            found = self.engine.localization(fresh=True)
+            if not (found.enabled and found.send_on_close):
+                return None
+            if not self.engine.queue_unsent():
+                return None
+            results = self.engine.run_transfers(budget_seconds=budget)
+        except Exception as exc:
+            LOG.warning("could not send on close: %s", exc)
+            return "Could not send on close: %s" % exc
+        sent = sum(1 for r in results if r.get("ok"))
+        left = len(self.engine.transfer_jobs(("queued", "running")))
+        if sent:
+            text = "Sent %d version(s) to the studio on close." % sent
+        else:
+            text = "Nothing was sent on close."
+        if left:
+            text += " %d left in the queue; the hub sends them." % left
+        LOG.info(text)
+        return text
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
@@ -1392,9 +1453,23 @@ class Session:
             return None
         if not registry.plugins("extractor", dcc):
             registry.register(SceneCopy, origin="builtin")
-        self._runner = WorkflowRunner(registry, dcc, dcc_handler=self.handler)
+        self._runner = WorkflowRunner(
+            registry, dcc, dcc_handler=self.handler, transport=self._transport()
+        )
         self._runner.plugin_settings = self.plugin_layers()
         return self._runner
+
+    def _transport(self):
+        """The plugins' file access: ``LocalCacheTransport`` (decision 0014), so ingestors
+        read this machine's copies and pull what is missing; None (the filesystem) for an
+        engine without local work."""
+        if getattr(self.engine, "local", None) is None:
+            return None
+        try:
+            from tik_manager5.localization.transport import LocalCacheTransport
+        except ImportError:
+            return None
+        return LocalCacheTransport(self.engine)
 
     # -- checks --------------------------------------------------------------------------
 

@@ -117,3 +117,45 @@ def test_local_files_pull_clean_verify(api, opened, monkeypatch, tmp_path):
     assert [i["record_id"] for i in removed] == [studio.id]
     assert opened["call"]("local.relink")["found"] == 0
     assert opened["call"]("local.report")["groups"] == []
+
+
+def test_the_transfer_queue_runs_on_its_own_engine(api, opened, monkeypatch, tmp_path):
+    """TM5-137: local.queue, local.run_queue, local.jobs, retry and cancel."""
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"},
+            {
+                "scope": "project",
+                "section": "localization",
+                "key": "auto_send_latest",
+                "value": True,
+            },
+        ],
+    )
+    engine = api.project(opened["handle"]).engine
+    engine.local.forget_settings()
+    first = engine.new_work_version(opened["work"]["id"], FakeSceneHandler(content="one"))
+    # Auto-send latest queued it at the save; the worker thread sends it.
+    jobs = opened["call"]("local.jobs")
+    assert [j["record_id"] for j in jobs["jobs"]] == [first.id]
+    assert jobs["summary"]["count"] == 1
+    ran = opened["call"]("local.run_queue", wait=True)
+    assert ran["started"] and ran["results"][-1]["state"] == "done"
+    assert opened["call"]("local.locate", record_id=first.id)["where"] == "origin"
+    # The worker has its own engine: the project's engine never waited on the copy.
+    assert api.local_transfers[opened["handle"]].engine() is not engine
+    second = engine.new_work_version(opened["work"]["id"], FakeSceneHandler(content="two"))
+    (job,) = opened["call"]("local.queue", record_ids=[second.id])["jobs"]
+    api.local_transfers[opened["handle"]].thread.join()
+    state = {j["id"]: j for j in opened["call"]("local.jobs")["jobs"]}
+    assert state[job["id"]]["state"] == "done"
+    assert opened["call"]("local.cancel_jobs", job_ids=[job["id"]])["cancelled"] == 0
+    assert opened["call"]("local.retry_jobs", job_ids=[job["id"]])["retried"] == 0
+    with pytest.raises(InvalidParams, match="send or pull"):
+        opened["call"]("local.queue", record_ids=[second.id], kind="move")
+    summary = opened["call"]("local.overview")["summary"]
+    assert summary["count"] == 0 and summary["level"] == "none"

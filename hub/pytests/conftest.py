@@ -53,6 +53,8 @@ def _private_user_settings(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("TIK_STUDIO", raising=False)
     monkeypatch.delenv("TIK_PLUGIN_PATH", raising=False)
     monkeypatch.setenv("TIK_USER_TEMPLATES", str(tmp_path_factory.mktemp("user-templates")))
+    # Local work (decision 0014): a Local Cache Folder of our own, never the user's.
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path_factory.mktemp("local-files")))
 
 
 @pytest.fixture(scope="session")

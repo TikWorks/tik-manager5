@@ -36,6 +36,8 @@ class Effective:
     publish_staging: str = "direct"
     send_source_on_publish: bool = True
     auto_send_latest: bool = False
+    send_on_close: bool = True
+    send_when_idle_minutes: int = 0
     max_unsent_days: int = 0
     keep_local_after_send: bool = True
     pull_on_open: bool = True
@@ -71,6 +73,10 @@ def effective(settings: Any, project_id: str | None) -> Effective:
             _get(settings, "localization", "send_source_on_publish", True)
         ),
         "auto_send_latest": bool(_get(settings, "localization", "auto_send_latest", False)),
+        "send_on_close": bool(_get(settings, "localization", "send_on_close", True)),
+        "send_when_idle_minutes": int(
+            _get(settings, "localization", "send_when_idle_minutes", 0) or 0
+        ),
         "max_unsent_days": int(_get(settings, "localization", "max_unsent_days", 0) or 0),
         "keep_local_after_send": bool(
             _get(settings, "localization", "keep_local_after_send", True)

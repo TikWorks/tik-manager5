@@ -502,6 +502,22 @@ _LOCALIZATION = _keys(
             "Send each work's newest work version to the studio in the background.",
         ),
         (
+            "send_on_close",
+            "boolean",
+            True,
+            "Send on close",
+            "When a DCC closes, send what the artist saved there and never sent, for up to "
+            "half a minute; the hub finishes the rest in the background.",
+        ),
+        (
+            "send_when_idle_minutes",
+            "integer",
+            0,
+            "Send when idle (minutes)",
+            "The hub sends every unsent version of the artist's once nobody has used it "
+            "for this many minutes. 0: never.",
+        ),
+        (
             "max_unsent_days",
             "integer",
             0,

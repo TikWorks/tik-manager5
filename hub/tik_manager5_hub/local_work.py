@@ -12,15 +12,24 @@ comes from records (``storage_state``) and, for the one selected version, ``loca
 - the newest version this machine can open is picked by default, with a warning naming
   the newer one that is elsewhere; Open, Import and Reference say why they cannot run.
 
+The transfer queue (TM5-137): the status bar says "This machine only: 7 versions, 2.1 GB,
+oldest 4 days [Send All]" (amber a day before ``max_unsent_days``, red after); Send All
+queues the sends and the bar shows their progress while the sidecar's worker runs them.
+Every half minute the hub asks the sidecar to work the queue (auto-send latest, retries,
+what a closed DCC left), and once nobody has used the hub for ``send_when_idle_minutes`` it
+queues every unsent version of this person's.
+
 ``LocalWorkActions`` is a mixin of the main window, next to ``VersionActions``.
 """
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFrame,
     QGridLayout,
@@ -35,6 +44,7 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dialogs import FormDialog
+from tik_manager5_hub.views.display import human_size
 from tik_manager5_hub.views.tree_panel import NODE_ROLE
 
 if TYPE_CHECKING:
@@ -72,6 +82,9 @@ LEGEND = (
 )
 #: Where nothing can be opened from this machine.
 UNREACHABLE = ("elsewhere", "not_here_yet", "lost", "missing")
+#: How often the hub works the transfer queue (seconds), and polls a running one (ms).
+QUEUE_EVERY_S = 30
+JOBS_POLL_MS = 1000
 #: How often the hub says its project is open (seconds); presence goes stale after 3x.
 HUB_HEARTBEAT_S = 60
 
@@ -170,13 +183,34 @@ class LocalWorkActions:
         self._local_token = 0
         self._hub_said_open_for = ""
         panel = self.works_panel
-        self.send_all_button = panel.add_action(QPushButton("Send All"))
+        # The status bar (TM5-137): "This machine only: 7 versions, 2.1 GB, oldest 4 days
+        # [Send All]", and the transfers' progress.
+        self.local_bar = QFrame()
+        self.local_bar.setObjectName("local_bar")
+        bar = QHBoxLayout(self.local_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(8)
+        self.local_bar_text = QLabel("")
+        self.local_bar_text.setObjectName("local_bar_text")
+        bar.addWidget(self.local_bar_text)
+        self.send_all_button = QPushButton("Send All")
         self.send_all_button.setObjectName("send_all")
         self.send_all_button.setToolTip(
-            "Send every version you saved on this machine and never sent to the studio"
+            "Send every version you saved on this machine and never sent to the studio, in "
+            "the background"
         )
         self.send_all_button.clicked.connect(lambda: self.send_versions(None))
+        bar.addWidget(self.send_all_button)
+        self.statusBar().addPermanentWidget(self.local_bar)
+        self.local_bar.hide()
         self.send_all_button.hide()
+        self.local_jobs: dict[str, Any] = {}
+        self._queue_was_running = False
+        self._last_input = time.monotonic()
+        self._input_watch = _InputWatch(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._input_watch)
         self.unsent_chip = QPushButton("Not sent")
         self.unsent_chip.setObjectName("unsent_chip")
         self.unsent_chip.setCheckable(True)
@@ -230,6 +264,12 @@ class LocalWorkActions:
         self._hub_timer = QTimer(self, interval=HUB_HEARTBEAT_S * 1000)
         self._hub_timer.timeout.connect(self._hub_heartbeat)
         self._hub_timer.start()
+        # The transfer queue: worked every half minute; progress polled while it runs.
+        self._queue_timer = QTimer(self, interval=QUEUE_EVERY_S * 1000)
+        self._queue_timer.timeout.connect(self.run_local_queue)
+        self._queue_timer.start()
+        self._jobs_timer = QTimer(self, interval=JOBS_POLL_MS)
+        self._jobs_timer.timeout.connect(self.load_local_jobs)
 
     def _local_enabled(self: MainWindow) -> bool:
         overview = getattr(self, "local_overview", None) or {}
@@ -330,6 +370,9 @@ class LocalWorkActions:
         mine = self.local_overview.get("mine_here") or []
         self.send_all_button.setText(f"Send All ({len(mine)})")
         self.send_all_button.setVisible(bool(mine))
+        self.show_local_bar()
+        if (self.local_overview.get("jobs") or {}).get("pending") and enabled:
+            self.run_local_queue()
         tree = self.tree_panel
         for node_id, item in tree._items.items():
             node = tree.nodes.get(node_id)
@@ -575,9 +618,126 @@ class LocalWorkActions:
         elif key == "host_lost":
             self.mark_host_lost(str((version.get("storage") or {}).get("host") or ""))
 
-    def send_versions(self: MainWindow, record_ids: list[str] | None) -> None:
-        """Send to Studio (``None``: Send All), off the UI thread."""
+    # -- the transfer queue (TM5-137) ----------------------------------------------------
+
+    def idle_minutes(self: MainWindow) -> float:
+        return (time.monotonic() - self._last_input) / 60.0
+
+    def run_local_queue(self: MainWindow) -> None:
+        """Ask the sidecar to work the queue (auto-send latest, retries, what a closed DCC
+        left; with Send when idle, everything of this person's once the hub is idle)."""
+        if not self.api.is_open or not self._local_enabled():
+            return
+        wait = int((self.local_overview.get("effective") or {}).get("send_when_idle_minutes") or 0)
+        idle = bool(wait) and self.idle_minutes() >= wait
         api = self.api
+
+        def fetch():
+            return api.call("local.run_queue", idle=idle)
+
+        def show(found):
+            if found.get("running") or found.get("queued"):
+                self.load_local_jobs()
+
+        self._local_run(fetch, show, lambda _exc: None)
+
+    def load_local_jobs(self: MainWindow) -> None:
+        """Poll the transfers while they run; the bar shows their progress."""
+        if not self.api.is_open:
+            self._jobs_timer.stop()
+            return
+        api = self.api
+
+        def fetch():
+            return api.call("local.jobs")
+
+        self._local_run(fetch, self.show_local_jobs, lambda _exc: self._jobs_timer.stop())
+
+    def show_local_jobs(self: MainWindow, found: dict[str, Any]) -> None:
+        self.local_jobs = found or {}
+        running = bool(self.local_jobs.get("running"))
+        if running and not self._jobs_timer.isActive():
+            self._jobs_timer.start()
+        if not running:
+            self._jobs_timer.stop()
+        if self._queue_was_running and not running:
+            results = self.local_jobs.get("results") or []
+            failed = [r for r in results[-20:] if not r.get("ok") and r.get("state") == "failed"]
+            if failed:
+                self.set_status(failed[-1]["message"], error=True)
+            else:
+                self.set_status("Sending finished.")
+            self.reload()
+        self._queue_was_running = running
+        if summary := self.local_jobs.get("summary"):
+            self.local_overview = {**self.local_overview, "summary": summary}
+        self.show_local_bar()
+
+    def show_local_bar(self: MainWindow) -> None:
+        """The status bar's local work: unsent count, size and age, or the progress."""
+        summary = (self.local_overview or {}).get("summary") or {}
+        jobs = self.local_jobs or {}
+        progress = jobs.get("progress") or {}
+        pending = [j for j in jobs.get("jobs") or [] if j.get("state") in ("queued", "running")]
+        count = int(summary.get("count") or 0)
+        if jobs.get("running") and pending:
+            done = int(progress.get("done") or 0)
+            total = int(progress.get("total") or 0)
+            percent = f" {min(100, int(100 * done / total))}%" if total else ""
+            self.local_bar_text.setText(f"Sending to the studio:{percent} ({len(pending)} to go)")
+            set_role(self.local_bar_text, "")
+            self.local_bar_text.setToolTip(
+                f"{human_size(done)} of {human_size(total)}" if total else ""
+            )
+            self.send_all_button.setEnabled(False)
+            self.local_bar.show()
+            return
+        self.send_all_button.setEnabled(True)
+        if not count:
+            self.local_bar.hide()
+            return
+        days = float(summary.get("oldest_days") or 0)
+        age = "today" if days < 1 else f"{int(days)} day{'s' if int(days) != 1 else ''}"
+        text = (
+            f"This machine only: {count} version{'s' if count != 1 else ''}, "
+            f"{human_size(int(summary.get('size') or 0))}, oldest {age}"
+        )
+        level = summary.get("level")
+        limit = int(summary.get("max_unsent_days") or 0)
+        tip = "Versions you saved on this machine and never sent. A dead disk loses them."
+        if level == "over":
+            tip = f"Older than {limit} days: send them now. " + tip
+        elif level == "approaching":
+            tip = f"Close to {limit} days unsent. " + tip
+        self.local_bar_text.setText(text)
+        self.local_bar_text.setToolTip(tip)
+        set_role(
+            self.local_bar_text,
+            {"over": "danger", "approaching": "warning"}.get(str(level), "muted"),
+        )
+        self.local_bar.show()
+
+    def send_versions(self: MainWindow, record_ids: list[str] | None) -> None:
+        """Send to Studio, off the UI thread. ``None``: Send All, through the transfer
+        queue, with its progress in the status bar."""
+        api = self.api
+        if record_ids is None:
+            mine = list(self.local_overview.get("mine_here") or [])
+            if not mine:
+                self.set_status("Nothing to send.")
+                return
+            self.set_status(f"Sending {len(mine)} version{'s' if len(mine) != 1 else ''}...")
+            self._queue_was_running = True
+
+            def queue():
+                return api.call("local.queue", record_ids=mine)
+
+            self._local_run(
+                queue,
+                lambda _found: self.load_local_jobs(),
+                lambda exc: self.fail(exc, "Could not send"),
+            )
+            return
         self.set_status("Sending to the studio...")
         self.send_all_button.setEnabled(False)
 
@@ -656,6 +816,26 @@ class LocalWorkActions:
             count = len((dialog.result_value or {}).get("annotations") or [])
             self.set_status(f"Marked {count} version{'s' if count != 1 else ''} on {host} lost.")
             self.reload()
+
+
+class _InputWatch(QObject):
+    """Notes the last time anyone used the hub (Send when idle)."""
+
+    INPUT = (
+        QEvent.Type.KeyPress,
+        QEvent.Type.MouseButtonPress,
+        QEvent.Type.MouseMove,
+        QEvent.Type.Wheel,
+    )
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+
+    def eventFilter(self, _obj, event):  # noqa: N802 - Qt override
+        if event.type() in self.INPUT:
+            self.window._last_input = time.monotonic()
+        return False
 
 
 def _clear(layout) -> None:

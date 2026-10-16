@@ -33,6 +33,7 @@ from tik_manager5.localization.send import (
     _authorize_send,
     _remove,
     _temp_beside,
+    note_temp,
 )
 from tik_manager5.localization.storage import body_storage, storage_annotation
 
@@ -109,7 +110,7 @@ def deliver_package(
             "not replaced."
         )
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = _temp_beside(target)
+    temp = note_temp(_temp_beside(target))
     total = sum(int(e.get("size") or 0) for e in elements) or 1
     done = [0]
 

@@ -611,6 +611,16 @@ what is needed to the project folder on the share. This saves space, time and ba
     `%LOCALAPPDATA%\Tik\files\Demo-...` and nothing changes in `C:\TikTest\Demo`.
     **Unsent Work** lists, per artist and machine, what was never sent. The same from a
     Command Prompt: `tik local clean C:\TikTest\Demo` lists, `--apply` removes.
+12. Background sends: save two or three work versions in Maya without sending them. The
+    hub's status bar, bottom right, says "This machine only: 3 versions, ..., oldest today"
+    with **Send All (3)**. In **Project > Localization Policy** set **Warn after days
+    unsent** to `1`: the sentence turns amber. Click **Send All**: it reads "Sending to the
+    studio: NN% (3 to go)" and then the status line says "Sending finished.". Turn on
+    **Auto-send latest** and save again in Maya: within half a minute the hub sends it.
+    Close Maya right after a save: Maya sends it as it closes (up to half a minute); if
+    you close Maya with the Task Manager instead, `tik local jobs C:\TikTest\Demo` shows
+    the job, and the hub (or `tik local run C:\TikTest\Demo`) finishes it a minute later
+    with no half-copied file left in `C:\TikTest\Demo`.
 
 ---
 

@@ -90,3 +90,30 @@ def test_pull_clean_verify_relink_report_lost(root, capsys, monkeypatch, tmp_pat
     assert "Marked 0" in capsys.readouterr().out
     assert main(["local", "sync", str(root)]) == 0
     assert "Nothing to send." in capsys.readouterr().out
+
+
+def test_queue_run_and_jobs(root, capsys, monkeypatch, tmp_path):
+    """The transfer queue from the command line (TM5-137)."""
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path / "local-files"))
+    engine = Engine.open(root, ARDA, studio=None)
+    engine.set_setting("localization", "policy", "required")
+    engine.local.forget_settings()
+    (work,) = engine.index.records("work")
+    engine.new_work_version(work.id, FakeSceneHandler(content="v1"))
+    newest = engine.new_work_version(work.id, FakeSceneHandler(content="v2"))
+    assert main(["local", "queue", str(root)]) != 0
+    capsys.readouterr()
+    assert main(["local", "queue", str(root), "--unsent", "--latest", "--json"]) == 0
+    (job,) = json.loads(capsys.readouterr().out)
+    assert job["record_id"] == newest.id and job["state"] == "queued"
+    assert main(["local", "jobs", str(root)]) == 0
+    assert f"queued    send {newest.id}" in capsys.readouterr().out
+    assert main(["local", "run", str(root)]) == 0
+    assert "Sent v002 to the studio." in capsys.readouterr().out
+    assert (root / newest.body["scene_path"]).read_text() == "v2"
+    assert main(["local", "run", str(root)]) == 0
+    assert capsys.readouterr().out.strip() == "Nothing is due."
+    assert main(["local", "jobs", str(root), "--cancel", str(job["id"])]) == 0
+    assert "done" in capsys.readouterr().out

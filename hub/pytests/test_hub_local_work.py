@@ -118,12 +118,30 @@ def test_the_owner_sees_the_request_and_sends(local):
     assert not window.send_all_button.isVisible()
 
 
-def test_send_all_and_mark_a_dead_machine_lost(local, dialogs):
+def _wait_for_the_queue(qtbot, window):
+    def finished():
+        window.settle()
+        jobs = window.api.call("local.jobs")
+        assert not jobs["running"] and jobs["jobs"]
+        assert all(j["state"] == "done" for j in jobs["jobs"])
+
+    qtbot.waitUntil(finished, timeout=20000)
+    window.load_local_jobs()
+    window.settle()
+
+
+def test_send_all_and_mark_a_dead_machine_lost(qtbot, local, dialogs):
     window, info, theirs = local["window"], local["info"], local["theirs"]
+    # The status bar: this machine only, with Send All (TM5-137).
+    assert window.local_bar.isVisible()
+    assert window.local_bar_text.text().startswith("This machine only: 1 version, ")
+    assert window.local_bar_text.text().endswith("oldest today")
     window.send_all_button.click()
-    window.settle()
-    window.settle()
+    _wait_for_the_queue(qtbot, window)
     assert window.api.call("local.locate", record_id=local["mine"]["id"])["where"] == "origin"
+    assert window.status_text.text() == "Sending finished."
+    window.settle()
+    assert not window.local_bar.isVisible()
     window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
     window.settle()
     dialogs.answers = [{"reason": "disk died"}]
@@ -182,3 +200,59 @@ def test_make_available_and_local_files(qtbot, local):
         dialog.report.topLevelItem(i).text(0) for i in range(dialog.report.topLevelItemCount())
     ]
     assert "anil on ws-anil" in owners
+
+
+def test_the_status_bar_warns_and_shows_progress(local):
+    window = local["window"]
+    window.local_overview = {
+        **window.local_overview,
+        "summary": {
+            "count": 7,
+            "size": 2_300_000_000,
+            "oldest_days": 4.2,
+            "max_unsent_days": 5,
+            "level": "approaching",
+        },
+    }
+    window.local_jobs = {}
+    window.show_local_bar()
+    text = window.local_bar_text.text()
+    assert text.startswith("This machine only: 7 versions, ") and text.endswith("oldest 4 days")
+    assert window.local_bar_text.property("role") == "warning"
+    assert "Close to 5 days" in window.local_bar_text.toolTip()
+    window.local_overview["summary"]["level"] = "over"
+    window.show_local_bar()
+    assert window.local_bar_text.property("role") == "danger"
+    window.local_jobs = {
+        "running": True,
+        "progress": {"done": 62, "total": 100},
+        "jobs": [{"state": "running"}, {"state": "queued"}],
+    }
+    window.show_local_bar()
+    assert window.local_bar_text.text() == "Sending to the studio: 62% (2 to go)"
+    assert not window.send_all_button.isEnabled()
+
+
+def test_send_when_idle(qtbot, local):
+    window = local["window"]
+    window.api.call(
+        "settings.apply",
+        changes=[
+            {
+                "scope": "project",
+                "section": "localization",
+                "key": "send_when_idle_minutes",
+                "value": 10,
+            }
+        ],
+    )
+    window.reload()
+    window.settle()
+    window.run_local_queue()  # not idle yet: nothing is queued
+    window.settle()
+    assert window.api.call("local.jobs")["jobs"] == []
+    window._last_input -= 11 * 60
+    assert window.idle_minutes() >= 10
+    window.run_local_queue()
+    _wait_for_the_queue(qtbot, window)
+    assert window.api.call("local.locate", record_id=local["mine"]["id"])["where"] == "origin"

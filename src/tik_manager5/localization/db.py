@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     bytes_done INTEGER NOT NULL DEFAULT 0,
     bytes_total INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '',
-    created REAL NOT NULL
+    created REAL NOT NULL,
+    temps TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state, next_try);
 CREATE TABLE IF NOT EXISTS pulls (
@@ -113,6 +114,7 @@ class LocalDB:
                     conn = sqlite3.connect(str(self.path), timeout=30)
                     try:
                         conn.executescript(_SCHEMA)
+                        _migrate(conn)
                         conn.commit()
                     finally:
                         conn.close()
@@ -262,6 +264,13 @@ class LocalDB:
         except OSError:
             return False
         return (_size_of(Path(path), stat), stat.st_mtime_ns) != (row.size, row.mtime_ns)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring a DB made by an earlier build up to this schema (additive columns only)."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+    if "temps" not in columns:
+        conn.execute("ALTER TABLE jobs ADD COLUMN temps TEXT NOT NULL DEFAULT ''")
 
 
 def _size_of(path: Path, stat: os.stat_result) -> int:
