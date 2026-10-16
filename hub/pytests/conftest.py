@@ -54,6 +54,8 @@ def _private_user_settings(tmp_path_factory, monkeypatch):
     # No installer-given default studio (TM5-172).
     monkeypatch.setenv("TIK_INSTALL_DEFAULTS", str(path.parent / "defaults.json"))
     monkeypatch.delenv("TIK_PLUGIN_PATH", raising=False)
+    # Tracker sessions in trackers.json, never the real Keychain or keyring (TM5-146).
+    monkeypatch.setenv("TIK_SECRET_STORE", "file")
     monkeypatch.setenv("TIK_USER_TEMPLATES", str(tmp_path_factory.mktemp("user-templates")))
 
 

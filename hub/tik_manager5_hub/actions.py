@@ -13,8 +13,8 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -245,6 +245,7 @@ class StructureActions:
         tree.restore_node.connect(self.restore_node)
         tree.omit_node.connect(lambda node: self.omit_record(node, "task"))
         tree.revive_node.connect(lambda node: self.revive_record(node, "task"))
+        tree.open_in_tracker.connect(lambda node, name: self.open_in_tracker(node["id"], name))
 
     def _where(self: MainWindow, node: dict[str, Any] | None) -> str:
         crumbs = self.breadcrumb(node["id"]) if node and node["kind"] != "project" else ""
@@ -436,6 +437,34 @@ class StructureActions:
         """The trackers the open project is linked to (from its tree node, no network)."""
         root = self.tree_panel.root_node() if self.api.is_open else None
         return list((root or {}).get("trackers") or [])
+
+    def open_in_tracker(self: MainWindow, record_id: str, tracker: str) -> str:
+        """Open a record's page on a linked tracker in the browser (TM5-146): built from
+        its links, so it needs no sign-in. Returns the address ("" when none)."""
+        label = next((t["label"] for t in self.tracker_links() if t["tracker"] == tracker), "")
+        try:
+            found = self.api.raw("tracker.entity_url", handle=self.api.handle, record_id=record_id)
+        except HubError as exc:
+            self.set_status(f"Could not find it on {label or tracker}: {exc.message}")
+            return ""
+        url = next((u["url"] for u in found.get("urls", []) if u["tracker"] == tracker), "")
+        if not url:
+            self.set_status(f"Not linked to {label or tracker}: sync first.")
+            return ""
+        QDesktopServices.openUrl(QUrl(url))
+        self.set_status(f"Opened {url}")
+        return url
+
+    def add_tracker_menu(self: MainWindow, menu: QMenu, record_id: str, what: str = "") -> None:
+        """Open in <tracker> for each tracker the project is linked to."""
+        links = self.tracker_links()
+        if links:
+            menu.addSeparator()
+        for link in links:
+            menu.addAction(
+                f"Open {what}in {link['label']}",
+                lambda n=link["tracker"]: self.open_in_tracker(record_id, n),
+            )
 
     def update_tracker_ui(self: MainWindow) -> None:
         links = self.tracker_links()
@@ -964,6 +993,9 @@ class VersionActions:
             )
             menu.addSeparator()
         menu.addAction("Rename...", lambda: self.rename_work(work))
+        if work.get("parent_id"):
+            self.add_tracker_menu(menu, work["parent_id"], "the Category ")
+            menu.addSeparator()
         self._add_omit(menu, work)
         if work.get("deleted"):
             menu.addAction("Restore", lambda: self._work_state(work, "restore"))
@@ -1051,6 +1083,8 @@ class VersionActions:
             promote = menu.addAction("Promote", lambda: self.promote(version))
             promote.setEnabled(not version.get("is_promoted") and not deleted)
             menu.addAction("Open folder", lambda: self.reveal_path(version.get("folder") or ""))
+            self.add_tracker_menu(menu, version["id"])
+            menu.addSeparator()
         menu.addAction("Edit notes...", lambda: self.edit_notes(version))
         menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
         self.add_thumbnail_menu(menu, version)

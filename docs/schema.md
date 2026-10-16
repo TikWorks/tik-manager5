@@ -237,7 +237,9 @@ The value is a JSON object, or null to unlink:
 
 - **No credentials in the project.** Logins come from the environment or the user's
   `trackers.json` (`docs/sidecar-protocol.md`, trackers). A link names a server, never a
-  login.
+  login. A sign-in keeps the session the tracker gave back (or an API key) in the OS
+  secret store, never a password (TM5-146); "Open in Kitsu / Flow / ftrack" pages are
+  built from these links alone.
 - **Sync** creates subprojects, tasks and categories through the normal create calls
   (TM4's layout: `Assets/<asset type>/<asset>/<task type>`,
   `Shots/[<episode>/]<sequence>/<shot>/<task type>`), then annotates each with its link. A

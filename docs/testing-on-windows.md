@@ -502,14 +502,22 @@ window open while you try this; close it to stop the server. Its login is
    it printed), your Kitsu email and password, and click **Connect**. A wrong password
    says so in red. A right one says who you are logged in as.
    Your login is saved on this computer only, never in the project. Each person logs in
-   once on their own machine.
+   once on their own machine. Tik Manager keeps the session Kitsu opened, never your
+   password, in Windows' own protected storage (DPAPI). To check: open
+   `%APPDATA%\Tik\trackers.json` in Notepad. It must not contain your password or any
+   token, only `"store": "dpapi"` and a long `blob`. Close and reopen the hub: Connect
+   works without typing anything. **Sign out** (right of Connect) forgets it, and the
+   login fields come back.
 3. Pick the Kitsu project, and optionally type the status a publish should set, for example
    `Waiting For Approval`. Click **Save**. A **Sync with Kitsu** button appears at the top.
 4. Click **Sync with Kitsu**. The window lists everything it would add, with a **+** in front
    of each line, and anything it is leaving alone. Nothing has changed yet. Click
    **Apply** to add them.
 5. The tree now has **Assets** and **Shots**, with a small blue **Kitsu** badge on everything
-   that came from Kitsu. Point at a badge to see what it is linked to. Shots get their
+   that came from Kitsu. Point at a badge to see what it is linked to. Right-click a shot
+   and pick **Open in Kitsu**: your browser opens that shot's page in Kitsu (for the
+   practice server the page itself does not exist, but the address ends in the shot's id).
+   A publish version's menu and a work's menu (**Open the Category in Kitsu**) have it too. Shots get their
    frame range from Kitsu: click a shot and look at its metadata.
 6. Rename something in Kitsu (for the practice server you can skip this), then click **Sync
    with Kitsu** again. The rename shows as one change. After **Apply**, the hub shows the
@@ -530,6 +538,14 @@ button say **ftrack** or **Flow**. A publish makes a version and a note on the t
 Practice servers for both are in the source code:
 `python tests\trackers\fake_trackers.py --tracker ftrack` (user `arda`, API key
 `ftrack-key-3c1d9e`) or `--tracker flow` (script `tik_pipeline`, key `flow-key-9d2e41`).
+
+**Flow with your browser (SSO).** A Flow site where people sign in through the browser
+needs no script: pick **Flow Production Tracking**, type the site address and click **Sign
+in with browser**. Your browser opens Flow's page asking to approve Tik Manager; approve
+it, and within a few seconds the hub says **Connected as** you. On the practice Flow server,
+the page that opens just says "Approved" (there is nothing to click). From a Command Prompt:
+`tik tracker login --tracker flow --url <address> --web`. Signing in to a real Flow site
+this way has not been tried yet; please report what happens.
 
 ## Step 12: See and pick publish workflows (optional)
 

@@ -228,6 +228,15 @@ def test_a_publish_posts_a_version_a_note_and_the_status(linked_to, tracked):
         "status": tracked.status[1],
         "version_id": post["version_id"],
     }
+    # Open in Flow / ftrack (TM5-146): the publish version opens the version it posted.
+    from tik_manager5.trackers import entity_url
+
+    (page,) = entity_url(linked_to, publish_version.id)
+    assert page["label"] == tracked.label
+    number = str(post["version_id"]).rpartition(":")[2]
+    assert page["url"].endswith(
+        f"/detail/Version/{number}" if tracked.name == "flow" else f"slideEntityId={number}"
+    )
 
 
 def test_an_unreachable_tracker_keeps_the_publish_and_retries(linked_to, tracked):

@@ -1,10 +1,12 @@
 """Production trackers in the hub: link the project to Kitsu, ftrack or Flow, and sync it.
 
 Settings > Project > Production Tracker picks the tracker, its server and the tracker project,
-and what a publish posts there. Logging in happens on that page (Connect) and stays on this
-computer, in the user's ``trackers.json``; the project only records which server and tracker
-project it is linked to. Like every other setting, the link is written on Apply or OK
-(``tracker.link`` / ``tracker.unlink``), and Cancel throws the change away.
+and what a publish posts there. Signing in happens on that page (Connect, or Sign in with
+browser for a Flow site behind SSO) and stays on this computer: the session it opens, never
+the password, in the OS secret store (TM5-146); Sign out forgets it. The project only
+records which server and tracker project it is linked to. Like every other setting, the
+link is written on Apply or OK (``tracker.link`` / ``tracker.unlink``), and Cancel throws
+the change away.
 
 Sync with <tracker> shows a dry run first: what would be created, linked or updated, and what
 was noticed and left alone. Apply writes it; nothing is ever deleted
@@ -19,7 +21,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QEventLoop, Qt
+from PySide6.QtCore import QEventLoop, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -227,9 +230,26 @@ class TrackerPage(_Page):
         self.other_login = QPushButton("Use another login")
         set_role(self.other_login, "ghost")
         self.other_login.clicked.connect(self.show_login_fields)
+        self.web_button = QPushButton("Sign in with browser")
+        self.web_button.setToolTip(
+            "For a Flow site that signs people in through the browser (SSO, Autodesk "
+            "Identity): approve Tik Manager in the page that opens."
+        )
+        self.web_button.clicked.connect(self.web_sign_in)
+        self.sign_out_button = QPushButton("Sign out")
+        set_role(self.sign_out_button, "ghost")
+        self.sign_out_button.setToolTip("Forget this computer's session for this server")
+        self.sign_out_button.clicked.connect(self.sign_out)
         actions.addWidget(self.connect_button)
+        actions.addWidget(self.web_button)
         actions.addWidget(self.other_login)
         actions.addStretch(1)
+        actions.addWidget(self.sign_out_button)
+        #: The browser sign-in being waited for: {url, request_id, until}.
+        self.web_request: dict[str, Any] | None = None
+        self.web_timer = QTimer(self)
+        self.web_timer.setInterval(2000)
+        self.web_timer.timeout.connect(self.poll_web)
         row = QWidget()
         row.setLayout(actions)
         self.add(row)
@@ -334,15 +354,21 @@ class TrackerPage(_Page):
         self.push.setText(text["post"])
         self.push.setChecked(link["push_on_publish"] if link else True)
         self.publish_status.setText(link["publish_status"] if link else "")
-        self.login_hint.setText(
-            f"The login stays on this computer (your user's trackers.json, or "
-            f"{text['env']}). It is never written into the project. {text['where']}"
-        )
+        self.login_hint.setText(self._hint_text())
         self._fill_projects()
         self._filling = False
         self._show_login()
         self._update_fields()
         self._update_state()
+
+    def _hint_text(self, creds: dict[str, Any] | None = None) -> str:
+        text = TRACKER_TEXT.get(self.tracker, TRACKER_TEXT["kitsu"])
+        kept = str((creds or {}).get("secret_store") or "")
+        return (
+            "Signing in keeps a session on this computer, never your password, and nothing "
+            f"in the project. {kept + ' ' if kept else ''}A launcher can set {text['env']} "
+            f"instead. {text['where']}"
+        )
 
     def _fill_projects(self) -> None:
         name = self.tracker
@@ -379,6 +405,11 @@ class TrackerPage(_Page):
         name = self.tracker
         label = self.label(name)
         user = self.connected.get(name)
+        creds = self._credentials()
+        self.login_hint.setText(self._hint_text(creds))
+        kept = bool(creds and creds.get("found") and creds.get("store"))
+        self.sign_out_button.setVisible(kept and not self.busy)
+        self.web_button.setVisible(name == "flow")
         if error:
             self.login_text.setText(error)
             set_role(self.login_text, "danger")
@@ -397,7 +428,6 @@ class TrackerPage(_Page):
             self.fields_box.hide()
             self.other_login.show()
             return
-        creds = self._credentials()
         if creds and creds.get("found"):
             who = creds.get("login") or "a token"
             self.login_text.setText(
@@ -497,9 +527,112 @@ class TrackerPage(_Page):
         set_role(self.login_text, "muted")
         _run(self.background, work, done, failed)
 
+    def sign_out(self) -> None:
+        """Forget this computer's session for the server (and the secret store's copy)."""
+        name, url = self.tracker, self.server.text().strip()
+        if not url:
+            return
+        try:
+            self.api.raw("tracker.logout", tracker=name, url=url)
+        except HubError as exc:
+            self._show_login(_message(exc))
+            return
+        self.found.pop(name, None)
+        self.connected.pop(name, None)
+        self._fill_projects()
+        self._show_login()
+        self._update_fields()
+        set_role(self.login_text, "muted")
+        self.login_text.setText(
+            f"Signed out of {self.label(name)} on this computer. " + self.login_text.text()
+        )
+
+    def web_sign_in(self) -> None:
+        """Flow's browser sign-in: open the approval page, then poll until the person
+        approved it (or five minutes passed), then Connect with the session it gave."""
+        name, url = self.tracker, self.server.text().strip()
+        if not url:
+            self._show_login(f"Enter the {self.label(name)} server address first.")
+            return
+        api = self.api
+
+        def done(started):
+            self._set_busy(False)
+            self.web_request = {**started, "tracker": name, "until": time.monotonic() + 300}
+            self.web_button.setEnabled(False)
+            self.web_button.setText("Waiting for the browser...")
+            self.fields_box.hide()
+            self.flow_mode.hide()
+            set_role(self.login_text, "muted")
+            self.login_text.setText(
+                "Approve Tik Manager in the browser page that opened, then come back here. "
+                f"(It did not open? Go to {started['browser_url']})"
+            )
+            QDesktopServices.openUrl(QUrl(started["browser_url"]))
+            self.web_timer.start()
+
+        def failed(exc):
+            self._set_busy(False)
+            self._show_login(_message(exc))
+
+        self._set_busy(True)
+        self.login_text.setText(f"Starting a browser sign-in at {url}...")
+        set_role(self.login_text, "muted")
+        _run(
+            self.background,
+            lambda: api.raw("tracker.web_login", tracker=name, url=url),
+            done,
+            failed,
+        )
+
+    def poll_web(self) -> None:
+        """One look at the browser sign-in (the timer calls it every two seconds)."""
+        request = self.web_request
+        if request is None or getattr(self, "_polling", False):
+            return
+        if time.monotonic() > request["until"]:
+            self._end_web("Nobody approved the browser sign-in in time. Try again.")
+            return
+        api = self.api
+        self._polling = True
+
+        def done(result):
+            self._polling = False
+            if result.get("state") != "signed_in":
+                return
+            self._end_web("")
+            self.fields_box.hide()
+            self.connect_tracker()
+
+        def failed(exc):
+            self._polling = False
+            self._end_web(_message(exc))
+
+        _run(
+            self.background,
+            lambda: api.raw(
+                "tracker.web_login_poll",
+                tracker=request["tracker"],
+                url=request["url"],
+                request_id=request["request_id"],
+            ),
+            done,
+            failed,
+        )
+
+    def _end_web(self, error: str) -> None:
+        self.web_timer.stop()
+        self.web_request = None
+        self.web_button.setEnabled(True)
+        self.web_button.setText("Sign in with browser")
+        if error:
+            self._show_login(error)
+
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         self.connect_button.setEnabled(not busy)
+        self.web_button.setEnabled(not busy and self.web_request is None)
+        self.sign_out_button.setEnabled(not busy)
         for button in self.buttons.values():
             button.setEnabled(not busy)
 

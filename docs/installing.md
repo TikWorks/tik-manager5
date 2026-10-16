@@ -365,8 +365,20 @@ under **PRODUCTION TRACKER**, and log in:
 | ftrack | `https://mystudio.ftrackapp.com` | your ftrack user name | your API key (ftrack: My Account > Security settings) |
 | Flow | `https://mystudio.shotgrid.autodesk.com` | a script name | that script's key (a Flow admin makes it under Admin > Scripts) |
 
-The login is saved for you only, in `trackers.json` in your user's settings folder, never in
-the project. Render farms and launchers can set environment variables instead:
+Tik Manager never keeps your password. It keeps the session the tracker opens when you
+sign in (or the API key you typed), for you only, in your computer's own secret store: the
+Windows account's protected storage (DPAPI), the macOS Keychain, or the Linux desktop's
+keyring (GNOME Keyring or KWallet, through `secret-tool`). A computer with none of these (a
+headless Linux box) keeps the session token in `trackers.json` in your settings folder,
+readable by you only, and the hub and `tik tracker login` say so. Nothing goes in the
+project. The session renews itself; when the tracker ends it, sign in again. **Sign out**
+(or `tik tracker logout --url ...`) forgets it.
+
+A Flow site that signs people in through the browser (SSO, Autodesk Identity) needs no
+script key: click **Sign in with browser** (or run `tik tracker login --tracker flow --url
+... --web`), approve Tik Manager in the page that opens, and you are signed in as yourself.
+
+Render farms and launchers can set environment variables instead:
 `TIK_KITSU_LOGIN`/`TIK_KITSU_PASSWORD` (or `TIK_KITSU_TOKEN`),
 `TIK_FTRACK_API_USER`/`TIK_FTRACK_API_KEY`, `TIK_FLOW_SCRIPT_NAME`/`TIK_FLOW_SCRIPT_KEY`.
 The same works from a terminal, for example:

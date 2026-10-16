@@ -1350,6 +1350,20 @@ mirrors. **Logins never enter the project.** They come from the environment
 `~/Library/Application Support/Tik/trackers.json` on macOS, `$XDG_CONFIG_HOME/tik/trackers.json`
 elsewhere), written readable by the user only. No method returns a password or token.
 
+**A sign-in keeps the session, never the password (TM5-146).** `tracker.login` (and a
+browser sign-in) keeps what the tracker gave back: Kitsu's access and refresh tokens, Flow's
+refresh token, or the API key a person typed for ftrack or a Flow script. The secret goes
+to the operating system's store: Windows DPAPI, the macOS login Keychain (`security`), or a
+Linux desktop's Secret Service (`secret-tool`, GNOME Keyring, KWallet), and `trackers.json`
+keeps only who it is and where the secret is (`{"kind": "session" | "key", "login",
+"secret": {"store", "key"}}`). With no OS store (a headless box, a container), the session
+token stays in `trackers.json`, readable by the user only, and `secret_store` says so.
+`TIK_SECRET_STORE` (`dpapi`, `keychain`, `secret-service`, `file`) picks one. A renewed
+session is kept again as it changes; a `password` left in `trackers.json` by an older
+version still signs in once, and the session it opens replaces it. The sidecar keeps one
+signed-in adapter per server and login for 15 minutes (`tracker.projects`,
+`tracker.statuses`), so it does not sign in on every call; a refusal drops it.
+
 `tracker` params default to `"kitsu"`. Calls that reach the tracker can fail with
 -32015, -32016 or -32017 (see Errors).
 
@@ -1357,9 +1371,11 @@ elsewhere), written readable by the user only. No method returns a password or t
 TrackerInfo = { name: string, label: string }         // {"name": "kitsu", "label": "Kitsu"}, ftrack/ftrack, flow/Flow
 TrackerCredentials = {
   found: boolean, login: string,                       // "" for a Kitsu token; ftrack's API user, Flow's script name
-  kind: "password" | "token" | "",
-  source: string,                                      // "environment (TIK_KITSU_TOKEN)", "config file (<path>)"...
-  config_path: string                                  // where tracker.login saves (tracker.credentials, tracker.login)
+  kind: "session" | "token" | "password" | "",        // "password": the environment's, or one left from before TM5-146
+  source: string,                                      // "environment (TIK_KITSU_TOKEN)", "a session kept in the macOS Keychain (<path>)"...
+  store?: "dpapi" | "keychain" | "secret-service" | "file",   // where a kept session or key is
+  config_path: string,                                 // where tracker.login saves (tracker.credentials, tracker.login, tracker.logout)
+  secret_store: string                                 // where a sign-in on this computer is kept, for people; says so when it is the file
 }
 TrackerUser = { id: string, name: string, login: string }
 TrackerProject = { id: string, name: string, status: string }   // status: "Open", "Closed"...
@@ -1427,12 +1443,39 @@ server and where it comes from. Does not contact the tracker.
 | `login?` | string = `""` | email or login; ftrack: the API user; Flow: a login, or the script name with `token` |
 | `password?` | string = `""` | Kitsu, or a Flow person's password |
 | `token?` | string = `""` | an API token or key: a Kitsu bot's token (alone), ftrack's API key or a Flow script's key (with `login`) |
-| `remember?` | boolean = true | save to the user's `trackers.json` |
+| `remember?` | boolean = true | keep the session it opens (or the key) in the OS secret store; never the password |
 | `handle?` | string | an open project: remember the tracker person on the logged-in principal's record (`tracker.<name>` `{user_id, login, verified: true}`) |
 
 → `{user: TrackerUser, credentials: TrackerCredentials}`. Logs in first and saves only
 when the tracker accepted it. -32602 when neither a login with a password nor a token is
 given; -32016 when refused.
+
+#### `tracker.logout`
+`{tracker?, url}` → `{forgotten: boolean, credentials: TrackerCredentials}`: signs out on
+this computer, forgetting the kept session or key (from the OS secret store too).
+`forgotten` is false when there was none. An environment login is not touched (it still
+shows in `credentials`).
+
+#### `tracker.web_login`
+`{tracker?, url}` → `{url, request_id, browser_url}`: starts a browser sign-in, for Flow
+sites behind SSO or Autodesk Identity (the approval flow Flow's own desktop apps use; no
+embedded browser). Open `browser_url` in the person's browser, where they approve "Tik
+Manager", then poll `tracker.web_login_poll`. Only Flow has one (-32015 for others);
+-32015 when the site does not offer it, -32017 when it cannot be reached.
+
+#### `tracker.web_login_poll`
+`{tracker?, url, request_id, remember? = true}` → `{state: "pending"}` until the person
+answers; then `{state: "signed_in", user: TrackerUser, credentials: TrackerCredentials}`,
+with the session kept as `tracker.login` keeps it. -32016 when it was refused or has
+expired. Poll every two seconds or so.
+
+#### `tracker.entity_url`
+`{handle, record_id}` → `{urls: {tracker, label, url}[]}`: where the project, a
+subproject, task or category, or a publish version lives on each linked tracker, for
+"Open in Kitsu / Flow / ftrack". Built from the links alone: no sign-in, no call to the
+tracker. A publish version opens the Flow Version or ftrack AssetVersion its publish
+posted, else its category's task; a record with no link opens its nearest linked parent.
+Empty when the project is not linked.
 
 #### `tracker.projects`
 `{tracker?, url}` → `{user: TrackerUser, projects: TrackerProject[]}`: the projects the
