@@ -81,6 +81,8 @@ ANNOTATION_FIELDS = frozenset(
         # Who promoted or set live which publish version, before the pointer moved (TM5-125).
         "promoted",
         "live_set",
+        # The TM4 commons a studio was imported from (TM5-126).
+        "tm4_commons",
     }
 )
 
@@ -113,6 +115,7 @@ RESERVED_ANNOTATION_FIELDS = frozenset(
         "acknowledged",
         "promoted",
         "live_set",
+        "tm4_commons",
     }
 )
 

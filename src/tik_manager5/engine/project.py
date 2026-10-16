@@ -498,6 +498,8 @@ class Projects:
             )
         if field in _PERSON_FIELDS and target.kind != "principal":
             raise WrongKind(f"{field} is set on a person; {target_id} is a {target.kind}")
+        if field == "tm4_commons" and target.kind != "studio":
+            raise WrongKind(f"tm4_commons is set on a studio; {target_id} is a {target.kind}")
         if field in ("promoted", "live_set") and target.kind != "publish":
             raise WrongKind(f"{field} is set on a publish; {target_id} is a {target.kind}")
         if field == "acknowledged" and target.kind != "grant":
@@ -942,6 +944,10 @@ def _validate_value(field: str, value: Any) -> Any:
             raise ValueError(f"{field} must be a list of names")
         values = [v.strip().casefold() if field == "login" else v.strip() for v in value]
         return list(dict.fromkeys(values))
+    if field == "tm4_commons":
+        if not isinstance(value, Mapping) or not value.get("commons_id"):
+            raise ValueError("tm4_commons names a TM4 commons: {commons_id, commons_name}")
+        return dict(value)
     if field in ("promoted", "live_set"):
         if not isinstance(value, Mapping) or not isinstance(value.get("publish_version_id"), str):
             raise ValueError(f"{field} names a publish version: {{publish_version_id, ...}}")

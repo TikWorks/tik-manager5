@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -57,7 +56,8 @@ def run_import(
     out = out or sys.stdout
     args = build_parser().parse_args(argv)
     importer = TM4Importer(args.tm4_path, args.database, commons=args.commons)
-    principal = args.principal or getpass.getuser()
+    # The importing person is this login (read from the OS, never USERNAME; TM5-123).
+    principal = args.principal or _login()
     root = Path(args.metadata_root) if args.metadata_root else Path(args.tm4_path) / ".tik"
 
     if args.dry_run:
@@ -74,4 +74,29 @@ def run_import(
         print(f"Already imported, skipped: {skipped}", file=out)
     for problem in result.problems:
         print(f"  {problem}", file=out)
+    binding = _bind(Path(args.tm4_path), root, principal, importer)
+    if binding:
+        print(f"Studio: {binding}", file=out)
     return 1 if any(p.severity == "error" for p in result.problems) else 0
+
+
+def _login() -> str:
+    from tik_manager5.engine.identity import os_login
+
+    return os_login()
+
+
+def _bind(project_root: Path, metadata_root: Path, principal: str, importer) -> str:
+    """Bind the imported project as TM4 had it: to the studio imported from its commons,
+    or personal when TM4 left it unrestricted (TM5-126). Never fails the import."""
+    from tik_manager5.engine import Engine, Principal
+    from tik_manager5.engine.auth import AllowAllPolicy
+    from tik_manager5.engine.tm4_commons import bind_imported_project
+
+    try:
+        engine = Engine.open(
+            project_root, Principal(principal), AllowAllPolicy(), metadata_root=metadata_root
+        )
+        return bind_imported_project(engine, importer.model.settings)
+    except Exception as exc:  # noqa: BLE001 - the records are in; binding can be redone
+        return f"not bound ({exc}); bind it in the hub's Settings > Studio"

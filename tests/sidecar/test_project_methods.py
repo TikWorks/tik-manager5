@@ -183,6 +183,8 @@ def test_import_runs_as_a_job_and_the_project_opens(rpc, tm4):
     assert status["state"] == "done", status
     assert status["done"] == status["total"] > 0
     assert status["created"]["work_version"] == 6 and status["error"] is None
+    # Locked to TM4 commons abc123, which no studio here came from (TM5-126).
+    assert "import it first" in status["studio"]
     opened = rpc.call("project.open", {"project_root": status["project_root"]})
     assert len(opened["projects"]) == 1
     labels = {n["label"] for n in rpc.call("project.tree", {"handle": opened["handle"]})["nodes"]}

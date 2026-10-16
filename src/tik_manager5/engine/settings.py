@@ -240,6 +240,7 @@ class Studio:
         newcomer_role: str = "artist",
         owner_name: str | None = None,
         owner_login: str | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> Studio:
         """Make ``folder`` a studio named ``name`` (``tik studio init``), or give an existing
         studio from before uids its uid. Two machines doing this at once make one studio.
@@ -251,7 +252,7 @@ class Studio:
         (artist: everyone who can reach the folder works; observer: only people added)."""
         studio = cls(folder, principal, host=host, max_age=0)
         existed = studio.record() is not None
-        studio.create(name)
+        studio.create(name, meta=meta)
         if not existed:
             studio._found(mode, newcomer_role, owner_name, owner_login)
         return studio
@@ -422,7 +423,7 @@ class Studio:
                 return False
             return bool(engine.index.conflicts(STUDIO_RECORD_ID, st.field_for(section, key)))
 
-    def create(self, name: str) -> Record:
+    def create(self, name: str, *, meta: Mapping[str, Any] | None = None) -> Record:
         """Write the studio record with a new random uid and ``name`` (on purpose only).
         On a studio that already exists nothing changes but a missing uid, which is minted
         once. A folder whose store has no studio record is refused as damaged."""
@@ -461,6 +462,7 @@ class Studio:
                 None,
                 self.principal.id,
                 {"name": name, "uid": new_id()},
+                dict(meta or {}),
                 id=STUDIO_RECORD_ID,
             )
             try:

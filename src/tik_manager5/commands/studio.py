@@ -101,6 +101,33 @@ def register(subparsers) -> None:
     approve.add_argument("--revoke", metavar="SHA256", help="take one approval back")
     approve.set_defaults(func=run_approve_plugins)
 
+    imp = sub.add_parser(
+        "import-tm4",
+        help="turn a TM4 commons into a studio: settings, templates, people and roles",
+        description="Reads TM4's commons (category definitions, metadata, preview "
+        "settings, structures, users) and writes them as a studio: by default the commons "
+        "folder itself, as TM4's studio plugins and templates already live there. People "
+        "get TM4's exact levels as roles; passwords are never read. A proposed login is "
+        "bound only when you confirm it (--login or --accept-proposed-logins). TM4's four "
+        "seeded accounts arrive deactivated.",
+    )
+    imp.add_argument("commons", help="the TM4 commons folder")
+    imp.add_argument("--into", metavar="FOLDER", help="the studio folder (default: the commons)")
+    imp.add_argument("--name", help="the studio's name (default: the commons folder's name)")
+    imp.add_argument("--dry-run", action="store_true", help="only say what it would do")
+    imp.add_argument(
+        "--login",
+        action="append",
+        default=[],
+        metavar="TM4NAME=LOGIN",
+        help="confirm or correct a person's login (repeatable)",
+    )
+    imp.add_argument(
+        "--accept-proposed-logins", action="store_true", help="bind every proposed login"
+    )
+    imp.add_argument("--json", action="store_true", help="print JSON")
+    imp.set_defaults(func=run_import_tm4)
+
     rename = sub.add_parser("rename", help="rename the studio")
     rename.add_argument("folder", help="the studio folder")
     rename.add_argument("name", help="the new name")
@@ -313,4 +340,65 @@ def run_approve_plugins(args: argparse.Namespace) -> int:
     except (TikError, ValueError) as exc:
         raise CommandError(str(exc)) from None
     print(f"Approved {len(done)} plugin file(s).")
+    return 0
+
+
+def run_import_tm4(args: argparse.Namespace) -> int:
+    from tik_manager5.engine import tm4_commons
+    from tik_manager5.engine.identity import login_principal
+
+    commons = Path(args.commons)
+    if not commons.is_dir():
+        raise CommandError(f"{commons} is not a folder")
+    plan = tm4_commons.read_commons(commons)
+    logins = {}
+    for item in args.login:
+        name, sep, login = item.partition("=")
+        if not sep or not name.strip() or not login.strip():
+            raise CommandError(f"--login takes TM4NAME=LOGIN, not {item!r}")
+        logins[name.strip()] = login.strip()
+    if args.dry_run:
+        if args.json:
+            print(json.dumps(plan.to_dict(), indent=2, sort_keys=True))
+            return 0
+        print(f"TM4 commons {plan.name} ({plan.commons_id or 'no commons id'})")
+        print(f"  {len(plan.settings)} settings that differ from TM4's defaults")
+        print(f"  templates: {', '.join(sorted(plan.templates)) or 'none beyond TM4s five'}")
+        for person in plan.people:
+            mark = "seeded, arrives deactivated" if person.seeded else f"login? {person.login}"
+            print(f"  person {person.name}: {person.role} (TM4 level {person.level}), {mark}")
+        for path in plan.plugins:
+            print(f"  plugin {path}: needs approval")
+        for note in plan.notes:
+            print(f"  note: {note}")
+        return 0
+    try:
+        done = tm4_commons.import_commons(
+            plan,
+            args.into or commons,
+            login_principal(),
+            studio_name=args.name,
+            logins=logins,
+            accept_proposed_logins=args.accept_proposed_logins,
+            host=host_name(),
+        )
+    except (TikError, ValueError) as exc:
+        raise CommandError(str(exc)) from None
+    if args.json:
+        print(json.dumps(done, indent=2, sort_keys=True, default=str))
+        return 0
+    status = done["studio"]
+    verb = "Made" if done["made"] else "Updated"
+    print(f"{verb} studio {status['name']} ({status['short_uid']}) in {status['folder']}")
+    templates = ", ".join(done["templates"]) or "none"
+    print(f"  {done['settings']} settings written; templates: {templates}")
+    for person in done["people"]:
+        login = person["bound_login"] or "no login yet (tik people bind)"
+        print(f"  {person['name']}: {person['role']}, {login}, {person['state']}")
+    if done["plugins"]:
+        print(
+            f"  {len(done['plugins'])} plugin file(s) wait for approval: tik studio approve-plugins"
+        )
+    for note in done["notes"]:
+        print(f"  note: {note}")
     return 0

@@ -121,6 +121,8 @@ ACTIONS: dict[str, str] = {
     # The studio lock (decision 0013): binding a project, a studio releasing one.
     "annotate.studio": "manage_access",
     "annotate.released": "manage_access",
+    # The TM4 commons a studio was imported from (TM5-126).
+    "annotate.tm4_commons": "manage_settings",
     # Studio people (decision 0013).
     "annotate.login": "manage_access",
     "annotate.email": "manage_access",

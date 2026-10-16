@@ -644,6 +644,21 @@ Use the studio from Step 14 (in Guardrails).
 5. In Explorer, open the publish version's folder: its files are **Read-only**
    (Properties). `tik verify <project>` says OK.
 
+## Step 18: Bring a TM4 commons in (optional)
+
+You need a TM4 commons folder (where TM4 keeps `users.json`); a copy is fine.
+
+1. `tik studio import-tm4 C:\TikTest\tm4_commons --dry-run`. Each TM4 user is listed with
+   a role and a proposed login; TM4's Admin, Experienced, Generic and Observer say
+   "seeded, arrives deactivated".
+2. Or in the hub: **Settings > Studio > Studio > Import a TM4 commons...**, pick the folder.
+   Correct the logins in the table (yours: your Windows login) and click **Import**.
+3. **Settings > Studio > People** lists them with TM4's levels as roles; the seeded accounts
+   are inactive. Run the import again: nothing new is added.
+4. `tik import-tm4` a TM4 project that was locked to this commons. It prints "Studio: bound to
+   studio ... and accepted by it". Open it: versions saved by a TM4 user show that person's
+   name; ones by Generic show "unknown (TM4: Generic)".
+
 ---
 
 ## If something goes wrong

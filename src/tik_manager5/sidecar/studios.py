@@ -145,3 +145,51 @@ def _studio_locate(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 )
 def _studio_known(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     return {"studios": [{**e.to_dict(), "folder": e.folder()} for e in KnownStudios.load().entries]}
+
+
+@method(
+    "studio.import_tm4",
+    "Turn a TM4 commons into a studio (TM5-126, as ``tik studio import-tm4``): its "
+    "category definitions, metadata and preview settings, extra structures as templates, "
+    "users as people with TM4's levels as roles. Passwords are never read. With dry_run "
+    "only the plan (CommonsPlan) is returned; otherwise what was done (CommonsImport).",
+    (
+        Param("commons", "string", description="The TM4 commons folder."),
+        Param(
+            "into",
+            "string",
+            required=False,
+            nullable=True,
+            description="The studio folder; null: the commons folder itself.",
+        ),
+        Param("name", "string", required=False, nullable=True, description="The studio name."),
+        Param("dry_run", "boolean", required=False, default=False, description="Plan only."),
+        Param(
+            "logins",
+            "object",
+            required=False,
+            nullable=True,
+            description="{TM4 name: login} the admin confirmed; others get no login yet.",
+        ),
+    ),
+    result="CommonsPlan | CommonsImport",
+)
+def _studio_import_tm4(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine import tm4_commons
+
+    commons = Path(p["commons"])
+    if not commons.is_dir():
+        raise InvalidParams(f"{commons} is not a folder")
+    plan = tm4_commons.read_commons(commons)
+    if p["dry_run"]:
+        return plan.to_dict()
+    logins = {str(k): str(v).strip() for k, v in (p.get("logins") or {}).items() if str(v).strip()}
+    founder = api.principal if api.trusted else default_principal()
+    return tm4_commons.import_commons(
+        plan,
+        p.get("into") or commons,
+        founder,
+        studio_name=p.get("name") or None,
+        logins=logins,
+        host=api.host,
+    )

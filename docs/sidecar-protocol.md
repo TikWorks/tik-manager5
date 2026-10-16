@@ -465,7 +465,10 @@ ImportStatus = {
   done: number, total: number,          // planned records handled so far, of all
   created: {[kind]: number}, skipped: {[kind]: number},   // when done
   problems: {code, severity, message, path}[],             // when done
-  error: {message: string, type: string} | null            // when failed
+  error: {message: string, type: string} | null,           // when failed
+  studio: string   // when done (TM5-126): "bound to studio Studio X and accepted by it
+                   // (TM4 commons ...)", "TM4 project was unrestricted: imported as a
+                   // personal project", or what to do first (import its commons)
 }
 ```
 
@@ -1323,10 +1326,13 @@ them. Names and logins are unique (`NameCollision`, -32004).
 
 #### `access.whoami`
 `{handle?}` → `{principal, identity: Identity | null, studio: StudioStatus | null, mode,
-mode_label, role, chip}`. `role` is the label of the person's highest role here ("Artist");
+mode_label, role, chip, names}`. `role` is the label of the person's highest role here ("Artist");
 `chip` reads "Anil Yilmaz · Artist · Studio X · 3f9a1c · Guardrails". Who acts in the open project (else in the user's studio), how they were
 found, the access mode (`open`, `guardrails`, `enforced`) with its fixed label, and the chip
 text every client shows. `identity` is null for a sidecar given an explicit principal.
+`names` (for an open project, else `{}`): `{author: display name}` for every person id,
+login and alias of the studio, and "unknown (TM4: Generic)" for a TM4 user an import brought
+in that no person claims (TM5-126). Clients show `created_by` through it.
 
 #### `access.request`
 `{handle, message?}` → `{requested: true}`. A newcomer's Request access: an advisory note
@@ -1428,6 +1434,26 @@ so only approved files are imported. `changed`: an earlier version of the file w
 `{handle?, folder?, files?: {sha256, file, scope}[], revoke?: sha256[]}` → `studio.plugins`.
 Approve files (as `studio.plugins` lists them) or take approvals back: `plugin_approval`
 studio settings. Needs `manage_integrations` (Admin).
+
+#### `studio.import_tm4`
+`{commons, into?, name?, dry_run?, logins?: {[tm4_name]: login}}` → `CommonsPlan` (dry run)
+or `CommonsImport`. Turn a TM4 commons into a studio, as `tik studio import-tm4` (TM5-126):
+`into` defaults to the commons folder itself; a studio already there is updated. Passwords
+are never read. A login is bound only when `logins` gives it (the hub pre-fills the proposed
+ones for the admin to check); TM4's four seeded accounts arrive deactivated with none.
+Re-running is safe: person ids derive from the commons id and the TM4 name.
+
+```ts
+CommonsPlan = {folder, commons_id: string | null, name,
+               settings: {section, key, value}[],   // only what differs from the defaults
+               templates: string[],                 // structures beyond TM4's five
+               people: {tm4_name, name, initials, email, level, role, login, seeded}[],
+               plugins: string[],                   // to approve (studio.approve_plugins)
+               notes: string[]}                     // what TM5 cannot hold, never guessed
+CommonsImport = {studio: StudioStatus, made: boolean, settings: number, templates: string[],
+                 people: {...person, id, bound_login, state}[], plugins: string[],
+                 notes: string[]}
+```
 
 #### `records.history`
 `{handle, record_id}` → `{history: HistoryEntry[]}`. The record's creation, then every change

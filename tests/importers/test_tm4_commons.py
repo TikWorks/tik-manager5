@@ -1,0 +1,162 @@
+"""A TM4 commons becomes a studio; TM4 projects import bound to it (TM5-126)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from io import StringIO
+from pathlib import Path
+
+import pytest
+
+from tik_manager5.cli import main
+from tik_manager5.engine import Principal, tm4_commons
+from tik_manager5.engine import identity as identity_module
+from tik_manager5.engine.grants import Rights
+from tik_manager5.engine.people import People
+from tik_manager5.engine.settings import STUDIO_RECORD_ID, Studio, UserSettings
+from tik_manager5.importers.tm4 import run_import
+
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "tm4"
+
+
+@pytest.fixture
+def login(monkeypatch):
+    state = {"login": "arda"}
+    monkeypatch.setattr(identity_module, "os_login", lambda: state["login"])
+    return state
+
+
+@pytest.fixture
+def commons(tmp_path):
+    folder = tmp_path / "commons"
+    shutil.copytree(FIXTURES / "commons", folder)
+    (folder / "management_settings.json").write_text(json.dumps({"commons_id": "abc123"}))
+    users = json.loads((folder / "users.json").read_text())
+    users["Generic"] = {"initials": "gn", "pass": "secret-hash", "permissionLevel": 1}
+    (folder / "users.json").write_text(json.dumps(users))
+    (folder / "category_definitions.json").write_text(
+        json.dumps({"Groom": {"type": "asset", "validations": [], "extracts": [], "color": "x"}})
+    )
+    (folder / "preview_settings.json").write_text(
+        json.dumps({"Resolution": [1280, 720], "Codec": 12, "Bogus": 1})
+    )
+    structures = json.loads((folder / "structures.json").read_text())
+    structures["film"] = {"name": "film", "subs": []}
+    (folder / "structures.json").write_text(json.dumps(structures))
+    (folder / "plugins").mkdir()
+    (folder / "plugins" / "naming.py").write_text("# a TM4 plugin\n")
+    return folder
+
+
+def test_plan_reads_without_passwords_or_writes(commons, capsys):
+    before = {p: p.read_bytes() for p in commons.rglob("*") if p.is_file()}
+    plan = tm4_commons.read_commons(commons)
+    assert plan.commons_id == "abc123"
+    people = {p.tm4_name: p for p in plan.people}
+    assert people["Arda Kutlu"].role == "admin" and people["Arda Kutlu"].login == "arda.kutlu"
+    assert people["Anil"].role == "artist" and not people["Anil"].seeded
+    assert people["Admin"].seeded and people["Generic"].seeded and people["Admin"].login == ""
+    planned = json.dumps(plan.to_dict())
+    assert "7110eda4" not in planned and "secret" not in planned
+    sections = {(s, k) for s, k, _v in plan.settings}
+    assert ("categories", "Groom") in sections and ("preview", "resolution") in sections
+    assert any("Bogus" in n for n in plan.notes) and any("color" in n for n in plan.notes)
+    assert list(plan.templates) == ["film"] and plan.plugins == ["plugins/naming.py"]
+
+    assert main(["studio", "import-tm4", str(commons), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "person Arda Kutlu: admin (TM4 level 3), login? arda.kutlu" in out
+    assert "person Generic: artist (TM4 level 1), seeded, arrives deactivated" in out
+    assert "plugin plugins/naming.py: needs approval" in out
+    assert {p: p.read_bytes() for p in commons.rglob("*") if p.is_file()} == before
+
+
+def test_import_makes_the_studio_people_and_roles(commons, login, capsys):
+    args = ["studio", "import-tm4", str(commons), "--name", "Studio X", "--login", "Anil=anil"]
+    assert main([*args, "--login", "Arda Kutlu=arda"]) == 0
+    out = capsys.readouterr().out
+    assert "Made studio Studio X" in out and "wait for approval" in out
+    studio = Studio(commons, identity_module.login_principal(), max_age=0)
+    assert studio.record().meta["tm4"]["commons_id"] == "abc123"
+    assert tm4_commons.studio_commons_id(studio) == "abc123"
+    people = People(studio)
+    anil = people.by_login("anil")
+    assert anil.name == "Anil" and "tm4:Anil" in anil.aliases
+    # The founder (login arda) is the TM4 user Arda Kutlu: matched, not duplicated.
+    arda = people.by_login("arda")
+    assert arda.email == "arda@example.com" and "tm4:Arda Kutlu" in arda.aliases
+    admin = people.by_name("Admin (inactive)") or next(
+        p for p in people.list() if p.name == "Admin"
+    )
+    assert not admin.active and not admin.aliases and not admin.logins
+    assert Rights(studio).role_names(Principal("anil")) == ["artist"]
+    assert studio.values("categories")["Groom"]["type"] == "asset"
+    assert studio.values("preview")["resolution"] == [1280, 720]
+    template = json.loads((commons / "templates" / "tm4_structures.json").read_text())
+    assert list(template) == ["film"]
+
+    # Running it again writes nothing new and keeps the same people.
+    count = len(people.list())
+    assert main([*args, "--json"]) == 0
+    done = json.loads(capsys.readouterr().out)
+    assert not done["made"] and done["settings"] == 0
+    assert len(People(Studio(commons, identity_module.login_principal(), max_age=0)).list()) == (
+        count
+    )
+
+
+def test_an_existing_studio_gets_the_commons_id_and_matches_people(tmp_path, commons, login):
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    made = Studio.init(folder, "Existing", identity_module.login_principal())
+    People(made).add("Anil", logins=["anil"])
+    plan = tm4_commons.read_commons(commons)
+    done = tm4_commons.import_commons(plan, folder, identity_module.login_principal())
+    assert not done["made"]
+    states = {p["tm4_name"]: p["state"] for p in done["people"]}
+    assert states["Anil"] == "matched an existing person"
+    studio = Studio(folder, identity_module.login_principal(), max_age=0)
+    assert studio._fresh().index.value(STUDIO_RECORD_ID, "tm4_commons")["commons_id"] == "abc123"
+    assert tm4_commons.studio_commons_id(studio) == "abc123"
+
+
+def _import_project(tmp_path, settings):
+    project = tmp_path / "proj"
+    shutil.copytree(FIXTURES / "clean", project)
+    (project / "tikDatabase" / "project_settings.json").write_text(json.dumps(settings))
+    out = StringIO()
+    meta = tmp_path / "meta"
+    code = run_import([str(project), "--metadata-root", str(meta)], out=out)
+    assert code in (0, 1)
+    return project, meta, out.getvalue()
+
+
+def test_a_locked_tm4_project_imports_bound_to_its_studio(tmp_path, commons, login):
+    from tik_manager5.engine import Engine
+    from tik_manager5.engine.auth import AllowAllPolicy
+
+    # Not imported yet: the project says what to do instead of guessing.
+    _p, _m, out = _import_project(tmp_path / "a", {"commons_id": "abc123"})
+    assert "import it first" in out
+    assert main(["studio", "import-tm4", str(commons), "--login", "Arda Kutlu=arda"]) == 0
+    UserSettings.load().set("general", "studio_folder", str(commons))
+    project, meta, out = _import_project(tmp_path / "b", {"commons_id": "abc123"})
+    assert "bound to studio commons and accepted by it" in out
+    engine = Engine.open(project, Principal("arda"), AllowAllPolicy(), metadata_root=meta)
+    bound = engine.index.value(engine.ctx.project_id(), "studio")
+    assert bound["uid"] == Studio(commons, Principal("arda")).uid
+    names = tm4_commons.author_names(engine)
+    assert names["Arda Kutlu"] == "Arda Kutlu"
+    assert names["Admin"] == "unknown (TM4: Admin)"
+    assert names["Anil"] == "Anil"
+
+
+def test_an_unrestricted_tm4_project_is_personal(tmp_path, login):
+    from tik_manager5.engine import Engine
+    from tik_manager5.engine.auth import AllowAllPolicy
+
+    project, meta, out = _import_project(tmp_path, {})
+    assert "unrestricted: imported as a personal project" in out
+    engine = Engine.open(project, Principal("arda"), AllowAllPolicy(), metadata_root=meta)
+    assert engine.index.value(engine.ctx.project_id(), "studio") is None

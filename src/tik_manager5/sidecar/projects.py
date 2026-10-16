@@ -375,6 +375,8 @@ class ImportJob:
     skipped: dict[str, int] = field(default_factory=dict)
     problems: list[dict[str, Any]] = field(default_factory=list)
     error: dict[str, Any] | None = None
+    #: Which studio the imported project is bound to, as a sentence (TM5-126).
+    studio: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -390,6 +392,7 @@ class ImportJob:
                 "skipped": dict(sorted(self.skipped.items())),
                 "problems": list(self.problems),
                 "error": self.error,
+                "studio": self.studio,
             }
 
 
@@ -409,11 +412,27 @@ def _run_import(job: ImportJob, importer, store, principal_id: str) -> None:
             job.state = "failed"
             job.error = {"message": mapped["message"], "type": mapped["data"]["type"]}
         return
+    studio = _bind_import(job, importer, store, principal_id)
     with job.lock:
         job.created = dict(result.created)
         job.skipped = dict(result.skipped)
         job.problems = [_problem_dict(x) for x in result.problems]
+        job.studio = studio
         job.state = "done"
+
+
+def _bind_import(job: ImportJob, importer, store, principal_id: str) -> str:
+    """Bind the import as TM4 had it: to the studio imported from its commons, or personal
+    (TM5-126). A failure is a sentence, never a failed import."""
+    from tik_manager5.engine import Engine, Principal
+    from tik_manager5.engine.auth import AllowAllPolicy
+    from tik_manager5.engine.tm4_commons import bind_imported_project
+
+    try:
+        engine = Engine(store, Path(job.tm4_path), Principal(principal_id), AllowAllPolicy())
+        return bind_imported_project(engine, importer.model.settings)
+    except Exception as exc:  # noqa: BLE001
+        return f"not bound ({exc}); bind it in the hub's Settings > Studio"
 
 
 @method(

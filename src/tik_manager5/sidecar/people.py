@@ -61,7 +61,8 @@ def _people(api: SidecarApi, p: dict[str, Any]) -> People:
     "access.whoami",
     "Who acts here and how they were found (a studio person by login, a newcomer, the "
     "login for a personal project, or a request the access mode honoured), the studio, the "
-    "access mode with its fixed label, and the chip text every client shows.",
+    "access mode with its fixed label, the chip text every client shows, and (for an open "
+    "project) ``names``: how to show each author id, alias or TM4 user (TM5-126).",
     (Param("handle", "string", required=False, nullable=True, description="An open project."),),
     result="Whoami",
 )
@@ -76,7 +77,9 @@ def _whoami(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             principal = engine.principal
             chip = engine.chip()
             role = role_label(engine)
+            authors = _author_names(engine)
     else:
+        authors = {}
         studio = studio_for(api, p)
         mode = "open"
         if studio is not None and studio.record() is not None:
@@ -103,7 +106,17 @@ def _whoami(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         "mode_label": MODE_LABELS.get(mode, mode),
         "role": role,
         "chip": chip,
+        "names": authors,
     }
+
+
+def _author_names(engine) -> dict[str, str]:
+    from tik_manager5.engine.tm4_commons import author_names
+
+    try:
+        return author_names(engine)
+    except Exception:  # noqa: BLE001 - names are a nicety; ids still show
+        return {}
 
 
 @method(

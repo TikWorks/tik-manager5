@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QPushBut
 
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.display import set_author_names
 from tik_manager5_hub.views.studio_page import studio_state_text
 
 
@@ -152,6 +153,7 @@ class PersonChip(QPushButton):
 
     def show_whoami(self, whoami: dict[str, Any] | None) -> None:
         self.whoami = whoami
+        set_author_names((whoami or {}).get("names"))
         self.setText(person_chip_text(whoami))
         if not whoami:
             self.setToolTip("")

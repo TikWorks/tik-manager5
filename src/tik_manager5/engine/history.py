@@ -22,14 +22,15 @@ from tik_manager5.core.records import Record
 __all__ = ["history"]
 
 
-def _name(rights, principal_id: str) -> str:
+def _name(rights, principal_id: str, names: dict[str, str] | None = None) -> str:
+    fallback = (names or {}).get(principal_id, principal_id)
     if rights is None:
-        return principal_id
+        return fallback
     try:
         person = rights.person_for(principal_id)
     except Exception:  # noqa: BLE001 - a studio that cannot be read names nobody
         person = None
-    return person.display_name if person is not None else principal_id
+    return person.display_name if person is not None else fallback
 
 
 def _actor(record: Record) -> str:
@@ -120,6 +121,12 @@ def history(engine, record_id: str) -> list[dict[str, Any]]:
             rights = Rights(engine.studio(), engine)
     except Exception:  # noqa: BLE001
         rights = None
+    try:
+        from tik_manager5.engine.tm4_commons import author_names
+
+        names = author_names(engine)
+    except Exception:  # noqa: BLE001
+        names = {}
     annotations = [
         a for f in index.annotated_fields(record_id, "") for a in index.annotations(record_id, f)
     ]
@@ -135,7 +142,7 @@ def history(engine, record_id: str) -> list[dict[str, Any]]:
             "field": "",
             "value": record.body.get("name", record.body.get("number", "")),
             "by": record.created_by,
-            "by_name": _name(rights, record.created_by),
+            "by_name": _name(rights, record.created_by, names),
             "host": record.host,
             "at": record.created_at,
             "actor": _actor(record),
@@ -153,7 +160,7 @@ def history(engine, record_id: str) -> list[dict[str, Any]]:
                 "field": field,
                 "value": annotation.body.get("value"),
                 "by": annotation.created_by,
-                "by_name": _name(rights, annotation.created_by),
+                "by_name": _name(rights, annotation.created_by, names),
                 "host": annotation.host,
                 "at": annotation.created_at,
                 "actor": _actor(annotation),

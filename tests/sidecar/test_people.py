@@ -182,3 +182,26 @@ def test_plugin_approval_and_history(rpc, login, tmp_path):
     assert [h["change"] for h in history["history"]][:1] == ["created"]
     tags = [h for h in history["history"] if h["field"] == "tag"]
     assert tags and tags[0]["by_name"] == "arda" and tags[0]["host"]
+
+
+def test_import_tm4_commons(rpc, login, tmp_path):
+    # TM5-126 over the sidecar: the plan first, then the import with confirmed logins.
+    import json
+    import shutil
+    from pathlib import Path
+
+    commons = tmp_path / "commons"
+    shutil.copytree(Path(__file__).parent.parent / "fixtures" / "tm4" / "commons", commons)
+    (commons / "management_settings.json").write_text(json.dumps({"commons_id": "abc123"}))
+    plan = rpc.call("studio.import_tm4", {"commons": str(commons), "dry_run": True})
+    assert plan["commons_id"] == "abc123" and not (commons / ".tik-studio").exists()
+    assert {p["tm4_name"]: p["login"] for p in plan["people"]}["Arda Kutlu"] == "arda.kutlu"
+    done = rpc.call(
+        "studio.import_tm4",
+        {"commons": str(commons), "logins": {"Arda Kutlu": "arda", "Anil": "anil"}},
+    )
+    assert done["made"] and done["studio"]["name"] == "commons"
+    states = {p["tm4_name"]: p["state"] for p in done["people"]}
+    assert states["Admin"].endswith("(TM4's seeded account)")
+    assert states["Arda Kutlu"] == "matched an existing person"
+    assert {p["tm4_name"]: p["bound_login"] for p in done["people"]}["Anil"] == "anil"

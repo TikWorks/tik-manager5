@@ -724,4 +724,7 @@ class ImportTM4Dialog(_Dialog):
         created = (self.imported or {}).get("created") or {}
         parts = [_counted(n, k) for k, n in created.items() if n]
         name = os.path.basename(os.path.normpath(self.project_root))
-        return f"Imported {name}: {', '.join(parts) or 'nothing new'}"
+        text = f"Imported {name}: {', '.join(parts) or 'nothing new'}"
+        # Bound to the studio of its TM4 commons, personal, or what to do (TM5-126).
+        studio = str((self.imported or {}).get("studio") or "")
+        return f"{text}. {studio[:1].upper()}{studio[1:]}." if studio else text

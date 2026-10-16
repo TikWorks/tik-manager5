@@ -165,3 +165,40 @@ def test_history_and_plugin_approval(qtbot, window, studio_world, login, dialogs
     assert page.approve(everything=True)
     page = settings.pages["studio/plugin-approval"]
     assert page.table.item(0, 2).text() == "Approved"
+
+
+def test_import_a_tm4_commons(qtbot, window, tmp_path, login):
+    # TM5-126: Settings > Studio > Studio offers the import; the dialog shows the plan and
+    # imports with the logins as corrected.
+    import json
+    import shutil
+    from pathlib import Path
+
+    from tik_manager5_hub.views.display import set_author_names, version_meta
+    from tik_manager5_hub.views.tm4_commons_dialog import ImportCommonsDialog, plan_summary
+
+    commons = tmp_path / "commons"
+    fixtures = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "tm4" / "commons"
+    shutil.copytree(fixtures, commons)
+    (commons / "management_settings.json").write_text(json.dumps({"commons_id": "abc123"}))
+    UserSettings.load().set("general", "studio_folder", str(commons))
+    settings = _dialog(qtbot, window, "studio/studio")
+    assert settings.pages["studio/studio"].import_button.text() == "Import a TM4 commons..."
+
+    dialog = ImportCommonsDialog(window.api, str(commons), parent=window)
+    qtbot.addWidget(dialog)
+    assert plan_summary(dialog.plan).startswith("3 people")
+    rows = {dialog.table.item(r, 0).text(): r for r in range(dialog.table.rowCount())}
+    assert dialog.table.item(rows["Admin"], 2).text() == "none"
+    assert dialog.logins["Arda Kutlu"].text() == "arda.kutlu"
+    dialog.logins["Arda Kutlu"].setText("arda")
+    dialog.logins["Anil"].setText("")
+    assert dialog.run() and dialog.result_["made"]
+    bound = {p["tm4_name"]: p["bound_login"] for p in dialog.result_["people"]}
+    assert bound["Anil"] == ""
+
+    set_author_names({"Admin": "unknown (TM4: Admin)"})
+    try:
+        assert version_meta({"created_by": "Admin"}).startswith("unknown (TM4: Admin)")
+    finally:
+        set_author_names({})

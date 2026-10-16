@@ -10,7 +10,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QWidget,
+)
 
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.theme import set_role
@@ -88,6 +96,20 @@ class StudioPage(_Page):
             row_holder.setLayout(line)
             line.setContentsMargins(0, 0, 0, 0)
             self.add(row_holder)
+        if status.get("reachable") and not status.get("damaged"):
+            self.import_button = QPushButton("Import a TM4 commons...")
+            self.import_button.setToolTip(
+                "Bring a Tik Manager 4 commons in: its settings, structures, users and their "
+                "levels. TM4 projects locked to it then import bound to this studio."
+            )
+            self.import_button.clicked.connect(self.import_tm4)
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(self.import_button)
+            line.addStretch(1)
+            holder = QWidget()
+            holder.setLayout(line)
+            self.add(holder)
         self._add_known()
         self.finish()
 
@@ -134,6 +156,27 @@ class StudioPage(_Page):
             self.dialog.show_problem(exc.message)
             return
         self.dialog.reload("studio/studio")
+
+    def import_tm4(self, commons: str | None = None) -> bool:
+        """Pick a TM4 commons, check the plan and the logins, import (TM5-126). Into this
+        studio when the folder is one, else the commons folder becomes the studio."""
+        from tik_manager5_hub.views.tm4_commons_dialog import ImportCommonsDialog
+
+        if commons is None:
+            commons = QFileDialog.getExistingDirectory(self, "The TM4 commons folder")
+        if not commons:
+            return False
+        into = self.status.get("folder") if self.status.get("exists") else None
+        try:
+            dialog = ImportCommonsDialog(self.dialog.api, commons, into, self)
+        except HubError as exc:
+            self.dialog.show_problem(f"Could not read the commons: {exc.message}")
+            return False
+        self.last_import = dialog
+        if not dialog.exec():
+            return False
+        self.dialog.reload("studio/studio")
+        return True
 
     def create(self) -> bool:
         name = self.name_edit.text().strip() if self.name_edit is not None else ""

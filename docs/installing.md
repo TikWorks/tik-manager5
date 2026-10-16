@@ -436,6 +436,26 @@ password or a password hash on a share.
 | **Gateway** (external seats today; studio members in Phase 2) | Real sign-in, a 403 for everything outside the person's view, immediate revocation and an audit log of every request. | Staff who can still write the share directly are only under guardrails until the share's permissions make the gateway the only writer. |
 | **Server** (Phase 3) | The server is the only writer of project records and publish folders; artists have read-only access to the share. The only setup that also holds against insiders. | |
 
+### Coming from Tik Manager 4
+
+Turn the TM4 commons into the studio first, then import the projects:
+
+```
+tik studio import-tm4 "\\nas\tik_commons" --dry-run
+tik studio import-tm4 "\\nas\tik_commons" --name "Studio X" --login "Arda Kutlu=arda" --login Anil=anil
+tik import-tm4 "\\nas\projects\Show"
+```
+
+The dry run lists every TM4 user with the role their level becomes (0 Observer, 1 Artist, 2
+Lead, 3 Admin) and a proposed login. Confirm or correct each with `--login TM4NAME=LOGIN`
+(`--accept-proposed-logins` takes them all); a user without one is bound later on the People
+page when they first sign in. Passwords are never read. TM4's seeded Admin, Experienced,
+Generic and Observer accounts arrive deactivated. Category definitions, metadata, preview
+settings and extra structures come along; anything TM5 cannot hold is listed. TM4 plugins in
+the commons wait for approval (`tik studio approve-plugins`). A project TM4 locked to the
+commons then imports bound to this studio; an unrestricted one imports as personal. The hub
+does the first step in **Settings > Studio > Import a TM4 commons...**.
+
 ### Hardening the studio folder
 
 Guardrails trust everyone who can write the studio folder, since its records are just
