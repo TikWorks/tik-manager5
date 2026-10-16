@@ -299,6 +299,10 @@ class PublishTicket:
     work_version_id: str
     directory: Path
     rel_dir: str
+    #: Local work (decision 0014): ``direct`` (files written at the studio), ``staged``
+    #: (extracted on this machine, recorded once the package is at the studio) or
+    #: ``cached`` (recorded now with ``storage: local``, sent later).
+    mode: str = "direct"
 
 
 @dataclass(frozen=True)
@@ -313,6 +317,9 @@ class Publishing:
     def __init__(self, ctx: EngineContext, projects):
         self.ctx = ctx
         self.projects = projects
+        #: Local work (``tik_manager5.localization.Localizer``), set by the engine; None:
+        #: every publish is made at the studio.
+        self.local = None
 
     # Publishes -----------------------------------------------------------
     def publish_of(self, work_id: str) -> Record | None:
@@ -353,13 +360,20 @@ class Publishing:
         stream = publish_id_for(work_version.parent_id or "")
         return self.ctx.store.highest_claimed(stream) + 1
 
-    def prepare_publish(self, work_version_id: str, principal: Principal) -> PublishTicket:
-        """Claim the next publish version number and create its package directory."""
+    def prepare_publish(
+        self, work_version_id: str, principal: Principal, *, local: bool = True
+    ) -> PublishTicket:
+        """Claim the next publish version number and create its package directory.
+        ``local=False`` publishes at the studio whatever this machine's local work says
+        (an accepted submission)."""
         self.ctx.authorize(principal, "publish", work_version_id)
         work_version = self.ctx.get(work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
         names = self.ctx.work_path_names(work)
         naming.publish_dir(*names)  # a bad name raises before anything is written
+        mode, area = "direct", None
+        if local and self.local is not None:
+            mode, area = self.local.publish_mode(work)  # refuses before the claim
         publish = self._publish_for(principal, work)
 
         token = new_id()
@@ -367,7 +381,12 @@ class Publishing:
             publish.id, token, principal.id, extra={"kind": "publish_version"}
         )
         rel_dir = naming.publish_version_dir(*names, claim.number)
-        directory = self.ctx.abs_path(rel_dir)
+        if mode == "staged" and area is not None:
+            directory = area.staging / publish.id / f"v{claim.number:03d}"
+        elif mode == "cached" and area is not None:
+            directory = area.path(rel_dir)
+        else:
+            directory = self.ctx.abs_path(rel_dir)
         directory.mkdir(parents=True, exist_ok=True)
         return PublishTicket(
             publish_id=publish.id,
@@ -376,6 +395,7 @@ class Publishing:
             work_version_id=work_version_id,
             directory=directory,
             rel_dir=rel_dir,
+            mode=mode,
         )
 
     def commit_publish(
@@ -478,6 +498,8 @@ class Publishing:
         kept = self._package_thumbnail(ticket, work_version, thumbnail)
         if kept is not None:
             body["thumbnail"], body["thumbnail_sha256"] = kept
+        if ticket.mode == "cached":
+            body["storage"] = "local"  # write-once: the package is on this machine
         manifest = {
             "schema_version": 1,
             "publish_version_id": publish_version_id,
@@ -488,6 +510,10 @@ class Publishing:
         if trees:
             manifest["files"] = trees
         (ticket.directory / MANIFEST_NAME).write_bytes(canonical.dumps(manifest))
+        if ticket.mode == "staged" and self.local is not None:
+            # The whole package, manifest included, reaches the studio verified before
+            # anyone can see the record; a failure leaves an abandoned number and no record.
+            self.local.deliver_staged(ticket, entries)
 
         record = self.ctx.write(
             Record.new("publish_version", publish.id, principal.id, body, id=publish_version_id)
@@ -499,13 +525,19 @@ class Publishing:
             and self.ctx.shared_setting("publish", "auto_live") == "clean"
             and self.ctx.store.read_pointer(live_pointer(publish.id)) is not None
         )
-        if held:
+        if ticket.mode == "cached":
+            LOG.info("v%03d is on this machine: live moves when it is sent", ticket.number)
+        elif held:
             LOG.info("v%03d ignored a check: live stays where it is", ticket.number)
         else:
             streams.advance_pointer(
                 self.ctx.store, live_pointer(publish.id), record.id, ticket.number, self._number_of
             )
         self.refresh_stable_paths(publish.id)
+        if ticket.mode == "staged":
+            import shutil
+
+            shutil.rmtree(ticket.directory, ignore_errors=True)
         return record
 
     def publish(
@@ -528,7 +560,7 @@ class Publishing:
         ``elements`` may be a callable (the extractors) that receives the package
         directory, writes into it and returns ``(role, path)`` pairs.
         """
-        ticket = self.prepare_publish(work_version_id, principal)
+        ticket = self.prepare_publish(work_version_id, principal, local=submission is None)
         try:
             spec = elements(ticket.directory) if callable(elements) else elements
             return self.commit_publish(
@@ -612,7 +644,12 @@ class Publishing:
                 sha, size, files = hash_tree(full)
             else:
                 sha, size = hash_file(full)
-            entry = {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
+            entry = {
+                "role": role,
+                "path": self._package_rel(ticket, full),
+                "sha256": sha,
+                "size": size,
+            }
             info = meta if isinstance(meta, Mapping) else {}
             # What made it and what it is (TM4's .tpub element type and suffix, TM5-167).
             if isinstance(info.get("extractor"), str) and info["extractor"]:
@@ -656,7 +693,24 @@ class Publishing:
         except OSError as exc:
             LOG.warning("could not keep the publish thumbnail: %s", exc)
             return None
-        return self.ctx.rel_path(target), sha
+        return self._package_rel(ticket, target), sha
+
+    def _package_rel(self, ticket: PublishTicket, path: Path) -> str:
+        """A path in the package as the record keeps it: project-relative, also while the
+        package is on this machine (staged or cached)."""
+        if ticket.mode == "direct":
+            return self.ctx.rel_path(path)
+        root = Path(os.path.abspath(ticket.directory))
+        inside = Path(os.path.abspath(path)).relative_to(root).as_posix()
+        return ticket.rel_dir if inside == "." else f"{ticket.rel_dir}/{inside}"
+
+    def unsent(self, record: Record) -> bool:
+        """A cached publish version whose package is not at the studio yet (decision
+        0014): live does not move to it, Set Live and Promote refuse it."""
+        if record.body.get("storage") != "local":
+            return False
+        value = self.ctx.index.value(record.id, "storage")
+        return not (isinstance(value, Mapping) and value.get("state") == "origin")
 
     def _number_of(self, record_id: str) -> int | None:
         record = self.ctx.index.find(record_id)
@@ -763,7 +817,9 @@ class Publishing:
                     continue
                 record = self._pointed(pointer(publish_id), publish_id)
                 if record is None and branch == "live":  # as resolve: the highest one
-                    found = self.ctx.index.publish_versions(publish_id)
+                    found = [
+                        r for r in self.ctx.index.publish_versions(publish_id) if not self.unsent(r)
+                    ]
                     record = max(found, key=lambda r: int(r.body["number"]), default=None)
                 if record is None:
                     sp.remove_stable_folder(folder, branch)
@@ -785,6 +841,11 @@ class Publishing:
             raise PublishError(f"publish version v{int(record.body['number']):03d} is deleted")
         if self.ctx.index.is_deleted(record.parent_id or ""):
             raise PublishError(f"the publish of v{int(record.body['number']):03d} is deleted")
+        if self.unsent(record):
+            raise PublishError(
+                f"publish version v{int(record.body['number']):03d} is only on "
+                f"{record.host or 'another machine'}; send it to the studio first"
+            )
         name = pointer(record.parent_id or "")
         for _ in range(_MAX_PROMOTE_ATTEMPTS):
             current = self.ctx.store.read_pointer(name)
@@ -842,7 +903,12 @@ class Publishing:
         pointed = self._pointed(live_pointer(publish_id), publish_id)
         if pointed is not None:
             return pointed
-        live = self.ctx.index.publish_versions(publish_id)
+        # A cached publish version not sent yet is only for the machine that holds it.
+        live = [
+            r
+            for r in self.ctx.index.publish_versions(publish_id)
+            if not (self.unsent(r) and r.host != self.ctx.host)
+        ]
         return live[-1] if live else None
 
     def consumers_of(self, publish_version_id: str, principal: Principal) -> list[Record]:

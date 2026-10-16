@@ -1305,6 +1305,10 @@ class Session:
         result.details = details + list(self.plugin_errors) + result.details
         if result.ok and self._sealed:
             result.message = " ".join([result.message] + self._sealed)
+        published = getattr(result, "publish_version", None)
+        if result.ok and published is not None and published.body.get("storage") == "local":
+            # Cache Publish Files (decision 0014): say where it is.
+            result.message += " It is on this machine (not sent to the studio)."
         if result.ok:
             # What the engine's publish hooks said (a production tracker comment, say).
             for line in getattr(self.engine, "publish_messages", None) or []:

@@ -316,6 +316,23 @@ number; only its file may live on one machine.
   copies to a hidden temp beside the target, checks size and sha256, links it into place
   without overwriting, and only then writes the `storage` annotation; it is safe to repeat.
   With `send_source_on_publish` a publish sends its source work version too.
+- Publishes from local work. While localization is on, a publish is **staged**
+  (`publish_staging: local_then_send`, the default): the package is extracted into
+  `<area>/.staging/<publish id>/v<NNN>/`, copied beside its place at the studio as a hidden
+  folder, every element checked against its sha256 and renamed into place in one step; only
+  then are the publish version record written, the claim promoted and `live` moved. A
+  failed or killed upload leaves an abandoned number and no record. With Cache Publish Files
+  (the policy's and the artist's `cache_publishes`) a publish is **cached**: the package
+  stays in `<area>/<package folder>`, the record is written at once with `storage: "local"`,
+  `live` does not move, Set Live and Promote refuse it, other machines' `resolve` skips it,
+  and tracker posts and other publish hooks wait. Sending it (`Engine.send`) copies the whole
+  package the same verified way, writes `storage` `{state: origin, size, elements, machine}`,
+  moves `live` forward only, and runs the hooks. Element paths are always project-relative.
+  An accepted submission always publishes at the studio.
+- The TM4 importer maps a work version or `.tpub` that TM4 localized and never synced
+  (its file not in the project) to `storage: "local"`; `meta.tm4.localized` is kept but
+  never TM4's absolute `localized_path`. Such a publish version is never made live or
+  promoted, and the report lists each one (`localized`) with TM4's cache path.
 - `sync_request` (on a work or publish version): `{note}`, Ask to Send. A log like `note`:
   every request is kept, and a send satisfies them all. Needs `read_files`
   (`request_send`).

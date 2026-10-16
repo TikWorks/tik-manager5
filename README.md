@@ -112,5 +112,6 @@ allowing it, an artist turns on Settings > User > Localization and works in a Lo
 Folder on their own disk; only what is needed is sent to the project folder.
 `tik local status PROJECT_ROOT` shows what is in effect and where each value comes from;
 `tik local send PROJECT_ROOT --all` sends every version saved on this machine, verified.
+Publishes are extracted locally and recorded only once the whole package is at the studio.
 
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.

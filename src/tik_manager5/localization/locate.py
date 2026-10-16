@@ -159,6 +159,34 @@ class Localizer:
         area.ensure(self.engine.project_root, self.engine.ctx.host)
         return area
 
+    def publish_mode(self, record: Record | None = None) -> tuple[str, LocalArea | None]:
+        """How a publish is made on this machine (``PUBLISH_MODES``) and the area it uses:
+        ``cached`` with Cache Publish Files in effect, ``staged`` while localization is on
+        and ``publish_staging`` is ``local_then_send``, else ``direct``. Raises
+        ``LocalCacheProblem`` before anything is claimed when the folder cannot take it."""
+        found = self.effective()
+        if not found.enabled:
+            return "direct", None
+        if found.cache_publishes:
+            return "cached", self._ready_area(record)
+        if found.publish_staging == "local_then_send":
+            return "staged", self._ready_area(record)
+        return "direct", None
+
+    def deliver_staged(self, ticket: Any, elements: Iterable[Mapping[str, Any]]) -> Path:
+        """Put a staged publish's whole package at the studio, verified, before its record
+        is written (``tik_manager5.localization.publish.deliver_package``)."""
+        from tik_manager5.localization.publish import deliver_package
+
+        return deliver_package(
+            self.engine,
+            Path(ticket.directory),
+            ticket.rel_dir,
+            elements,
+            presence_on=ticket.publish_id,
+            label=f"sending publish v{int(ticket.number):03d}",
+        )
+
     def remember(self, record: Record, path: Path, role: str = "") -> None:
         """Note a local copy in the local files DB (never fails the caller)."""
         try:

@@ -1095,3 +1095,26 @@ def test_send_to_studio_without_a_context(session):
     result = session.send_to_studio()
     assert not result.ok and "not a Tik Manager work version" in result.message
     assert session.local_state() is None
+
+
+def test_publishes_from_local_work(session, project, handler, monkeypatch, tmp_path):
+    """TM5-134: staged by default; with Cache Publish Files the DCC says it stayed here."""
+    from tik_manager5.engine.settings import UserSettings
+
+    engine = _go_local(project, monkeypatch, tmp_path)
+    start(session, project)
+    staged = session.publish("first")
+    assert staged.ok, staged.message
+    assert "on this machine" not in staged.message
+    element = staged.publish_version.body["elements"][0]["path"]
+    assert (project["root"] / element).is_file()
+    engine.set_setting("localization", "cache_publishes", True)
+    UserSettings.load().set("local_cache", "cache_publishes", True)
+    engine.local.forget_settings()
+    handler.modified = True
+    cached = session.publish("second")
+    assert cached.ok, cached.message
+    assert cached.message.endswith("It is on this machine (not sent to the studio).")
+    assert any("wait until it is sent" in d for d in cached.details)
+    element = cached.publish_version.body["elements"][0]["path"]
+    assert not (project["root"] / element).exists()

@@ -176,6 +176,7 @@ class Engine:
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
         self.work_versions.local = self.local
         self.publishing = Publishing(self.ctx, self.projects)
+        self.publishing.local = self.local
         self.works = Works(self.ctx, self.projects, self.work_versions)
         self._metadata = Metadata(self.ctx, self.projects)
         self._conflicts = Conflicts(self.ctx, self.projects)
@@ -954,6 +955,15 @@ class Engine:
     def _after_publish(self, record: Record) -> None:
         self.publish_messages = []
         self._send_source(record)
+        if self.publishing.unsent(record):
+            # A cached publish version (decision 0014): tracker posts and the other hooks
+            # wait until its package is at the studio; the send runs them.
+            number = int(record.body.get("number", 0))
+            self.publish_messages.append(
+                f"Publish v{number:03d} is on this machine; tracker posts and live wait "
+                "until it is sent to the studio."
+            )
+            return
         for hook in list(self.publish_hooks):
             try:
                 line = hook(self, record)

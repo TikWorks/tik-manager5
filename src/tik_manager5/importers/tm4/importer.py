@@ -326,7 +326,10 @@ class TM4Importer:
             publish_id = result.id_map.get(f"publish:{work.source}")
             if publish_id is None:
                 continue
-            active = [pv for pv in by_work.get(work.key, []) if not pv.deleted]
+            # A publish version only in a TM4 local cache is never live or promoted here.
+            active = [
+                pv for pv in by_work.get(work.key, []) if not pv.deleted and not pv.local_only
+            ]
             flagged = [pv for pv in active if pv.live]
             choice = flagged[-1] if flagged else max(active, key=lambda pv: pv.number, default=None)
             if choice is not None:
@@ -549,12 +552,16 @@ class _Builder:
             "inputs": [],
             "workstation": v.workstation,
         }
+        if v.localized and not v.file_exists:
+            # TM4's Localization, never synced (decision 0014): only on its workstation.
+            # The record keeps the project-relative path, never TM4's absolute one.
+            body["storage"] = "local"
         tm4 = {
             "id": work.tm4_id,
             "path": work.source,
             "index": v.index,
             "original_number": v.original_number if v.original_number != v.number else None,
-            "localized_path": v.localized_path if v.localized else None,
+            "localized": True if v.localized else None,
             "previews": v.previews or None,
             "purgatory_path": v.purgatory_path,
         }
@@ -598,7 +605,9 @@ class _Builder:
                     size = _dir_size(source)
                 elements.append({"role": el.role, "path": el.path, "sha256": sha, "size": size})
             roles = [el.role for el in pub.elements]
+            local = {"storage": "local"} if pub.local_only else {}
             return {
+                **local,
                 "number": pub.number,
                 "author": pub.creator,
                 "work_version_id": ids.get(work_version_key) if work_version_key else None,
@@ -618,6 +627,7 @@ class _Builder:
             "thumbnail": pub.thumbnail,
             "live": pub.live or None,
             "promoted": pub.promoted or None,
+            "localized": True if pub.localized else None,
             "elements": {
                 el.role: {"name": el.name, "bundled": el.bundled, **el.extra} for el in pub.elements
             }

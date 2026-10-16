@@ -588,6 +588,12 @@ what is needed to the project folder on the share. This saves space, time and ba
 7. Click **Send to Studio**. The panel says "Sent v001 to the studio." and the button goes
    away. The file is now in `C:\TikTest\Demo` too. Clicking it again (or running
    `tik local send C:\TikTest\Demo --all`) copies nothing twice.
+8. Click **Publish Scene**. The publish appears at the studio only when it is complete: the
+   package is extracted on this machine first and copied over, checked, in one step.
+9. Optional, Cache Publish Files: in **Project > Localization Policy** tick **Cache Publish
+   Files**, then in **User > Localization** tick **Cache Publish Files** too. Publish again:
+   the panel says "It is on this machine (not sent to the studio)." and the hub does not make
+   it live. Run `tik local send C:\TikTest\Demo --all`: the publish arrives and goes live.
 
 ---
 

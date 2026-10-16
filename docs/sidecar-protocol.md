@@ -1954,7 +1954,8 @@ saved on `host`.
 
 #### `local.send`
 `{handle, record_ids?: Id[], all?: boolean = false}` → `{results: SendResult[]}`. Send to
-Studio. Each version's file is copied from this machine to a hidden temp beside its place
+Studio. A cached publish version sends its whole package and then moves `live` forward and
+runs the publish hooks that waited. Each work version's file is copied from this machine to a hidden temp beside its place
 at the studio (`.<name>.<token>.tiksend`), fsynced, checked by size and sha256, and put in
 place without ever overwriting (a hard link, else a lock and a rename); only then is a
 `storage` annotation `{state: origin, sha256, size, machine}` written. Safe to repeat: when
