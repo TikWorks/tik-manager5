@@ -34,7 +34,7 @@ def test_the_table_answers_names_and_files():
     assert dccs.normalise("substance_painter") == "substance"
     assert dccs.normalise("photoshop cc") == "photoshop"
     assert dccs.normalise("unknown") is None
-    assert dccs.display_name("3dsmax") == "3ds Max" and dccs.display_name("zbrush") == "Zbrush"
+    assert dccs.display_name("3dsmax") == "3ds Max" and dccs.display_name("modo") == "Modo"
     # The engine, the hub and the bridge agree, Nuke Indie's .nkind included.
     assert dcc_for_file("comp/shot.nkind") == "nuke"
     assert dcc_for_file("look.hiplc") == "houdini"
@@ -44,19 +44,19 @@ def test_the_table_answers_names_and_files():
 
 def test_handlers_come_from_the_table_and_can_be_added():
     with pytest.raises(ValueError, match="no Tik Manager handler"):
-        handler_for("zbrush")
+        handler_for("modo")
 
-    class ZBrush(DccHandler):
-        name = "zbrush"
-        formats = [".zpr"]
+    class Modo(DccHandler):
+        name = "modo"
+        formats = [".lxo"]
 
-    register_handler("ZBrush", ZBrush)
+    register_handler("Modo", Modo)
     try:
-        assert isinstance(handler_for("zbrush"), ZBrush)
+        assert isinstance(handler_for("modo"), Modo)
     finally:
         from tik_bridge import handlers
 
-        handlers._REGISTERED.pop("zbrush")
+        handlers._REGISTERED.pop("modo")
     assert handler_for("standalone").name == "standalone"
 
 

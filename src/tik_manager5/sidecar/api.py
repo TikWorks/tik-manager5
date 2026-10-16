@@ -2334,6 +2334,29 @@ def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 @method(
+    "pick.candidates",
+    "A version picker's choices for one work (TM5-168): its publish versions' elements and "
+    "its work versions whose file fits the extensions (a bundle folder offers the first "
+    "fitting file inside), newest first, each with its resolved absolute path. Nothing is "
+    "loaded.",
+    (
+        HANDLE,
+        Param("work_id", "string"),
+        Param("extensions", "array", required=False, default=[], description='[".tr"]; [] any'),
+    ),
+    result="{candidates: PickCandidate[]}",
+)
+def _pick_candidates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.pick import pick_candidates
+
+    project, engine = _engine(api, p)
+    extensions = [e for e in p["extensions"] if isinstance(e, str)]
+    with project.lock:
+        engine.refresh()
+        return {"candidates": pick_candidates(engine, p["work_id"], extensions)}
+
+
+@method(
     "work_versions.context_for_path",
     "The work version whose scene file is this absolute path, or null (outside the "
     "project, unknown or deleted).",

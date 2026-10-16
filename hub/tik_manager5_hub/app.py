@@ -1,11 +1,14 @@
 """Starting the hub.
 
 ``tik-hub [PROJECT_ROOT] [--focus ID] [--runtime-dir DIR] [--smoke] [--version]``
+``tik-hub --pick KIND [--extensions .tr,.trg] [PROJECT_ROOT]``
 
 Also reads ``TIK_PROJECT_ROOT`` and ``TIK_FOCUS_ID``, which a DCC's shelf sets. With
 ``--runtime-dir`` the hub attaches to the DCC whose discovery file is there (the DCC's
 "Tik Manager" button passes it). Without a project the hub reopens the last one, or shows
-its project picker. ``--smoke`` opens the project with no window and exits 0 when that
+its project picker. ``--pick`` shows only the version picker (TM5-168) and prints the
+chosen version as one JSON line (``tik_bridge.picker``), exiting 1 when cancelled.
+``--smoke`` opens the project with no window and exits 0 when that
 worked, for the installers' smoke tests.
 """
 
@@ -26,6 +29,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-attach", action="store_true", help="ignore --runtime-dir")
     parser.add_argument("--smoke", action="store_true", help="open the project and exit")
     parser.add_argument("--version", action="store_true", help="print the version and exit")
+    parser.add_argument("--pick", metavar="KIND", help="pick a version's path and print it")
+    parser.add_argument("--extensions", default="", help="with --pick: .tr,.trg (any if empty)")
     # Accepted for compatibility with launchers made for the earlier hub; unused.
     parser.add_argument("--python", help=argparse.SUPPRESS)
     parser.add_argument("--engine-path", help=argparse.SUPPRESS)
@@ -68,6 +73,44 @@ def smoke(project: str | None) -> int:
     return 0
 
 
+def pick(project: str | None, kind: str, extensions: str, settings=None) -> int:
+    """``--pick``: the version picker on ``project`` (else the last one opened); prints
+    the chosen version as JSON. 0 when one was chosen, 1 otherwise."""
+    import json
+
+    from PySide6.QtWidgets import QApplication
+
+    from tik_manager5_hub import theme
+    from tik_manager5_hub.api import HubError, local_api
+    from tik_manager5_hub.settings import HubSettings
+    from tik_manager5_hub.views.picker_dialog import PickerDialog
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setStyle("Fusion")
+    settings = settings or HubSettings.load()
+    theme.apply_theme(app, settings.theme)
+    root = project or (settings.recent_projects[0] if settings.recent_projects else None)
+    if not root:
+        print("tik-hub: no project to pick from", file=sys.stderr)
+        return 1
+    api = local_api()
+    try:
+        api.hello()
+        api.open_project(root)
+    except HubError as exc:
+        print(f"tik-hub: could not open {root}: {exc.message}", file=sys.stderr)
+        return 1
+    dialog = PickerDialog(api, kind, [e.strip() for e in extensions.split(",") if e.strip()])
+    try:
+        dialog.exec()
+    finally:
+        api.close_project()
+    if not dialog.chosen:
+        return 1
+    print(json.dumps(dialog.chosen, sort_keys=True), flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from tik_manager5_hub import __version__
@@ -79,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     focus = args.focus or os.environ.get("TIK_FOCUS_ID") or None
     if args.smoke:
         return smoke(project)
+    if args.pick:
+        return pick(project, args.pick, args.extensions)
 
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QFont, QIcon
