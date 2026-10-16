@@ -1227,6 +1227,7 @@ class Session:
         skip: Sequence[str] = (),
         settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
         tracker: Optional[Mapping[str, str]] = None,
+        workflow: Optional[str] = None,
     ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
         publish. A publish always comes from a sealed work version (TM5-106): unsaved
@@ -1239,20 +1240,27 @@ class Session:
         validator's result on the publish version (decision 0012). ``skip`` names optional
         extracts the artist switched off, ``settings`` the artist's values per extract for
         this publish. ``tracker`` is ``{tracker: status}``: the status each linked production
-        tracker's task moves to ("" leaves it; left out, the link's own). Each step's
-        progress goes to ``self.progress`` as it runs."""
+        tracker's task moves to ("" leaves it; left out, the link's own). ``workflow`` names
+        the publish workflow to run instead of the one the category selects (``tik publish
+        --workflow``, TM5-109; ``default`` is the built-in one). Each step's progress goes
+        to ``self.progress`` as it runs."""
         options = {}
         if tracker:
             options["tracker"] = {str(k): str(v or "") for k, v in tracker.items()}
         self.engine.publish_options = options
         try:
-            return self._publish(notes, ignore, skip, settings)
+            return self._publish(notes, ignore, skip, settings, workflow)
         finally:
             self.engine.publish_options = {}
+            self._publish_options["workflow"] = None
 
-    def _publish(self, notes, ignore, skip, settings):
+    def _publish(self, notes, ignore, skip, settings, workflow=None):
         self.progress = []
-        self._publish_options = {"skip": list(skip or ()), "settings": dict(settings or {})}
+        self._publish_options = {
+            "skip": list(skip or ()),
+            "settings": dict(settings or {}),
+            "workflow": workflow or None,
+        }
         ctx = self.context()
         if ctx is None:
             return ActionResult(
@@ -1271,6 +1279,14 @@ class Session:
         ignore = list(reasons)
         details = []
         self._sealed = []
+        named = self._publish_options.get("workflow")
+        if named and _as_workflow_runner(self._plugin_runner()) is None:
+            return ActionResult(
+                "publish",
+                False,
+                "The workflow %r cannot run: no publish plugins are loaded in %s. "
+                "Nothing was published." % (named, self.handler.name),
+            )
         ctx, failed = self._seal(ctx, notes, details)
         if failed is not None:
             return failed
@@ -1735,8 +1751,13 @@ class Session:
         from tik_manager5.workflows import category_workflow, library_for, with_hooks
 
         library = library_for(self.engine)
+        named = (self._publish_options or {}).get("workflow")
         selection = library.select(context.metadata, ctx.category)
-        if not selection.builtin:
+        if named == "default":
+            workflow = runner.default_workflow()
+        elif named:
+            workflow = library.load(named)
+        elif not selection.builtin:
             workflow = library.load(selection.name)
         else:
             definition = self.engine.category_definition(ctx.work_version_id)

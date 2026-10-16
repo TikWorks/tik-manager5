@@ -965,6 +965,59 @@ def _publish_versions_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, An
     return {"ok": not problems, "problems": problems}
 
 
+@method(
+    "publish_versions.headless",
+    "Publish a work version without its DCC open (TM5-109): its scene opens in the DCC's "
+    "batch interpreter (mayapy, hython...) and the category's (or the named) workflow runs "
+    "with the same validators, extracts, gates and hooks as the DCC's Publish button.",
+    (
+        HANDLE,
+        Param("work_version_id", "id"),
+        Param("workflow", "string", required=False, nullable=True, default=None),
+        Param("notes", "string", required=False, default=""),
+        Param(
+            "ignore",
+            "object",
+            required=False,
+            default={},
+            description="{plugin: reason}: failed checks that may be ignored, and why.",
+        ),
+        Param("skip", "array", required=False, default=[], description="Optional extracts."),
+        Param("python", "string", required=False, nullable=True, default=None),
+    ),
+    result="{ok, message, details: string[], publish_version_id, number, steps, returncode}",
+)
+def _publish_versions_headless(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.headless import HeadlessError, publish_headless
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.authorize("publish", p["work_version_id"])
+    try:
+        done = publish_headless(
+            engine,
+            p["work_version_id"],
+            workflow=p["workflow"],
+            notes=p["notes"],
+            ignore={str(k): str(v) for k, v in (p["ignore"] or {}).items()},
+            skip=[str(s) for s in p["skip"] or ()],
+            python=p["python"],
+        )
+    except HeadlessError as exc:
+        raise InvalidParams(str(exc)) from None
+    with project.lock:
+        engine.refresh()
+    return {
+        "ok": done.ok,
+        "message": done.message,
+        "details": list(done.result.get("details") or []),
+        "publish_version_id": done.result.get("publish_version_id"),
+        "number": done.result.get("number"),
+        "steps": list(done.result.get("steps") or []),
+        "returncode": done.returncode,
+    }
+
+
 # annotations.* ----------------------------------------------------------------
 @method(
     "annotations.set",

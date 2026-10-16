@@ -386,6 +386,17 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    "open by" your name.
 6. In the hub, select `v001` and click **Open in Maya**. Maya opens that file. If the hub
    can't find Maya, set its path in the hub's **Settings**.
+7. Publish without opening Maya. Close Maya, then in the Command Prompt run (use the work
+   name you saw in the hub, or the path of its `v002` scene file):
+
+   ```
+   tik publish C:\TikTest\MyShow\Assets\Hero\model\Model\maya\model_Model_main\model_Model_main_v002.ma --notes "from the command line"
+   ```
+
+   It says `Publishing in mayapy.exe (maya)...`, then prints Maya's start-up lines and
+   `Published model_Model_main v002 ...`. Refresh the hub: the **Publish** tab has the new
+   publish version with your notes. If it says no `mayapy` was found, add
+   `--python "C:\Program Files\Autodesk\Maya2025\bin\mayapy.exe"`.
 
 ## Step 9: Try a Tik Manager 4 project (optional)
 

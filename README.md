@@ -86,6 +86,20 @@ at the project's root. Tick Everything below to list the works of every task und
 subproject. Each pane has a filter, and the works have Mine, Assigned to me and This DCC
 chips and a sort menu, remembered per project.
 
+## Publish headless
+
+`tik publish WORK_VERSION [--workflow NAME] [--notes TEXT] [--ignore PLUGIN=REASON]
+[--skip EXTRACT] [--python PATH] [--dry-run] [--json]` publishes a work version without
+opening its DCC: the scene opens in `mayapy`, `hython`, `Nuke -t` or `blender -b` and the
+category's (or the named) workflow runs with the same validators, extracts, gates and save
+and publish hooks as the Publish button. `WORK_VERSION` is a work version id, a work id
+(its latest) or the scene file. The batch interpreter is `--python`, else
+`TIK_MAYA_BATCH` (and so on), else the one beside the installed DCC. Exit code 0 means
+published, 1 that a check, extract or hook stopped it, 2 that it could not start. The
+same publish is `tik_manager5.headless.publish_headless(engine, work_version_id)` in
+Python and `publish_versions.headless` on the sidecar; `tik_manager5.workflows.farm.
+SubprocessHost` runs a workflow's package steps in another process (the farm seam).
+
 ## Run the hub
 
 Needs Python 3.11+ with PySide6 (`pip install -e ".[dev]" PySide6 pytest-qt`).

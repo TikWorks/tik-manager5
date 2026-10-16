@@ -698,6 +698,19 @@ DependencyNode = {
 `{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
 every file. Can be slow for large packages; use a longer HTTP timeout.
 
+#### `publish_versions.headless`
+`{handle, work_version_id, workflow?, notes?, ignore?, skip?, python?}` →
+`{ok, message, details: string[], publish_version_id, number, steps, returncode}`.
+Publishes a work version without its DCC open (TM5-109): the sidecar starts the DCC's
+batch interpreter (`mayapy`, `hython`, `Nuke -t`, `blender -b`; `python` overrides it,
+else `TIK_<DCC>_BATCH`, else the installed DCC's), which opens the scene and runs the
+category's workflow (or `workflow`) with the same validators, extracts, gates and hooks
+as the DCC's Publish button. `ignore` is `{plugin: reason}` for failed checks that may be
+ignored; `skip` names optional extracts. A failed check, extract or hook veto comes back
+as `ok: false` with the message the DCC shows (`returncode` 1); no batch interpreter is
+`-32602`. Needs the `publish` permission. Runs for as long as the publish does: use a
+long HTTP timeout.
+
 ### annotations
 
 #### `annotations.set`
