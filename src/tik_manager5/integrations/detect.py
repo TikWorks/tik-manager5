@@ -1,5 +1,5 @@
 """Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop, Substance 3D Painter,
-Mari, Katana and Gaffer on this computer.
+Mari, Katana, Gaffer, Cinema 4D, ZBrush and Affinity on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -9,12 +9,16 @@ Where it looks, in order (duplicates of one executable are reported once):
    - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
      ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
      ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
-     ``Mari*``, ``Katana*``, ``gaffer-*``, plus the install folders the registry lists (Autodesk,
-     SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on Windows only;
+     ``Mari*``, ``Katana*``, ``gaffer-*``, ``Maxon Cinema 4D *``, ``Maxon ZBrush *``
+     (``Pixologic\\ZBrush *``), ``Affinity\\*``, plus the install folders the registry
+     lists (Autodesk, SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on
+     Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
      ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
      ``/Applications/Adobe Photoshop *``, ``/Applications/krita.app``,
-     ``/Applications/Adobe Substance 3D Painter*`` (and ``~/Applications``);
+     ``/Applications/Adobe Substance 3D Painter*``, ``/Applications/Maxon Cinema 4D *``,
+     ``/Applications/Maxon ZBrush *``, ``/Applications/Affinity*.app`` (and
+     ``~/Applications``);
    - Linux: ``/usr/autodesk/maya*``, ``/opt/autodesk/maya*``, ``/opt/hfs*``,
      ``/usr/local/Nuke*``, ``/opt/Nuke*``, ``/opt/blender*``, the Blender snap,
      ``/opt/krita*``, ``/opt/Adobe/Adobe_Substance_3D_Painter*``, ``/opt/Mari*``,
@@ -28,6 +32,8 @@ The Python each DCC embeds is read from its files (``python311.dll``,
 files do not say, taken from the vendor's published version for that release.
 Photoshop embeds no Python: its Tik Manager panel (UXP) talks to Tik Manager's own
 Python, so what matters is that the release runs the panel (Photoshop 2023 or newer).
+Affinity runs no Python and no plugins: Tik Manager drives it from its own Python, so
+every Affinity release is supported. ZBrush runs Python from ZBrush 2024.
 """
 
 from __future__ import annotations
@@ -63,6 +69,11 @@ _VERSION_DIR = {
     "mari": re.compile(r"^mari\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
     "katana": re.compile(r"^katana\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
     "gaffer": re.compile(r"^gaffer-(\d+\.\d+(?:\.\d+)*)", re.IGNORECASE),
+    "cinema4d": re.compile(r"^(?:maxon )?cinema 4d (\d{4}(?:\.\d+)*|[rs]\d+)", re.IGNORECASE),
+    "zbrush": re.compile(r"^(?:maxon )?zbrush ?(\d{4}(?:\.\d+)*)", re.IGNORECASE),
+    "affinity": re.compile(
+        r"^(?:affinity )?(?:photo|designer|publisher) ?(\d+)(?:\.app)?$", re.IGNORECASE
+    ),
 }
 _BLENDER_DATA_DIR = re.compile(r"^\d+\.\d+$")
 _NUKE_EXE = re.compile(r"^nuke\d+\.\d+(v\d+)?(\.exe)?$", re.IGNORECASE)
@@ -74,6 +85,18 @@ _NUKE_PYTHON = {"13": "3.7", "14": "3.9", "15": "3.10", "16": "3.11"}
 _KRITA_PYTHON = {"5.1": "3.8", "5.2": "3.10"}
 _MARI_PYTHON = {"5.0": "3.7", "6.0": "3.9", "7.0": "3.10"}
 _GAFFER_PYTHON = {"1.3": "3.10", "1.4": "3.10", "1.5": "3.11"}
+_CINEMA4D_PYTHON = {
+    "R23": "3.7",
+    "R24": "3.9",
+    "R25": "3.9",
+    "S26": "3.9",
+    "2023": "3.9",
+    "2024": "3.11",
+    "2025": "3.11",
+    "2026": "3.11",
+}
+#: ZBrush runs Python from 2024 on; earlier releases have none.
+_ZBRUSH_PYTHON = {"2024": "3.11", "2025": "3.11", "2026": "3.11"}
 _KATANA_PYTHON = {"5.0": "3.7", "6.0": "3.9", "6.5": "3.9", "7.0": "3.10", "8.0": "3.11"}
 _MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
@@ -176,6 +199,8 @@ class DccInstall:
         when unknown."""
         if self.dcc == "photoshop":
             return int(self.version) >= MIN_PHOTOSHOP if self.version.isdigit() else None
+        if self.dcc == "affinity":
+            return True  # driven from Tik Manager's own Python
         if not self.python:
             return None
         major, _, minor = self.python.partition(".")
@@ -284,6 +309,14 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "mari": ["Mari*/Bundle/bin/Mari*.exe"],
             "katana": ["Katana*/bin/katanaBin.exe"],
             "gaffer": ["gaffer-*/bin/gaffer.cmd"],
+            "cinema4d": ["Maxon Cinema 4D */Cinema 4D.exe"],
+            "zbrush": ["Maxon ZBrush */ZBrush.exe", "Pixologic/ZBrush */ZBrush.exe"],
+            "affinity": [
+                "Affinity/Affinity/Affinity.exe",
+                "Affinity/Photo */Photo.exe",
+                "Affinity/Designer */Designer.exe",
+                "Affinity/Publisher */Publisher.exe",
+            ],
         }[dcc]
         for base in host.program_files:
             for pattern in patterns:
@@ -310,6 +343,14 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "mari": ["Mari*/Mari*.app/Contents/MacOS/Mari*"],
             "katana": [],
             "gaffer": ["gaffer-*/bin/gaffer"],
+            "cinema4d": ["Maxon Cinema 4D */Cinema 4D.app/Contents/MacOS/Cinema 4D"],
+            "zbrush": ["Maxon ZBrush */ZBrush.app/Contents/MacOS/ZBrush"],
+            "affinity": [
+                "Affinity.app/Contents/MacOS/Affinity",
+                "Affinity Photo *.app/Contents/MacOS/Affinity Photo *",
+                "Affinity Designer *.app/Contents/MacOS/Affinity Designer *",
+                "Affinity Publisher *.app/Contents/MacOS/Affinity Publisher *",
+            ],
         }[dcc]
         for base in apps:
             for pattern in patterns:
@@ -327,6 +368,11 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
             "katana": ["/opt/Katana*/katana", "/usr/local/Katana*/katana"],
             "gaffer": ["/opt/gaffer-*/bin/gaffer", "/usr/local/gaffer-*/bin/gaffer"],
+            # Cinema 4D runs only as a command line renderer on Linux; ZBrush and Affinity
+            # have no Linux release.
+            "cinema4d": [],
+            "zbrush": [],
+            "affinity": [],
         }[dcc]
         for pattern in patterns:
             out.extend(_glob(host.root, pattern.lstrip("/")))
@@ -349,6 +395,9 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "mari": [],
         "katana": ["bin/katanaBin.exe"],
         "gaffer": ["bin/gaffer.cmd"],
+        "cinema4d": ["Cinema 4D.exe"],
+        "zbrush": ["ZBrush.exe"],
+        "affinity": ["Affinity.exe", "Photo.exe", "Designer.exe", "Publisher.exe"],
     }[dcc]
     out = [folder / n for n in names]
     if dcc == "nuke":
@@ -369,6 +418,9 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "mari": ["mari"],
         "katana": ["katana"],
         "gaffer": ["gaffer"],
+        "cinema4d": [],
+        "zbrush": [],
+        "affinity": [],
     }[dcc]
     suffixes = [".exe"] if host.system == "windows" else [""]
     out = []
@@ -409,6 +461,11 @@ def _install_dir_and_version(host: Host, dcc: str, exe: Path) -> tuple[Path, str
         match = pattern.match(ancestor.name)
         if match:
             return ancestor, match.group(1)
+    if dcc == "affinity" and exe.name.split(".")[0] == "Affinity":
+        # Affinity 3 is one app named just "Affinity" (Photo, Designer and Publisher were
+        # three apps up to version 2).
+        app = exe.parents[2] if host.system == "macos" else exe.parent
+        return app, "3"
     fallback = exe.parent.parent if exe.parent.name.lower() == "bin" else exe.parent
     return fallback, ""
 
@@ -451,8 +508,8 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [exe.parent, exe.parent / "lib", exe.parent.parent / framework]
     if dcc == "3dsmax":
         return [install_dir, install_dir / "Python"]
-    if dcc == "photoshop":
-        return []
+    if dcc in ("photoshop", "affinity", "cinema4d", "zbrush"):
+        return []  # Affinity has no Python; Cinema 4D's and ZBrush's come from the table
     if dcc == "gaffer":
         return [install_dir / "bin", install_dir / "lib"]
     if dcc == "katana":
@@ -498,6 +555,9 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "mari": (_MARI_PYTHON, version.split("v")[0]),
         "katana": (_KATANA_PYTHON, version.split("v")[0]),
         "gaffer": (_GAFFER_PYTHON, ".".join(version.split(".")[:2])),
+        "cinema4d": (_CINEMA4D_PYTHON, version.split(".")[0].upper()),
+        "zbrush": (_ZBRUSH_PYTHON, version.split(".")[0]),
+        "affinity": ({}, version),
     }[dcc]
     known = table[0].get(table[1])
     return (known, "release") if known else (None, "")
@@ -517,6 +577,9 @@ _UNINSTALL_NAMES = {
     "mari": re.compile(r"^Mari\s?\d", re.IGNORECASE),
     "katana": re.compile(r"^Katana\s?\d", re.IGNORECASE),
     "gaffer": re.compile(r"^Gaffer", re.IGNORECASE),
+    "cinema4d": re.compile(r"^(?:Maxon )?Cinema 4D", re.IGNORECASE),
+    "zbrush": re.compile(r"^(?:Maxon |Pixologic )?ZBrush", re.IGNORECASE),
+    "affinity": re.compile(r"^Affinity", re.IGNORECASE),
 }
 
 
