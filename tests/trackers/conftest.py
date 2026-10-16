@@ -11,8 +11,9 @@ import socket
 import pytest
 
 from tik_manager5.engine import Engine, Principal
-from tik_manager5.trackers import link_project, open_tracker, require_link
-from tik_manager5.trackers.credentials import env_names, save_credentials
+from tik_manager5.trackers import link_project, open_tracker, require_link, sign_in
+from tik_manager5.trackers.credentials import Credentials, env_names
+from tik_manager5.trackers.sessions import SESSIONS
 from tik_manager5.trackers.sync import Sync
 
 from .fake_kitsu import LOGIN, PASSWORD, FakeKitsu
@@ -28,7 +29,9 @@ def tracker_config(tmp_path, monkeypatch):
     for tracker in ("kitsu", "ftrack", "flow"):
         for name in env_names(tracker).values():
             monkeypatch.delenv(name, raising=False)
-    return path
+    SESSIONS.clear()
+    yield path
+    SESSIONS.clear()
 
 
 @pytest.fixture
@@ -39,8 +42,8 @@ def fake():
 
 @pytest.fixture
 def logged_in(fake):
-    """The user logged in to the fake Kitsu (saved in trackers.json, as the hub does)."""
-    save_credentials("kitsu", fake.url, login=LOGIN, password=PASSWORD)
+    """The user signed in to the fake Kitsu (the session saved, as the hub does)."""
+    sign_in("kitsu", fake.url, Credentials(LOGIN, PASSWORD))
     return fake
 
 

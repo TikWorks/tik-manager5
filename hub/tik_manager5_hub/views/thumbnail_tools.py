@@ -59,12 +59,14 @@ def is_animated(path: str | None) -> bool:
     return reader.supportsAnimation() and reader.imageCount() != 1
 
 
-def save_jpeg(image: QImage, folder: str | None = None) -> str:
-    """``image`` as a JPEG in a new temporary file; returns its path."""
-    if image.width() > MAX_SIDE or image.height() > MAX_SIDE:
+def save_jpeg(image: QImage, folder: str | None = None, size: tuple[int, int] | None = None) -> str:
+    """``image`` as a JPEG in a new temporary file; returns its path. With ``size`` (the
+    project's thumbnail resolution, TM5-165) a bigger image is scaled to fit in it, whole."""
+    width, height = size if size else (MAX_SIDE, MAX_SIDE)
+    if image.width() > width or image.height() > height:
         image = image.scaled(
-            MAX_SIDE,
-            MAX_SIDE,
+            width,
+            height,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
@@ -76,15 +78,15 @@ def save_jpeg(image: QImage, folder: str | None = None) -> str:
     return path
 
 
-def prepare_image(path: str) -> tuple[str, bool]:
+def prepare_image(path: str, size: tuple[int, int] | None = None) -> tuple[str, bool]:
     """``(path to copy in, temporary)``: an animated GIF or WebP as it is, anything else Qt
-    reads as a JPEG. Raises ValueError when it is not an image."""
+    reads as a JPEG, fitted in ``size``. Raises ValueError when it is not an image."""
     if is_animated(path):
         return path, False
     image = QImage(path)
     if image.isNull():
         raise ValueError(f"{os.path.basename(path)} is not an image the hub can read")
-    return save_jpeg(image), True
+    return save_jpeg(image, size=size), True
 
 
 class RegionGrabber(QWidget):

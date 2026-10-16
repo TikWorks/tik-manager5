@@ -403,7 +403,8 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
 
     result = session.new_work(project["category"].id, "main", "from maya")
     assert result.ok, result.message
-    assert result.details == [
+    # The quick checks' line (TM5-108) depends on what the fake cmds can answer.
+    assert [d for d in result.details if " issue" not in d] == [
         "Set the Maya project to " + str(engine.project_root).replace("\\", "/"),
         "Set fps 24",
         "Set frame range 1001-1050",
@@ -427,7 +428,7 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
     cmds.ranges["animationEndTime"] = 1080.0
     result = session.increment_version("longer")
     assert result.ok, result.message
-    assert result.details == [
+    assert [d for d in result.details if " issue" not in d] == [
         "The scene runs at 30 fps; the project says 24 fps.",
         "The scene's frame range is 1001-1050 (animation 1001-1080); the project says "
         "1001-1050 (animation 1001-1050).",
@@ -436,7 +437,8 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
 
     # Opting out leaves the scene as it is.
     result = session.new_work(project["category"].id, "keep", apply_metadata=False)
-    assert result.ok and result.details == [] and mel.fps == 30.0
+    assert result.ok and mel.fps == 30.0
+    assert [d for d in result.details if " issue" not in d] == []
 
 
 def test_export_selection_keeps_the_open_scene(maya, tmp_path, monkeypatch):

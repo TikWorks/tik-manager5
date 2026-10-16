@@ -42,9 +42,14 @@ def test_the_whole_journey(tmp_path, capsys, monkeypatch, fake, tracker_config):
     assert code == 0, err
     assert out.splitlines() == [
         f"Logged in to Kitsu at {fake.url} as Arda Kutlu",
-        f"Saved the login in {tracker_config} (readable by you only)",
+        "Kept the session, never the password, in trackers.json, readable by you only "
+        f"({tracker_config})",
+        "Note: This computer has no secret store (Windows DPAPI, the macOS Keychain or a "
+        "Linux Secret Service with secret-tool), so the session token is kept in "
+        "trackers.json, readable by you only.",
     ]
     assert load_credentials("kitsu", fake.url).login == LOGIN
+    assert PASSWORD not in tracker_config.read_text()
 
     code, out, _ = _run(capsys, "tracker", "projects", "--url", fake.url)
     assert code == 0 and "Sintel Shorts  (Open)" in out
@@ -88,7 +93,8 @@ def test_the_whole_journey(tmp_path, capsys, monkeypatch, fake, tracker_config):
     assert code == 0
     assert out.splitlines() == [
         f"Kitsu: project 'Sintel Shorts' at {fake.url}",
-        f"  login: {LOGIN} from config file ({tracker_config})",
+        f"  login: {LOGIN} from a session kept in trackers.json, readable by you only "
+        f"({tracker_config})",
         "  linked: 5 subprojects, 8 tasks, 12 categories",
         "  publish comments: on, sets status Waiting For Approval; waiting to be posted: 0",
         "  connection: ok, logged in as Arda Kutlu",

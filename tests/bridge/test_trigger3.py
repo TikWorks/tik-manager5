@@ -1,0 +1,449 @@
+"""Trigger3 (TM5-168): the handler over Trigger's version control host, the session bundle,
+guides and rig extracts, the guides and session ingest, the ``tik_manager`` provider, the
+Tik Publish action, the plugin installer, and the generic version picker (``tik-hub
+--pick``, ``pick.candidates``), against a pretend ``tik.trigger`` (``fake_trigger``)."""
+
+from __future__ import annotations
+
+import ast
+import json
+import subprocess
+import types
+from pathlib import Path
+
+import pytest
+
+from tik_bridge import picker, trigger3_setup
+from tik_bridge.handlers import handler_for
+from tik_bridge.handlers.trigger3 import Trigger3Handler, session_file_in
+from tik_bridge.plugins import builtin_folders
+from tik_bridge.session import Session
+from tik_bridge.trigger3_setup import provider, publish
+from tik_manager5.core.dccs import spec_for
+from tik_manager5.engine.pick import pick_candidates
+from tik_manager5.integrations import Host, detect
+from tik_manager5.integrations.install import install, is_installed, trigger3_dir, uninstall
+from tik_manager5.plugins import (
+    IngestRequest,
+    PluginContext,
+    PluginFailure,
+    PluginRegistry,
+    load_plugin_folders,
+    run_ingest,
+)
+
+from . import fake_trigger
+
+BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
+
+
+@pytest.fixture
+def trigger(monkeypatch):
+    monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
+    monkeypatch.setattr(provider, "_ENGINES", {})
+    return fake_trigger.install(monkeypatch)
+
+
+@pytest.fixture
+def registry(trigger):
+    found = PluginRegistry()
+    load_plugin_folders(found, builtin_folders("trigger3"), "trigger3")
+    assert not found.errors, [e.message for e in found.errors]
+    return found
+
+
+def _guides(path: Path, modules) -> Path:
+    path.write_text(json.dumps({"guides": list(modules)}))
+    return path
+
+
+def _started(trigger, project, name="rig"):
+    """A Trigger session saved as v001 of a new work, with one guide module."""
+    trigger.host.session.guides.modules = ["spine"]
+    session = Session(project["engine"], Trigger3Handler(trigger.host))
+    result = session.new_work(project["category"].id, name, "from Trigger")
+    assert result.ok, result.message
+    return session, result
+
+
+# -- the handler -------------------------------------------------------------------------------
+
+
+def test_the_dcc_table_knows_trigger_and_retires_v1():
+    spec = spec_for("trigger")
+    assert spec is not None and spec.id == "trigger3" and spec.extensions == (".tr",)
+    assert spec_for("tik.trigger").id == "trigger3"
+    assert isinstance(handler_for("trigger"), Trigger3Handler)
+
+
+def test_handler_basics(trigger, tmp_path):
+    handler = Trigger3Handler()
+    assert handler.host is trigger.host  # tik.trigger.vcs.host unless given
+    assert handler.capabilities() == frozenset({"ingest"})
+    assert handler.get_dcc_version() == "3.1.0"
+    assert handler.current_scene() is None and not handler.is_modified()
+    scene = tmp_path / "rig_v001.tr"
+    trigger.host.session.guides.modules = ["arm"]
+    handler.save_as(str(scene))
+    assert handler.current_scene() == str(scene) and json.loads(scene.read_text())["guides"]
+    assert trigger.host.refreshed == 1  # post_save: Trigger's panel shows the version
+    trigger.host.is_modified = True
+    with pytest.raises(RuntimeError, match="unsaved changes"):
+        handler.open(str(scene), force=False)
+    handler.open(str(scene))
+    assert trigger.host.session.guides.modules == ["arm"] and trigger.host.refreshed == 2
+
+    bundle = tmp_path / "SOURCE_rig_v001"
+    bundle.mkdir()
+    (bundle / "rig.tr").write_text(json.dumps({"guides": ["leg"]}))
+    assert session_file_in(str(bundle)) == str(bundle / "rig.tr")
+    handler.open(str(bundle))  # a published bundle opens its session
+    assert trigger.host.session.guides.modules == ["leg"]
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ValueError, match="no .tr inside"):
+        session_file_in(str(tmp_path / "empty"))
+
+    trigger.host.session = None
+    with pytest.raises(RuntimeError, match="No Trigger session is open"):
+        handler.session()
+
+
+def test_handlers_keep_their_own_host_and_session_path(trigger, tmp_path):
+    other = fake_trigger.Host()
+    mine = Trigger3Handler(other, session_path=str(tmp_path / "x_v003.tr"))
+    assert mine.host is other and mine.host is not trigger.host
+    assert mine.current_scene() == str(tmp_path / "x_v003.tr")
+
+
+def test_guides_ingest_is_stamped_and_saved_beside_the_session(trigger, tmp_path):
+    handler = Trigger3Handler()
+    handler.save_as(str(tmp_path / "rig_v001.tr"))
+    guides = _guides(tmp_path / "biped.trg", ["spine", "neck"])
+    assert handler.ingest(str(guides), "pv-biped", 4) == "biped"
+    assert trigger.host.session.guides.modules == ["spine", "neck"]
+    assert list(handler.iter_input_stamps()) == [("pv-biped", 4, "biped")]
+    handler.write_ingest_info("biped", {"mode": "import"})
+    assert handler.ingest_info("biped") == {"mode": "import"} and handler.ingest_info("x") == {}
+    assert handler.read_input_paths() == [str(guides)]
+
+    v002 = tmp_path / "rig_v002.tr"
+    handler.save_as(str(v002))
+    stamps = json.loads(Path(str(v002) + ".tik.json").read_text())
+    assert stamps[0]["id"] == "pv-biped"
+    trigger.host.open(str(v002))  # a new session object: the stamps come from the file
+    assert list(Trigger3Handler().iter_input_stamps()) == [("pv-biped", 4, "biped")]
+    handler.remove_input("biped")
+    handler.save_as(str(tmp_path / "rig_v003.tr"))
+    assert not Path(str(tmp_path / "rig_v003.tr") + ".tik.json").exists()
+
+    with pytest.raises(ValueError, match="only imports"):
+        handler.ingest(str(guides), "pv", 1, "reference")
+    with pytest.raises(ValueError, match="cannot ingest a.ma"):
+        handler.ingest(str(tmp_path / "a.ma"), "pv", 1)
+    assert handler.ingest(str(v002), "pv-session", 2) is None  # a session is opened
+    assert trigger.host.session_path == str(v002)
+
+
+def test_exports_without_a_publish_set(trigger, tmp_path):
+    handler = Trigger3Handler()
+    with pytest.raises(RuntimeError, match="Save the Trigger session"):
+        handler.write_bundle(str(tmp_path / "out" / "SOURCE_rig_v001"))
+    trigger.host.session.guides.modules = ["spine"]
+    handler.save_as(str(tmp_path / "rig_v001.tr"))
+
+    trg = tmp_path / "out.trg"
+    handler.export_guides(str(trg))
+    assert json.loads(trg.read_text()) == {"guides": ["spine"], "drawn": True}
+    assert trigger.host.session.guides.drawn is False  # put back as it was
+
+    bundle = tmp_path / "publish" / "SOURCE_rig_v001"
+    bundle.parent.mkdir()
+    handler.write_bundle(str(bundle))
+    assert sorted(p.name for p in bundle.iterdir()) == ["rig_v001.tr", "rig_v001.trg"]
+    assert (bundle.parent / "_store" / "shared.bin").is_file()
+
+    rig = tmp_path / "rig.mb"
+    handler.build_rig(str(rig))
+    assert trigger.host.session.built == 1 and rig.read_text() == "maya binary"
+    assert trigger.cmds.saved == [(str(rig), "mayaBinary")]
+    assert trigger.cmds.scene == "/maya/scene.ma"  # the Maya scene keeps its name
+
+
+def test_exports_copy_what_the_publish_set_holds(trigger, tmp_path):
+    session_file = tmp_path / "rig_v001.tr"
+    session_file.write_text(json.dumps({"guides": []}))
+    built = tmp_path / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(tmp_path / "built.trg", ["arm"])
+    publish_set = fake_trigger.PublishSet(
+        session_file,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+    )
+    handler = Trigger3Handler(publish_set=publish_set)
+    handler.build_rig(str(tmp_path / "rig.mb"))
+    handler.export_guides(str(tmp_path / "g.trg"))
+    assert (tmp_path / "rig.mb").read_text() == "trigger's rig"
+    assert json.loads((tmp_path / "g.trg").read_text())["guides"] == ["arm"]
+    assert trigger.host.session.built == 0 and trigger.cmds.saved == []
+    handler.write_bundle(str(tmp_path / "pub" / "SOURCE_rig_v001"))
+    assert (tmp_path / "pub" / "SOURCE_rig_v001" / "rig_v001.trg").is_file()
+    publish_set.artifacts = []
+    with pytest.raises(RuntimeError, match="carries no rig"):
+        handler.build_rig(str(tmp_path / "rig2.mb"))
+
+
+# -- the plugins -------------------------------------------------------------------------------
+
+
+def test_every_plugin_loads(registry):
+    assert {i.name for i in registry.plugins("extractor", "trigger3")} == {
+        "source",
+        "guides",
+        "rig",
+    }
+    assert {i.name for i in registry.plugins("ingestor", "trigger3")} == {"guides", "source"}
+
+
+def test_without_trigger_nothing_loads(monkeypatch):
+    monkeypatch.setitem(__import__("sys").modules, "tik.trigger", None)
+    assert builtin_folders("trigger3") == []
+
+
+def test_ingestors_and_extract_failures(registry, trigger, tmp_path):
+    handler = Trigger3Handler()
+    handler.save_as(str(tmp_path / "rig_v001.tr"))
+    guides = _guides(tmp_path / "hand.trg", ["hand"])
+    found = registry.get("ingestor", "guides", "trigger3").plugin()
+    request = IngestRequest("pv-hand", 3, "guides", guides, "import")
+    run_ingest(found, request, PluginContext(dcc=handler))
+    assert list(handler.iter_input_stamps()) == [("pv-hand", 3, "hand")]
+
+    extractor = registry.get("extractor", "rig", "trigger3").plugin()
+    trigger.host.session = None
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(PluginFailure, match="Rig failed: No Trigger session is open"):
+        extractor.extract(out, PluginContext(name="rig", dcc=handler))
+
+
+def test_session_new_version_ingest_and_publish(trigger, project, registry):
+    session, created = _started(trigger, project)
+    assert created.work_version.body["file_format"] == ".tr"
+    assert session.context().number == 1 and session.context().is_latest
+    guides = _guides(Path(project["root"]) / "biped.trg", ["arm"])
+    session.handler.ingest(str(guides), "pub-biped", 2)
+    up = session.increment_version("arm guides")
+    assert up.ok, up.message
+    assert up.work_version.body["inputs"] == ["pub-biped"]
+    assert trigger.host.refreshed >= 1  # Trigger's panel shows the new version
+
+    published = session.publish("first")
+    assert published.ok, (published.message, published.details)
+    elements = {e["role"]: e["path"] for e in published.publish_version.body["elements"]}
+    assert set(elements) == {"source", "guides", "rig"}
+    root = Path(project["root"])
+    bundle = root / elements["source"]
+    assert bundle.is_dir() and bundle.name.startswith("SOURCE_") and bundle.name.endswith("_v001")
+    assert (bundle.parent / "_store" / "shared.bin").is_file()  # beside it, kept
+    assert (root / elements["rig"]).suffix == ".mb"
+
+    # The picker offers what was published, then the work versions, newest first.
+    work_id = created.work_version.parent_id
+    found = pick_candidates(project["engine"], work_id, [".tr"])
+    assert [(c["kind"], c["number"], c["role"]) for c in found] == [
+        ("publish_version", 1, "source"),
+        ("work_version", 2, ""),
+        ("work_version", 1, ""),
+    ]
+    assert found[0]["path"].endswith(".tr") and str(bundle.as_posix()) in found[0]["path"]
+    guides_only = pick_candidates(project["engine"], work_id, ["trg"])
+    # The bundle folder offers the guides inside it too.
+    assert {(c["kind"], c["role"]) for c in guides_only} == {
+        ("publish_version", "source"),
+        ("publish_version", "guides"),
+    }
+    everything = pick_candidates(project["engine"], work_id)
+    assert {c["role"] for c in everything if c["kind"] == "publish_version"} == {
+        "source",
+        "guides",
+        "rig",
+    }
+    assert [c for c in everything if c["role"] == "source"][0]["path"] == bundle.as_posix()
+
+
+# -- the provider and the Tik Publish action ---------------------------------------------------
+
+
+def test_provider(trigger, project, monkeypatch):
+    registered = provider.register()
+    assert trigger.providers == {"tik_manager": registered}
+    vcs = registered()
+    assert vcs.available() and vcs.label == "Tik Manager"
+    assert vcs.context("") is None
+    assert vcs.context(str(Path(project["root"]) / "elsewhere.tr")) is None
+
+    session, created = _started(trigger, project)
+    path = trigger.host.session_path
+    ctx = vcs.context(path)
+    assert (ctx.version, ctx.is_latest) == (1, True)
+    assert ctx.label == "anim / anim_Animation_rig" and "rig" in ctx.detail
+
+    assert vcs.new_version(trigger.host).endswith("_v002.tr")
+    assert vcs.context(path).is_latest is False  # v001 is behind now
+    assert vcs.context(trigger.host.session_path).version == 2
+
+    asked = []
+    monkeypatch.setattr(
+        picker, "pick", lambda root, kind, ext: asked.append((root, kind, ext)) or {"path": path}
+    )
+    assert vcs.browse("guides", [".trg"], "import") == path
+    assert asked == [(str(project["root"]), "guides", [".trg"])]
+    assert vcs.open(trigger.host) == path and trigger.host.session_path == path
+
+    made = Path(project["root"]) / "incoming" / "weights.json"
+    made.parent.mkdir()
+    made.write_text("{}")
+    vcs.publish_file("weights", made, trigger.host)
+    category_id = session.context().category_id
+    names = [w.body["name"] for w in project["engine"].children(category_id, "work")]
+    assert "anim_Animation_weights" in names, names
+
+    stray = fake_trigger.Host()
+    stray.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
+    assert vcs.new_version(stray) == ""
+    vcs.publish_file("weights", made, stray)
+    assert stray.feedback.errors == [
+        "The session is not a Tik Manager work.",
+        "The session is not a Tik Manager work.",
+    ]
+    launched = []
+    from tik_bridge.trigger3_setup import launch
+
+    monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: launched.append(True))
+    vcs.launch(trigger.host)
+    assert launched == [True]
+
+
+def test_tik_publish_action_delivers_trigger_s_publish_set(trigger, project, registry):
+    action_cls = publish.register()
+    assert trigger.actions["tik_publish"] == (
+        action_cls,
+        {"category": "finish", "icon": "tik_publish", "scope": "publish"},
+    )
+    session, created = _started(trigger, project)
+    logged = []
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
+    action = action_cls()
+    assert action.validate(ctx) == []
+    assert action.validate(types.SimpleNamespace(session=fake_trigger.TriggerSession())) == [
+        "tik_publish: the session is not saved in a Tik Manager work"
+    ]
+
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+    )
+    action.notes = "rig v1"
+    action.deliver(publish_set, ctx)
+    assert logged == ["Published to Tik Manager: v001"]
+    assert trigger.host.session.built == 0  # nothing built twice
+    project["engine"].refresh()  # the provider wrote through its own engine
+    version = project["engine"].publish_of(created.work_version.parent_id)
+    assert version is not None
+
+    with pytest.raises(fake_trigger.ActionExecutionError, match="not saved"):
+        action.deliver(publish_set, types.SimpleNamespace(session=None, log=logged.append))
+    publish_set.artifacts = []
+    with pytest.raises(fake_trigger.ActionExecutionError, match="tik_publish: "):
+        action.deliver(publish_set, ctx)
+
+
+# -- the installer ------------------------------------------------------------------------------
+
+
+def test_install_writes_the_two_plugins(tmp_path):
+    written = trigger3_setup.install(str(tmp_path), str(BRIDGE), "/engine")
+    assert [Path(p).relative_to(tmp_path).as_posix() for p in written] == [
+        "plugins/tik_manager/tik_manager.py",
+        "plugins/tik_publish/tik_publish.py",
+    ]
+    text = Path(written[0]).read_text()
+    ast.parse(text, feature_version=(3, 9))
+    assert "from tik_bridge.trigger3_setup.provider import register" in text
+    assert "'/engine'" in text
+    assert trigger3_setup.plugin_folder(str(tmp_path)) == str(tmp_path / "plugins")
+    removed = trigger3_setup.uninstall(str(tmp_path))
+    assert len(removed) == 2 and not (tmp_path / "plugins" / "tik_manager").exists()
+    mine = tmp_path / "plugins" / "tik_manager" / "tik_manager.py"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("# someone else's\n")
+    assert trigger3_setup.uninstall(str(tmp_path)) == [] and mine.is_file()
+
+
+def test_install_trigger_when_named(tmp_path):
+    home = tmp_path / "home"
+    host = Host(system="linux", home=home, env={}, root=tmp_path / "root", path_dirs=())
+    assert detect(host, ["trigger3"]) == []  # it runs inside Maya: nothing to find
+    actions = install(host, ["trigger3"], [], BRIDGE, "")
+    assert [(a.status, a.label) for a in actions] == [("installed", "Trigger")]
+    folder = trigger3_dir(host)
+    assert folder == home / ".local" / "share" / "tik" / "trigger3"
+    assert (folder / "plugins" / "tik_publish" / "tik_publish.py").is_file()
+    fake = types.SimpleNamespace(dcc="trigger3", pref_version="")
+    assert is_installed(host, fake)
+    removed = uninstall(host, ["trigger3"], [], BRIDGE)
+    assert [a.status for a in removed] == ["removed"] and not is_installed(host, fake)
+
+
+# -- the picker ---------------------------------------------------------------------------------
+
+
+def test_pick_arguments_and_choice():
+    assert picker.pick_arguments("/p", "guides", ["trg", ".tr", ""]) == [
+        "--pick",
+        "guides",
+        "--extensions",
+        ".trg,.tr",
+        "/p",
+    ]
+    assert picker.pick_arguments(None) == ["--pick", "file"]
+    line = json.dumps({"id": "pv", "path": "/a/b.trg"})
+    assert picker.read_choice("engine 1.0\n" + line + "\n") == {"id": "pv", "path": "/a/b.trg"}
+    assert picker.read_choice("") is None
+    assert picker.read_choice("{not json") is None
+    assert picker.read_choice('{"id": "no path"}') is None
+
+
+def test_pick_runs_the_hub(monkeypatch, capsys):
+    calls = []
+
+    def runner(args, env):
+        calls.append((args, env))
+        return subprocess.CompletedProcess(args, 0, json.dumps({"path": "/x.tr"}) + "\n", "")
+
+    monkeypatch.setenv("TIK_FOCUS_ID", "abc")
+    monkeypatch.delenv("TIK_HUB_COMMAND", raising=False)
+    found = picker.pick("/proj", "session", [".tr"], hub_command=["tik-hub"], runner=runner)
+    assert found == {"path": "/x.tr"}
+    args, env = calls[0]
+    assert args == ["tik-hub", "--pick", "session", "--extensions", ".tr", "/proj"]
+    assert "TIK_FOCUS_ID" not in env
+
+    monkeypatch.setenv("TIK_HUB_COMMAND", "py -m hub")
+    picker.pick("/proj", runner=runner)
+    assert calls[-1][0][:3] == ["py", "-m", "hub"]
+
+    def cancelled(args, env):
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    assert picker.pick("/proj", runner=cancelled) is None
+    monkeypatch.delenv("TIK_HUB_COMMAND")
+    monkeypatch.setattr(picker, "find_hub_command", lambda: None)
+    assert picker.pick("/proj", runner=runner) is None
+    assert "could not find the Tik Manager hub" in capsys.readouterr().out

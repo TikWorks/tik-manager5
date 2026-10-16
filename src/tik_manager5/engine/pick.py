@@ -1,0 +1,95 @@
+"""What a version picker offers for one work (TM5-168): its work versions and its publish
+versions' elements, each with the absolute path it resolves to.
+
+A DCC or a tool asks for a path to put in a field (Trigger's file fields, TM4's picker);
+nothing is loaded. ``extensions`` keeps what a field takes: a file with one of them, or a
+bundle folder holding one (the path is then that file inside it, as TM4's picker did).
+Newest first; deleted and omitted versions are left out.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from tik_manager5.engine.omit import omitted_info
+
+__all__ = ["pick_candidates"]
+
+
+def _normalised(extensions: Iterable[str]) -> tuple[str, ...]:
+    return tuple(
+        (e if e.startswith(".") else "." + e).lower() for e in extensions if e and e.strip()
+    )
+
+
+def _resolve(path: Path, extensions: tuple[str, ...]) -> Path | None:
+    """``path`` when it fits ``extensions``; for a folder, the first file inside that does."""
+    if path.is_dir():
+        if not extensions:
+            return path
+        inside = sorted(
+            p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in extensions
+        )
+        return inside[0] if inside else None
+    if extensions and path.suffix.lower() not in extensions:
+        return None
+    return path if path.exists() else None
+
+
+def pick_candidates(
+    engine: Any, work_id: str, extensions: Iterable[str] = ()
+) -> list[dict[str, Any]]:
+    """``[{id, kind, number, role, label, path}]`` for the work's versions whose file (or
+    element) fits ``extensions``: publish versions first, then work versions, newest
+    first in each."""
+    engine.authorize("read", work_id)
+    index = engine.index
+    wanted = _normalised(extensions)
+    work_label = index.label(work_id)
+    out: list[dict[str, Any]] = []
+    publish = engine.publish_of(work_id)
+    if publish is not None:
+        versions = index.publish_versions(publish.id)
+        for version in sorted(versions, key=lambda v: -int(v.body.get("number", 0))):
+            if index.is_deleted(version.id) or omitted_info(index, version.id):
+                continue
+            number = int(version.body.get("number", 0))
+            for element in version.body.get("elements") or ():
+                rel = str(element.get("path") or "")
+                found = _resolve(engine.ctx.abs_path(rel), wanted) if rel else None
+                if found is None:
+                    continue
+                role = str(element.get("role") or "")
+                out.append(
+                    {
+                        "id": version.id,
+                        "kind": "publish_version",
+                        "number": number,
+                        "role": role,
+                        "label": f"{work_label} publish v{number:03d} {role}",
+                        "path": found.as_posix(),
+                    }
+                )
+    for version in sorted(
+        index.work_versions(work_id), key=lambda v: -int(v.body.get("number", 0))
+    ):
+        if omitted_info(index, version.id):
+            continue
+        rel = str(version.body.get("scene_path") or "")
+        found = _resolve(engine.ctx.abs_path(rel), wanted) if rel else None
+        if found is None:
+            continue
+        number = int(version.body.get("number", 0))
+        out.append(
+            {
+                "id": version.id,
+                "kind": "work_version",
+                "number": number,
+                "role": "",
+                "label": f"{work_label} v{number:03d}",
+                "path": found.as_posix(),
+            }
+        )
+    return out

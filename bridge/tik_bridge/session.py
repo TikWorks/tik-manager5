@@ -42,11 +42,17 @@ clears the note. ``SessionContext.open_by`` lists the others who have the work
 open, and the label says "also open by Anil since 10:02". Presence is advisory:
 it never blocks an action, and a presence failure never fails one.
 
+Local work (decision 0014): with the project's ``send_on_close``, when the DCC's Python
+exits every session queues what this artist saved on this machine and never sent and
+works the transfer queue for up to ``EXIT_SEND_BUDGET`` seconds (``send_on_exit``);
+whatever is left stays queued, and the hub or ``tik local run`` finishes it.
+
 Python 3.9 syntax. ``tik`` is imported lazily so this module imports in any DCC.
 """
 
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import getpass
 import logging
@@ -57,6 +63,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import weakref
 from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
@@ -366,6 +373,38 @@ class CategoryChoice:
     label: str
 
 
+#: How long a DCC that is closing keeps sending (seconds); the rest stays queued.
+EXIT_SEND_BUDGET = 30.0
+_EXIT_SESSIONS: "weakref.WeakSet" = weakref.WeakSet()
+_EXIT_HOOK = [False]
+
+
+def _send_all_on_exit() -> None:
+    """``atexit``: every live session sends what it can (``Session.send_on_exit``)."""
+    seen = set()
+    for session in list(_EXIT_SESSIONS):
+        key = id(session.engine)
+        if key in seen:
+            continue
+        seen.add(key)
+        session.send_on_exit()
+
+
+def _watch_exit(session: "Session") -> None:
+    _EXIT_SESSIONS.add(session)
+    if not _EXIT_HOOK[0]:
+        atexit.register(_send_all_on_exit)
+        _EXIT_HOOK[0] = True
+
+
+def _saved_text(record: Any, number: Optional[int] = None) -> str:
+    """``Saved v008.``, or where it is when it was saved on this machine (decision 0014)."""
+    number = int(record.body.get("number", 0)) if number is None else number
+    if record.body.get("storage") == "local":
+        return "Saved v%03d on this machine (not sent to the studio)." % number
+    return "Saved v%03d." % number
+
+
 @dataclasses.dataclass
 class ActionResult:
     """What an action did, for the panel to show."""
@@ -441,6 +480,11 @@ class Session:
         self._publish_options: dict = {"skip": [], "settings": {}}
         #: The publish element open read-only (``open_read_only``), while it is open.
         self._read_only: Optional[dict] = None
+        _watch_exit(self)
+        registry = getattr(runner, "registry", None)
+        hooks = getattr(engine, "hooks", None)
+        if registry is not None and hooks is not None:  # its hooks run on saves too
+            hooks.use(registry)
 
     # -- context ------------------------------------------------------------------------
 
@@ -645,6 +689,7 @@ class Session:
             return refused
         increment_version_required = _increment_version_required()
         project = self.set_project()
+        self._load_hooks()
         try:
             record = self.engine.save(ctx.work_version_id, self.handler)
         except increment_version_required as exc:
@@ -653,21 +698,77 @@ class Session:
             if result.ok:
                 result.details = project + result.details
                 result.increment_reason = reason
-                result.message = "Save became Increment Version: %s. Saved v%03d." % (
+                result.message = "Save became Increment Version: %s. %s" % (
                     reason,
-                    result.work_version.body["number"],
+                    _saved_text(result.work_version),
                 )
+                result = self._quick_checks(result)
             return result
         except Exception as exc:
             return _failed("save", exc)
         self._track(ctx.work_id, ctx.work_version_id)
-        return ActionResult(
-            "save",
-            True,
-            "Saved v%03d." % ctx.number,
-            work_version=record,
-            details=project + self._mismatches(ctx.work_id),
+        return self._quick_checks(
+            ActionResult(
+                "save",
+                True,
+                _saved_text(record, ctx.number),
+                work_version=record,
+                details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
+            )
         )
+
+    def local_state(self) -> Optional[dict]:
+        """Where the open work version's file is, from records alone (decision 0014): the
+        engine's ``storage_state``; None without a context."""
+        ctx = self.context()
+        if ctx is None:
+            return None
+        try:
+            return self.engine.storage_state([ctx.work_version_id]).get(ctx.work_version_id)
+        except Exception as exc:  # a state is display only
+            LOG.debug("could not read where v%03d is: %s", ctx.number, exc)
+            return None
+
+    def send_to_studio(self) -> ActionResult:
+        """Send to Studio: send the open work version from this machine to the project
+        folder, verified (decision 0014)."""
+        ctx = self.context()
+        if ctx is None:
+            return ActionResult("send", False, "This scene is not a Tik Manager work version yet.")
+        try:
+            (result,) = self.engine.send([ctx.work_version_id])
+        except Exception as exc:
+            return _failed("send", exc)
+        return ActionResult("send", bool(result.ok), result.message)
+
+    def send_on_exit(self, budget: float = EXIT_SEND_BUDGET) -> Optional[str]:
+        """The DCC is closing (decision 0014, ``send_on_close``): queue every version this
+        artist saved on this machine and never sent, and send for up to ``budget``
+        seconds. A send cut short is given back to the queue and its temp removed; the hub
+        or ``tik local run`` resumes it. Returns a sentence, or None when nothing was to
+        send. Never raises."""
+        if getattr(self.engine, "run_transfers", None) is None:
+            return None  # an engine without local work (a remote one)
+        try:
+            found = self.engine.localization(fresh=True)
+            if not (found.enabled and found.send_on_close):
+                return None
+            if not self.engine.queue_unsent():
+                return None
+            results = self.engine.run_transfers(budget_seconds=budget)
+        except Exception as exc:
+            LOG.warning("could not send on close: %s", exc)
+            return "Could not send on close: %s" % exc
+        sent = sum(1 for r in results if r.get("ok"))
+        left = len(self.engine.transfer_jobs(("queued", "running")))
+        if sent:
+            text = "Sent %d version(s) to the studio on close." % sent
+        else:
+            text = "Nothing was sent on close."
+        if left:
+            text += " %d left in the queue; the hub sends them." % left
+        LOG.info(text)
+        return text
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
@@ -680,7 +781,7 @@ class Session:
                 False,
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
-        return self._increment_version(ctx, notes, file_format=file_format)
+        return self._quick_checks(self._increment_version(ctx, notes, file_format=file_format))
 
     def _refuse_read_only(self, action: str) -> ActionResult:
         held = self._read_only or {}
@@ -702,6 +803,7 @@ class Session:
         ctx = self.context()
         source = self._ingest_source()
         project = self.set_project()
+        self._load_hooks()
         try:
             record = self.engine.new_work_version(
                 work_id,
@@ -715,12 +817,14 @@ class Session:
         except Exception as exc:
             return _failed("ingest_version", exc)
         self._track(record.parent_id, record.id)
-        return ActionResult(
-            "ingest_version",
-            True,
-            "Saved v%03d." % record.body["number"],
-            work_version=record,
-            details=project + self._mismatches(work_id),
+        return self._quick_checks(
+            ActionResult(
+                "ingest_version",
+                True,
+                _saved_text(record),
+                work_version=record,
+                details=project + self._mismatches(work_id) + self._hook_lines(),
+            )
         )
 
     # -- pre-flight (TM5-153) ------------------------------------------------------------
@@ -831,6 +935,7 @@ class Session:
             if refused is not None:
                 return refused
         project = self.set_project() if action == "increment_version" else []
+        self._load_hooks()
         try:
             record = self.engine.new_work_version(
                 ctx.work_id,
@@ -845,9 +950,9 @@ class Session:
         return ActionResult(
             action,
             True,
-            "Saved v%03d." % record.body["number"],
+            _saved_text(record),
             work_version=record,
-            details=project + self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
         )
 
     def new_work(
@@ -866,6 +971,7 @@ class Session:
         resolution the category's task inherits (``details`` says what was set).
         """
         applied: List[str] = self.set_project()
+        self._load_hooks()
         try:
             work = self._find_work(category_id, name)
             if apply_metadata:
@@ -891,12 +997,14 @@ class Session:
         except Exception as exc:
             return _failed("new_work", exc)
         self._track(record.parent_id, record.id)
-        return ActionResult(
-            "new_work",
-            True,
-            "Saved %s v%03d." % (work.body.get("name", name), record.body["number"]),
-            work_version=record,
-            details=applied,
+        return self._quick_checks(
+            ActionResult(
+                "new_work",
+                True,
+                _saved_text(record).replace("Saved ", "Saved %s " % work.body.get("name", name), 1),
+                work_version=record,
+                details=applied + self._hook_lines(),
+            )
         )
 
     def save_selection_as_work(
@@ -1212,6 +1320,7 @@ class Session:
         skip: Sequence[str] = (),
         settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
         tracker: Optional[Mapping[str, str]] = None,
+        workflow: Optional[str] = None,
     ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
         publish. A publish always comes from a sealed work version (TM5-106): unsaved
@@ -1224,20 +1333,27 @@ class Session:
         validator's result on the publish version (decision 0012). ``skip`` names optional
         extracts the artist switched off, ``settings`` the artist's values per extract for
         this publish. ``tracker`` is ``{tracker: status}``: the status each linked production
-        tracker's task moves to ("" leaves it; left out, the link's own). Each step's
-        progress goes to ``self.progress`` as it runs."""
+        tracker's task moves to ("" leaves it; left out, the link's own). ``workflow`` names
+        the publish workflow to run instead of the one the category selects (``tik publish
+        --workflow``, TM5-109; ``default`` is the built-in one). Each step's progress goes
+        to ``self.progress`` as it runs."""
         options = {}
         if tracker:
             options["tracker"] = {str(k): str(v or "") for k, v in tracker.items()}
         self.engine.publish_options = options
         try:
-            return self._publish(notes, ignore, skip, settings)
+            return self._publish(notes, ignore, skip, settings, workflow)
         finally:
             self.engine.publish_options = {}
+            self._publish_options["workflow"] = None
 
-    def _publish(self, notes, ignore, skip, settings):
+    def _publish(self, notes, ignore, skip, settings, workflow=None):
         self.progress = []
-        self._publish_options = {"skip": list(skip or ()), "settings": dict(settings or {})}
+        self._publish_options = {
+            "skip": list(skip or ()),
+            "settings": dict(settings or {}),
+            "workflow": workflow or None,
+        }
         ctx = self.context()
         if ctx is None:
             return ActionResult(
@@ -1256,6 +1372,14 @@ class Session:
         ignore = list(reasons)
         details = []
         self._sealed = []
+        named = self._publish_options.get("workflow")
+        if named and _as_workflow_runner(self._plugin_runner()) is None:
+            return ActionResult(
+                "publish",
+                False,
+                "The workflow %r cannot run: no publish plugins are loaded in %s. "
+                "Nothing was published." % (named, self.handler.name),
+            )
         ctx, failed = self._seal(ctx, notes, details)
         if failed is not None:
             return failed
@@ -1273,6 +1397,10 @@ class Session:
         result.details = details + list(self.plugin_errors) + result.details
         if result.ok and self._sealed:
             result.message = " ".join([result.message] + self._sealed)
+        published = getattr(result, "publish_version", None)
+        if result.ok and published is not None and published.body.get("storage") == "local":
+            # Cache Publish Files (decision 0014): say where it is.
+            result.message += " It is on this machine (not sent to the studio)."
         if result.ok:
             # What the engine's publish hooks said (a production tracker comment, say).
             for line in getattr(self.engine, "publish_messages", None) or []:
@@ -1314,6 +1442,81 @@ class Session:
         self._sealed.append("v%03d holds %s." % (sealed.number, held))
         return sealed, None
 
+    def _load_hooks(self) -> None:
+        """Load the plugins before a save, so the save and publish hooks of this DCC's
+        plugin folders run (TM5-170). Never raises."""
+        try:
+            self._plugin_runner()
+        except Exception as exc:  # a broken plugin setup never blocks a save
+            LOG.debug("could not load the plugins before a save: %s", exc)
+
+    def quick_validators(self, ctx=None) -> List[str]:
+        """The scene validators a save runs at once (TM5-108): those a publish of the open
+        work version runs (``validator_names``) that say they are ``fast``."""
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        if registry is None:
+            return []
+        out = []
+        for name in self.validator_names(ctx):
+            try:
+                info = registry.get("validator", name, runner.dcc)
+            except KeyError:
+                continue
+            if getattr(info.plugin, "fast", False) and getattr(info.plugin, "target", "") in (
+                "scene",
+                "",
+            ):
+                out.append(name)
+        return out
+
+    def _quick_checks(self, result: ActionResult) -> ActionResult:
+        """Validate while you work (TM5-108): after a save, run the fast validators on the
+        saved scene, keep their results for Fix and Select, record them on the work version
+        (``Engine.record_checks``) and say how many issues they found. Advisory: it never
+        changes whether the save worked, and it never raises."""
+        record = result.work_version
+        if not result.ok or record is None:
+            return result
+        try:
+            ctx = self._context_for(self.engine.get(record.id))
+            names = self.quick_validators(ctx)
+            if not names:
+                return result
+            runner = self._plugin_runner()
+            context = runner.context(
+                category=ctx.category,
+                name=ctx.work_name,
+                metadata=self.metadata(ctx.work_id),
+                metadata_from=self.metadata_from(ctx.work_id),
+                preview=self.preview_settings(),
+            )
+            overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+            checks = [
+                self._check(runner, context, name, settings=overrides.get(name)) for name in names
+            ]
+            scene = self._scene_hash(ctx)
+            self.engine.record_checks(record.id, checks, scene.split(":", 1)[-1] if scene else None)
+        except Exception as exc:  # advisory: a broken check never fails a save
+            LOG.warning("quick checks after the save failed: %s", exc)
+            return result
+        result.checks = checks
+        issues = [c for c in checks if c["state"] in ("failed", "warning")]
+        if issues:
+            result.details.append(
+                "%d issue%s: %s. Fix them now or in the publish."
+                % (
+                    len(issues),
+                    "" if len(issues) == 1 else "s",
+                    ", ".join("%s (%s)" % (c["label"], c["message"] or c["state"]) for c in issues),
+                )
+            )
+        return result
+
+    def _hook_lines(self) -> List[str]:
+        """What the post-save hooks said (a failed one included), for the artist."""
+        return [str(line) for line in getattr(self.engine, "hook_messages", None) or []]
+
     def _plugin_runner(self):
         """The publish runner for this DCC: entry-point plugins, then Tik Manager's own
         plugins for this DCC (``tik_bridge.plugins``), then the studio, project and user
@@ -1352,13 +1555,30 @@ class Session:
                 "plugin %s did not load: %s\n%s", error.source, error.message, error.traceback
             )
             self.plugin_errors.append("Plugin %s did not load: %s" % (error.source, error.message))
-        if not registry.plugins(None, dcc):
+        hooks = getattr(self.engine, "hooks", None)
+        if hooks is not None:  # save and publish hooks of this DCC's folders (TM5-170)
+            hooks.use(registry)
+        if not [i for i in registry.plugins(None, dcc) if i.kind != "extension"]:
             return None
         if not registry.plugins("extractor", dcc):
             registry.register(SceneCopy, origin="builtin")
-        self._runner = WorkflowRunner(registry, dcc, dcc_handler=self.handler)
+        self._runner = WorkflowRunner(
+            registry, dcc, dcc_handler=self.handler, transport=self._transport()
+        )
         self._runner.plugin_settings = self.plugin_layers()
         return self._runner
+
+    def _transport(self):
+        """The plugins' file access: ``LocalCacheTransport`` (decision 0014), so ingestors
+        read this machine's copies and pull what is missing; None (the filesystem) for an
+        engine without local work."""
+        if getattr(self.engine, "local", None) is None:
+            return None
+        try:
+            from tik_manager5.localization.transport import LocalCacheTransport
+        except ImportError:
+            return None
+        return LocalCacheTransport(self.engine)
 
     # -- checks --------------------------------------------------------------------------
 
@@ -1503,8 +1723,16 @@ class Session:
         self._checked[name] = (entry, result, runner, context)
         return entry
 
+    def _scene_file(self, ctx) -> str:
+        """The open work version's scene file as this machine reads it: its local copy when
+        localized (decision 0014), else the project folder's."""
+        record = self.engine.index.find(getattr(ctx, "work_version_id", "") or "")
+        if record is None:
+            return os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        return str(self.engine.ctx.file_path(record, ctx.scene_path))
+
     def _publish_scene_copy(self, ctx, notes):
-        source = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        source = self._scene_file(ctx)
 
         def extract(directory):
             target = os.path.join(str(directory), os.path.basename(source))
@@ -1540,6 +1768,7 @@ class Session:
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
+            work_version_id=ctx.work_version_id,
             metadata=self.metadata(ctx.work_id),
             metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
@@ -1556,7 +1785,8 @@ class Session:
             if failed is not None:
                 raise _PublishStopped(failed)
             current[0] = sealed
-            ticket = self.engine.prepare_publish(sealed.work_version_id)
+            # The workflow ran the pre-publish hooks as action steps (TM5-170).
+            ticket = self.engine.prepare_publish(sealed.work_version_id, hooks=False)
             tickets.append(ticket)
             return ticket.directory, ticket.number
 
@@ -1578,6 +1808,12 @@ class Session:
                 self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
             raise
         ctx = current[0]
+        veto = result.veto
+        if veto is not None:  # a hook said no (TM5-170): the same words everywhere
+            for ticket in tickets:
+                self._abandon(ticket, veto.message)
+            said = veto.message if veto.message.endswith((".", "!", "?")) else veto.message + "."
+            return ActionResult("publish", False, said + " Nothing was published.")
         # A setting a plugin does not have, or of the wrong type, was not used: say so.
         out.extend("Setting not used: %s" % w for w in result.warnings)
         for step in result.steps:
@@ -1631,20 +1867,28 @@ class Session:
     def _workflow_for(self, runner, ctx, context, out):
         """The workflow a publish of ``ctx`` runs: one ``publish_workflow`` metadata names,
         else the category's validations and extracts, else every plugin loaded here."""
-        from tik_manager5.workflows import category_workflow, library_for
+        from tik_manager5.workflows import category_workflow, library_for, with_hooks
 
         library = library_for(self.engine)
+        named = (self._publish_options or {}).get("workflow")
         selection = library.select(context.metadata, ctx.category)
-        if not selection.builtin:
-            return library.load(selection.name)
-        definition = self.engine.category_definition(ctx.work_version_id)
-        workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
-        for name in definition.get("extracts") or ():
-            try:
-                runner.registry.get("extractor", name, runner.dcc)
-            except KeyError:
-                out.append("%s is not available in %s." % (name, runner.dcc))
-        return workflow or runner.default_workflow()
+        if named == "default":
+            workflow = runner.default_workflow()
+        elif named:
+            workflow = library.load(named)
+        elif not selection.builtin:
+            workflow = library.load(selection.name)
+        else:
+            definition = self.engine.category_definition(ctx.work_version_id)
+            workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
+            for name in definition.get("extracts") or ():
+                try:
+                    runner.registry.get("extractor", name, runner.dcc)
+                except KeyError:
+                    out.append("%s is not available in %s." % (name, runner.dcc))
+            workflow = workflow or runner.default_workflow()
+        # Every pre-publish hook runs as an action step, pinned in the provenance (TM5-170).
+        return with_hooks(workflow, runner.registry, runner.dcc)[0]
 
     def publish_plan(self) -> dict:
         """What a publish of the open work version will do, for the publish window: the
@@ -1687,6 +1931,7 @@ class Session:
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
+            work_version_id=ctx.work_version_id,
             metadata=self.metadata(ctx.work_id),
             metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
@@ -1768,7 +2013,7 @@ class Session:
         """The saved scene's content hash, so unchanged steps can be reused; None if unread."""
         from tik_manager5.workflows.runs import hash_path
 
-        path = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        path = self._scene_file(ctx)
         try:
             return "sha256:" + hash_path(path)[0]
         except OSError:
@@ -2404,7 +2649,10 @@ class Session:
         if record is None or record.kind != "work_version":
             return ActionResult(mode, False, "There is no work version %s." % work_version_id)
         number = int(record.body.get("number", 0))
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(record.body["scene_path"])))
+        found = self.engine.locate(record.id)
+        if not found.reachable and found.where != "missing":
+            return ActionResult(mode, False, found.reason)
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(record)))
         if not os.path.isfile(abs_path):
             return ActionResult(mode, False, "%s is missing on disk." % abs_path)
         work = index.get(record.parent_id)
@@ -2551,7 +2799,7 @@ class Session:
         info = self.handler.ingest_info(nodes[0]) or {}
         mode = info.get("mode") or "reference"
         number = int(target.body.get("number", 0))
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(target.body["scene_path"])))
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(target)))
         rest = []
         try:
             for node in nodes:
@@ -2638,7 +2886,7 @@ class Session:
             "work_name": index.label(work.id) if work is not None else "",
             "category": index.label(category.id) if category is not None else "",
         }
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(picked[0].get("path"))))
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(record, picked[0].get("path"))))
         return record, picked[0], abs_path, source
 
     def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):

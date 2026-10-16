@@ -13,8 +13,8 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -34,11 +34,9 @@ from PySide6.QtWidgets import (
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
-    DccResolver,
     display_name,
     has_scene_for,
     normalise_dcc,
-    open_in_dcc,
     open_with_viewer,
     reveal,
 )
@@ -302,6 +300,7 @@ class StructureActions:
         tree.restore_node.connect(self.restore_node)
         tree.omit_node.connect(lambda node: self.omit_record(node, "task"))
         tree.revive_node.connect(lambda node: self.revive_record(node, "task"))
+        tree.open_in_tracker.connect(lambda node, name: self.open_in_tracker(node["id"], name))
 
     def _where(self: MainWindow, node: dict[str, Any] | None) -> str:
         crumbs = self.breadcrumb(node["id"]) if node and node["kind"] != "project" else ""
@@ -571,6 +570,34 @@ class StructureActions:
         root = self.tree_panel.root_node() if self.api.is_open else None
         return list((root or {}).get("trackers") or [])
 
+    def open_in_tracker(self: MainWindow, record_id: str, tracker: str) -> str:
+        """Open a record's page on a linked tracker in the browser (TM5-146): built from
+        its links, so it needs no sign-in. Returns the address ("" when none)."""
+        label = next((t["label"] for t in self.tracker_links() if t["tracker"] == tracker), "")
+        try:
+            found = self.api.raw("tracker.entity_url", handle=self.api.handle, record_id=record_id)
+        except HubError as exc:
+            self.set_status(f"Could not find it on {label or tracker}: {exc.message}")
+            return ""
+        url = next((u["url"] for u in found.get("urls", []) if u["tracker"] == tracker), "")
+        if not url:
+            self.set_status(f"Not linked to {label or tracker}: sync first.")
+            return ""
+        QDesktopServices.openUrl(QUrl(url))
+        self.set_status(f"Opened {url}")
+        return url
+
+    def add_tracker_menu(self: MainWindow, menu: QMenu, record_id: str, what: str = "") -> None:
+        """Open in <tracker> for each tracker the project is linked to."""
+        links = self.tracker_links()
+        if links:
+            menu.addSeparator()
+        for link in links:
+            menu.addAction(
+                f"Open {what}in {link['label']}",
+                lambda n=link["tracker"]: self.open_in_tracker(record_id, n),
+            )
+
     def update_tracker_ui(self: MainWindow) -> None:
         links = self.tracker_links()
         if links:
@@ -768,13 +795,14 @@ class VersionActions:
     def view_file(self: MainWindow, path: str) -> None:
         """Open a published file in the viewer the user set for its type (Settings >
         Viewers), else in the program the system opens it with."""
-        from tik_manager5.engine.settings import UserSettings
+        from tik_manager5_hub.studio_defaults import viewers
 
         if not path or not os.path.exists(path):
             self.set_status("The file is missing on disk.", error=True)
             return
         try:
-            used = open_with_viewer(path, UserSettings.load().values.get("viewers", {}))
+            # Yours, else the studio's (TM5-172), per file type.
+            used = open_with_viewer(path, viewers(self.api))
         except OSError as exc:
             self.fail(exc, "Could not open the viewer")
             return
@@ -816,34 +844,11 @@ class VersionActions:
                 self.reveal_path(scene)
             return
         body = (version.get("record") or {}).get("body") or {}
-        pinned = self._pinned_version(work["id"], dcc)
-        exe = DccResolver(self.settings.dcc_executables).resolve(
-            dcc, body.get("dcc_version"), pinned=pinned
-        )
-        if exe is None:
-            wanted = f"{display_name(dcc)} {pinned or body.get('dcc_version') or ''}".strip()
-            self.set_status(
-                f"{wanted} is not installed here. Set its path in Settings > DCC "
-                "Applications, or TIK_" + dcc.upper() + "_EXE.",
-                error=True,
-            )
-            return
-        try:
-            open_in_dcc(exe, scene, self.api.project_root, self.settings.plugin_dirs)
-        except OSError as exc:
-            self.fail(exc, f"Could not start {display_name(dcc)}")
-            return
-        self.set_status(f"Opening {work.get('label')} {version['number_text']} in {exe.path}")
-
-    def _pinned_version(self: MainWindow, record_id: str, dcc: str) -> str:
-        """The version of ``dcc`` the project pins for ``record_id`` (TM5-153), or ""."""
-        from tik_manager5.engine.preflight import pinned_version
-
-        try:
-            values = self.api.call("metadata.get", record_id=record_id)["values"]
-        except HubError:
-            return ""
-        return pinned_version(values or {}, dcc)
+        # The DCC's launch profile, version constraint and attach (TM5-174), as Launch.
+        if self.launch(
+            work["id"], dcc=dcc, scene=scene, scene_version=body.get("dcc_version") or None
+        ):
+            self.set_status(f"Opening {work.get('label')} {version['number_text']} in {dcc}")
 
     def edit_notes(self: MainWindow, version: dict[str, Any]) -> None:
         dialog = FormDialog(
@@ -961,7 +966,7 @@ class VersionActions:
                     image = grab_region(self.window())
                     if image is None or image.isNull():
                         return False
-                    path = temporary = save_jpeg(image)
+                    path = temporary = save_jpeg(image, size=self.thumbnail_size)
                 else:
                     chosen, _filter = QFileDialog.getOpenFileName(
                         self,
@@ -972,7 +977,7 @@ class VersionActions:
                     if not chosen:
                         return False
                     try:
-                        path, made = prepare_image(chosen)
+                        path, made = prepare_image(chosen, self.thumbnail_size)
                     except ValueError as exc:
                         self.set_status(str(exc), error=True)
                         return False
@@ -1101,6 +1106,9 @@ class VersionActions:
             )
             menu.addSeparator()
         menu.addAction("Rename...", lambda: self.rename_work(work))
+        if work.get("parent_id"):
+            self.add_tracker_menu(menu, work["parent_id"], "the Category ")
+            menu.addSeparator()
         self._add_omit(menu, work)
         if work.get("deleted"):
             menu.addAction("Restore", lambda: self._work_state(work, "restore"))
@@ -1186,6 +1194,7 @@ class VersionActions:
             live.setEnabled(not version.get("is_live") and not deleted)
             promote = menu.addAction("Promote", lambda: self.promote(version))
             promote.setEnabled(not version.get("is_promoted") and not deleted)
+            self.add_tracker_menu(menu, version["id"])
         copy = self.add_locate_menu(menu, version["id"], version["kind"])  # TM5-159
         for element in version.get("elements") or ():
             path = str(element.get("abs_path") or "")
@@ -1491,12 +1500,17 @@ class DccActions:
         self.dcc_bar.set_dcc(dcc)
         self.dcc_bar.show()
         self.dcc_bar_holder.setVisible(getattr(self, "_dcc_bar_wanted", True))  # TM5-161
-        self.dcc_bar.increment_requested.connect(self.increment_version)
-        self.dcc_bar.preview_requested.connect(self.create_preview)
-        self.dcc_bar.check_requested.connect(self.check_scene)
-        self.dcc_bar.publish_requested.connect(self.publish_scene)
-        self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
-        self.dcc_bar.inventory_requested.connect(self.show_inventory)
+        if not getattr(self, "_dcc_bar_wired", False):  # a launched DCC attaches again
+            self._dcc_bar_wired = True
+            self.dcc_bar.increment_requested.connect(self.increment_version)
+            self.dcc_bar.preview_requested.connect(self.create_preview)
+            self.dcc_bar.check_requested.connect(self.check_scene)
+            self.dcc_bar.publish_requested.connect(self.publish_scene)
+            self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
+            self.dcc_bar.inventory_requested.connect(self.show_inventory)
+            from tik_manager5_hub.views.tools_menu import connect_tools
+
+            connect_tools(self)  # the Tools menu (TM5-154)
         self._update_project_ui()
         self.refresh_dcc_state()
         api = self.api
@@ -1550,6 +1564,7 @@ class DccActions:
             return
         self._dcc_state = state
         self.dcc_bar.set_state(state)
+        self.dcc_bar.tools.setVisible(self.api.is_open)
         self.update_dcc_buttons()
 
     def update_dcc_buttons(self: MainWindow) -> None:

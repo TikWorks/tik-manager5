@@ -99,6 +99,9 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command("save_new", "Save New Work...", "save_new_work", "Ctrl+Shift+S", "has_dcc", "DCC"),
     Command("publish", "Publish...", "publish_scene", "Ctrl+P", "can_increment", "DCC"),
+    Command("launch", "Launch a DCC...", "show_launch_menu", "", "has_project", "DCC"),
+    Command("send_all", "Send All to Studio", "send_all", "", "has_project", "Local Work"),
+    Command("plugins", "Plugins...", "show_plugins", "", "has_project", "General"),
     Command("projects", "Set Project...", "choose_project", "Ctrl+O"),
     Command("settings", "Settings...", "open_settings", "Ctrl+,"),
     Command("header", "Show or Hide the Header", "toggle_header", "Ctrl+Shift+H", None, "View"),
@@ -231,6 +234,10 @@ class ShortcutActions:
                 self._work_state(record, "delete")
         elif not record.get("deleted"):
             self._delete_or_restore_version(record)
+
+    def send_all(self: MainWindow) -> None:
+        """Send every version saved on this machine (local work, TM5-131..137)."""
+        self.send_versions(None)
 
     def show_palette(self: MainWindow) -> None:
         palette = CommandPalette(self)

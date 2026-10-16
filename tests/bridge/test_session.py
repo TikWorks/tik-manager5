@@ -1060,3 +1060,82 @@ def test_plugin_settings_stack_with_their_sources_in_the_provenance(wf_session, 
         "Animation.sub_steps": {"value": 4, "source": "artist"},
     }
     assert "settings" not in steps["ngons_wf"]  # nothing set: the plugin's defaults
+
+
+def _go_local(project, monkeypatch, tmp_path):
+    """Localization required for the project, the Local Cache Folder in tmp (TM5-133)."""
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    engine = project["engine"]
+    engine.set_setting("localization", "policy", "required")
+    engine.local.forget_settings()
+    return engine
+
+
+def test_a_local_save_says_it_is_on_this_machine_and_sends(
+    session, project, handler, monkeypatch, tmp_path
+):
+    engine = _go_local(project, monkeypatch, tmp_path)
+    result = start(session, project)
+    assert result.message == f"Saved {WORK} v001 on this machine (not sent to the studio)."
+    record = result.work_version
+    assert not (project["root"] / record.body["scene_path"]).exists()
+    assert session.local_state()["where"] == "local"
+    assert session.local_state()["unsent"] is True
+    handler.modified = True
+    saved = session.save()
+    assert saved.message == "Saved v001 on this machine (not sent to the studio)."
+    sent = session.send_to_studio()
+    assert sent.ok and sent.message == "Sent v001 to the studio."
+    assert (project["root"] / record.body["scene_path"]).read_text() == "scene (saved)"
+    assert session.local_state()["where"] == "origin"
+    assert engine.unsent_versions() == []
+
+
+def test_a_closing_dcc_sends_what_it_saved(session, project, handler, monkeypatch, tmp_path):
+    """send_on_close (TM5-137): at exit every session queues this artist's unsent versions
+    and sends them within the budget; what is left stays queued."""
+    from tik_bridge import session as session_module
+
+    engine = _go_local(project, monkeypatch, tmp_path)
+    assert session.send_on_exit() is None  # nothing saved here yet
+    record = start(session, project).work_version
+    assert session in session_module._EXIT_SESSIONS
+    assert session.send_on_exit(budget=0.0).endswith("1 left in the queue; the hub sends them.")
+    session_module._send_all_on_exit()
+    assert (project["root"] / record.body["scene_path"]).exists()
+    assert engine.unsent_versions() == []
+    assert [j.state for j in engine.transfer_jobs()] == ["done"]
+    engine.set_setting("localization", "send_on_close", False)
+    engine.local.forget_settings()
+    increment = session.increment_version("more")
+    assert increment.ok and session.send_on_exit() is None
+    assert engine.unsent_versions() != []
+
+
+def test_send_to_studio_without_a_context(session):
+    result = session.send_to_studio()
+    assert not result.ok and "not a Tik Manager work version" in result.message
+    assert session.local_state() is None
+
+
+def test_publishes_from_local_work(session, project, handler, monkeypatch, tmp_path):
+    """TM5-134: staged by default; with Cache Publish Files the DCC says it stayed here."""
+    from tik_manager5.engine.settings import UserSettings
+
+    engine = _go_local(project, monkeypatch, tmp_path)
+    start(session, project)
+    staged = session.publish("first")
+    assert staged.ok, staged.message
+    assert "on this machine" not in staged.message
+    element = staged.publish_version.body["elements"][0]["path"]
+    assert (project["root"] / element).is_file()
+    engine.set_setting("localization", "cache_publishes", True)
+    UserSettings.load().set("local_cache", "cache_publishes", True)
+    engine.local.forget_settings()
+    handler.modified = True
+    cached = session.publish("second")
+    assert cached.ok, cached.message
+    assert cached.message.endswith("It is on this machine (not sent to the studio).")
+    assert any("wait until it is sent" in d for d in cached.details)
+    element = cached.publish_version.body["elements"][0]["path"]
+    assert not (project["root"] / element).exists()

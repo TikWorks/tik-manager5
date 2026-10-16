@@ -1,6 +1,7 @@
 """Making a project before one is open: the hub's New Project and Import TM4 Project.
 
-Except ``project.save_template``, none of these methods takes a handle.
+Except ``project.save_template``, none of these methods needs a handle. ``templates.*`` is
+the template manager (TM5-164).
 ``project.create`` writes the project and returns where it is; the caller opens it with
 ``project.open`` like any other project. A TM4 import can take a while, so ``tm4.import``
 starts a job and returns at once; the caller polls ``tm4.import_status`` for progress and
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.engine import AllowAllPolicy, Engine
+from tik_manager5.engine.errors import InvalidTemplate
 from tik_manager5.engine.new_project import (
     check_adopt_folder,
     check_new_project,
@@ -26,9 +28,15 @@ from tik_manager5.engine.new_project import (
 from tik_manager5.engine.templates import (
     DEFAULT_TEMPLATE,
     apply_template,
+    delete_template_file,
+    duplicate_template_file,
+    editable_scope,
     find_templates,
+    load_template_file,
+    rename_template_file,
     save_template,
     studio_templates_dirs,
+    template_folder,
     template_from_project,
     user_templates_dir,
 )
@@ -153,13 +161,42 @@ def _project_check_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 )
 def _project_templates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     found = find_templates()
+    try:
+        studio_folder = str(template_folder("studio"))
+    except InvalidTemplate:
+        studio_folder = None
     return {
-        "templates": [t.to_dict() for t in found.templates],
+        "templates": [dict(t.to_dict(), editable=_editable(t.source)) for t in found.templates],
         "default": DEFAULT_TEMPLATE,
         "problems": [x.to_dict() for x in found.problems],
         "user_folder": str(user_templates_dir()),
         "studio_folders": [str(x) for x in studio_templates_dirs()],
+        "studio_folder": studio_folder,
     }
+
+
+def _editable(source: str | None) -> str | None:
+    """``user`` or ``studio`` when the template manager may change the file, else None."""
+    if not source:
+        return None
+    try:
+        return editable_scope(source)
+    except InvalidTemplate:
+        return None
+
+
+def _may_write(api: SidecarApi, p: dict[str, Any], scope: str) -> None:
+    """A studio template needs ``configure`` on the studio, as its settings do (TM5-164)."""
+    if scope != "studio":
+        return
+    from tik_manager5.sidecar.settings import _studio
+
+    studio = _studio(api, p)
+    if studio is None:
+        raise InvalidTemplate(
+            "There is no studio folder. Pick one under Settings > User > General first."
+        )
+    studio.ensure()  # authorizes configure on the studio (and sets the studio up)
 
 
 @method(
@@ -263,29 +300,102 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 @method(
     "project.save_template",
-    "TM4's Set Project as A Structure Template: save the open project's live subprojects "
-    "(names, types and the metadata set on each) and its own metadata as a template file in "
-    "the user's templates folder, offered by New Project from then on. Tasks are not kept, as "
-    "in TM4; a project made from it gets the main task. Refused (InvalidTemplate) when a "
-    "template of that name exists, unless overwrite.",
+    "Save as Template (TM4's Set Project as A Structure Template, TM5-164): the open "
+    "project's live subprojects (names, types, metadata), its tasks with their categories "
+    "and metadata, its own metadata and its project settings, as one template file for "
+    "Me (the user's templates folder) or the Studio (<studio folder>/templates, needs "
+    "configure on the studio), offered by New Project from then on. keep_tasks false keeps "
+    "only the structure, as TM4 did. Refused (InvalidTemplate) when a template of that "
+    "name exists there, unless overwrite.",
     (
         HANDLE,
         Param("name", "string", description="The template's name, e.g. Studio Show."),
         Param("description", "string", required=False, default="", description="One line."),
         Param("overwrite", "boolean", required=False, default=False),
+        Param("scope", "string", required=False, default="user", enum=("user", "studio")),
+        Param("keep_tasks", "boolean", required=False, default=True),
+        Param("keep_settings", "boolean", required=False, default=True),
     ),
-    result="{path: string, template: Template}",
+    result="{path: string, scope: string, template: Template}",
 )
 def _project_save_template(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
+    folder = template_folder(p["scope"])
+    _may_write(api, p, p["scope"])
     with project.lock:
         engine.refresh()
         roots = engine.index.records("project")
         if not roots:
             raise ProjectNotCreated("This folder holds no project.")
-        template = template_from_project(engine, roots[0].id, p["name"], p["description"])
-    path = save_template(template, overwrite=p["overwrite"])
-    return {"path": str(path), "template": template.to_dict()}
+        template = template_from_project(
+            engine,
+            roots[0].id,
+            p["name"],
+            p["description"],
+            keep_tasks=p["keep_tasks"],
+            keep_settings=p["keep_settings"],
+        )
+    path = save_template(template, folder, overwrite=p["overwrite"])
+    return {"path": str(path), "scope": p["scope"], "template": template.to_dict()}
+
+
+_SOURCE = Param("source", "string", description="The template file (project.templates' source).")
+_OPTIONAL_HANDLE = Param("handle", "string", required=False, nullable=True)
+
+
+def _managed(path: str | Path) -> dict[str, Any]:
+    (template,) = load_template_file(path, editable_scope(path))
+    return dict(template.to_dict(), editable=template.origin)
+
+
+@method(
+    "templates.rename",
+    "The template manager's Rename (TM5-164): give a user or studio template file a new "
+    "name, and description when given; the file is renamed to match and the old one goes "
+    "to the folder's .trash. A studio template needs configure on the studio.",
+    (
+        _OPTIONAL_HANDLE,
+        _SOURCE,
+        Param("name", "string"),
+        Param("description", "string", required=False, nullable=True),
+    ),
+    result="{path: string, template: Template}",
+)
+def _templates_rename(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    _may_write(api, p, editable_scope(p["source"]))
+    path = rename_template_file(p["source"], p["name"], p["description"])
+    return {"path": str(path), "template": _managed(path)}
+
+
+@method(
+    "templates.delete",
+    "The template manager's Delete: move a user or studio template file into its "
+    "folder's .trash folder (never removed; put it back by hand). A studio template needs "
+    "configure on the studio.",
+    (_OPTIONAL_HANDLE, _SOURCE),
+    result="{trashed: string}",
+)
+def _templates_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    _may_write(api, p, editable_scope(p["source"]))
+    return {"trashed": str(delete_template_file(p["source"]))}
+
+
+@method(
+    "templates.duplicate",
+    "The template manager's Duplicate: copy any template (a file, or a built-in one by "
+    "id) under a new name for Me or the Studio (needs configure on the studio).",
+    (
+        _OPTIONAL_HANDLE,
+        _SOURCE,
+        Param("name", "string"),
+        Param("scope", "string", required=False, default="user", enum=("user", "studio")),
+    ),
+    result="{path: string, template: Template}",
+)
+def _templates_duplicate(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    _may_write(api, p, p["scope"])
+    path = duplicate_template_file(p["source"], p["name"], p["scope"])
+    return {"path": str(path), "template": _managed(path)}
 
 
 # tm4.preview ------------------------------------------------------------------------

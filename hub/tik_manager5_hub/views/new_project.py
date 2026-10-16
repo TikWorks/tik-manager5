@@ -515,35 +515,61 @@ class NewProjectDialog(_Dialog):
 
 # Save as Template --------------------------------------------------------------------------
 def save_as_template(window) -> str | None:
-    """TM4's Set Project as A Structure Template, for the open project. The status line to
-    show afterwards, or None when cancelled."""
+    """TM4's Set Project as A Structure Template, for the open project, saved for Me or the
+    Studio (TM5-164). The status line to show afterwards, or None when cancelled."""
     project = getattr(window, "_project_name", "") or "the project"
+    try:
+        studio_folder = window.api.raw("project.templates").get("studio_folder")
+    except Exception:  # listing never stops a save for oneself
+        studio_folder = None
     dialog = FormDialog(
         window,
         "Save as Template",
-        f"Saves the subprojects of {project} (names, types and their metadata) and its "
-        "project metadata as a structure template. New Project offers it from then on.",
+        f"Saves {project}'s subprojects, tasks with their categories, metadata and project "
+        "settings as a structure template. New Project offers it from then on.",
         action="Save",
     )
     dialog.add_text("name", "Template name", f"{project} structure", "e.g. Studio Show")
     dialog.add_text("description", "Description", "", "One line, shown in New Project")
+    choices = [("Me: my templates folder", "user")]
+    if studio_folder:
+        choices.append(("Studio: everyone in the studio", "studio"))
+    scope = dialog.add_choice("scope", "Save for", choices, "user")
+    scope.setEnabled(len(choices) > 1)
+    if not studio_folder:
+        scope.setToolTip("Pick a studio folder under Settings > User > General to share them.")
+    keep = dialog.add_check("keep_tasks", "Keep the tasks and project settings", True)
+    keep.setToolTip("Off: only the subprojects and metadata, as TM4 saved them.")
     overwrite = dialog.add_check("overwrite", "Replace a template with the same name")
-    dialog.add_hint(
-        "hint",
-        "Tasks are not kept, as in TM4: a project made from it gets the main task with every "
-        "category.",
-    )
+    hint = dialog.add_hint("hint", "")
+
+    def explain(*_args):
+        where = studio_folder if scope.currentData() == "studio" else "your templates folder"
+        text = f"Saved in {where}."
+        if scope.currentData() == "studio":
+            text += " Saving for the studio needs the right to configure it."
+        if not keep.isChecked():
+            text += " A project made from it gets the main task with every category."
+        hint.setText(text)
+
+    scope.currentIndexChanged.connect(explain)
+    keep.toggled.connect(explain)
+    explain()
     dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
     dialog.apply = lambda d: window.api.call(
         "project.save_template",
         name=d.value("name").strip(),
         description=d.value("description").strip(),
         overwrite=overwrite.isChecked(),
+        scope=scope.currentData(),
+        keep_tasks=keep.isChecked(),
+        keep_settings=keep.isChecked(),
     )
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
     path = (dialog.result_value or {}).get("path", "")
-    return f"Saved the template {dialog.value('name').strip()} to {path}"
+    whose = " for the studio" if scope.currentData() == "studio" else ""
+    return f"Saved the template {dialog.value('name').strip()}{whose} to {path}"
 
 
 # Import TM4 Project ------------------------------------------------------------------------
@@ -705,7 +731,7 @@ class ImportTM4Dialog(_Dialog):
         row.setSpacing(8)
         error = problem.get("severity") == "error"
         badge = QLabel("left out" if error else "warning")
-        set_role(badge, "badge-deleted" if error else "badge-promoted")
+        set_role(badge, "badge-deleted" if error else "badge-warning")
         badge.setAlignment(Qt.AlignmentFlag.AlignTop)
         row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
         text = QVBoxLayout()

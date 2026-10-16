@@ -252,7 +252,7 @@ def _run_workflow(engine, submission, work_version, registry, report) -> None:
     files = {
         str(e["role"]): element_path(engine, record, e) for e in record.body.get("elements") or ()
     }
-    scene = engine.ctx.abs_path(work_version.body.get("scene_path", ""))
+    scene = engine.ctx.file_path(work_version)
     host = SubmissionHost(files)
     runner = WorkflowRunner(
         registry,

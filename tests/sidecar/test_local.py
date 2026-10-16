@@ -1,0 +1,161 @@
+"""``local.*`` sidecar methods (decision 0014)."""
+
+from __future__ import annotations
+
+import pytest
+
+from tik_manager5.core.records import Record
+from tik_manager5.sidecar.errors import InvalidParams
+
+
+def _local_version(api, opened, host="ws2"):
+    """A work version saved on another machine and never sent."""
+    engine = api.project(opened["handle"]).engine
+    body = {
+        "number": 7,
+        "author": "anil",
+        "scene_path": "SEQ01/SH010/anim/Animation/maya/main/main_v007.ma",
+        "storage": "local",
+    }
+    record = Record.new("work_version", opened["work"]["id"], "anil", body, host=host)
+    engine.store.put_record(record)
+    engine.store.append_event("record.created", record.id, {"kind": record.kind})
+    engine.refresh()
+    return record
+
+
+def test_locate_and_storage_state(api, opened):
+    record = _local_version(api, opened)
+    found = opened["call"]("local.locate", record_id=record.id)
+    assert found["where"] == "elsewhere" and found["host"] == "ws2" and found["path"] is None
+    assert found["badge"] == "On ws2 (not sent)"
+    states = opened["call"]("local.storage_state", record_ids=[record.id])["states"]
+    assert states[record.id]["unsent"] is True
+    details = opened["call"]("work_versions.details", work_id=opened["work"]["id"])
+    assert details["work_versions"][0]["storage"]["where"] == "elsewhere"
+
+
+def test_ask_to_send_and_mark_lost(api, opened):
+    record = _local_version(api, opened)
+    opened["call"]("local.request_send", record_id=record.id, note="for comp")
+    asked = opened["call"]("local.requests", mine=False)["requests"]
+    assert [(r["record_id"], r["note"]) for r in asked] == [(record.id, "for comp")]
+    assert opened["call"]("local.requests")["requests"] == []  # not arda's version
+    opened["call"]("local.mark_host_lost", host="ws2", reason="disk died")
+    assert opened["call"]("local.locate", record_id=record.id)["where"] == "lost"
+    with pytest.raises(InvalidParams, match="needs no send"):
+        opened["call"]("local.request_send", record_id=record.id)
+
+
+def test_send_and_send_all(api, opened, monkeypatch, tmp_path):
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    engine = api.project(opened["handle"]).engine
+    engine.local.forget_settings()
+    work_id = opened["work"]["id"]
+    one = engine.new_work_version(work_id, FakeSceneHandler(content="one"))
+    two = engine.new_work_version(work_id, FakeSceneHandler(content="two"))
+    assert one.body["storage"] == "local"
+    with pytest.raises(InvalidParams, match="name the versions"):
+        opened["call"]("local.send")
+    (result,) = opened["call"]("local.send", record_ids=[one.id])["results"]
+    assert result["ok"] and result["outcome"] == "sent" and result["annotation_id"]
+    results = opened["call"]("local.send", all=True)["results"]
+    assert [r["record_id"] for r in results] == [two.id] and results[0]["ok"]
+    assert opened["call"]("local.send", all=True)["results"] == []
+    assert opened["call"]("local.locate", record_id=two.id)["where"] == "origin"
+
+
+def test_overview_heartbeat_and_latest_reachable(api, opened):
+    record = _local_version(api, opened)
+    seen = opened["call"]("local.overview")
+    assert seen["counts"][opened["work"]["id"]] == 1 and seen["mine_here"] == []
+    assert seen["hubs"] == {}
+    opened["call"]("local.hub_heartbeat")
+    hubs = opened["call"]("local.overview")["hubs"]
+    assert list(hubs.values()) == [["arda"]]
+    opened["call"]("local.hub_heartbeat", open=False)
+    assert opened["call"]("local.overview")["hubs"] == {}
+    found = opened["call"]("local.latest_reachable", work_id=opened["work"]["id"])
+    assert [(n["number"], n["where"]) for n in found["newer"]] == [(7, "elsewhere")]
+    assert found["record"] is None or found["record"]["id"] != record.id
+
+
+def test_local_files_pull_clean_verify(api, opened, monkeypatch, tmp_path):
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-files")))
+    engine = api.project(opened["handle"]).engine
+    work_id = opened["work"]["id"]
+    studio = engine.new_work_version(work_id, FakeSceneHandler(content="studio"))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    with pytest.raises(InvalidParams, match="name what"):
+        opened["call"]("local.pull", record_ids=[])
+    (pulled,) = opened["call"]("local.pull", record_ids=[work_id])["results"]
+    assert pulled["ok"] and pulled["outcome"] == "pulled"
+    files = opened["call"]("local.files")
+    assert [(f["record_id"], f["state"], f["exists"]) for f in files["files"]] == [
+        (studio.id, "pulled", True)
+    ]
+    assert opened["call"]("local.verify")["problems"] == []
+    plan = opened["call"]("local.clean")["items"]
+    assert [(i["record_id"], i["action"]) for i in plan] == [(studio.id, "remove")]
+    assert opened["call"]("local.files")["files"][0]["exists"]  # a plan removes nothing
+    removed = opened["call"]("local.clean", dry_run=False, paths=[plan[0]["path"]])["items"]
+    assert [i["record_id"] for i in removed] == [studio.id]
+    assert opened["call"]("local.relink")["found"] == 0
+    assert opened["call"]("local.report")["groups"] == []
+
+
+def test_the_transfer_queue_runs_on_its_own_engine(api, opened, monkeypatch, tmp_path):
+    """TM5-137: local.queue, local.run_queue, local.jobs, retry and cancel."""
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"},
+            {
+                "scope": "project",
+                "section": "localization",
+                "key": "auto_send_latest",
+                "value": True,
+            },
+        ],
+    )
+    engine = api.project(opened["handle"]).engine
+    engine.local.forget_settings()
+    first = engine.new_work_version(opened["work"]["id"], FakeSceneHandler(content="one"))
+    # Auto-send latest queued it at the save; the worker thread sends it.
+    jobs = opened["call"]("local.jobs")
+    assert [j["record_id"] for j in jobs["jobs"]] == [first.id]
+    assert jobs["summary"]["count"] == 1
+    ran = opened["call"]("local.run_queue", wait=True)
+    assert ran["started"] and ran["results"][-1]["state"] == "done"
+    assert opened["call"]("local.locate", record_id=first.id)["where"] == "origin"
+    # The worker has its own engine: the project's engine never waited on the copy.
+    assert api.local_transfers[opened["handle"]].engine() is not engine
+    second = engine.new_work_version(opened["work"]["id"], FakeSceneHandler(content="two"))
+    (job,) = opened["call"]("local.queue", record_ids=[second.id])["jobs"]
+    api.local_transfers[opened["handle"]].thread.join()
+    state = {j["id"]: j for j in opened["call"]("local.jobs")["jobs"]}
+    assert state[job["id"]]["state"] == "done"
+    assert opened["call"]("local.cancel_jobs", job_ids=[job["id"]])["cancelled"] == 0
+    assert opened["call"]("local.retry_jobs", job_ids=[job["id"]])["retried"] == 0
+    with pytest.raises(InvalidParams, match="send or pull"):
+        opened["call"]("local.queue", record_ids=[second.id], kind="move")
+    summary = opened["call"]("local.overview")["summary"]
+    assert summary["count"] == 0 and summary["level"] == "none"

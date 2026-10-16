@@ -102,7 +102,8 @@ def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, p
     assert len(hou.hipFile.callbacks) == 1
     assert hou.env["JOB"] == "/studio/fallback"  # untitled scene: the environment's
     assert calls == ["assets", "assets"]
-    assert deferred.ran == ["_ensure_assets", "_ensure_assets"]
+    # Each start also serves a hub that launched this Houdini (TM5-174); none did here.
+    assert deferred.ran == ["_ensure_assets", "_attach_on_start"] * 2
 
     calls.clear()
     scene = Path(project["root"]) / "shots" / "a.hip"
@@ -164,8 +165,10 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
     class FakeHost:
         runtime_dir = str(tmp_path / "run")
 
-        def __init__(self, handler, call_in_main, window_handle=None):
+        def __init__(self, handler, call_in_main, runtime_dir=None, window_handle=None):
             started.append((handler.name, call_in_main, window_handle))
+            if runtime_dir:
+                self.runtime_dir = runtime_dir
             self.raised = 0
             self.notified = 0
 
@@ -189,7 +192,7 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
     monkeypatch.setattr(launch.ATTACH, "hub", None)
     seen = []
 
-    def fake_launch_hub(root, runtime_dir, launcher):
+    def fake_launch_hub(root, runtime_dir, launcher, focus_id=None):
         seen.append((root, runtime_dir))
         launch.ATTACH.hub = types.SimpleNamespace(poll=lambda: None)
         return types.SimpleNamespace(ok=True, message="")

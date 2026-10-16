@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `parent` (subprojects and tasks: where it was moved, TM5-171), `category_order` (tasks: a list of category ids, TM5-171), `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `parent` (subprojects and tasks: where it was moved, TM5-171), `category_order` (tasks: a list of category ids, TM5-171), `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `hooks` (`{action, ran: [{hook, label, version, sha256, scope, phase, state, message}]}` on a work or publish version: what the post-save or post-publish hooks did with it, written by the engine, TM5-170), `checks` (`{scene_sha256, results: [{plugin, label, state, message, items, fixable, selectable}], issues}` on a work version: what the fast validators found right after a save, advisory, TM5-108), `storage` and `sync_request` (work and publish versions; see Local work), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
@@ -252,7 +252,9 @@ The value is a JSON object, or null to unlink:
 
 - **No credentials in the project.** Logins come from the environment or the user's
   `trackers.json` (`docs/sidecar-protocol.md`, trackers). A link names a server, never a
-  login.
+  login. A sign-in keeps the session the tracker gave back (or an API key) in the OS
+  secret store, never a password (TM5-146); "Open in Kitsu / Flow / ftrack" pages are
+  built from these links alone.
 - **Sync** creates subprojects, tasks and categories through the normal create calls
   (TM4's layout: `Assets/<asset type>/<asset>/<task type>`,
   `Shots/[<episode>/]<sequence>/<shot>/<task type>`), then annotates each with its link. A
@@ -288,13 +290,31 @@ the built-in default.
   studio) holds `fps`, `frame_range` and `dcc_version`, each `warn`, `block` or `off`: the
   pre-flight's policies (TM5-153, see Metadata). `categories` and `metadata` hold definitions, merged name by name across the scopes:
   a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
-  enum}` (TM4's types). `plugins` (Plugin Settings, project and studio, TM5-169) holds
+  enum}` (TM4's types) with optional form rules `min`, `max`, `decimals`, `placeholder` and
+  `required` (TM5-165): a value outside them is refused, as a wrong type is. Fixed keys,
+  plugin settings (`Setting(23, minimum=0, maximum=51, visible_if={"key": "format",
+  "equals": "video"})`) and metadata definitions share one form schema,
+  `tik_manager5.core.forms`; `visible_if` (TM4's `disables`) only hides a field in the
+  hub, the value still applies. Every fixed key is read by code (a test checks it), so no
+  setting the Settings window shows does nothing. `plugins` (Plugin Settings, project and studio, TM5-169) holds
   one definition per plugin name, `{setting: value}` with groups as nested objects; the
   project's entry goes on top of the studio's setting by setting, never replacing it whole.
+  `launch` (Launch Profiles, project and studio, TM5-174) holds one definition per profile
+  name, `{dcc, version?, env?: {NAME: text}, paths?: {NAME: [folders]}, args?: [text],
+  label?}`; the project's profile of a name replaces the studio's. The hub starts the DCC
+  with it, and its `version` is the constraint the pre-flight's `dcc_version` check uses
+  when the metadata pins none (`tik_manager5.engine.launch.version_constraint`).
   The user's own file holds `general` (`studio_folder`, `user_templates`, `log_level`) and
   `viewers`. `updates` (user or studio, TM5-162: `check` off by default, `automatic`,
   `channel`, `feed`, `pinned`) and `help` (user or studio: `docs_url`, `issues_url`,
   `support_link`) are set by the person or the studio, never per project.
+  `viewers` and `projects` (the projects root per OS and the bookmarked projects, each a
+  path or `{path, project_id}`) are also set at studio scope (TM5-172): everyone's
+  defaults, read live rather than copied once as TM4's `user_defaults.json` was, with the
+  user's own on top; a user's emptied bookmark list stays empty. Every project-level
+  section is declared with `PROJECT_SCOPES` (project and studio), and a test fails for one
+  that is not. The studio folder is the user's `general.studio_folder`, else `TIK_STUDIO`,
+  else the installer's `defaults.json` (`tik defaults`).
 - Log files (TM5-162) are not records and never part of a project: each kind of process
   (`hub`, `sidecar`, each DCC) writes its own rotating `<kind>.jsonl` in the user's Tik
   folder (`TIK_LOG_DIR` overrides it), one JSON object per line with a per-process
@@ -312,6 +332,104 @@ the built-in default.
   not used and the publish says so.
 - The studio record lives in the studio folder's own store, `<studio folder>/.tik-studio`, and
   has a fixed id so concurrent first writers create one record.
+
+### Local work
+
+Decision 0014 and `docs/design/local-work.md` (`tik_manager5.localization`). Every work
+version and publish version is a central write-once record with a centrally claimed
+number; only its file may live on one machine.
+
+- `work_version.body.storage` and `publish_version.body.storage` are `origin` (the project
+  folder) or `local` (the author's Local Cache Folder), written once when the version is
+  made. Absent means `origin`. The envelope's `host` names the machine that holds a local
+  file and `body.author` its owner. `scene_path` and element paths stay project-relative;
+  records never hold an absolute or local path.
+- `storage` (a reserved annotation on a work or publish version, written only by
+  `tik_manager5.localization`): `{state: "origin", sha256, size, machine}` after a verified Send to
+  Studio (a publish version also `elements: {role: sha256}`), `{state: "lost", reason}`
+  when its owner or a configure holder declares the file unrecoverable (action
+  `mark_lost`), `{state: "purged", sha256, size, reason}` after a purge at the studio
+  (`purge_files`). The latest change wins; facts beat claims: a file found at the studio
+  is reported there whatever the annotation says.
+- A save with Cache Work Files in effect claims the number centrally as always, writes the
+  scene into this machine's area (the thumbnail still goes to the studio) and writes
+  `storage: "local"`. A Local Cache Folder that cannot take it refuses before the claim
+  (`LocalCacheProblem`). Send to Studio (`Engine.send`, `send_all`; action `send_version`)
+  copies to a hidden temp beside the target, checks size and sha256, links it into place
+  without overwriting, and only then writes the `storage` annotation; it is safe to repeat.
+  With `send_source_on_publish` a publish sends its source work version too.
+- Publishes from local work. While localization is on, a publish is **staged**
+  (`publish_staging: local_then_send`, the default): the package is extracted into
+  `<area>/.staging/<publish id>/v<NNN>/`, copied beside its place at the studio as a hidden
+  folder, every element checked against its sha256 and renamed into place in one step; only
+  then are the publish version record written, the claim promoted and `live` moved. A
+  failed or killed upload leaves an abandoned number and no record. With Cache Publish Files
+  (the policy's and the artist's `cache_publishes`) a publish is **cached**: the package
+  stays in `<area>/<package folder>`, the record is written at once with `storage: "local"`,
+  `live` does not move, Set Live and Promote refuse it, other machines' `resolve` skips it,
+  and tracker posts and other publish hooks wait. Sending it (`Engine.send`) copies the whole
+  package the same verified way, writes `storage` `{state: origin, size, elements, machine}`,
+  moves `live` forward only, and runs the hooks. Element paths are always project-relative.
+  An accepted submission always publishes at the studio.
+- The TM4 importer maps a work version or `.tpub` that TM4 localized and never synced
+  (its file not in the project) to `storage: "local"`; `meta.tm4.localized` is kept but
+  never TM4's absolute `localized_path`. Such a publish version is never made live or
+  promoted, and the report lists each one (`localized`) with TM4's cache path.
+- What teammates see (TM5-135) comes from records: `storage_state` gives each version a
+  badge (Local (not sent), Changed since sent, At studio, On HOST (not sent), Not here yet,
+  Lost, Missing) and a sentence; never a local folder or user name of another machine.
+  A hub with the project open writes a presence note on the project record (`{user, name,
+  host, pid, interval, hub: true}`), so "Anil's hub is open now" is known.
+  `Engine.latest_work_version(work_id, reachable=True)` is the newest version this machine
+  can open.
+- Local Files (TM5-136): Make Available Locally (`Engine.make_available`) copies a version's
+  files from the studio into the area, verified by sha256 against the record, and records a
+  `pulls` row in `local.sqlite` (`{project_id, record_id, role, origin_size, origin_mtime_ns}`). The
+  local copy is read only while the studio's file still has that size and mtime (or the
+  studio is unreachable); otherwise the studio's file is read. A save over a version whose
+  body says `origin` writes to the studio, never to a pulled copy. Free Local Space
+  (`Engine.free_local_space`) lists first and removes only copies the studio holds byte for
+  byte, not saved again since their send and not open on this machine; a deleted, never-sent
+  version goes only when asked and gets a `storage` `{state: lost}` annotation.
+  `verify_local`, `relink_local` and `unsent_report` complete the Local Files page. A
+  `purged` annotation (TM5-148) reads as storage `purged`.
+- The transfer queue (TM5-137): `jobs` in `local.sqlite` (`{id, project_id, project_root,
+  kind: send | pull, record_id, state: queued | running | done | failed | cancelled,
+  attempts, next_try, lease_owner, lease_until, bytes_done, bytes_total, error, created,
+  temps}`), leased with `BEGIN IMMEDIATE` by the hub's sidecar, DCC bridges and `tik local
+  run` (`tik_manager5.localization.queue`). A lease lasts 60 s and progress renews it; a
+  job whose worker died is resumed once it lapses, after its partial temps (`temps`) are
+  removed. Retries back off 5 s doubling to 10 min with jitter, 6 attempts. `queue_clock`,
+  leases and backoff are this machine's clock; nothing is ordered across machines by them.
+  Auto-send latest queues a send at each local save (`Engine.queue_transfers`); a DCC
+  queues and sends for up to 30 s when it exits (`send_on_close`); the hub works the queue
+  every 30 s and, after `send_when_idle_minutes` without input, queues everything of this
+  person's. `Engine.unsent_summary` gives the status bar's count, size, oldest age and
+  level.
+  `LocalCacheTransport` (`tik_manager5.localization.transport`) is the plugins'
+  `Transport` in DCC sessions: `ensure_local` reads this machine's copy, or pulls the
+  version first with `pull_on_open`; `after_write` queues a send of a local unsent version
+  with Auto-send latest (never publish staging).
+- `sync_request` (on a work or publish version): `{note}`, Ask to Send. A log like `note`:
+  every request is kept, and a send satisfies them all. Needs `read_files`
+  (`request_send`).
+- `Engine.locate(record_id, role=None)` answers where the file is for this machine:
+  `origin`, `local`, `elsewhere` (with host and owner), `not_here_yet` (sent, not synced
+  here yet), `lost` or `missing`, the path to read and a sentence.
+  `Engine.storage_state(ids)` answers from records alone for lists.
+- Each machine's Local Cache Folder holds one area per project,
+  `<folder>/<project name>-<last 12 hex of the project id>/`, mirroring the project's
+  relative paths, with a `.tik-local.json` marker (`{schema_version, project_id,
+  project_name, origin_roots: {host: path}, machine_id}`), and
+  `.tik-local/local.sqlite` (the local files DB and transfer queue).
+- Settings: `localization` (project and studio) is the policy: `policy` (`off`,
+  `optional`, `default_on`, `required`), `cache_works`, `cache_publishes`,
+  `publish_staging` (`local_then_send`, `direct`), `send_source_on_publish`,
+  `auto_send_latest`, `send_on_close`, `send_when_idle_minutes`, `max_unsent_days`,
+  `keep_local_after_send`. `local_cache` (the
+  user's own file) is the artist's choice: `enabled`, `cache_folder`, `cache_works`,
+  `cache_publishes`, `projects` (`{project id: bool}`), `pull_on_open`,
+  `cache_limit_gb`. The effective value is the artist's choice clamped by the policy.
 
 ## Project templates
 
@@ -362,7 +480,8 @@ one template in TM5's shape:
                       "tasks": [{"name": "lookdev", "categories": ["LookDev"]}]}]},
     {"name": "EP101", "type": "episode"}
   ],
-  "tasks": [{"name": "pitch", "categories": ["Layout"]}]
+  "tasks": [{"name": "pitch", "categories": ["Layout"]}],
+  "settings": {"checks": {"fps": "block"}, "categories": {"Groom": {"type": "asset"}}}
 }
 ```
 
@@ -372,9 +491,15 @@ task `name`, `categories` and `metadata`. Or a file is in TM4's shape (`name`, `
 metadata keys on each node), or is a whole TM4 `structures.json` (one template per key).
 Unknown keys, names that cannot be folders, two siblings on one folder, metadata values
 that do not match TM4's definitions and invalid JSON are refused with a sentence naming the
-file. `tik templates list|show|save` and `project.templates` list them;
-`project.save_template` (TM4's Set Project as A Structure Template) writes the open
-project's subprojects and metadata to the user's folder.
+file. `settings` (TM5-164) holds project settings, `{section: {key: value}}` as
+`tik_manager5.core.settings` declares them at project scope: a new project gets one
+`setting.<section>.<key>` annotation each, after its metadata and before its tasks. `tik
+templates list|show|save` and `project.templates` list them; `project.save_template` (Save
+as Template) writes the open project's subprojects, tasks, metadata and settings for Me (the
+user's folder) or the Studio (`<studio folder>/templates`, needs `configure` on the studio;
+`tik templates save --studio`). The template manager (`templates.rename`, `.duplicate`,
+`.delete`; Settings > User or Studio > Templates in the hub) changes these files; a deleted
+one moves to `.trash` in its folder.
 
 ## Publish workflows
 
@@ -418,6 +543,13 @@ validator, every extractor, then every package validator, as before workflows.
              "origin": "entry_point", "state": "ok", "cached": true}]
 }
 ```
+
+A step's `kind` is `validator`, `extractor` or `action`: an action step runs a hook plugin's
+`pre` (TM5-170). Every pre-publish hook a workflow does not list is added as an action step
+(before the first extractor, or after the last one for `stage = "after_extract"`), so it is
+pinned like the rest. `post_hooks` lists the post-publish hooks that run once the publish
+version is written, each `{hook, version, sha256, scope, origin, phase}`; what they did is
+the publish version's `hooks` annotation.
 
 `state` is what the step did (`ok`, `warning`, `failed` but ignored by the artist, `skipped`
 by its condition); `cached` marks a step reused from an earlier, failed attempt (its inputs

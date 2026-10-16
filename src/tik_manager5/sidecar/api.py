@@ -965,6 +965,59 @@ def _publish_versions_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, An
     return {"ok": not problems, "problems": problems}
 
 
+@method(
+    "publish_versions.headless",
+    "Publish a work version without its DCC open (TM5-109): its scene opens in the DCC's "
+    "batch interpreter (mayapy, hython...) and the category's (or the named) workflow runs "
+    "with the same validators, extracts, gates and hooks as the DCC's Publish button.",
+    (
+        HANDLE,
+        Param("work_version_id", "id"),
+        Param("workflow", "string", required=False, nullable=True, default=None),
+        Param("notes", "string", required=False, default=""),
+        Param(
+            "ignore",
+            "object",
+            required=False,
+            default={},
+            description="{plugin: reason}: failed checks that may be ignored, and why.",
+        ),
+        Param("skip", "array", required=False, default=[], description="Optional extracts."),
+        Param("python", "string", required=False, nullable=True, default=None),
+    ),
+    result="{ok, message, details: string[], publish_version_id, number, steps, returncode}",
+)
+def _publish_versions_headless(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.headless import HeadlessError, publish_headless
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.authorize("publish", p["work_version_id"])
+    try:
+        done = publish_headless(
+            engine,
+            p["work_version_id"],
+            workflow=p["workflow"],
+            notes=p["notes"],
+            ignore={str(k): str(v) for k, v in (p["ignore"] or {}).items()},
+            skip=[str(s) for s in p["skip"] or ()],
+            python=p["python"],
+        )
+    except HeadlessError as exc:
+        raise InvalidParams(str(exc)) from None
+    with project.lock:
+        engine.refresh()
+    return {
+        "ok": done.ok,
+        "message": done.message,
+        "details": list(done.result.get("details") or []),
+        "publish_version_id": done.result.get("publish_version_id"),
+        "number": done.result.get("number"),
+        "steps": list(done.result.get("steps") or []),
+        "returncode": done.returncode,
+    }
+
+
 # annotations.* ----------------------------------------------------------------
 @method(
     "annotations.set",
@@ -1805,18 +1858,27 @@ def _type_of(record: Record, index=None) -> str:
 
 
 def _project_file(
-    engine: Engine, rel_path: Any, check: bool = True, folder: bool = False
+    engine: Engine,
+    rel_path: Any,
+    check: bool = True,
+    folder: bool = False,
+    record: Record | None = None,
 ) -> dict[str, Any] | None:
     """``{abs_path, exists}`` for a project-relative POSIX path, or None when the path
     is empty or would leave the project root (``folder``: the path is a bundle's folder).
     Unchecked, ``exists`` is None: no file system call, which matters for hundreds of
-    versions on a share."""
+    versions on a share. With the version's ``record``, checked, the path is where this
+    machine reads it: its local copy when it holds one (decision 0014)."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         return None
     root = Path(os.path.abspath(engine.project_root))
     target = Path(os.path.abspath(engine.ctx.abs_path(rel_path)))
     if target != root and root not in target.parents:
         return None
+    if record is not None and check:
+        target = Path(os.path.abspath(engine.ctx.file_path(record, rel_path)))
+    elif record is not None:  # unchecked: where the records say, no file system call
+        target = Path(os.path.abspath(engine.local.expected_path(record, rel_path)))
     exists = (target.is_dir() if folder else target.is_file()) if check else None
     return {"abs_path": str(target), "exists": exists}
 
@@ -1847,12 +1909,14 @@ def _readable(engine: Engine, record_id: str) -> bool:
 def _files_exist(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     _project, engine = _engine(api, p)
     root = Path(os.path.abspath(engine.project_root))
+    local = engine.local._area_if_any()  # files in this machine's Local Cache Folder
+    area = Path(os.path.abspath(local.root)) if local is not None else None
     out: dict[str, bool] = {}
     for raw in p["paths"]:
         if not isinstance(raw, str) or not raw:
             continue
         target = Path(os.path.abspath(raw))
-        inside = root in target.parents
+        inside = root in target.parents or (area is not None and area in target.parents)
         out[raw] = bool(inside and (target.is_file() or target.is_dir()))
     return {"exists": out}
 
@@ -2036,6 +2100,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                 work_version.body.get("scene_path"),
                 check,
                 folder=bool(work_version.body.get("folder")),  # a folder work (TM5-107)
+                record=work_version,
             )
             out.append(
                 {
@@ -2054,13 +2119,28 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "inputs": [
                         _input_dict(index, i) for i in work_version.body.get("inputs") or []
                     ],
+                    "out_of_date": _out_of_date_count(engine, work_version),
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
+                    # Where its file is, from records alone (decision 0014).
+                    "storage": engine.local.storage_state([work_version.id]).get(work_version.id),
                     **_latest_preview(engine, previews_of(index, work_version)),
+                    **_quick_checks(index, work_version),
                 }
             )
     return {"work_versions": out}
+
+
+def _quick_checks(index, work_version: Record) -> dict[str, Any]:
+    """``checks``: what the fast validators found after the last save (TM5-108), with
+    ``stale`` true when the scene was saved again since they ran; None when none ran."""
+    found = index.value(work_version.id, "checks")
+    if not isinstance(found, dict):
+        return {"checks": None}
+    current = index.value(work_version.id, "scene_sha256") or work_version.body.get("scene_sha256")
+    checked = found.get("scene_sha256")
+    return {"checks": {**found, "stale": bool(current and checked and current != checked)}}
 
 
 def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str, Any]:
@@ -2077,6 +2157,17 @@ def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str,
     return {"previews": len(previews), "preview_media": media}
 
 
+def _out_of_date_count(engine: Engine, record: Record) -> int:
+    """How many of ``record``'s inputs are behind (``Engine.out_of_date``; TM5-173): the
+    lists badge it. Read from the index, no file is touched."""
+    if not record.body.get("inputs"):
+        return 0
+    try:
+        return len(engine.out_of_date(record.id))
+    except Exception:  # a broken input never hides the version
+        return 0
+
+
 def _input_dict(index, input_id: Any) -> dict[str, Any]:
     source = index.find(input_id) if isinstance(input_id, str) else None
     publish = index.find(source.parent_id) if source and source.parent_id else None
@@ -2089,10 +2180,14 @@ def _input_dict(index, input_id: Any) -> dict[str, Any]:
 
 
 def _element_dict(
-    engine: Engine, element: Mapping[str, Any], entry: Any, check: bool = True
+    engine: Engine,
+    element: Mapping[str, Any],
+    entry: Any,
+    check: bool = True,
+    record: Record | None = None,
 ) -> dict[str, Any]:
     bundled = bool(element.get("bundled"))
-    found = _project_file(engine, element.get("path"), check, folder=bundled)
+    found = _project_file(engine, element.get("path"), check, folder=bundled, record=record)
     pieces = element.get("pieces") if isinstance(element.get("pieces"), Mapping) else {}
     return {
         "bundled": bundled,
@@ -2169,7 +2264,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         for pv in found:
             body = pv.body
             elements = [
-                _element_dict(engine, e, body.get("entry"), check)
+                _element_dict(engine, e, body.get("entry"), check, pv)
                 for e in body.get("elements") or []
                 if isinstance(e, Mapping)
             ]
@@ -2182,10 +2277,12 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
+                    "out_of_date": _out_of_date_count(engine, pv),
                     "thumbnail_path": _existing(engine, current_thumbnail(index, pv), check),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),
+                    "storage": engine.local.storage_state([pv.id]).get(pv.id),
                 }
             )
     return {
@@ -2348,6 +2445,29 @@ def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 @method(
+    "pick.candidates",
+    "A version picker's choices for one work (TM5-168): its publish versions' elements and "
+    "its work versions whose file fits the extensions (a bundle folder offers the first "
+    "fitting file inside), newest first, each with its resolved absolute path. Nothing is "
+    "loaded.",
+    (
+        HANDLE,
+        Param("work_id", "string"),
+        Param("extensions", "array", required=False, default=[], description='[".tr"]; [] any'),
+    ),
+    result="{candidates: PickCandidate[]}",
+)
+def _pick_candidates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.pick import pick_candidates
+
+    project, engine = _engine(api, p)
+    extensions = [e for e in p["extensions"] if isinstance(e, str)]
+    with project.lock:
+        engine.refresh()
+        return {"candidates": pick_candidates(engine, p["work_id"], extensions)}
+
+
+@method(
     "work_versions.context_for_path",
     "The work version whose scene file is this absolute path, or null (outside the "
     "project, unknown or deleted).",
@@ -2468,6 +2588,7 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 # structure.duplicate and structure.order_categories (TM5-171); support: diagnostics and
 # the opt-in update check (TM5-162).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
+from tik_manager5.sidecar import local as _local  # noqa: E402, F401 (local work, decision 0014)
 from tik_manager5.sidecar import locations as _locations  # noqa: E402, F401
 from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401

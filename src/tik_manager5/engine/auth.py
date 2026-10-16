@@ -84,6 +84,10 @@ ACTIONS: dict[str, str] = {
     "annotate.ingest": "publish",
     # A save over a work version records its new scene hash (TM5-106).
     "annotate.scene_sha256": "write_work_versions",
+    # What the save and publish hooks did (TM5-170), written by whoever saved or published.
+    "annotate.hooks": "write_work_versions",
+    # The quick checks a save ran (TM5-108), written by whoever saved.
+    "annotate.checks": "write_work_versions",
     "annotate.status": "review",
     # Deleting (TM5-148): your own unpublished work or work version; a lead deletes
     # published work, publish versions and other people's work.
@@ -102,6 +106,17 @@ ACTIONS: dict[str, str] = {
     "annotate.thumbnail": "review",
     "preview_own": "write_work_versions",
     "annotate.preview": "review",
+    # Local work (decision 0014). Sending a version to the studio: its author (or anyone
+    # with configure) on the machine that holds it; a publish version needs ``publish``.
+    "send_version": "write_work_versions",
+    "annotate.storage": "write_work_versions",
+    # Declaring a version's file unrecoverable: the author, or a configure holder.
+    "mark_lost": "write_work_versions",
+    # Ask to Send: anyone who may read the file asks its owner to send it.
+    "request_send": "read_files",
+    "annotate.sync_request": "read_files",
+    # Removing files at the studio for good, recorded as ``purged`` storage.
+    "purge_files": "configure",
 }
 
 

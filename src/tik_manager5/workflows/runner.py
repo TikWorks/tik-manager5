@@ -48,11 +48,14 @@ from tik_manager5 import __version__
 from tik_manager5.core import canonical
 from tik_manager5.plugins.api import (
     ExtractedElement,
+    HookEvent,
     Plugin,
     PluginContext,
     ValidationResult,
     ValidationState,
+    Veto,
 )
+from tik_manager5.plugins.hooks import run_pre
 from tik_manager5.plugins.registry import PluginRegistry
 from tik_manager5.plugins.runner import (
     ExtractionOutcome,
@@ -79,6 +82,7 @@ __all__ = [
     "WorkflowRunResult",
     "InProcessHost",
     "WorkflowRunner",
+    "run_action",
 ]
 
 #: What became of a step in one run.
@@ -118,8 +122,16 @@ class StepResult:
 
     @property
     def blocks(self) -> bool:
-        """A validation failure the artist did not ignore: later steps wait for it."""
+        """A validation failure the artist did not ignore, or a hook's veto (an ``action``
+        step that failed, TM5-170): later steps wait for it."""
+        if self.kind == "action":
+            return self.state == "failed"
         return self.kind == "validator" and self.state == "failed" and not self.ignored
+
+    @property
+    def vetoed(self) -> bool:
+        """A hook stopped the publish here."""
+        return self.kind == "action" and self.state == "failed"
 
     @property
     def ran(self) -> bool:
@@ -230,6 +242,11 @@ class WorkflowRunResult:
         return [r for r in self.steps if r.blocks]
 
     @property
+    def veto(self) -> StepResult | None:
+        """The action step whose hook stopped the publish, if one did."""
+        return next((r for r in self.steps if r.vetoed), None)
+
+    @property
     def failed(self) -> list[StepResult]:
         return [r for r in self.steps if r.state == "failed" and not r.ignored]
 
@@ -289,6 +306,8 @@ class InProcessHost:
     name = "in_process"
 
     def run_step(self, step: BoundStep, plugin: Plugin, context: PluginContext) -> StepResult:
+        if step.kind == "action":
+            return run_action(step, context)
         if step.kind == "validator":
             result = plugin.run(context)  # type: ignore[attr-defined]
             return StepResult(
@@ -312,6 +331,33 @@ class InProcessHost:
             detail=outcome.detail,
             elements=list(outcome.elements) if outcome.state == "ok" else [],
         )
+
+
+def run_action(step: BoundStep, context: PluginContext, dcc: str = "") -> StepResult:
+    """Run an action step: its hook's ``pre`` with the publish so far (TM5-170). A veto, or
+    a hook that cannot run, fails the step and blocks everything after it."""
+    event = HookEvent(
+        record_kind="publish_version",
+        action="publish",
+        phase="step",
+        target_id=context.work_version_id,
+        dcc=dcc or str(getattr(context.dcc, "name", "") or ""),
+        info={
+            "work": context.name,
+            "category": context.category,
+            "work_version_id": context.work_version_id,
+            "number": context.publish_version,
+            "step": step.id,
+        },
+        context=context,
+    )
+    try:
+        run_pre(step.info, event)
+    except Veto as veto:
+        return StepResult(
+            step.id, step.info.name, "action", "", "failed", str(veto), detail=veto.reason
+        )
+    return StepResult(step.id, step.info.name, "action", "", "ok")
 
 
 class _Output:
@@ -613,14 +659,14 @@ class WorkflowRunner(PublishRunner):
                 output_dir=directory,
                 publish_version=number if number is not None else step_context.publish_version,
             )
-        if step.target == "package":
+        if step.target == "package" or step.kind == "action":
             elements = tuple(available)
         else:
             elements = tuple(e for e in available if e.role in step.requires)
         step_context = replace(step_context, elements=elements)
 
         inputs_hash = None
-        if run is not None:
+        if run is not None and step.kind != "action":  # a hook runs every time
             inputs_hash = self._inputs_hash(step, step_context, scene_hash, hashes, output)
             if inputs_hash is not None:
                 reused = self._reuse(run, step, inputs_hash, output, hashes)

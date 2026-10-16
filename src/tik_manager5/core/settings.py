@@ -31,6 +31,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from tik_manager5.core import forms
 from tik_manager5.core import metadata as md
 from tik_manager5.core.errors import TikError
 
@@ -42,6 +43,9 @@ __all__ = [
     "TM4_CATEGORIES",
     "TM4_CATEGORY_PLUGINS",
     "InvalidSetting",
+    "LOCALIZATION_POLICIES",
+    "PROJECT_SCOPES",
+    "check_bookmarks",
     "Section",
     "SettingDef",
     "check_value",
@@ -108,6 +112,9 @@ class SettingDef:
     #: The DCCs that use this key; empty: every DCC (TM5-152). The hub greys out a key the
     #: attached DCC does not use, so no setting looks as if it did something it does not.
     dccs: tuple[str, ...] = ()
+    #: Range, decimals, placeholder, required and visible_if (``tik_manager5.core.forms``,
+    #: TM5-165): the same rules plugin options and metadata definitions declare.
+    rules: forms.Rules = forms.Rules()
 
     @property
     def value_type(self) -> str:
@@ -116,9 +123,13 @@ class SettingDef:
     def check(self, value: Any) -> Any:
         definition = md.MetadataDefinition(self.key, self.value_type, self.default, self.choices)
         try:
-            return md.check_value(self.key, value, {self.key: definition})
+            value = md.check_value(self.key, value, {self.key: definition})
         except md.InvalidMetadata as exc:
             raise InvalidSetting(f"{self.section}.{exc}") from None
+        problem = self.rules.problem(value)
+        if problem:
+            raise InvalidSetting(f"{self.section}.{self.key} {problem}")
+        return value
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -132,6 +143,7 @@ class SettingDef:
             out["choices"] = list(self.choices)
         if self.dccs:
             out["dccs"] = list(self.dccs)
+        out.update(self.rules.to_dict())
         return out
 
 
@@ -344,7 +356,7 @@ _PREVIEW = _keys(
         ("post_conversion", "boolean", True, "Convert after playblast"),
         (
             "ffmpeg_path",
-            "string",
+            "file",
             "",
             "ffmpeg path",
             "The ffmpeg that converts previews to mp4. Empty: TIK_FFMPEG, then PATH.",
@@ -424,6 +436,55 @@ _MAYA_ONLY_PREVIEW = {
 }
 _PREVIEW = tuple(
     dataclasses.replace(k, dccs=("maya",)) if k.key in _MAYA_ONLY_PREVIEW else k for k in _PREVIEW
+)
+
+#: TM4's preview dialog limits and its ``disables`` (TM5-165): what each key allows, and the
+#: keys that only show while they still apply. A hidden key keeps its value.
+_VIDEO = ({"key": "format", "equals": "video"}, {"key": "post_conversion", "equals": True})
+_OWN_VIEWPORT = {"key": "viewport_as_it_is", "equals": False}
+_OWN_HUDS = {"key": "huds_as_it_is", "equals": False}
+_PREVIEW_RULES: dict[str, forms.Rules] = {
+    "thumbnail_resolution": forms.rules_from(minimum=16, maximum=4096),
+    "resolution": forms.rules_from(minimum=16, maximum=16384),
+    "resolution_percentage": forms.rules_from(minimum=1, maximum=400),
+    "quality": forms.rules_from(minimum=0, maximum=100),
+    "percent": forms.rules_from(minimum=1, maximum=100),
+    "crf_value": forms.rules_from(minimum=0, maximum=51, visible_if=_VIDEO),
+    "codec": forms.rules_from(visible_if=_VIDEO),
+    "ffmpeg_path": forms.rules_from(placeholder="Empty: TIK_FFMPEG, then ffmpeg on PATH"),
+    **{
+        key: forms.rules_from(visible_if=_OWN_VIEWPORT)
+        for key in (
+            "display_appearance",
+            "display_textures",
+            "polygon_only",
+            "wire_on_shaded",
+            "use_default_material",
+            "show_grid",
+            "display_field_chart",
+            "display_gate_mask",
+            "display_film_gate",
+            "display_film_origin",
+            "display_film_pivot",
+            "display_resolution",
+            "display_safe_action",
+            "display_safe_title",
+        )
+    },
+    **{
+        key: forms.rules_from(visible_if=_OWN_HUDS)
+        for key in (
+            "show_frame_number",
+            "show_frame_range",
+            "show_fps",
+            "show_scene_name",
+            "show_category",
+        )
+    },
+}
+_PREVIEW = tuple(
+    dataclasses.replace(k, rules=_PREVIEW_RULES[k.key]) if k.key in _PREVIEW_RULES else k
+    for k in _PREVIEW
 )
 
 _PUBLISH = _keys(
@@ -545,6 +606,208 @@ _PATHS = _keys(
     ],
 )
 
+#: The studio's and the project's localization policy (decision 0014): whether artists may
+#: work in a Local Cache Folder and send only what is needed to the studio.
+LOCALIZATION_POLICIES = ("off", "optional", "default_on", "required")
+_LOCALIZATION = _keys(
+    "localization",
+    [
+        (
+            "policy",
+            "combo",
+            "off",
+            "Localization",
+            "off: every file is saved in the project folder. optional: each artist may "
+            "turn on Localization for this project. default_on: on unless the artist turns "
+            "it off. required: on for everyone. On a plain share this is honoured by every "
+            "Tik Manager client but cannot be forced.",
+            LOCALIZATION_POLICIES,
+        ),
+        (
+            "cache_works",
+            "boolean",
+            True,
+            "Cache Work Files",
+            "Work versions may be saved in the artist's Local Cache Folder and sent to the "
+            "studio later. Their records and thumbnails go to the studio at once.",
+        ),
+        (
+            "cache_publishes",
+            "boolean",
+            False,
+            "Cache Publish Files",
+            "Publish versions may stay on the artist's machine until sent (TM4's Cache "
+            "Publish Files). Live, Promote and tracker posts wait until the package arrives.",
+        ),
+        (
+            "publish_staging",
+            "combo",
+            "local_then_send",
+            "Publish staging",
+            "local_then_send: a publish is extracted on the artist's machine and recorded "
+            "only once the whole package is at the studio and verified. direct: extracted "
+            "straight into the project folder.",
+            ("local_then_send", "direct"),
+        ),
+        (
+            "send_source_on_publish",
+            "boolean",
+            True,
+            "Send source on publish",
+            "Send the work version a publish was made from to the studio with it.",
+        ),
+        (
+            "auto_send_latest",
+            "boolean",
+            False,
+            "Auto-send latest",
+            "Send each work's newest work version to the studio in the background.",
+        ),
+        (
+            "send_on_close",
+            "boolean",
+            True,
+            "Send on close",
+            "When a DCC closes, send what the artist saved there and never sent, for up to "
+            "half a minute; the hub finishes the rest in the background.",
+        ),
+        (
+            "send_when_idle_minutes",
+            "integer",
+            0,
+            "Send when idle (minutes)",
+            "The hub sends every unsent version of the artist's once nobody has used it "
+            "for this many minutes. 0: never.",
+        ),
+        (
+            "max_unsent_days",
+            "integer",
+            0,
+            "Warn after days unsent",
+            "Warn the artist when a work version has stayed only on their machine this "
+            "many days. 0: never.",
+        ),
+        (
+            "keep_local_after_send",
+            "boolean",
+            True,
+            "Keep local copy after send",
+            "Keep the local copy as the artist's working file after it is sent; Free Local "
+            "Space removes it later.",
+        ),
+    ],
+)
+
+_ROOT_HELP = (
+    "The folder Set Project lists projects from on {os} (TM4's Set Project folder). "
+    "Empty: the studio's, else the folder of the last project opened."
+)
+_PROJECTS = _keys(
+    "projects",
+    [
+        ("root_windows", "path", "", "Projects root on Windows", _ROOT_HELP.format(os="Windows")),
+        ("root_linux", "path", "", "Projects root on Linux", _ROOT_HELP.format(os="Linux")),
+        ("root_darwin", "path", "", "Projects root on macOS", _ROOT_HELP.format(os="macOS")),
+        (
+            "bookmarks",
+            "list",
+            [],
+            "Bookmarked projects",
+            "The projects Set Project lists on its right. Each is a project folder; one "
+            "shared from the hub also keeps the project's id, so it is found again after "
+            "a move.",
+        ),
+    ],
+)
+
+#: The artist's own localization choices on this machine (TM4's Localization settings),
+#: clamped by the project's or studio's policy.
+_LOCAL_CACHE = _keys(
+    "local_cache",
+    [
+        (
+            "enabled",
+            "boolean",
+            False,
+            "Localization",
+            "Work in a Local Cache Folder on this machine and send only what is needed to "
+            "the studio. The project's policy may turn it on or off for you.",
+        ),
+        (
+            "cache_folder",
+            "path",
+            "",
+            "Local Cache Folder",
+            "Where local work is kept, one folder per project. Empty uses the default "
+            "folder on this machine. Never a project, studio or Dropbox/Drive folder.",
+        ),
+        ("cache_works", "boolean", True, "Cache Work Files", "Save work versions locally."),
+        (
+            "cache_publishes",
+            "boolean",
+            False,
+            "Cache Publish Files",
+            "Keep publish versions on this machine until sent, when the project allows it.",
+        ),
+        (
+            "projects",
+            "dict",
+            {},
+            "Projects",
+            "Localization per project, by project id: true or false. A project not listed "
+            "follows the switch above.",
+        ),
+        (
+            "pull_on_open",
+            "boolean",
+            True,
+            "Make available before opening",
+            "Copy a scene into the Local Cache Folder before opening it, so it is not "
+            "opened over a VPN.",
+        ),
+        (
+            "cache_limit_gb",
+            "integer",
+            0,
+            "Cache limit (GB)",
+            "Free Local Space keeps the folder under this size, removing the least "
+            "recently used copies that are safe at the studio. 0: no limit.",
+        ),
+    ],
+)
+
+#: Every project-level section is set at both scopes (TM5-172): the studio's value is the
+#: default for each project, the project's own on top. Declare new ones with these.
+PROJECT_SCOPES = ("project", "studio")
+
+#: The grey text an empty field shows: what empty means for it (TM5-165).
+_PLACEHOLDERS = {
+    ("general", "studio_folder"): "Empty: the folder TIK_STUDIO names",
+    ("general", "user_templates"): "Empty: templates next to your settings",
+    ("general", "scene_templates"): "Empty: scene_templates next to your settings",
+    ("paths", "windows"): r"P:\Projects;\\server\projects",
+    ("paths", "linux"): "/mnt/projects;/net/server/projects",
+    ("paths", "darwin"): "/Volumes/projects",
+    ("projects", "root_windows"): "Empty: next to the last project opened",
+    ("projects", "root_linux"): "Empty: next to the last project opened",
+    ("projects", "root_darwin"): "Empty: next to the last project opened",
+}
+_GENERAL, _PATHS, _PROJECTS = (
+    tuple(
+        dataclasses.replace(
+            k, rules=forms.rules_from(placeholder=_PLACEHOLDERS.get((k.section, k.key), ""))
+        )
+        for k in keys
+    )
+    for keys in (_GENERAL, _PATHS, _PROJECTS)
+)
+_VIEWERS = tuple(
+    dataclasses.replace(
+        k, rules=forms.rules_from(placeholder="Empty: the program your system uses")
+    )
+    for k in _VIEWERS
+)
+
 #: Every section, in the order the hub's Settings window lists them.
 SECTIONS: dict[str, Section] = {
     s.name: s
@@ -559,9 +822,20 @@ SECTIONS: dict[str, Section] = {
         Section(
             "viewers",
             "Viewers",
-            ("user",),
-            "Programs that open published files from the hub, by file type.",
+            ("user", "studio"),
+            "Programs that open published files from the hub, by file type. The studio's "
+            "are everyone's default; your own come first (TM5-172).",
             _VIEWERS,
+        ),
+        Section(
+            "projects",
+            "Projects",
+            ("user", "studio"),
+            "Where Set Project looks for projects on each OS, and the projects it "
+            "bookmarks (TM4's user_defaults.json). The studio's are read live, so a "
+            "change reaches everyone; yours come first, and clearing your bookmarks keeps "
+            "them cleared.",
+            _PROJECTS,
         ),
         Section(
             "paths",
@@ -574,7 +848,7 @@ SECTIONS: dict[str, Section] = {
         Section(
             "preview",
             "Preview",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "Thumbnails and playblasts (TM4's preview settings). DCCs read them when they "
             "save a thumbnail or make a playblast.",
             _PREVIEW,
@@ -582,7 +856,7 @@ SECTIONS: dict[str, Section] = {
         Section(
             "checks",
             "Scene Checks",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "What is checked before a save, increment, ingest, new work or open (TM4's "
             "metadata pre-checks): warn, block until fixed, or off.",
             _CHECKS,
@@ -590,14 +864,14 @@ SECTIONS: dict[str, Section] = {
         Section(
             "publish",
             "Publishing",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "How publishes become live, and the stable LIVE and PROMOTED folders.",
             _PUBLISH,
         ),
         Section(
             "categories",
             "Categories",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "The categories New Task offers. A category's type says which tasks get it "
             "ticked: asset tasks, shot tasks, or any. Archived ones are not offered.",
             definitions=True,
@@ -605,7 +879,7 @@ SECTIONS: dict[str, Section] = {
         Section(
             "metadata",
             "Metadata",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "The metadata keys the project knows: each key's type, the value it starts "
             "with, and its choices.",
             definitions=True,
@@ -613,11 +887,36 @@ SECTIONS: dict[str, Section] = {
         Section(
             "plugins",
             "Plugin Settings",
-            ("project", "studio"),
+            PROJECT_SCOPES,
             "Each validator's and extractor's settings for every publish here: the "
             "studio's, then the project's on top. A category's own settings, metadata a "
             "setting follows, and the artist's edit in the Publish window come after.",
             definitions=True,
+        ),
+        Section(
+            "launch",
+            "Launch Profiles",
+            ("project", "studio"),
+            "How the hub starts each DCC for this project: the version it must be, the "
+            "environment, extra paths and arguments. The studio's profiles, then the "
+            "project's of the same name in their place. The profile named after a DCC "
+            "(maya) is the one Open uses.",
+            definitions=True,
+        ),
+        Section(
+            "local_cache",
+            "Localization",
+            ("user",),
+            "Work locally and send only what is needed to the studio (decision 0014).",
+            _LOCAL_CACHE,
+        ),
+        Section(
+            "localization",
+            "Localization Policy",
+            PROJECT_SCOPES,
+            "Whether artists may work in a Local Cache Folder, and what goes local "
+            "(decision 0014).",
+            _LOCALIZATION,
         ),
         Section(
             "updates",
@@ -690,11 +989,44 @@ def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
             return _check_category(key, value)
         if section_name == "plugins":
             return _check_plugin_settings(key, value)
+        if section_name == "launch":
+            return _check_launch_profile(key, value)
         return _check_metadata_definition(key, value)
     definition = sec.key(key)
     if definition is None:
         raise InvalidSetting(f"{sec.label} has no setting {key!r}")
-    return definition.check(value)
+    checked = definition.check(value)
+    if (section_name, key) == ("projects", "bookmarks"):
+        return check_bookmarks(checked)
+    return checked
+
+
+def check_bookmarks(value: Any) -> list[Any]:
+    """Bookmarked projects: each a folder path, or ``{"path", "project_id"}`` (the id finds
+    the project again after a move). Kept in order, without repeats."""
+    if not isinstance(value, list):
+        raise InvalidSetting("projects.bookmarks must be a list")
+    out: list[Any] = []
+    seen: set[str] = set()
+    for entry in value:
+        if isinstance(entry, str):
+            path = entry.strip()
+            kept: Any = path
+        elif isinstance(entry, Mapping) and isinstance(entry.get("path"), str):
+            unknown = sorted(set(entry) - {"path", "project_id"})
+            if unknown:
+                raise InvalidSetting(f"a bookmark has unknown fields {', '.join(unknown)}")
+            path = entry["path"].strip()
+            project_id = entry.get("project_id") or ""
+            if not isinstance(project_id, str):
+                raise InvalidSetting("a bookmark's project_id must be text")
+            kept = {"path": path, "project_id": project_id} if project_id else path
+        else:
+            raise InvalidSetting("a bookmark is a folder path or {path, project_id}")
+        if path and path not in seen:
+            seen.add(path)
+            out.append(kept)
+    return out
 
 
 def _check_category(name: str, value: Any) -> dict[str, Any]:
@@ -757,10 +1089,20 @@ def _check_plugin_settings(name: str, value: Any) -> dict[str, Any]:
         raise InvalidSetting(f"plugin {name}: values must be JSON (text, numbers, lists)") from None
 
 
+def _check_launch_profile(name: str, value: Any) -> dict[str, Any]:
+    """One launch profile (TM5-174): ``{dcc, version, env, paths, args, label}``."""
+    from tik_manager5.engine.launch import check_profile
+
+    try:
+        return check_profile(name, value)
+    except ValueError as exc:
+        raise InvalidSetting(str(exc)) from None
+
+
 def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise InvalidSetting(f"metadata {key}: give {{type, default, enum}}")
-    unknown = sorted(set(value) - {"type", "default", "enum"})
+    unknown = sorted(set(value) - {"type", "default", "enum", *md.RULE_FIELDS})
     if unknown:
         raise InvalidSetting(f"metadata {key}: unknown fields {', '.join(unknown)}")
     kind = value.get("type")
@@ -775,9 +1117,14 @@ def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"type": kind, "default": None}
     if enum:
         out["enum"] = enum
+    try:
+        rules = forms.rules_from({k: value[k] for k in md.RULE_FIELDS if k in value})
+    except forms.InvalidRules as exc:
+        raise InvalidSetting(f"metadata {key}: {exc}") from None
+    out.update(rules.to_dict())
     default = value.get("default")
     if default is not None:
-        definition = md.MetadataDefinition(key, kind, None, tuple(enum))
+        definition = md.MetadataDefinition(key, kind, None, tuple(enum), rules)
         try:
             out["default"] = md.check_value(key, default, {key: definition})
         except md.InvalidMetadata as exc:
@@ -839,6 +1186,7 @@ def default_metadata_definitions() -> dict[str, dict[str, Any]]:
         value: dict[str, Any] = {"type": d.type, "default": d.default}
         if d.enum:
             value["enum"] = list(d.enum)
+        value.update(d.rules.to_dict())
         out[key] = value
     return out
 

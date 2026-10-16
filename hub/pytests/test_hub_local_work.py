@@ -1,0 +1,266 @@
+"""What the hub shows of local work (TM5-135): badges, counts, Send, Ask to Send, Lost."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtWidgets import QFrame, QPushButton
+
+from tik_manager5.engine import Engine, Principal
+from tik_manager5_hub.local_work import LOCATION_KEYS
+
+ANIL = Principal("anil", "Anil Demir", "user")
+
+
+def _rows(view):
+    from tik_manager5_hub.views.works_panel import ITEM_ROLE
+
+    return [view.item(i).data(ITEM_ROLE) for i in range(view.count())]
+
+
+@pytest.fixture
+def local(window, project, tmp_path):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.api.call(
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    source = tmp_path / "cache_layout.ma"
+    source.write_text("mine")
+    mine = window.api.call(
+        "works.create_from_file",
+        category_id=info["anim_category_id"],
+        name="cache",
+        file_path=str(source),
+    )["work_version"]
+    anil = Engine.open(root, ANIL, host="ws-anil", local_files=tmp_path / "anil-cache")
+    from tests.engine.conftest import FakeSceneHandler
+
+    theirs = anil.new_work_version(info["anim_work_id"], FakeSceneHandler(content="anil"))
+    anil.local.hub_heartbeat()
+    window.reload()
+    window.settle()
+    return {"window": window, "info": info, "mine": mine, "theirs": theirs, "anil": anil}
+
+
+def test_badges_counts_and_the_newest_reachable(local):
+    window, info, theirs = local["window"], local["info"], local["theirs"]
+    assert local["mine"]["body"]["storage"] == "local"
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    rows = _rows(window.works_panel.versions)
+    newest = rows[0]
+    assert newest["id"] == theirs.id
+    assert ("On ws-anil (not sent)", "warning", "warning_soft") in newest["badges"]
+    assert "anil's hub is open on ws-anil now" in newest["tooltip"]
+    # Open starts from the newest version this machine can open.
+    selected = window.works_panel.selected_version()
+    assert selected["number"] == theirs.body["number"] - 1
+    assert selected["newer_elsewhere"] == [f"v{theirs.body['number']:03d}"]
+    assert "is the newest you can open" in window.status_text.text()
+    # Counts: the tree, the work rows, Send All, the Not sent filter.
+    counts = window.local_overview["counts"]
+    assert counts[info["anim_work_id"]] == 1
+    node = window.tree_panel.nodes[info["anim_task_id"]]
+    assert node["unsent"] == 2  # anil's and mine, both under the anim task
+    works = {w["id"]: w for w in _rows(window.works_panel.works)}
+    assert works[info["anim_work_id"]]["unsent"] == 1
+    assert window.send_all_button.text() == "Send All (1)" and window.send_all_button.isVisible()
+    window.unsent_chip.setChecked(True)
+    shown = {w["id"] for w in _rows(window.works_panel.works)}
+    assert info["anim_work_id"] in shown and info["layout_work_id"] not in shown
+    window.unsent_chip.setChecked(False)
+    window.settle()
+
+
+def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local, dialogs):
+    window, info, theirs = local["window"], local["info"], local["theirs"]
+    window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
+    window.settle()
+    card = window.details.findChild(QFrame, "local_state")
+    assert card is not None
+    reason = card.findChild(type(card.children()[1]), "local_reason").text()
+    assert "ws-anil" in reason and "not sent" in reason
+    open_button = next(
+        b for b in window.details.findChildren(QPushButton) if b.text().startswith("Open in")
+    )
+    assert not open_button.isEnabled() and "ws-anil" in open_button.toolTip()
+    menu = window.build_version_menu(window.works_panel.selected_version())
+    texts = {a.text(): a for a in menu.actions()}
+    assert not texts["Open in Maya"].isEnabled()
+    assert "Ask to Send..." in texts and "ws-anil is gone..." in texts
+    window.open_version(window.works_panel.selected_version())
+    assert "ws-anil" in window.status_text.text()
+    dialogs.answers = [{"note": "for lighting"}]
+    window.findChild(QPushButton, "local:ask").click()
+    window.settle()
+    asked = local["anil"].sync_requests("anil")
+    assert [(r["record_id"], r["note"]) for r in asked] == [(theirs.id, "for lighting")]
+
+
+def test_the_owner_sees_the_request_and_sends(local):
+    window, mine = local["window"], local["mine"]
+    local["anil"].request_send(mine["id"], "need it")
+    window.reload()
+    window.settle()
+    assert window.requests_banner.isVisible()
+    text = window.requests_banner.findChildren(type(window.status_text))[0].text()
+    assert text.startswith("anil asked for") and "v001" in text and "need it" in text
+    window.requests_banner.findChild(QPushButton, f"send_request:{mine['id']}").click()
+    window.settle()
+    window.settle()
+    assert "Sent v001 to the studio." in window.status_text.text()
+    assert not window.requests_banner.isVisible()
+    assert window.api.call("local.locate", record_id=mine["id"])["where"] == "origin"
+    assert not window.send_all_button.isVisible()
+
+
+def _wait_for_the_queue(qtbot, window):
+    def finished():
+        window.settle()
+        jobs = window.api.call("local.jobs")
+        assert not jobs["running"] and jobs["jobs"]
+        assert all(j["state"] == "done" for j in jobs["jobs"])
+
+    qtbot.waitUntil(finished, timeout=20000)
+    window.load_local_jobs()
+    window.settle()
+
+
+def test_send_all_and_mark_a_dead_machine_lost(qtbot, local, dialogs):
+    window, info, theirs = local["window"], local["info"], local["theirs"]
+    # The status bar: this machine only, with Send All (TM5-137).
+    assert window.local_bar.isVisible()
+    assert window.local_bar_text.text().startswith("This machine only: 1 version, ")
+    assert window.local_bar_text.text().endswith("oldest today")
+    window.send_all_button.click()
+    _wait_for_the_queue(qtbot, window)
+    assert window.api.call("local.locate", record_id=local["mine"]["id"])["where"] == "origin"
+    assert window.status_text.text() == "Sending finished."
+    window.settle()
+    assert not window.local_bar.isVisible()
+    window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
+    window.settle()
+    dialogs.answers = [{"reason": "disk died"}]
+    window.mark_host_lost("ws-anil")
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
+    window.settle()
+    row = next(v for v in _rows(window.works_panel.versions) if v["id"] == theirs.id)
+    assert ("Lost", "danger", "danger_soft") in row["badges"]
+
+
+def test_location_badges_use_the_hubs_badge_tones(qtbot, local):
+    """The location badges are TM5-173 badge keys: their tones and meanings are in
+    status.BADGES, and Help > Colours and Badges (the "?" too) explains the colours."""
+    from tik_manager5_hub.status import BADGES, LEGEND
+
+    window = local["window"]
+    for key in LOCATION_KEYS:
+        assert key in BADGES
+    examples = " ".join(row[3] for row in LEGEND)
+    for words in ("at studio", "local (not sent)", "changed since sent", "not here yet", "lost"):
+        assert words in examples
+    window.show_local_legend()
+    qtbot.addWidget(window.legend_dialog)
+    assert window.legend_dialog.windowTitle() == "Colours and Badges"
+
+
+def test_make_available_and_local_files(qtbot, local):
+    from PySide6.QtCore import Qt
+
+    from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+
+    window, info = local["window"], local["info"]
+    assert window.local_files_button.isVisible()
+    menu = window.build_work_menu({"id": info["layout_work_id"], "label": "layout"})
+    assert "Make Available Locally" in [a.text() for a in menu.actions()]
+    window.make_available([info["layout_work_id"]])
+    window.settle()
+    window.settle()
+    assert "copied to this machine" in window.status_text.text()
+    labels = {w["id"]: w["label"] for w in window.works}
+    dialog = LocalFilesDialog(window.api, window.background, labels, parent=window)
+    qtbot.addWidget(dialog)
+    window.settle()
+    states = {dialog.files.topLevelItem(i).text(3) for i in range(dialog.files.topLevelItemCount())}
+    assert {"pulled", "local"} <= states
+    dialog.verify()
+    window.settle()
+    assert dialog.status.text() == "Every local copy is intact."
+    dialog.tabs.setCurrentIndex(1)
+    window.settle()
+    rows = [dialog.plan.topLevelItem(i) for i in range(dialog.plan.topLevelItemCount())]
+    ticked = [r for r in rows if r.checkState(0) == Qt.CheckState.Checked]
+    assert ticked and all("verified" in r.text(1) for r in ticked)
+    assert any("send it first" in r.text(1) for r in rows)  # mine, never sent
+    assert dialog.remove_button.isEnabled() and dialog.remove_button.text().startswith("Remove")
+    dialog.remove_button.click()
+    window.settle()
+    window.settle()
+    assert dialog.status.text().startswith("Removed")
+    dialog.tabs.setCurrentIndex(2)
+    window.settle()
+    owners = [
+        dialog.report.topLevelItem(i).text(0) for i in range(dialog.report.topLevelItemCount())
+    ]
+    assert "anil on ws-anil" in owners
+
+
+def test_the_status_bar_warns_and_shows_progress(local):
+    window = local["window"]
+    window.local_overview = {
+        **window.local_overview,
+        "summary": {
+            "count": 7,
+            "size": 2_300_000_000,
+            "oldest_days": 4.2,
+            "max_unsent_days": 5,
+            "level": "approaching",
+        },
+    }
+    window.local_jobs = {}
+    window.show_local_bar()
+    text = window.local_bar_text.text()
+    assert text.startswith("This machine only: 7 versions, ") and text.endswith("oldest 4 days")
+    assert window.local_bar_text.property("role") == "warning"
+    assert "Close to 5 days" in window.local_bar_text.toolTip()
+    window.local_overview["summary"]["level"] = "over"
+    window.show_local_bar()
+    assert window.local_bar_text.property("role") == "danger"
+    window.local_jobs = {
+        "running": True,
+        "progress": {"done": 62, "total": 100},
+        "jobs": [{"state": "running"}, {"state": "queued"}],
+    }
+    window.show_local_bar()
+    assert window.local_bar_text.text() == "Sending to the studio: 62% (2 to go)"
+    assert not window.send_all_button.isEnabled()
+
+
+def test_send_when_idle(qtbot, local):
+    window = local["window"]
+    window.api.call(
+        "settings.apply",
+        changes=[
+            {
+                "scope": "project",
+                "section": "localization",
+                "key": "send_when_idle_minutes",
+                "value": 10,
+            }
+        ],
+    )
+    window.reload()
+    window.settle()
+    window.run_local_queue()  # not idle yet: nothing is queued
+    window.settle()
+    assert window.api.call("local.jobs")["jobs"] == []
+    window._last_input -= 11 * 60
+    assert window.idle_minutes() >= 10
+    window.run_local_queue()
+    _wait_for_the_queue(qtbot, window)
+    assert window.api.call("local.locate", record_id=local["mine"]["id"])["where"] == "origin"

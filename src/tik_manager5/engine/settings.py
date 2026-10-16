@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tik_manager5.core import forms
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
 from tik_manager5.core.errors import RecordExists
@@ -142,11 +143,76 @@ class UserSettings:
 
 
 def studio_folder(user: UserSettings | None = None) -> Path | None:
-    """The user's studio folder, else ``TIK_STUDIO``, else None."""
+    """The user's studio folder, else ``TIK_STUDIO`` (a launcher's), else the one the
+    installer was given (:func:`install_defaults`, TM5-172), else None."""
     user = user if user is not None else UserSettings.load()
     chosen = str(user.get("general", "studio_folder", "") or "").strip()
     chosen = chosen or os.environ.get(STUDIO_ENV, "").strip()
+    chosen = chosen or str(install_defaults().get("studio_folder") or "").strip()
     return Path(chosen) if chosen else None
+
+
+# Install defaults (TM5-172) ----------------------------------------------------------------
+#: Names another install-defaults file (a deployment tool, tests).
+INSTALL_DEFAULTS_ENV = "TIK_INSTALL_DEFAULTS"
+INSTALL_DEFAULTS_FILE = "defaults.json"
+
+
+def install_defaults_path() -> Path:
+    """``defaults.json`` at the top of the installed folder (beside ``src/``, ``bridge/``
+    and ``python/``), or ``TIK_INSTALL_DEFAULTS``. Every program of the install reads it:
+    the hub, ``tik`` and the DCCs, which load the engine from ``src/``."""
+    override = os.environ.get(INSTALL_DEFAULTS_ENV)
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[3] / INSTALL_DEFAULTS_FILE
+
+
+def install_defaults() -> dict[str, Any]:
+    """What the installer was told for every person on this computer: ``studio_folder``,
+    the studio a new workstation starts with (a person's own studio folder, then
+    ``TIK_STUDIO``, come first). Missing or unreadable: nothing."""
+    try:
+        data = json.loads(install_defaults_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_install_defaults(*, studio_folder: str | None = None) -> Path:
+    """Write the install defaults (the installer's ``/STUDIO=`` or ``--studio``); an empty
+    ``studio_folder`` removes it. Returns the file."""
+    target = install_defaults_path()
+    data = install_defaults()
+    if studio_folder is not None:
+        if studio_folder.strip():
+            data["studio_folder"] = studio_folder.strip()
+        else:
+            data.pop("studio_folder", None)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+# Projects root and bookmarks (TM5-172) -----------------------------------------------------
+_OS_KEYS = {"win32": "root_windows", "darwin": "root_darwin"}
+
+
+def projects_root_key(system: str | None = None) -> str:
+    """The ``projects`` key of this OS's projects root (``root_windows``...)."""
+    return _OS_KEYS.get(system or sys.platform, "root_linux")
+
+
+def bookmark_entries(value: Any) -> list[dict[str, str]]:
+    """``projects.bookmarks`` as ``[{"path", "project_id"}]`` (project_id "" when the
+    bookmark only names a folder); anything unreadable is left out."""
+    try:
+        checked = st.check_bookmarks(value if isinstance(value, list) else [])
+    except st.InvalidSetting:
+        return []
+    return [{"path": e, "project_id": ""} if isinstance(e, str) else dict(e) for e in checked]
 
 
 # Studio ------------------------------------------------------------------------------------
@@ -357,6 +423,15 @@ class ResolvedSettings:
                     layers[scope][item.key] = item.scopes[scope]
         return [(scope, values) for scope, values in layers.items() if values]
 
+    def projects_root(self, system: str | None = None) -> str:
+        """This OS's projects root: the nearest scope's (user, then studio), else ""."""
+        return str(self.get("projects", projects_root_key(system), "") or "")
+
+    def bookmarks(self) -> list[dict[str, str]]:
+        """The nearest scope's bookmarked projects (an empty list set by the user stays
+        empty: it does not bring the studio's back)."""
+        return bookmark_entries(self.get("projects", "bookmarks", []))
+
     def categories(self, kind: str | None = None) -> list[str]:
         """Live category names, in order (``kind``: those for asset or shot tasks)."""
         return st.category_names(self.section("categories"), kind=kind)
@@ -459,6 +534,7 @@ def _metadata_defaults(engine: Engine | None, project_id: str | None) -> dict[st
         value: dict[str, Any] = {"type": d.type, "default": d.default}
         if d.enum:
             value["enum"] = list(d.enum)
+        value.update(d.rules.to_dict())
         out[key] = value
     return out
 
@@ -477,5 +553,9 @@ def metadata_definitions(
                 continue
             enum = tuple(str(e) for e in value.get("enum") or ())
             kind = value.get("type") if value.get("type") in md.TYPES else "string"
-            out[key] = md.MetadataDefinition(key, kind, value.get("default"), enum)
+            try:
+                rules = forms.rules_from({k: value[k] for k in md.RULE_FIELDS if k in value})
+            except forms.InvalidRules:
+                rules = forms.Rules()
+            out[key] = md.MetadataDefinition(key, kind, value.get("default"), enum, rules)
     return out

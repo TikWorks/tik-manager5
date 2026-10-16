@@ -39,8 +39,13 @@ DCC_MODULES = {
     "mari": "mari",
     "katana": "Katana",
     "gaffer": "Gaffer",
+    "cinema4d": "c4d",
+    "zbrush": "zbrush.commands",
     # Photoshop runs no Python: its plugins run in Tik Manager's Photoshop host.
     "photoshop": "tik_bridge.photoshop_link",
+    # Affinity runs no Python and takes no plugins: its plugins run in Tik Manager's own.
+    "affinity": "tik_bridge.handlers.affinity",
+    "trigger3": "tik.trigger",
 }
 
 

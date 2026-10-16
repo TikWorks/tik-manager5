@@ -44,6 +44,8 @@ def test_without_a_project_only_user_pages_open(qtbot, window):
         "General",
         "DCC Applications",
         "Viewers",
+        "Localization",
+        "Templates",
         "Updates",
         "Help and Support",
     ]
@@ -114,8 +116,13 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
         "Categories",
         "Metadata",
         "Plugin Settings",
+        "Launch Profiles",
+        "Localization Policy",
         "Updates",
         "Help and Support",
+        "Projects",
+        "Viewers",
+        "Templates",
     ]
 
     # A studio category for asset tasks, and the project archives Temp.
@@ -246,7 +253,9 @@ def test_viewers_open_published_files(qtbot, window, monkeypatch, tmp_path):
     published = tmp_path / "asset.usd"
     published.write_text("#usda 1.0")
     window.view_file(str(published))
-    assert opened == [(str(published), {"usd_viewer": "/opt/usd/usdview"})]
+    ((path, viewers),) = opened
+    assert path == str(published) and viewers["usd_viewer"] == "/opt/usd/usdview"
+    assert viewers["video_player"] == ""  # every type, the user's, else the studio's
     window.view_file(str(tmp_path / "gone.usd"))
     assert "missing" in window.status_text.text()
 

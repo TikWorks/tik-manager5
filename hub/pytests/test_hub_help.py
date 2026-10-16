@@ -47,6 +47,7 @@ def test_the_help_menu_lists_everything_and_the_palette_has_it(window):
         "Report a Problem...",
         "Keyboard Shortcuts",
         "All Commands...",
+        "Colours and Badges...",
         "Copy Diagnostics",
         "Save Diagnostics...",
         "Show Log Folder",

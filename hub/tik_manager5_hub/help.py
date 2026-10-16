@@ -74,6 +74,7 @@ class HelpActions:
         menu.addSeparator()
         menu.addAction("Keyboard Shortcuts", self.show_shortcuts)
         menu.addAction("All Commands...", self.show_palette)
+        menu.addAction("Colours and Badges...", lambda: self.show_legend())  # TM5-173
         menu.addSeparator()
         menu.addAction("Copy Diagnostics", self.copy_diagnostics)
         menu.addAction("Save Diagnostics...", self.save_diagnostics)

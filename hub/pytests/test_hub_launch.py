@@ -1,0 +1,250 @@
+"""Launching DCCs from the hub with launch profiles (TM5-174): the menu, the environment the
+DCC starts with, and a launched DCC attaching to the hub on its own."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from conftest import SAMPLE, _env
+from tik_manager5_hub.views.launch_profile import (
+    args_text,
+    env_text,
+    parse_args,
+    parse_env,
+    parse_paths,
+    paths_text,
+    profile_summary,
+)
+
+
+class FakeProcess:
+    def __init__(self):
+        self.code = None
+
+    def poll(self):
+        return self.code
+
+
+@pytest.fixture
+def opened(window, project, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    (tmp_path / "run").mkdir()
+    window.open_project(str(project[0]))
+    window.settle()
+    exes = {}
+    for version in ("2025", "2026"):
+        exe = tmp_path / f"maya{version}" / "bin" / "maya"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        exes[f"maya@{version}"] = str(exe)
+    window.settings.dcc_executables = exes
+    started = []
+
+    def popen(args, env=None, cwd=None):
+        started.append({"args": args, "env": env, "cwd": cwd})
+        return FakeProcess()
+
+    window.popen = popen
+    window.started = started
+    return window, project[1]
+
+
+def _profile(window, key, value, scope="project"):
+    window.api.raw(
+        "settings.set",
+        handle=window.api.handle,
+        scope=scope,
+        section="launch",
+        key=key,
+        value=value,
+    )
+
+
+def _texts(menu):
+    return [a.text() for a in menu.actions() if a.text()]
+
+
+def test_launch_a_profile_for_the_selected_task(opened):
+    window, info = opened
+    _profile(
+        window,
+        "maya_2026",
+        {
+            "dcc": "maya",
+            "version": "2026",
+            "env": {"TOOLS": "${TIK_PROJECT_ROOT}/tools"},
+            "paths": {"PYTHONPATH": ["/pipe/python"]},
+            "args": ["-noAutoloadPlugins"],
+            "label": "Maya 2026 (pipeline)",
+        },
+    )
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    target = window.launch_target()
+    assert target["id"] == info["anim_task_id"]  # the category's task
+    assert window.launch_button.isEnabled()
+    menu = window.build_launch_menu()
+    texts = _texts(menu)
+    assert texts[0].startswith("Launch for ")
+    assert "Maya 2026 (pipeline)" in texts  # its label names the version already
+    assert texts[-1] == "Launch Profiles..."
+    entry = next(a for a in menu.actions() if a.text().startswith("Maya 2026"))
+    entry.trigger()
+    assert len(window.started) == 1
+    started = window.started[0]
+    assert started["args"] == [window.settings.dcc_executables["maya@2026"], "-noAutoloadPlugins"]
+    env = started["env"]
+    root = window.api.project_root
+    assert env["TIK_PROJECT_ROOT"] == root and env["TOOLS"] == f"{root}/tools"
+    assert env["TIK_TASK_ID"] == info["anim_task_id"]
+    assert env["TIK_LAUNCH_PROFILE"] == "maya_2026"
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == "/pipe/python"
+    assert os.path.basename(os.path.dirname(env["TIK_HUB_RUNTIME_DIR"])) == "launch"
+    assert "Starting Maya" in window.status_text.text()
+
+    # The metadata's pin wins over the profile, as in the scene checks.
+    window.api.call(
+        "metadata.set", record_id=info["anim_task_id"], key="dcc_versions", value={"maya": "2025"}
+    )
+    assert window.launch(info["anim_task_id"], dcc="maya")
+    assert window.started[-1]["env"]["TIK_LAUNCH_PROFILE"] == "maya_2026"  # its first
+    assert window.started[-1]["args"][0] == window.settings.dcc_executables["maya@2025"]
+    # A version nothing here has says so.
+    window.api.call(
+        "metadata.set", record_id=info["anim_task_id"], key="dcc_versions", value={"maya": "2030"}
+    )
+    assert window.launch(info["anim_task_id"], dcc="maya") is None
+    assert "Maya 2030 is not installed here" in window.status_text.text()
+
+
+def test_a_task_menu_and_dccs_without_a_profile(opened):
+    window, info = opened
+    node = next(n for n in window.nodes if n["id"] == info["anim_task_id"])
+    menu = window.tree_panel.build_menu(node)
+    launch = next(a.menu() for a in menu.actions() if a.text() == "Launch")
+    texts = _texts(launch)
+    assert "Maya" in texts  # installed, no profile: launched as it is
+    next(a for a in launch.actions() if a.text() == "Maya").trigger()
+    started = window.started[-1]
+    assert started["args"] == [window.settings.dcc_executables["maya@2026"]]  # the newest
+    assert "TIK_LAUNCH_PROFILE" not in started["env"]
+    assert started["env"]["TIK_TASK_ID"] == info["anim_task_id"]
+
+
+def test_open_uses_the_dccs_profile(opened):
+    window, info = opened
+    _profile(window, "maya", {"dcc": "maya", "version": "2025", "args": ["-proj", "x"]})
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.works_panel.versions.setCurrentRow(0)
+    window.settle()
+    version = window.works_panel.selected_version()
+    window.open_version(version)
+    assert window.started, window.status_text.text()
+    started = window.started[-1]
+    exe = window.settings.dcc_executables["maya@2025"]
+    assert started["args"][:3] == [exe, "-proj", "x"]
+    assert started["args"][3:] == ["-file", version["abs_path"]]
+    assert started["env"]["TIK_LAUNCH_PROFILE"] == "maya"
+    assert started["env"]["TIK_TASK_ID"] == info["anim_task_id"]
+
+
+def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbot):
+    window, info = opened
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    processes = []
+
+    def popen(args, env=None, cwd=None):
+        # A stand-in Maya that serves from the folder the hub gave it, as the bridge does.
+        process = subprocess.Popen(
+            [sys.executable, str(SAMPLE), "maya", env["TIK_HUB_RUNTIME_DIR"]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**env, **{"PYTHONPATH": _env()["PYTHONPATH"]}},
+        )
+        processes.append(process)
+        return process
+
+    window.popen = popen
+    local = window.api
+    assert window.launch(info["anim_task_id"], dcc="maya") is not None
+    try:
+        qtbot.waitUntil(lambda: bool(window.api.dcc), timeout=30000)
+        window.settle()
+        assert window.api is not local and window.api.remote
+        assert window.dcc_bar.isVisibleTo(window)
+        assert "Maya" in window.windowTitle()
+        qtbot.waitUntil(lambda: window.api.is_open, timeout=10000)
+        window.settle()
+        assert window.save_new_work_button.isVisibleTo(window)
+        assert window.current_node["id"] == info["anim_category_id"]  # where it was
+        # A second DCC while attached runs on its own: no folder to attach through.
+        window.popen = lambda args, env=None, cwd=None: window.started.append(env) or FakeProcess()
+        window.launch(info["anim_task_id"], dcc="maya")
+        assert "TIK_HUB_RUNTIME_DIR" not in window.started[-1]
+    finally:
+        processes[0].stdin.close()
+        processes[0].wait(timeout=20)
+    qtbot.waitUntil(lambda: window.api is local, timeout=15000)
+    window.settle()
+    qtbot.waitUntil(lambda: window.api.is_open, timeout=10000)
+    assert not window.dcc_bar.isVisibleTo(window)
+    assert not window.api.remote and "Maya" not in window.windowTitle()
+
+
+def test_profile_text_round_trips():
+    assert parse_env("A=1\n\n# note\nB = two words ") == {"A": "1", "B": "two words"}
+    assert env_text({"A": "1"}) == "A=1"
+    assert parse_paths("PYTHONPATH=/a\nPYTHONPATH=/b\nX=") == {"PYTHONPATH": ["/a", "/b"]}
+    assert paths_text({"P": ["/a", "/b"]}) == "P=/a\nP=/b"
+    assert parse_args('-proj "my folder"') == ["-proj", "my folder"]
+    assert parse_args(args_text(["-a", "b c"])) == ["-a", "b c"]
+    with pytest.raises(ValueError):
+        parse_env("no equals sign")
+    assert profile_summary({"env": {"A": "1"}, "args": ["-a", "-b"]}) == "1 variable, 2 arguments"
+    assert profile_summary({}) == "Environment..."
+
+
+def test_the_launch_profiles_settings_page(qtbot, opened):
+    from tik_manager5_hub.views.settings_dialog import SettingsDialog
+
+    window, _info = opened
+    dialog = SettingsDialog(window.api, window.settings, parent=window, page="project/launch")
+    qtbot.addWidget(dialog)
+    page = dialog.pages["project/launch"]
+    page.new_name.setText("houdini_20")
+    page._add()
+    row = page._row_of("houdini_20")
+    assert page.table.cellWidget(row, 1).currentData() == "houdini"
+    page.table.cellWidget(row, 2).setText(">=20.5,<21")
+    page._edited("houdini_20")
+    editor = page.edit_profile("houdini_20", exec_dialog=False)
+    qtbot.addWidget(editor)
+    editor.env.setPlainText("HOUDINI_NO_SPLASH=1")
+    editor.paths.setPlainText("HOUDINI_PATH=/pipe/houdini")
+    editor.args.setText("-n")
+    page.profile_edited("houdini_20", editor.value())
+    assert page.table.cellWidget(row, 3).text() == "1 variable, 1 path, 1 argument"
+    page.table.cellWidget(row, 2).setText("latest")
+    page._edited("houdini_20")
+    assert "not a version" in page.problem.text()
+    page.table.cellWidget(row, 2).setText(">=20.5,<21")
+    page._edited("houdini_20")
+    assert dialog.apply()
+    resolved = window.api.raw("settings.get", handle=window.api.handle)
+    item = next(i for i in resolved["items"] if i["section"] == "launch")
+    assert item["key"] == "houdini_20" and item["source"] == "project"
+    assert item["value"] == {
+        "dcc": "houdini",
+        "version": ">=20.5,<21",
+        "env": {"HOUDINI_NO_SPLASH": "1"},
+        "paths": {"HOUDINI_PATH": ["/pipe/houdini"]},
+        "args": ["-n"],
+    }
+    assert [p.name for p in window.launch_profiles()] == ["houdini_20"]

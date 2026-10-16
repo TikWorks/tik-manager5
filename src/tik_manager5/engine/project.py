@@ -480,6 +480,12 @@ class Projects:
             raise WrongKind(f"only a version has a thumbnail; {target_id} is a {target.kind}")
         if field == "preview" and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has previews; {target_id} is a {target.kind}")
+        if field in ("storage", "sync_request") and target.kind not in VERSION_KINDS:
+            raise WrongKind(f"only a version has a {field}; {target_id} is a {target.kind}")
+        if field == "checks" and target.kind != "work_version":
+            raise WrongKind(f"only a work version has quick checks; {target_id} is a {target.kind}")
+        if field == "hooks" and target.kind not in ("work_version", "publish_version"):
+            raise WrongKind(f"only a version has hooks; {target_id} is a {target.kind}")
         if field == "scene_sha256" and target.kind != "work_version":
             raise WrongKind(f"only a work version has a scene hash; {target_id} is a {target.kind}")
         if field == "ingest" and target.kind != "submission":
@@ -890,6 +896,14 @@ def _validate_value(field: str, value: Any) -> Any:
         if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
             raise ValueError("scene_sha256 must be a sha256 hex digest")
         return value
+    if field == "checks":
+        if not isinstance(value, dict) or not isinstance(value.get("results"), list):
+            raise ValueError("checks must be an object with the checks' results")
+        return json.loads(json.dumps(value, allow_nan=False, default=str))
+    if field == "hooks":
+        if not isinstance(value, dict) or not isinstance(value.get("ran"), list):
+            raise ValueError("hooks must be an object with the hooks that ran")
+        return json.loads(json.dumps(value, allow_nan=False, default=str))
     if field == "deleted":
         if not isinstance(value, bool):
             raise ValueError("deleted must be true or false")
@@ -920,6 +934,19 @@ def _validate_value(field: str, value: Any) -> Any:
         ):
             raise ValueError("preview must be an object with the files it wrote, hashed")
         return json.loads(json.dumps(value, allow_nan=False))
+    if field == "storage":
+        # Where a localized version's file is (decision 0014): written only by
+        # tik_manager5.localization after a verified send, a loss or a purge.
+        from tik_manager5.localization.storage import check_storage_value
+
+        return check_storage_value(value)
+    if field == "sync_request":
+        # Ask to Send: a log, like notes. ``{note}``; plain text is taken as the note.
+        if isinstance(value, str):
+            value = {"note": value}
+        if not isinstance(value, dict) or not isinstance(value.get("note", ""), str):
+            raise ValueError("sync_request must be an object with a note")
+        return {"note": value.get("note", "")}
     if field == "tag":
         if isinstance(value, str):
             value = [value]
