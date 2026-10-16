@@ -67,3 +67,29 @@ def test_the_catalog_names_every_plugin_and_its_dccs(rpc, tmp_path, monkeypatch)
     }
     assert plugins[("validator", "missing_files")]["dccs"] == ["houdini"]
     assert not any(p["kind"] == "ingestor" for p in got["plugins"])
+
+
+def test_the_overview_and_a_new_plugin_for_the_hub(rpc, tmp_path, monkeypatch):
+    """TM5-110: the hub's Plugins view and its New Plugin button."""
+    monkeypatch.setenv("TIK_STUDIO", str(tmp_path / "commons"))
+    _write(tmp_path / "commons" / "plugins" / "maya" / "naming.py", CHECK)
+    _write(tmp_path / "show" / ".tik" / "plugins" / "broken.py", "1/0\n")
+    handle = rpc.call("project.open", {"project_root": str(tmp_path / "show")})["handle"]
+
+    made = rpc.call(
+        "plugins.new",
+        {"handle": handle, "kind": "hook", "name": "notify", "scope": "project"},
+    )
+    assert made["path"] == str(tmp_path / "show" / ".tik" / "plugins" / "notify.py")
+    got = rpc.call("plugins.overview", {"handle": handle, "dccs": ["maya"], "entry_points": False})
+    rows = {(p["kind"], p["name"]): p for p in got["plugins"] if p["scope"] != "builtin"}
+    assert rows[("validator", "naming")]["scope"] == "studio"
+    assert rows[("hook", "notify")]["scope"] == "project"
+    assert any(e["source"].endswith("broken.py") and e["scope"] == "project" for e in got["errors"])
+
+    import json
+
+    params = {"kind": "hook", "name": "notify", "scope": "project", "handle": handle}
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "plugins.new", "params": params})
+    error = json.loads(rpc.handle_bytes(body.encode()))["error"]
+    assert error["code"] == -32602 and "exists" in error["message"]

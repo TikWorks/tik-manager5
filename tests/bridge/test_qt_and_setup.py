@@ -195,3 +195,17 @@ def test_panel_send_to_studio(session, project, monkeypatch, tmp_path):
     assert panel.context_label.text() == "anim / Animation / v001, yours"
     panel.close()
     panel.deleteLater()
+
+
+def test_panel_refreshes_when_a_save_happens_elsewhere(session, project, handler):
+    """A save made from the hub or a script reaches the panel through the engine's
+    post-save hooks (TM5-170), with no timer tick."""
+    _qt_or_skip()
+    from tik_bridge.panel import TikPanel
+
+    panel = TikPanel(session)
+    assert panel.context_label.text() == "Untitled scene"
+    assert session.new_work(project["category"].id, "main").ok  # not through the panel
+    assert panel.context_label.text() == "anim / Animation / v001, yours"
+    panel.close()
+    assert panel._hook_listener not in session.engine.hooks._listeners

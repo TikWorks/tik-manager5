@@ -14,6 +14,7 @@ from tik_manager5.plugins import ValidationResult, Validator
 
 class EmptyGroups(Validator):
     name = "empty_groups"
+    fast = True  # runs after every save too (TM5-108)
     label = "Empty Groups"
     dcc = "maya"
 

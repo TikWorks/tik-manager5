@@ -35,3 +35,5 @@ def install() -> None:
         found = getattr(mari.projects, signal, None)
         if found is not None:
             mari.utils.connect(found, launch.notify)
+    # Launched from the hub (TM5-174): serve it, so it attaches to this Mari on its own.
+    launch.ATTACH.attach_on_start()

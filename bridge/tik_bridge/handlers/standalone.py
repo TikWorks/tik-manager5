@@ -77,7 +77,11 @@ class StandaloneHandler(DccHandler):
         return abs_path
 
     def _save(self, abs_path: str) -> None:
-        if self.source_path and os.path.isfile(self.source_path):
+        if (
+            self.source_path
+            and os.path.isfile(self.source_path)
+            and os.path.abspath(self.source_path) != os.path.abspath(abs_path)
+        ):
             shutil.copyfile(self.source_path, abs_path)
         self.modified = False
 

@@ -129,6 +129,11 @@ class _WorkDelegate(_RowDelegate):
             str(work.get("label", "")), Qt.TextElideMode.ElideRight, max(0, end - x)
         )
         painter.drawText(QRect(x, rect.top() + 7, max(0, end - x), 18), 0, name)
+        # Its publish state as a badge in words (TM5-173), first on the second line, so
+        # the name keeps its room.
+        tag_font = self._font(option, -2, bold=True)
+        for text, fg, bg in work.get("badges") or []:
+            x = _badge(painter, x, rect.top() + 35, text, palette[fg], palette[bg], tag_font) + 8
         painter.setFont(small)
         line = display_name(work.get("dcc"))
         if work.get("category_label"):
@@ -158,6 +163,9 @@ class _WorkDelegate(_RowDelegate):
 
 
 class _VersionDelegate(_RowDelegate):
+    #: The thumbnail frame's width: THUMB_H times the project's display ratio (TM5-165).
+    thumb_w = THUMB_W
+
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return QSize(300, THUMB_H + 12)
 
@@ -168,9 +176,9 @@ class _VersionDelegate(_RowDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._background(painter, option, index)
         rect = option.rect
-        thumb_rect = QRect(rect.left() + 8, rect.top() + 6, THUMB_W, THUMB_H)
+        thumb_rect = QRect(rect.left() + 8, rect.top() + 6, self.thumb_w, THUMB_H)
         source = version.get("thumb", version.get("thumbnail_path"))
-        pixmap = thumbnails().get(source, THUMB_W, THUMB_H, fit=True)
+        pixmap = thumbnails().get(source, self.thumb_w, THUMB_H, fit=True)
         _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
         if pixmap is not None:
             # Letterboxed, never cropped (TM5-151): the whole image, in the middle.
@@ -183,7 +191,7 @@ class _VersionDelegate(_RowDelegate):
             painter.drawPixmap(target, pixmap)
             painter.setClipping(False)
         elif version.get("card") and (
-            not source or thumbnails().missing(source, THUMB_W, THUMB_H, True)
+            not source or thumbnails().missing(source, self.thumb_w, THUMB_H, True)
         ):
             # No image at all: a card naming the file type, as TM4's file works had.
             painter.setPen(QColor(palette.accent))
@@ -244,6 +252,14 @@ class _VersionDelegate(_RowDelegate):
             )
             painter.drawText(QRect(x, rect.top() + 47, rect.right() - x, 18), 0, text)
         painter.restore()
+
+
+def _tip(row: dict[str, Any]) -> str:
+    """A row's tooltip: why it is omitted or deleted, then what each badge means."""
+    reason = omitted_text(row.get("publish_omitted") or row.get("omitted")) or deleted_text(
+        row.get("deleted_info")
+    )
+    return "\n".join(t for t in (reason, row.get("badge_tip") or "") if t)
 
 
 def _list(delegate) -> QListWidget:
@@ -453,6 +469,15 @@ class WorksPanel(QFrame):
 
     # -- filter, chips and sort --------------------------------------------------------
 
+    def set_display_ratio(self, ratio: float | None) -> None:
+        """Frame the versions' thumbnails at the project's display ratio (Settings >
+        Preview, TM5-165); None ("as captured") keeps the usual frame."""
+        width = THUMB_W if not ratio else max(THUMB_H, min(round(THUMB_H * ratio), 160))
+        delegate = self.versions.itemDelegate()
+        if isinstance(delegate, _VersionDelegate) and delegate.thumb_w != width:
+            delegate.thumb_w = width
+            self.versions.viewport().update()
+
     def set_context(self, me: str, dcc: str | None) -> None:
         """Who "Mine" and "Assigned to me" mean, and the DCC "This DCC" means (None:
         the hub runs on its own, so the chip is off)."""
@@ -546,10 +571,7 @@ class WorksPanel(QFrame):
         for work in works:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, work)
-            item.setToolTip(
-                omitted_text(work.get("publish_omitted") or work.get("omitted"))
-                or deleted_text(work.get("deleted_info"))
-            )
+            item.setToolTip(_tip(work))
             self.works.addItem(item)
             if work["id"] == current:
                 chosen = item
@@ -573,8 +595,9 @@ class WorksPanel(QFrame):
         for version in versions:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, version)
+            # What each badge means, then where its file is (local work) in a sentence.
             item.setToolTip(
-                deleted_text(version.get("deleted_info")) or str(version.get("tooltip") or "")
+                "\n".join(s for s in (_tip(version), str(version.get("tooltip") or "")) if s)
             )
             self.versions.addItem(item)
             if version["id"] == current:
@@ -600,6 +623,7 @@ class WorksPanel(QFrame):
             new = change(old)
             if new is not old and new != old:
                 item.setData(ITEM_ROLE, new)
+                item.setToolTip(_tip(new))
 
     def selected_work(self) -> dict[str, Any] | None:
         item = self.works.currentItem()

@@ -6,6 +6,7 @@ import pytest
 
 from tik_manager5.sidecar import errors as codes
 from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+from tik_manager5.trackers.secret_store import FileStore
 
 from .conftest import ARDA
 from .fake_kitsu import LOGIN, PASSWORD
@@ -49,10 +50,13 @@ def test_hub_journey(rpc, handle, fake, tracker_config):
     assert logged["credentials"] == {
         "found": True,
         "login": LOGIN,
-        "kind": "password",
-        "source": f"config file ({tracker_config})",
+        "kind": "session",  # the session it opened, never the password (TM5-146)
+        "source": f"a session kept in trackers.json, readable by you only ({tracker_config})",
+        "store": "file",
         "config_path": str(tracker_config),
+        "secret_store": FileStore.warning,
     }
+    assert PASSWORD not in tracker_config.read_text()
     projects = rpc.call("tracker.projects", {"url": fake.url})["projects"]
     sintel = next(p for p in projects if p["name"] == "Sintel Shorts")
 

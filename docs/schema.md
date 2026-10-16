@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `storage` and `sync_request` (work and publish versions; see Local work), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `hooks` (`{action, ran: [{hook, label, version, sha256, scope, phase, state, message}]}` on a work or publish version: what the post-save or post-publish hooks did with it, written by the engine, TM5-170), `checks` (`{scene_sha256, results: [{plugin, label, state, message, items, fixable, selectable}], issues}` on a work version: what the fast validators found right after a save, advisory, TM5-108), `storage` and `sync_request` (work and publish versions; see Local work), `metadata.<key>`, `tracker.<name>`, or `setting.<section>.<key>` (project and studio only)), `value`, `supersedes` |
 | `principal` | project | `name`, `principal_type` (`user`, `service`, `external`), `email` |
 | `grant` | project | `principal_id`, `scope_id`, `capabilities` (subset of `read_meta`, `read_files`, `write_work_versions`, `publish`, `submit`, `review`, `configure`) |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
@@ -237,7 +237,9 @@ The value is a JSON object, or null to unlink:
 
 - **No credentials in the project.** Logins come from the environment or the user's
   `trackers.json` (`docs/sidecar-protocol.md`, trackers). A link names a server, never a
-  login.
+  login. A sign-in keeps the session the tracker gave back (or an API key) in the OS
+  secret store, never a password (TM5-146); "Open in Kitsu / Flow / ftrack" pages are
+  built from these links alone.
 - **Sync** creates subprojects, tasks and categories through the normal create calls
   (TM4's layout: `Assets/<asset type>/<asset>/<task type>`,
   `Shots/[<episode>/]<sequence>/<shot>/<task type>`), then annotates each with its link. A
@@ -273,10 +275,28 @@ the built-in default.
   studio) holds `fps`, `frame_range` and `dcc_version`, each `warn`, `block` or `off`: the
   pre-flight's policies (TM5-153, see Metadata). `categories` and `metadata` hold definitions, merged name by name across the scopes:
   a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
-  enum}` (TM4's types). `plugins` (Plugin Settings, project and studio, TM5-169) holds
+  enum}` (TM4's types) with optional form rules `min`, `max`, `decimals`, `placeholder` and
+  `required` (TM5-165): a value outside them is refused, as a wrong type is. Fixed keys,
+  plugin settings (`Setting(23, minimum=0, maximum=51, visible_if={"key": "format",
+  "equals": "video"})`) and metadata definitions share one form schema,
+  `tik_manager5.core.forms`; `visible_if` (TM4's `disables`) only hides a field in the
+  hub, the value still applies. Every fixed key is read by code (a test checks it), so no
+  setting the Settings window shows does nothing. `plugins` (Plugin Settings, project and studio, TM5-169) holds
   one definition per plugin name, `{setting: value}` with groups as nested objects; the
   project's entry goes on top of the studio's setting by setting, never replacing it whole.
+  `launch` (Launch Profiles, project and studio, TM5-174) holds one definition per profile
+  name, `{dcc, version?, env?: {NAME: text}, paths?: {NAME: [folders]}, args?: [text],
+  label?}`; the project's profile of a name replaces the studio's. The hub starts the DCC
+  with it, and its `version` is the constraint the pre-flight's `dcc_version` check uses
+  when the metadata pins none (`tik_manager5.engine.launch.version_constraint`).
   The user's own file holds `general` (`studio_folder`, `user_templates`) and `viewers`.
+  `viewers` and `projects` (the projects root per OS and the bookmarked projects, each a
+  path or `{path, project_id}`) are also set at studio scope (TM5-172): everyone's
+  defaults, read live rather than copied once as TM4's `user_defaults.json` was, with the
+  user's own on top; a user's emptied bookmark list stays empty. Every project-level
+  section is declared with `PROJECT_SCOPES` (project and studio), and a test fails for one
+  that is not. The studio folder is the user's `general.studio_folder`, else `TIK_STUDIO`,
+  else the installer's `defaults.json` (`tik defaults`).
 - A publish resolves each plugin's settings in this order, nearest last: the plugin's
   default, the studio's `plugins` entry, the project's, the step's own (the category's
   `settings`, or a workflow file's), the metadata a setting follows, then the artist's
@@ -438,7 +458,8 @@ one template in TM5's shape:
                       "tasks": [{"name": "lookdev", "categories": ["LookDev"]}]}]},
     {"name": "EP101", "type": "episode"}
   ],
-  "tasks": [{"name": "pitch", "categories": ["Layout"]}]
+  "tasks": [{"name": "pitch", "categories": ["Layout"]}],
+  "settings": {"checks": {"fps": "block"}, "categories": {"Groom": {"type": "asset"}}}
 }
 ```
 
@@ -448,9 +469,15 @@ task `name`, `categories` and `metadata`. Or a file is in TM4's shape (`name`, `
 metadata keys on each node), or is a whole TM4 `structures.json` (one template per key).
 Unknown keys, names that cannot be folders, two siblings on one folder, metadata values
 that do not match TM4's definitions and invalid JSON are refused with a sentence naming the
-file. `tik templates list|show|save` and `project.templates` list them;
-`project.save_template` (TM4's Set Project as A Structure Template) writes the open
-project's subprojects and metadata to the user's folder.
+file. `settings` (TM5-164) holds project settings, `{section: {key: value}}` as
+`tik_manager5.core.settings` declares them at project scope: a new project gets one
+`setting.<section>.<key>` annotation each, after its metadata and before its tasks. `tik
+templates list|show|save` and `project.templates` list them; `project.save_template` (Save
+as Template) writes the open project's subprojects, tasks, metadata and settings for Me (the
+user's folder) or the Studio (`<studio folder>/templates`, needs `configure` on the studio;
+`tik templates save --studio`). The template manager (`templates.rename`, `.duplicate`,
+`.delete`; Settings > User or Studio > Templates in the hub) changes these files; a deleted
+one moves to `.trash` in its folder.
 
 ## Publish workflows
 
@@ -494,6 +521,13 @@ validator, every extractor, then every package validator, as before workflows.
              "origin": "entry_point", "state": "ok", "cached": true}]
 }
 ```
+
+A step's `kind` is `validator`, `extractor` or `action`: an action step runs a hook plugin's
+`pre` (TM5-170). Every pre-publish hook a workflow does not list is added as an action step
+(before the first extractor, or after the last one for `stage = "after_extract"`), so it is
+pinned like the rest. `post_hooks` lists the post-publish hooks that run once the publish
+version is written, each `{hook, version, sha256, scope, origin, phase}`; what they did is
+the publish version's `hooks` annotation.
 
 `state` is what the step did (`ok`, `warning`, `failed` but ignored by the artist, `skipped`
 by its condition); `cached` marks a step reused from an earlier, failed attempt (its inputs

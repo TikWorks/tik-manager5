@@ -1,4 +1,4 @@
-"""Plugin API v1: the base classes every validator, extractor and ingestor subclasses.
+"""Plugin API v1: the base classes every validator, extractor, ingestor and extension subclasses.
 
 The surface here is deliberately small and versioned. A plugin declares the
 API version it was written against in ``api_version``; the registry refuses a
@@ -40,13 +40,27 @@ __all__ = [
     "Validator",
     "Extractor",
     "Ingestor",
+    "HOOK_RECORD_KINDS",
+    "HOOK_STAGES",
+    "Veto",
+    "HookEvent",
+    "Hook",
+    "Extension",
+    "ExtensionContext",
 ]
 
 #: The plugin API this engine provides. Bump only for incompatible changes.
 PLUGIN_API_VERSION = 1
 
 #: Every plugin kind the registry knows.
-KINDS = ("validator", "extractor", "ingestor")
+KINDS = ("validator", "extractor", "ingestor", "hook", "extension")
+
+#: The write-once records a hook can subscribe to (TM5-170).
+HOOK_RECORD_KINDS = ("work_version", "publish_version")
+#: Where a publish hook runs in a built-in workflow: before the first extractor (it can
+#: still stop the publish before a number is claimed) or after the last one (it sees the
+#: files; a veto releases the number).
+HOOK_STAGES = ("before_extract", "after_extract")
 
 
 class PluginFailure(TikError):
@@ -60,6 +74,28 @@ class PluginFailure(TikError):
 
 class PluginSkipped(PluginFailure):
     """The plugin cannot run here (missing DCC feature or licence) and wrote nothing."""
+
+
+class Veto(TikError):
+    """A pre-hook stopped a save or a publish. ``reason`` is the hook's own words; the
+    message reads the same in the hub, the DCC's shelf and a headless run:
+    ``"<hook label> stopped the publish: <reason>"``."""
+
+    def __init__(self, reason: str, hook: str = "", label: str = "", action: str = ""):
+        self.reason = str(reason)
+        self.hook = hook
+        self.label = label or hook
+        self.action = action
+        super().__init__(self.text())
+
+    def text(self) -> str:
+        verb = "publish" if self.action == "publish" else "save"
+        who = self.label or "A hook"
+        return f"{who} stopped the {verb}: {self.reason}"
+
+    def bound(self, hook: str, label: str, action: str) -> Veto:
+        """This veto with the hook and action filled in where the hook left them out."""
+        return Veto(self.reason, self.hook or hook, self.label or label, self.action or action)
 
 
 class ValidationState(str, Enum):  # noqa: UP042 - StrEnum is 3.11+, the bridge runs 3.9
@@ -198,6 +234,9 @@ class PluginContext:
     #: Which record set each ``metadata`` key (``{"start_frame": "SH010"}``), so the
     #: Publish window and the publish's provenance can say where a value came from.
     metadata_from: Mapping[str, str] = field(default_factory=dict)
+    #: The work version being published or checked, when the caller knows it (hooks read
+    #: it from an action step's event).
+    work_version_id: str = ""
 
     def with_settings(self, settings: Mapping[str, Any]) -> PluginContext:
         return replace(self, settings=dict(settings))
@@ -263,13 +302,17 @@ class Validator(Plugin):
     """Checks the scene (``target = "scene"``) or an extracted package (``"package"``).
 
     Implement :meth:`check`. Implement :meth:`fix` and/or :meth:`select` to
-    offer those actions; the runner detects them by override.
+    offer those actions; the runner detects them by override. Set ``fast = True`` for a
+    check quick enough to run after every save (validate while you work).
     """
 
     kind: ClassVar[str] = "validator"
     target: ClassVar[str] = "scene"
     ignorable: ClassVar[bool] = True
     enabled_by_default: ClassVar[bool] = True
+    #: Quick enough to run after every save in the DCC (TM5-108): its result shows on the
+    #: work version as an advisory issue, never blocking the save.
+    fast: ClassVar[bool] = False
 
     def check(self, context: PluginContext) -> ValidationResult:
         raise NotImplementedError
@@ -397,7 +440,142 @@ class Ingestor(Plugin):
         return InputStamp(request.publish_version_id, request.number)
 
 
-_BASES = (Plugin, Validator, Extractor, Ingestor)
+@dataclass(frozen=True)
+class HookEvent:
+    """What a hook hears (TM5-170).
+
+    ``record_kind`` is ``work_version`` or ``publish_version``; ``action`` is ``save`` (over
+    a work version), ``new_work_version`` or ``publish``. ``phase`` is ``pre`` (before a
+    number is claimed: ``record`` is None and ``target_id`` is the work for a new work
+    version, the work version for a save or a publish), ``step`` (an action step of a
+    publish workflow: ``context`` is the publish's plugin context with the elements written
+    so far) or ``post`` (``record`` is the write-once record just written).
+
+    ``info`` holds what is cheap to know: ``work``, ``category``, ``work_version_id``,
+    ``number``, ``notes``. ``engine`` is there to read the project; a hook never writes
+    through it in ``pre``.
+    """
+
+    record_kind: str
+    action: str
+    phase: str
+    target_id: str = ""
+    record: Any = None
+    principal: str = ""
+    dcc: str = ""
+    info: Mapping[str, Any] = field(default_factory=dict)
+    context: PluginContext | None = None
+    engine: Any = field(default=None, compare=False, repr=False)
+
+
+class Hook(Plugin):
+    """Runs around saves and publishes (TM5-170): TM4's ``pre_publish``, ``post_publish``
+    and ``post_save``, with the record and a veto.
+
+    ``records`` names the record kinds it subscribes to (``HOOK_RECORD_KINDS``),
+    ``actions`` the actions (empty: all). Implement :meth:`pre` to check before a number is
+    claimed (raise :class:`Veto`, or call :meth:`veto`, to stop it) and/or :meth:`post` to
+    act on the record once it is written (return a line for the artist, or None). A post
+    hook that fails is logged and shown; it never undoes the record.
+
+    In a publish workflow a hook is an ``action`` step: :meth:`pre` runs at its place in
+    the list (``stage`` places it in the built-in workflows) and is pinned in the publish
+    version's provenance like every other step.
+    """
+
+    kind: ClassVar[str] = "hook"
+    records: ClassVar[tuple[str, ...]] = HOOK_RECORD_KINDS
+    actions: ClassVar[tuple[str, ...]] = ()
+    stage: ClassVar[str] = "before_extract"
+
+    def pre(self, event: HookEvent) -> None:
+        raise NotImplementedError
+
+    def post(self, event: HookEvent) -> str | None:
+        raise NotImplementedError
+
+    @property
+    def has_pre(self) -> bool:
+        return _overrides(self, "pre", Hook)
+
+    @property
+    def has_post(self) -> bool:
+        return _overrides(self, "post", Hook)
+
+    @classmethod
+    def subscribes(cls, record_kind: str, action: str = "") -> bool:
+        if record_kind not in cls.records:
+            return False
+        return not cls.actions or not action or action in cls.actions
+
+    def veto(self, reason: str) -> None:
+        """Stop the save or publish this pre hook is looking at."""
+        raise Veto(reason, self.name, self.label)
+
+
+@dataclass(frozen=True)
+class ExtensionContext:
+    """What an extension reads when it runs (TM5-154).
+
+    ``session`` is the bridge's ``Session`` for the open project: its
+    ``apply_project_settings``, ``inventory``, ``update_input`` and ``reload_input`` are the
+    same calls the hub's own buttons make. ``scene`` is the open work version
+    (``Session.context()`` as a dict: work, category, number, path...), None when the scene
+    is not a work version. ``metadata`` is that work's resolved metadata and ``settings``
+    this extension's settings (its defaults, then the studio's and the project's).
+    """
+
+    dcc: DccHandler | None = None
+    session: Any = None
+    scene: Mapping[str, Any] | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    settings: Mapping[str, Any] = field(default_factory=dict)
+    project_root: Path | None = None
+
+
+class Extension(Plugin):
+    """A DCC tool in the hub's Tools menu (TM4's extensions: Set FPS, Set Ranges, Reload
+    All References). It runs inside the DCC through ``dcc.run_extension``, never with Qt:
+    the hub draws the menu and shows what :meth:`run` returns.
+
+    ``menu`` is the submenu it sits in (``"Scene"``, ``"Rigging/Tools"``; "" for the top),
+    ``order`` its place there (lower first). ``needs_work`` hides nothing but disables it
+    until the scene is a work version; ``needs_capabilities`` names the DCC handler
+    capabilities it uses (``fps``, ``ranges``, ``reload``...), and a DCC without them does
+    not list it. ``confirm`` is a question the hub asks before running it. Override
+    :meth:`preview` to say what it would change: the hub shows that and asks first.
+    Studios add their own in ``<studio folder>/plugins/<dcc>/extension`` (or any plugin
+    folder), the project in ``.tik/plugins``, a person in their own plugin folder.
+    """
+
+    kind: ClassVar[str] = "extension"
+    menu: ClassVar[str] = ""
+    order: ClassVar[int] = 100
+    needs_work: ClassVar[bool] = False
+    needs_capabilities: ClassVar[tuple[str, ...]] = ()
+    confirm: ClassVar[str] = ""
+
+    def available(self, context: ExtensionContext) -> str:
+        """ "" when it can run now, else why not (shown on the disabled menu item)."""
+        if self.needs_work and not context.scene:
+            return "Open or save a work version first."
+        return ""
+
+    def preview(self, context: ExtensionContext) -> list[str] | None:
+        """What :meth:`run` would change, one line each; None when it does not say."""
+        return None
+
+    def run(self, context: ExtensionContext) -> str | None:
+        """Do the work and return a sentence for the artist. Raise :class:`PluginFailure`
+        to report a failure in the artist's words."""
+        raise NotImplementedError
+
+    @property
+    def previews(self) -> bool:
+        return _overrides(self, "preview", Extension)
+
+
+_BASES = (Plugin, Validator, Extractor, Ingestor, Hook, Extension)
 
 
 def _overrides(obj: object, method: str, base: type) -> bool:

@@ -25,9 +25,9 @@ integration and the hub. You do not need to install Python or Qt first.
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
 2. Click **Finish**. Two boxes are ticked on that page:
    - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana and Gaffer
-     on the computer,
-     and the Tik Manager 5 panel to Photoshop;
+     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana, Gaffer,
+     Cinema 4D and ZBrush on the computer, the Tik Manager 5 panel to Photoshop and the
+     Tik Manager Affinity launcher for Affinity;
    - **Open Tik Manager Hub** starts the hub.
 
 Start Maya (or another DCC), choose **Tik Manager > Panel** and click **Save New Work**:
@@ -45,7 +45,8 @@ Good to know:
 - Silent install for deployment tools:
   `TikManager5-<version>-win-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER`
   (add `/NODCC` to leave the DCCs alone, `/ALLUSERS` instead of `/CURRENTUSER` for every
-  user).
+  user, and `/STUDIO="\\server\tik_studio"` to give every person on the computer that
+  studio folder until they pick their own).
 - To remove it: **Settings > Apps > Installed apps > Tik Manager 5 > Uninstall**. That also
   takes the Tik Manager menu out of your DCCs.
 
@@ -69,7 +70,19 @@ tik-manager5-<version>-linux-x64/install.sh
 
 It installs to `~/.local/share/tik-manager5`, adds `tik` and `tik-hub` to `~/.local/bin`, adds
 **Tik Manager Hub** to your applications menu and installs into the DCCs it finds
-(`--no-dcc` skips that). `install.sh --uninstall` removes all of it.
+(`--no-dcc` skips that; `--studio /mnt/tik_studio` sets the studio folder this install
+starts with). `install.sh --uninstall` removes all of it.
+
+## The default studio
+
+A new workstation takes its studio folder from the installer (`/STUDIO=` or `--studio`,
+kept in `defaults.json` at the top of the installed folder; `tik defaults set --studio PATH`
+changes it later, `tik defaults show` says which studio applies and why). A launcher's
+`TIK_STUDIO` comes before it for that session, and the person's own studio folder
+(Settings > User > General) before both. The studio then gives everyone its projects root
+for each OS, its bookmarked projects and its viewers (Settings > Studio > Projects and
+Viewers), read live: a change there reaches everyone at once, and a person's own choices
+sit on top.
 
 ## The DCCs
 
@@ -90,7 +103,8 @@ It looks in the usual install folders (`C:\Program Files\Autodesk\Maya2025`,
 `/Applications/Houdini/...`, `/opt/hfs20.5...`, `/usr/autodesk/maya2025`, and so on), in the
 Windows registry and on `PATH`. A DCC installed elsewhere is found through `TIK_MAYA_EXE`,
 `TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`, `TIK_KRITA_EXE`,
-`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE`, `TIK_KATANA_EXE` or `TIK_GAFFER_EXE` (the hub reads the same variables).
+`TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE`, `TIK_KATANA_EXE`, `TIK_GAFFER_EXE`,
+`TIK_CINEMA4D_EXE`, `TIK_ZBRUSH_EXE` or `TIK_AFFINITY_EXE` (the hub reads the same variables).
 What it writes, all in your own user folders:
 
 | DCC | File |
@@ -105,6 +119,10 @@ What it writes, all in your own user folders:
 | Mari | `tik_manager5.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux) |
 | Katana | a marked block in `~/.katana/init.py` (the rest of the file is left alone) and the `Shelves/tik_manager5` shelf |
 | Gaffer | `gui/tik_manager5.py` in `~/gaffer/startup`, which every Gaffer version reads |
+| Cinema 4D | the `tik_manager5` plugin (`tik_manager5.pyp`) in the `plugins` folder of each version's preferences (`%APPDATA%\Maxon\Maxon Cinema 4D 2025_<id>`, macOS `~/Library/Preferences/Maxon/...`); start Cinema 4D once first, so that folder exists |
+| ZBrush | `tik_manager5.py` in `%LOCALAPPDATA%\Tik\zbrush` (macOS `~/Library/Application Support/Tik/zbrush`); ZBrush runs it from `ZBRUSH_PLUGIN_PATH`, which the hub sets when it starts ZBrush |
+| Affinity | nothing in Affinity (it takes no plugins): the **Tik Manager Affinity** launcher in `%LOCALAPPDATA%\Tik\affinity` (macOS `~/Library/Application Support/Tik/affinity`) |
+| Trigger | only when named (`tik dcc install trigger3`): the `tik_manager` provider and `tik_publish` action under `plugins` in `%LOCALAPPDATA%\Tik\trigger3` (macOS `~/Library/Application Support/Tik/trigger3`, Linux `~/.local/share/tik/trigger3`); put that `plugins` folder on `TRIGGER_PLUGIN_PATH` |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -255,6 +273,92 @@ node is stamped, so the scene inventory lists it and points a reader at a newer 
 in place. Missing Files stops a publish whose readers lost their files. Tik Manager in
 Gaffer needs Gaffer 1.3 or newer (Python 3.10).
 
+### Cinema 4D
+
+The **Tik Manager** menu in the main menu bar has the same three tools; **New Version**
+and **Publish Scene** ask for notes in a Cinema 4D dialog. The hub's requests run on
+Cinema 4D's main thread.
+
+Publishing writes the source `.c4d` (a clone of the document: it keeps its name and its
+unsaved state), an Alembic (Animation, Fx, Layout and Lighting write their frame range,
+other categories the current frame), an FBX and a USD (Cinema 4D 2024 or newer); each
+can export the selected objects only. Missing Assets stops a publish whose textures,
+caches or XRefs are not on disk. Ingest brings a published `.c4d` in as an XRef
+(Reference) or merged under a Null (Import), Alembic as an Alembic generator (Reference)
+or merged, and FBX, USD and OBJ merged under a Null. Each is stamped in the document, so
+the scene inventory lists it and points an XRef or an Alembic generator at a newer
+publish in place. **Export Selection as Work** saves the selected objects as a work of
+their own. Tik Manager in Cinema 4D needs Cinema 4D 2023 or newer (Python 3.9).
+
+### ZBrush
+
+**ZPlugin > Tik Manager** has the same three tools. ZBrush runs the Tik Manager script
+from the folders `ZBRUSH_PLUGIN_PATH` names; the hub adds Tik Manager's ZBrush folder to
+it when it starts ZBrush. If you start ZBrush yourself, add that folder
+(`%LOCALAPPDATA%\Tik\zbrush`) to `ZBRUSH_PLUGIN_PATH` in your environment once.
+
+A work is a project (`.zpr`) or a single tool (`.ztl`). ZBrush cannot say whether a
+project changed since it was saved, so **Publish Scene** always saves a new work version
+first: nothing sculpted since the last save is left out. Publishing writes the source
+file, the current tool as a `.ztl` and the current subtool as an OBJ. Ingest loads a
+published `.ztl` as a tool and imports an OBJ, FBX or GoZ mesh as a tool of its own (it
+never replaces the open tool's mesh); the stamps are kept in `<project>.zpr.tik.json`
+beside the project. Tik Manager in ZBrush needs ZBrush 2024 or newer (its first release
+with Python).
+
+### Affinity
+
+Affinity (Photo, Designer and Publisher 2, and Affinity 3) has no Python, no scripting
+and no plugins, so Tik Manager cannot run inside it or add a panel to it. Instead it
+works on files: start **Tik Manager Affinity** (from Tik Manager's Affinity folder, or
+pin it to the taskbar or Dock). It opens the hub attached to Affinity:
+
+- **Load** copies the work version to a *working copy* in Tik Manager's Affinity folder
+  and opens that in Affinity. Work and save there as usual (Ctrl+S). The work version
+  itself is never changed, so what was saved and published stays what it was.
+- **New Version** and **Publish Scene** in the hub copy the working copy in as the next
+  work version; the working copy stays open in Affinity. Loading another version over a
+  working copy with changes asks first, as in any DCC.
+- A document started in Affinity comes in with **New Work from File** (the hub knows
+  `.af`, `.afphoto`, `.afdesign` and `.afpub`).
+
+Publishing writes the source document. Thumbnails, image or PDF exports and ingest need
+Affinity to act, so they are not offered; export from Affinity and bring the file in with
+**New Work from File** or a dropped delivery.
+
+### Trigger
+
+Trigger (`tik.trigger`, the rigging tool, workflow v3) runs inside Maya, so there is no
+Trigger to detect: install it by name with `tik dcc install trigger3`, then add the
+`plugins` folder it names to `TRIGGER_PLUGIN_PATH` (Maya's `Maya.env`, or the studio's
+launcher). Trigger v1 is retired: works made for "trigger" open as Trigger3 works.
+
+- **Tik Manager** is Trigger's version control provider: Trigger's version control panel
+  shows the work, the version and whether a newer one exists; **New Version** saves the
+  next work version; **Open** and the Tik Manager button beside every file field show
+  the version picker (below); a file Trigger makes (weights, guides) can be filed as a
+  work of its own in the session's category.
+- **Tik Publish**, in Trigger's Finish actions, publishes what Trigger built: the session
+  bundle (a `SOURCE_<name>_vNNN` folder with its shared files in `_store` beside it), the
+  guides (`.trg`) and the rig (a Maya binary scene). Nothing is built twice, and a failed
+  publish leaves nothing behind.
+- Ingest imports published guides into the session (stamped, so the inventory lists them)
+  or opens a published session bundle.
+
+#### The version picker
+
+Any tool can ask for a version's path without opening it:
+
+```
+tik-hub --pick guides --extensions .trg,.tr /projects/demo
+```
+
+shows the project tree and the chosen work's publish versions and work versions (newest
+first, only those with a file of those extensions; a bundle folder offers the first
+fitting file inside). **Use** prints the choice as one JSON line (`id`, `kind`, `number`,
+`role`, `label`, `path`) and exits 0; **Cancel** prints nothing and exits 1. From Python,
+`tik_bridge.picker.pick(root, kind, extensions)` runs it and returns the dictionary.
+
 ### Photoshop
 
 Photoshop has no Python, so Tik Manager does not run inside it. **Plugins > Tik Manager 5**
@@ -352,8 +456,20 @@ under **PRODUCTION TRACKER**, and log in:
 | ftrack | `https://mystudio.ftrackapp.com` | your ftrack user name | your API key (ftrack: My Account > Security settings) |
 | Flow | `https://mystudio.shotgrid.autodesk.com` | a script name | that script's key (a Flow admin makes it under Admin > Scripts) |
 
-The login is saved for you only, in `trackers.json` in your user's settings folder, never in
-the project. Render farms and launchers can set environment variables instead:
+Tik Manager never keeps your password. It keeps the session the tracker opens when you
+sign in (or the API key you typed), for you only, in your computer's own secret store: the
+Windows account's protected storage (DPAPI), the macOS Keychain, or the Linux desktop's
+keyring (GNOME Keyring or KWallet, through `secret-tool`). A computer with none of these (a
+headless Linux box) keeps the session token in `trackers.json` in your settings folder,
+readable by you only, and the hub and `tik tracker login` say so. Nothing goes in the
+project. The session renews itself; when the tracker ends it, sign in again. **Sign out**
+(or `tik tracker logout --url ...`) forgets it.
+
+A Flow site that signs people in through the browser (SSO, Autodesk Identity) needs no
+script key: click **Sign in with browser** (or run `tik tracker login --tracker flow --url
+... --web`), approve Tik Manager in the page that opens, and you are signed in as yourself.
+
+Render farms and launchers can set environment variables instead:
 `TIK_KITSU_LOGIN`/`TIK_KITSU_PASSWORD` (or `TIK_KITSU_TOKEN`),
 `TIK_FTRACK_API_USER`/`TIK_FTRACK_API_KEY`, `TIK_FLOW_SCRIPT_NAME`/`TIK_FLOW_SCRIPT_KEY`.
 The same works from a terminal, for example:

@@ -112,9 +112,10 @@ def test_a_refused_login_says_so(window, qtbot, opened, kitsu):
 
 
 def test_a_saved_login_is_used_without_typing(window, qtbot, opened, kitsu):
-    from tik_manager5.trackers.credentials import save_credentials
+    from tik_manager5.trackers import sign_in
+    from tik_manager5.trackers.credentials import Credentials
 
-    save_credentials("kitsu", kitsu.url, login=LOGIN, password=PASSWORD)
+    sign_in("kitsu", kitsu.url, Credentials(LOGIN, PASSWORD))
     page = _settings(window, qtbot).tracker_page
     page.server.setText(kitsu.url)
     page._server_edited(kitsu.url)

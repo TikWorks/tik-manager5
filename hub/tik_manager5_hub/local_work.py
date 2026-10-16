@@ -27,21 +27,20 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
     QVBoxLayout,
-    QWidget,
 )
 
 from tik_manager5_hub.api import HubError
+from tik_manager5_hub.status import BADGES, badge, badges_tooltip
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dialogs import FormDialog
 from tik_manager5_hub.views.display import human_size
@@ -50,36 +49,10 @@ from tik_manager5_hub.views.tree_panel import NODE_ROLE
 if TYPE_CHECKING:
     from tik_manager5_hub.main_window import MainWindow
 
-__all__ = ["LEGEND", "LocalWorkActions", "LegendDialog", "local_badge", "unreachable"]
+__all__ = ["LOCATION_KEYS", "LocalWorkActions", "local_badge", "local_key", "unreachable"]
 
-#: Where a file is -> the badge's colours (theme roles).
-COLOURS = {
-    "origin": ("live", "live_soft"),
-    "local": ("warning", "warning_soft"),
-    "dirty": ("warning", "warning_soft"),
-    "elsewhere": ("warning", "warning_soft"),
-    "not_here_yet": ("contrast", "contrast_soft"),
-    "lost": ("danger", "danger_soft"),
-    "missing": ("danger", "danger_soft"),
-}
-#: The legend: badge, what it means. Mirrors ``tik_manager5.localization.storage.BADGES``.
-LEGEND = (
-    ("At studio", "origin", "Saved on a machine, then sent: the file is in the project folder."),
-    ("Local (not sent)", "local", "Saved on this machine only. Send to Studio when it is needed."),
-    ("Changed since sent", "dirty", "Saved again on this machine after it was sent."),
-    (
-        "On ANIL-PC (not sent)",
-        "elsewhere",
-        "Saved on another machine and not sent yet. Ask to Send asks its owner.",
-    ),
-    (
-        "Not here yet",
-        "not_here_yet",
-        "Sent, but a synced folder has not copied it to this machine yet.",
-    ),
-    ("Lost", "lost", "Its file was declared lost (a dead disk): it can never be opened."),
-    ("Missing", "missing", "Its file is not where it should be."),
-)
+#: The location badges' keys in ``tik_manager5_hub.status.BADGES``.
+LOCATION_KEYS = ("at_studio", "local", "dirty", "elsewhere", "not_here_yet", "lost", "missing")
 #: Where nothing can be opened from this machine.
 UNREACHABLE = ("elsewhere", "not_here_yet", "lost", "missing")
 #: How often the hub works the transfer queue (seconds), and polls a running one (ms).
@@ -89,16 +62,28 @@ JOBS_POLL_MS = 1000
 HUB_HEARTBEAT_S = 60
 
 
-def local_badge(state: dict[str, Any] | None) -> tuple[str, str, str] | None:
-    """``(text, fg, bg)`` for a version's storage state, or None when there is nothing to
-    say (a version saved at the studio)."""
+def local_key(state: dict[str, Any] | None) -> str | None:
+    """The ``tik_manager5_hub.status.BADGES`` key of a version's storage state, or None when
+    there is nothing to say (a version saved at the studio)."""
     if not state:
         return None
-    where = state.get("where")
+    where = str(state.get("where") or "")
     if where == "origin" and state.get("storage") != "local":
         return None
-    fg, bg = COLOURS.get(str(where), ("contrast", "contrast_soft"))
-    return str(state.get("badge") or where), fg, bg
+    if state.get("dirty"):
+        return "dirty"
+    if where == "origin":
+        return "at_studio"
+    return where if where in BADGES else "missing"
+
+
+def local_badge(state: dict[str, Any] | None) -> tuple[str, str, str] | None:
+    """``(text, fg, bg)`` for a version's storage state, in the hub's one set of badge
+    tones (TM5-173), or None when there is nothing to say."""
+    key = local_key(state)
+    if key is None:
+        return None
+    return badge(key, str((state or {}).get("badge") or "") or None)
 
 
 def unreachable(version: dict[str, Any]) -> str:
@@ -116,61 +101,24 @@ def unreachable(version: dict[str, Any]) -> str:
 def with_storage(version: dict[str, Any]) -> dict[str, Any]:
     """A version row with its storage badge and tooltip."""
     state = version.get("storage") or {}
-    shown = local_badge(state)
-    if shown is None:
+    key = local_key(state)
+    if key is None:
         return version
     tip = str(state.get("tooltip") or "")
     asked = int(state.get("requests") or 0)
     if asked:
         tip += f" {asked} request{'s' if asked != 1 else ''} to send it."
-    return {**version, "badges": [*version.get("badges", []), shown], "tooltip": tip.strip()}
-
-
-class LegendDialog(QDialog):
-    """What each location badge means."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setWindowTitle("Where files are")
-        self.setMinimumWidth(520)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(22, 20, 22, 18)
-        title = QLabel("Where files are")
-        set_role(title, "title")
-        outer.addWidget(title)
-        sub = QLabel(
-            "Every version is a record at the studio; with Localization its file may be "
-            "on one machine until it is sent. Nobody's local folder is ever shown."
-        )
-        sub.setWordWrap(True)
-        set_role(sub, "muted")
-        outer.addWidget(sub)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
-        for row, (text, where, meaning) in enumerate(LEGEND):
-            pill = QLabel(text)
-            set_role(pill, _pill_role(where))
-            pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            grid.addWidget(pill, row, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            label = QLabel(meaning)
-            label.setWordWrap(True)
-            grid.addWidget(label, row, 1)
-        grid.setColumnStretch(1, 1)
-        outer.addLayout(grid)
-        close = QPushButton("Close")
-        close.clicked.connect(self.accept)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(close)
-        outer.addLayout(row)
-
-
-def _pill_role(where: str) -> str:
-    fg = COLOURS.get(where, ("contrast", ""))[0]
-    return {"live": "badge-live", "danger": "badge-deleted", "warning": "badge-promoted"}.get(
-        fg, "badge"
-    )
+    keys = [k for k in version.get("badge_keys") or [] if k not in LOCATION_KEYS] + [key]
+    words = {**(version.get("badge_words") or {}), key: str(state.get("badge") or "")}
+    badges = [b for b in version.get("badges", []) if b[0] not in {w for w in words.values()}]
+    return {
+        **version,
+        "badge_keys": keys,
+        "badge_words": words,
+        "badges": [*badges, local_badge(state)],
+        "badge_tip": badges_tooltip(keys),
+        "tooltip": tip.strip(),
+    }
 
 
 class LocalWorkActions:
@@ -317,9 +265,8 @@ class LocalWorkActions:
         return menu
 
     def show_local_legend(self: MainWindow) -> None:
-        dialog = LegendDialog(self)
-        self.legend_dialog = dialog
-        dialog.open()
+        # Help > Colours and Badges: the one place colours and badges are explained.
+        self.legend_dialog = self.show_legend(exec_dialog=False)
 
     def _local_run(self: MainWindow, fetch, show, failed) -> None:
         """``background.run``, quietly doing nothing once the window is closing."""

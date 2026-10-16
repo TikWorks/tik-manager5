@@ -33,7 +33,7 @@ from tik_manager5_hub.views.display import human_size, initials, local_time, ver
 from tik_manager5_hub.views.thumbnail_tools import is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
-__all__ = ["DetailsPanel", "ThumbPreview", "parse_ratio"]
+__all__ = ["DetailsPanel", "ThumbPreview", "issue_badge", "parse_ratio"]
 
 PREVIEW_W, PREVIEW_H = 366, 206
 
@@ -174,11 +174,16 @@ class DetailsPanel(QFrame):
     view_requested = Signal(str)
     #: The lightbox on the shown version's thumbnail (TM5-151).
     thumbnail_requested = Signal(object)
+    #: Fix or Select a quick check's finding in the attached DCC: (version, plugin,
+    #: "fix" or "select") (TM5-108).
+    check_requested = Signal(object, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         set_role(self, "panel")
         self.dcc: dict[str, Any] | None = None
+        #: The work version open in the attached DCC: its quick checks can be fixed there.
+        self.open_work_version: str | None = None
         #: The attached DCC's ingestors (``dcc.ingestors``); None until they are known.
         self.ingestors: list[dict[str, Any]] | None = None
         #: The ingestor last used per element role, to start "Ingest with" on.
@@ -440,6 +445,8 @@ class DetailsPanel(QFrame):
         notes = str(version.get("notes") or "").strip()
         self.body.addWidget(_label(notes or "No notes.", "" if notes else "muted"))
 
+        self._quick_checks(version)
+
         self._section("Who has this open")
         if presence:
             for person in presence:
@@ -606,6 +613,63 @@ class DetailsPanel(QFrame):
         line.addStretch(1)
         self.body.addLayout(line)
 
+    def _quick_checks(self, version: dict[str, Any]) -> None:
+        """What the fast validators found after the save (TM5-108): one row per issue with
+        Fix and Select, live when this work version is the one open in the attached DCC."""
+        checks = version.get("checks") or {}
+        issues = [r for r in checks.get("results") or [] if r.get("state") in _ISSUE_STATES]
+        if not issues:
+            return
+        count = len(issues)
+        self._section(f"Quick checks · {count} issue{'s' if count != 1 else ''}")
+        live = (
+            self.dcc is not None
+            and bool(self.open_work_version)
+            and self.open_work_version == version.get("id")
+        )
+        if checks.get("stale"):
+            note = "Found before the last save; they run again on the next one."
+        elif live:
+            note = "Advisory: they never block a save. Fix or select them in the open scene."
+        else:
+            note = "Advisory. Open this work version in its DCC to fix or select them there."
+        self.body.addWidget(_label(note, "muted"))
+        for check in issues:
+            plugin = str(check.get("plugin"))
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 2, 0, 0)
+            state = str(check.get("state"))
+            name = _label(str(check.get("label") or check.get("plugin")), "", wrap=True)
+            row.addWidget(name, 1)
+            row.addWidget(_label(_ISSUE_STATES[state][0], _ISSUE_STATES[state][1], wrap=False))
+            for action, can in (("fix", "fixable"), ("select", "selectable")):
+                if not check.get(can):
+                    continue
+                button = QPushButton(action.title())
+                button.setObjectName(f"check_{action}:{plugin}")
+                set_role(button, "small")
+                button.setEnabled(live and not checks.get("stale"))
+                button.setToolTip(
+                    f"{action.title()} in the open scene what {check.get('label')} found"
+                    if live
+                    else "Open this work version in its DCC first"
+                )
+                button.clicked.connect(
+                    lambda _=False, a=action, p=plugin: self.check_requested.emit(version, p, a)
+                )
+                row.addWidget(button)
+            self.body.addLayout(row)
+            message = str(check.get("message") or "")
+            items = check.get("items") or []
+            if items:
+                shown = ", ".join(str(i) for i in items[:5])
+                more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+                message = f"{message} ({shown}{more})" if message else shown + more
+            if message:
+                text = _label(message, "muted")
+                text.setContentsMargins(12, 0, 0, 0)
+                self.body.addWidget(text)
+
     def _inputs(self, version: dict[str, Any]) -> None:
         """The publish versions this version used (its scene's input stamps)."""
         inputs = version.get("inputs") or []
@@ -626,6 +690,21 @@ class DetailsPanel(QFrame):
 
 #: Roles that are previews when the element does not say (published before TM5-167).
 PREVIEW_ROLES = ("preview", "playblast", "turntable", "review")
+
+
+#: How an issue's state reads in the quick checks, and its colour role.
+_ISSUE_STATES = {"failed": ("Failed", "danger"), "warning": ("Warning", "warning")}
+
+
+def issue_badge(checks: dict[str, Any] | None) -> tuple[str, str, str] | None:
+    """The work version row's "3 issues" badge (TM5-108), or None: no checks ran, none
+    found anything, or the scene was saved again since."""
+    if not checks or checks.get("stale"):
+        return None
+    count = int(checks.get("issues") or 0)
+    if count <= 0:
+        return None
+    return (f"{count} issue{'s' if count != 1 else ''}", "warning", "warning_soft")
 
 
 def preview_targets(version: dict[str, Any]) -> list[tuple[str, str]]:
@@ -754,6 +833,8 @@ def _badge_role(fg: str) -> str:
         "live": "badge-live",
         "promoted": "badge-promoted",
         "danger": "badge-deleted",
+        "warning": "badge-warning",
+        "muted": "badge-muted",
     }.get(fg, "badge")
 
 

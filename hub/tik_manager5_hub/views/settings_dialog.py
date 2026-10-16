@@ -1,10 +1,10 @@
 """Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
 
 The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
-Scene Checks, Publishing, Categories, Metadata, Plugin Settings, Production Tracker) for
-the open project, and Studio (the same, without the tracker) for the studio folder. Each
-value shows where it comes from: set on this page, inherited from the studio,
-or the built-in default. Editing a value sets it on this page; Reset drops this page's
+Scene Checks, Publishing, Categories, Metadata, Plugin Settings, Launch Profiles,
+Production Tracker) for the open project, and Studio (the same, without the tracker) for
+the studio folder. Each value shows where it comes from: set on this page, inherited from
+the studio, or the built-in default. Editing a value sets it on this page; Reset drops this page's
 value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
 throws the changes away, as in TM4 (decision 0011).
 
@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -38,7 +37,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -66,6 +64,8 @@ from tik_manager5_hub.views.category_publish import (
     _SettingsForm,
     summary,
 )
+from tik_manager5_hub.views.form_fields import DictEditor, ListEditor, is_visible, number_box
+from tik_manager5_hub.views.launch_profile import LaunchProfileDialog, profile_summary
 
 __all__ = ["SettingsDialog"]
 
@@ -105,6 +105,7 @@ class _Editor(QWidget):
 
     def __init__(self, definition: dict[str, Any], parent=None):
         super().__init__(parent)
+        self.definition = dict(definition)
         self.type = definition.get("type", "string")
         self.choices = list(definition.get("choices") or [])
         row = QHBoxLayout(self)
@@ -127,8 +128,15 @@ class _Editor(QWidget):
         elif kind.startswith("vector"):
             size, whole = int(kind[6]), kind.endswith("Int")
             self.widgets = [self._number(whole) for _ in range(size)]
+        elif kind in ("list", "dict"):
+            # TM5-165: lists and objects get editors of their own, never a JSON line.
+            holder = ListEditor if kind == "list" else DictEditor
+            editor = holder(self.definition.get("placeholder", ""))
+            editor.changed.connect(self.changed)
+            self.widgets = [editor]
         else:
             edit = QLineEdit()
+            edit.setPlaceholderText(self.definition.get("placeholder", ""))
             edit.textEdited.connect(self.changed)
             self.widgets = [edit]
         for i, widget in enumerate(self.widgets):
@@ -143,16 +151,8 @@ class _Editor(QWidget):
             row.addWidget(browse)
 
     def _number(self, whole: bool) -> QWidget:
-        box: QSpinBox | QDoubleSpinBox
-        if whole:
-            box = QSpinBox()
-            box.setRange(-10_000_000, 10_000_000)
-        else:
-            box = QDoubleSpinBox()
-            box.setDecimals(3)
-            box.setRange(-10_000_000.0, 10_000_000.0)
-        box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        box.setMinimumWidth(90)
+        # Kept to the key's min, max and decimals (TM5-165).
+        box = number_box(self.definition, whole)
         box.valueChanged.connect(self.changed)
         return box
 
@@ -182,6 +182,8 @@ class _Editor(QWidget):
                 values = list(value) if isinstance(value, (list, tuple)) else []
                 for i, widget in enumerate(self.widgets):
                     widget.setValue(values[i] if i < len(values) else 0)
+            elif kind in ("list", "dict"):
+                self.widgets[0].set_value(value)
             else:
                 self.widgets[0].setText("" if value is None else str(value))
         finally:
@@ -198,25 +200,29 @@ class _Editor(QWidget):
             return self.widgets[0].value()
         if kind.startswith("vector"):
             return [w.value() for w in self.widgets]
+        if kind in ("list", "dict"):
+            return self.widgets[0].value()
         return self.widgets[0].text().strip()
 
 
 class _Badge(QLabel):
-    """Where a value comes from: Set here, Studio, Default... and unsaved changes."""
+    """Where a value comes from: Set here, Studio, Default... and unsaved changes. Amber
+    for a change not applied yet, cyan for set here, grey for inherited (TM5-173: gold
+    means promoted and green live, everywhere)."""
 
     def show_source(self, source: str, *, here: bool, pending: bool = False) -> None:
         if pending:
             self.setText("Changed")
-            set_role(self, "badge-promoted")
+            set_role(self, "badge-warning")
         elif here:
             self.setText("Set here")
-            set_role(self, "badge-live")
+            set_role(self, "badge")
         elif source == "default":
             self.setText("Default")
             set_role(self, "muted")
         else:
             self.setText(f"From {_SOURCE_TEXT.get(source, source)}")
-            set_role(self, "badge")
+            set_role(self, "badge-muted")
 
 
 # Pages -------------------------------------------------------------------------------------
@@ -368,6 +374,8 @@ class _KeysPage(_Page):
         super().__init__(section["label"], section.get("help", ""), where)
         self.dialog, self.scope, self.section = dialog, scope, section["name"]
         self.rows: dict[str, tuple[_Editor, _Badge, QPushButton, dict]] = {}
+        self.labels: dict[str, QLabel] = {}
+        self.definitions: dict[str, dict[str, Any]] = {}
         grid_holder = QWidget()
         grid = QGridLayout(grid_holder)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -397,6 +405,8 @@ class _KeysPage(_Page):
             reset = QPushButton("Reset")
             set_role(reset, "small")
             reset.setToolTip("Drop the value set here; the inherited one applies again.")
+            self.labels[definition["key"]] = label
+            self.definitions[definition["key"]] = definition
             grid.addWidget(label, row, 0)
             grid.addWidget(editor, row, 1)
             grid.addWidget(badge, row, 2)
@@ -408,6 +418,20 @@ class _KeysPage(_Page):
             self.show_key(key)
         self.add(grid_holder)
         self.finish()
+        self.update_visibility()
+
+    def update_visibility(self) -> None:
+        """Show a key only while the keys its ``visible_if`` names hold what it wants
+        (TM4's ``disables``): codec and CRF only for a converted video, the viewport
+        options only when the playblast does not keep the artist's viewport."""
+        values = {key: row[0].value() for key, row in self.rows.items()}
+        for key, (editor, badge, reset, _item) in self.rows.items():
+            shown = is_visible(self.definitions[key].get("visible_if"), values)
+            self.labels[key].setVisible(shown)
+            editor.setVisible(shown)
+            badge.setVisible(shown)
+            if not shown:
+                reset.setVisible(False)
 
     def show_key(self, key: str) -> None:
         editor, badge, reset, item = self.rows[key]
@@ -426,26 +450,35 @@ class _KeysPage(_Page):
 
     def _edited(self, key: str) -> None:
         editor = self.rows[key][0]
-        self.dialog.stage(self.scope, self.section, key, editor.value())
+        value = editor.value()
+        if (self.section, key) == ("projects", "bookmarks"):
+            value = self.dialog.with_project_ids(value)
+        self.dialog.stage(self.scope, self.section, key, value)
         self.show_key(key)
+        self.update_visibility()
 
     def _reset(self, key: str) -> None:
         self.dialog.stage(self.scope, self.section, key, None)
         self.show_key(key)
+        self.update_visibility()
 
 
 class _DefinitionsPage(_Page):
-    """A definitions section at one scope: categories or metadata keys, one row each."""
+    """A definitions section at one scope: categories, metadata keys or launch profiles,
+    one row each."""
 
     def __init__(self, dialog: SettingsDialog, scope: str, section: dict, items: dict, where=""):
         super().__init__(section["label"], section.get("help", ""), where)
         self.dialog, self.scope, self.section = dialog, scope, section["name"]
         self.items = {k: v for (s, k), v in items.items() if s == self.section}
         self.categories = self.section == "categories"
+        self.launch = self.section == "launch"
         columns = (
             ["Name", "Type", "Archived", "Publish", "From", ""]
             if self.categories
-            else ["Key", "Type", "Default", "Choices", "From", ""]
+            else ["Profile", "DCC", "Version", "Environment", "From", ""]
+            if self.launch
+            else ["Key", "Type", "Default", "Choices", "Range", "From", ""]
         )
         self.table = QTableWidget(0, len(columns))
         self.table.setHorizontalHeaderLabels(columns)
@@ -462,7 +495,11 @@ class _DefinitionsPage(_Page):
         add_row = QHBoxLayout()
         self.new_name = QLineEdit()
         self.new_name.setPlaceholderText(
-            "New category, e.g. Groom" if self.categories else "New key, e.g. shot_code"
+            "New category, e.g. Groom"
+            if self.categories
+            else "New profile, e.g. maya or maya_2025"
+            if self.launch
+            else "New key, e.g. shot_code"
         )
         self.new_name.returnPressed.connect(self._add)
         add = QPushButton("Add")
@@ -527,6 +564,28 @@ class _DefinitionsPage(_Page):
             publish.clicked.connect(lambda _=False, k=key: self.edit_publish(k))
             self.table.setCellWidget(row, 3, publish)
             widgets: list[QWidget] = [kind, archived]
+        elif self.launch:
+            dcc = QComboBox()
+            for dcc_id in KNOWN_DCCS:
+                dcc.addItem(display_name(dcc_id), dcc_id)
+            dcc.setCurrentIndex(max(dcc.findData(value.get("dcc", "")), 0))
+            version = QLineEdit(str(value.get("version") or ""))
+            version.setPlaceholderText("any; 2025, 2025.* or >=20.5,<21")
+            version.setToolTip(
+                "The version this DCC must be. The hub picks the executable with it and the "
+                "scene checks compare the running DCC with it; a version the task's metadata "
+                "pins (dcc_versions) wins over it."
+            )
+            dcc.currentIndexChanged.connect(lambda _i, k=key: self._edited(k))
+            version.editingFinished.connect(lambda k=key: self._edited(k))
+            more = QPushButton(profile_summary(value))
+            set_role(more, "small")
+            more.setToolTip("The environment, extra paths and arguments the DCC starts with.")
+            more.clicked.connect(lambda _=False, k=key: self.edit_profile(k))
+            self.table.setCellWidget(row, 1, dcc)
+            self.table.setCellWidget(row, 2, version)
+            self.table.setCellWidget(row, 3, more)
+            widgets = [dcc, version]
         else:
             kind = QComboBox()
             for t in _METADATA_TYPES:
@@ -541,7 +600,14 @@ class _DefinitionsPage(_Page):
             self.table.setCellWidget(row, 1, kind)
             self.table.setCellWidget(row, 2, default)
             self.table.setCellWidget(row, 3, choices)
-            widgets = [kind, default, choices]
+            # The number range a value must keep to (TM5-165): "0..51", "1..", "..100".
+            limits = QLineEdit(_range_text(value))
+            limits.setPlaceholderText("min..max")
+            limits.setToolTip("The smallest and largest number allowed, as min..max.")
+            limits.setMaximumWidth(110)
+            limits.editingFinished.connect(lambda k=key: self._edited(k))
+            self.table.setCellWidget(row, 4, limits)
+            widgets = [kind, default, choices, limits]
         name.setData(Qt.ItemDataRole.UserRole, widgets)
         # What the row does not edit (a category's validations and extracts) is kept.
         name.setData(Qt.ItemDataRole.UserRole + 1, dict(value))
@@ -568,6 +634,22 @@ class _DefinitionsPage(_Page):
             self.publish_edited(key, dialog.value())
         return dialog
 
+    def edit_profile(self, key: str, exec_dialog: bool = True) -> LaunchProfileDialog | None:
+        """Open a launch profile's environment editor; OK stages the new profile."""
+        row = self._row_of(key)
+        if row < 0:
+            return None
+        dialog = LaunchProfileDialog(key, self._value_of(key) or {}, parent=self)
+        if exec_dialog and dialog.exec() == QDialog.DialogCode.Accepted:
+            self.profile_edited(key, dialog.value())
+        return dialog
+
+    def profile_edited(self, key: str, value: dict[str, Any]) -> None:
+        row = self._row_of(key)
+        self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
+        self.table.cellWidget(row, 3).setText(profile_summary(value))
+        self._edited(key)
+
     def publish_edited(self, key: str, value: dict[str, Any]) -> None:
         row = self._row_of(key)
         self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
@@ -587,21 +669,40 @@ class _DefinitionsPage(_Page):
             kind, archived = widgets
             kept = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {}
             return dict(kept, type=kind.currentData(), archived=archived.isChecked())
-        kind, default, choices = widgets
+        if self.launch:
+            from tik_manager5.core import settings as st
+
+            dcc, version = widgets
+            kept = dict(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {})
+            kept.update(dcc=dcc.currentData(), version=version.text().strip())
+            try:
+                return st.check_value("launch", key, kept, self.scope)
+            except st.InvalidSetting as exc:
+                self._show_problem(str(exc))
+                return None
+        kind, default, choices, limits = widgets
         enum = [c.strip() for c in choices.text().split(",") if c.strip()]
         value: dict[str, Any] = {"type": kind.currentData(), "default": None}
         if enum:
             value["enum"] = enum
         text = default.text().strip()
+        from tik_manager5.core import forms
         from tik_manager5.core import metadata as md
         from tik_manager5.core import settings as st
 
+        kept = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {}
+        # Decimals, placeholder and required are kept as set (in a file or by a script).
+        value.update({k: kept[k] for k in ("decimals", "placeholder", "required") if k in kept})
         try:
+            value.update(_parse_range(limits.text()))
+            rules = forms.rules_from({k: value[k] for k in md.RULE_FIELDS if k in value})
             if text:
-                definitions = {key: md.MetadataDefinition(key, value["type"], None, tuple(enum))}
+                definitions = {
+                    key: md.MetadataDefinition(key, value["type"], None, tuple(enum), rules)
+                }
                 value["default"] = md.parse_text(key, text, definitions)
             return st.check_value("metadata", key, value, self.scope)
-        except (md.InvalidMetadata, st.InvalidSetting) as exc:
+        except (md.InvalidMetadata, st.InvalidSetting, forms.InvalidRules, ValueError) as exc:
             self._show_problem(str(exc))
             return None
 
@@ -642,6 +743,8 @@ class _DefinitionsPage(_Page):
         value = (
             {"type": "", "archived": False}
             if self.categories
+            else {"dcc": normalise_dcc(key) or KNOWN_DCCS[0]}
+            if self.launch
             else {"type": "string", "default": None}
         )
         self._show_problem("")
@@ -780,7 +883,18 @@ class _GeneralPage(_KeysPage):
             self.theme.addItem(name.title(), name)
         self.theme.setCurrentIndex(max(self.theme.findData(dialog.hub.theme), 0))
         self.theme.currentIndexChanged.connect(lambda _i: dialog.hub_changed())
-        self.projects_root = _Editor({"type": "path"})
+        # Empty inherits the studio's projects root for this OS (TM5-172).
+        from tik_manager5.engine.settings import projects_root_key
+
+        studio_root = (items.get(("projects", projects_root_key())) or {}).get("value") or ""
+        self.projects_root = _Editor(
+            {
+                "type": "path",
+                "placeholder": f"Empty: the studio's, {studio_root}"
+                if studio_root
+                else "Empty: the folder of the last project opened",
+            }
+        )
         self.projects_root.set_value(dialog.hub.projects_root)
         self.projects_root.changed.connect(dialog.hub_changed)
         grid.addWidget(QLabel("Theme"), 0, 0)
@@ -809,6 +923,38 @@ class _GeneralPage(_KeysPage):
     def plugin_dirs_value(self) -> list[str]:
         lines = (line.strip() for line in self.plugin_dirs.toPlainText().splitlines())
         return [line for line in lines if line]
+
+
+def _range_text(value: dict[str, Any]) -> str:
+    low, high = value.get("min"), value.get("max")
+    if low is None and high is None:
+        return ""
+    return (
+        f"{'' if low is None else _number_text(low)}..{'' if high is None else _number_text(high)}"
+    )
+
+
+def _number_text(number: float) -> str:
+    return str(int(number)) if float(number).is_integer() else str(number)
+
+
+def _parse_range(text: str) -> dict[str, float]:
+    """``"0..51"`` -> ``{"min": 0, "max": 51}``; either side may be empty."""
+    text = text.strip()
+    if not text:
+        return {}
+    low, sep, high = text.partition("..")
+    if not sep:
+        raise ValueError(f"Write the range as min..max, not {text}.")
+    out: dict[str, float] = {}
+    for name, part in (("min", low.strip()), ("max", high.strip())):
+        if part:
+            try:
+                number = float(part)
+            except ValueError:
+                raise ValueError(f"{part} in the range is not a number.") from None
+            out[name] = int(number) if number.is_integer() else number
+    return out
 
 
 def _centered(widget: QWidget) -> QWidget:
@@ -961,6 +1107,18 @@ class SettingsDialog(QDialog):
             self.pending[(scope, section, key)] = value
         self._update_buttons()
 
+    def with_project_ids(self, bookmarks: list[Any]) -> list[Any]:
+        """A bookmark the hub has opened keeps its project's id beside the path, so the
+        project is found again after a move (TM5-172)."""
+        out: list[Any] = []
+        for entry in bookmarks:
+            if isinstance(entry, str):
+                key = os.path.normcase(os.path.normpath(entry))
+                project_id = self.hub.project_ids.get(key, "")
+                entry = {"path": entry, "project_id": project_id} if project_id else entry
+            out.append(entry)
+        return out
+
     def hub_changed(self) -> None:
         self._hub_dirty = True
         self._update_buttons()
@@ -1034,6 +1192,9 @@ class SettingsDialog(QDialog):
                 sections["local_cache"]["label"],
                 LocalizationPage(self, sections["local_cache"], items, where.get("user", "")),
             )
+        from tik_manager5_hub.views.templates_page import TemplatesPage  # TM5-164
+
+        self._add_page(user, "user/templates", "Templates", TemplatesPage(self.api, "user"))
 
         groups = (
             ("project", "Project", project["name"] if project else "", project is not None),
@@ -1067,6 +1228,7 @@ class SettingsDialog(QDialog):
                 "categories",
                 "metadata",
                 "plugins",
+                "launch",
                 "localization",
             ):
                 section = sections.get(name)
@@ -1083,6 +1245,20 @@ class SettingsDialog(QDialog):
                 )
             if scope == "project":
                 self._add_tracker_page(group, where_text)
+            if scope == "studio":
+                # TM5-172: everyone's defaults for the user's own settings, read live.
+                for name in ("projects", "viewers"):
+                    section = sections.get(name)
+                    if section is not None and "studio" in section["scopes"]:
+                        self._add_page(
+                            group,
+                            f"studio/{name}",
+                            section["label"],
+                            _KeysPage(self, "studio", section, items, where_text),
+                        )
+                self._add_page(
+                    group, "studio/templates", "Templates", TemplatesPage(self.api, "studio")
+                )
         self.nav.expandAll()
         self.nav.blockSignals(False)
         self.select_page(page if page in self.pages else "user/general")

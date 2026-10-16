@@ -1,0 +1,283 @@
+"""ZBrush (TM5-98): the handler, tool and mesh ingest with stamps beside the project, the
+plugins, the ZPlugin menu, the installer and the hub's start of ZBrush, against a pretend
+``zbrush.commands`` (``fake_zbrush``)."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from tik_bridge import zbrush_setup
+from tik_bridge.handlers import handler_for
+from tik_bridge.handlers import zbrush as zbrush_handler
+from tik_bridge.handlers.zbrush import ZBrushHandler, stamps_path
+from tik_bridge.plugins import builtin_folders
+from tik_bridge.session import Session
+from tik_bridge.zbrush_setup import launch, menu
+from tik_manager5.integrations import Host, detect
+from tik_manager5.integrations.install import install, is_installed, uninstall, zbrush_dir
+from tik_manager5.plugins import (
+    IngestRequest,
+    PluginContext,
+    PluginFailure,
+    PluginRegistry,
+    PublishRunner,
+    load_plugin_folders,
+    run_ingest,
+)
+
+from . import fake_zbrush
+
+BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
+
+
+@pytest.fixture
+def zb(monkeypatch):
+    monkeypatch.setattr(zbrush_handler, "_STATE", {"scene": None, "stamps": []})
+    monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
+    return fake_zbrush.install(monkeypatch)
+
+
+@pytest.fixture
+def registry(zb):
+    found = PluginRegistry()
+    load_plugin_folders(found, builtin_folders("zbrush"), "zbrush")
+    assert not found.errors, [e.message for e in found.errors]
+    return found
+
+
+def test_handler_basics(zb, tmp_path, monkeypatch):
+    handler = handler_for("zbrush")
+    assert isinstance(handler, ZBrushHandler)
+    monkeypatch.setattr(sys, "executable", r"C:\Program Files\Maxon ZBrush 2025\ZBrush.exe")
+    assert handler.version() == "2025"
+    assert handler.current_scene() is None and not handler.is_modified()
+    target = tmp_path / "work" / "head_v001.zpr"
+    handler.save_as(str(target))
+    assert zb.pressed[-1] == ("File:Save As", target.as_posix())
+    assert handler.current_scene() == str(target) and handler.is_modified()  # ZBrush can't say
+    tool = tmp_path / "head_v002.ztl"
+    handler.save_as(str(tool))
+    assert zb.pressed[-1][0] == "Tool:Save As"
+    with monkeypatch.context() as patch:
+        patch.setattr(zb, "_write", lambda path, kind: None)  # the artist cancelled
+        with pytest.raises(RuntimeError, match="did not write"):
+            handler.save_as(str(tmp_path / "x.zpr"))
+    handler.open(str(target))
+    assert zb.pressed[-1][0] == "File:Open" and handler.current_scene() == str(target)
+    handler.open(str(tool))
+    assert zb.pressed[-1][0] == "Tool:Load Tool"
+    assert handler.capabilities() == {"ingest"}
+
+
+def test_ingest_keeps_stamps_beside_the_project(zb, tmp_path):
+    handler = ZBrushHandler()
+    head = tmp_path / "head_v003.ztl"
+    head.write_text("ztl")
+    assert handler.ingest(str(head), "pv-head", 3) == "head_v003"
+    zb.current = "head_v003"
+    body = tmp_path / "body.obj"
+    body.write_text("obj")
+    handler.ingest(str(body), "pv-body", 1)
+    assert ("Tool:PolyMesh3D", None) in zb.pressed  # a tool of its own, not over head_v003
+    handler.write_ingest_info("body", {"mode": "import", "role": "model"})
+    assert [(pv, n, node) for pv, n, node in handler.iter_input_stamps()] == [
+        ("pv-head", 3, "head_v003"),
+        ("pv-body", 1, "body"),
+    ]
+    assert handler.ingest_info("body")["role"] == "model" and handler.ingest_info("x") == {}
+    assert handler.read_input_paths() == [str(head), str(body)]
+    with pytest.raises(ValueError, match="only imports"):
+        handler.ingest(str(body), "pv", 1, "reference")
+    with pytest.raises(ValueError, match="cannot ingest .abc"):
+        handler.ingest(str(tmp_path / "a.abc"), "pv", 1)
+
+    scene = tmp_path / "sculpt_v001.zpr"
+    handler.save_as(str(scene))
+    saved = json.loads(Path(stamps_path(str(scene))).read_text())
+    assert [s["id"] for s in saved if s.get("id")] == ["pv-head", "pv-body"]
+    handler.remove_input("body")
+    handler.open(str(scene))  # the stamps come back from beside the project
+    assert [pv for pv, _n, _t in handler.iter_input_stamps()] == ["pv-head", "pv-body"]
+    handler.remove_input("body")
+    handler.remove_input("head_v003")
+    handler.save_as(str(scene))
+    assert not os.path.exists(stamps_path(str(scene)))
+    Path(stamps_path(str(scene))).write_text("not json")
+    handler.open(str(scene))
+    assert list(handler.iter_input_stamps()) == []
+
+
+def test_session_over_the_zbrush_handler(zb, project):
+    handler = ZBrushHandler()
+    session = Session(project["engine"], handler)
+    result = session.new_work(project["category"].id, "head", "from zbrush")
+    assert result.ok, result.message
+    assert result.work_version.body["file_format"] == ".zpr"
+    obj = Path(project["root"]) / "body.obj"
+    obj.write_text("obj")
+    handler.ingest(str(obj), "pub-body", 1)
+    up = session.increment_version("with body")
+    assert up.ok, up.message
+    assert up.work_version.body["inputs"] == ["pub-body"]
+    assert session.inventory()[0]["nodes"] == ["body"]
+    published = session.publish("first")
+    assert published.ok, (published.message, published.details)
+
+
+# -- plugins ---------------------------------------------------------------------------------
+
+
+def test_every_plugin_loads(registry):
+    assert {i.name for i in registry.plugins("extractor", "zbrush")} >= {"source", "tool", "obj"}
+    assert {i.name for i in registry.plugins("ingestor", "zbrush")} >= {"tool", "mesh"}
+
+
+def test_without_zbrush_nothing_loads(monkeypatch):
+    monkeypatch.setitem(sys.modules, "zbrush", None)
+    monkeypatch.setitem(sys.modules, "zbrush.commands", None)
+    assert builtin_folders("zbrush") == []
+
+
+def make(registry, kind, plugin_name, tmp_path):
+    found = registry.get(kind, plugin_name, "zbrush").plugin()
+    context = PluginContext(name="head", dcc=ZBrushHandler()).with_settings(
+        found.default_settings()
+    )
+    out = tmp_path / "publish"
+    out.mkdir(parents=True, exist_ok=True)
+    return found, context, out
+
+
+def test_extracts(registry, zb, tmp_path):
+    extractor, context, out = make(registry, "extractor", "source", tmp_path)
+    with pytest.raises(PluginFailure, match="not been saved"):
+        extractor.extract(out, context)
+    ZBrushHandler().save_as(str(tmp_path / "head_v001.zpr"))
+    (element,) = extractor.extract(out, context)
+    assert element.path == out / "head.zpr" and element.path.is_file()
+    ZBrushHandler().save_as(str(tmp_path / "head_v002.ztl"))
+    (element,) = extractor.extract(out, context)
+    assert element.path.name == "head.ztl"
+    for name, file_name in (("tool", "head.ztl"), ("obj", "head.obj")):
+        extractor, context, out = make(registry, "extractor", name, tmp_path)
+        (element,) = extractor.extract(out, context)
+        assert element.path.name == file_name and element.path.is_file()
+    extractor, context, out = make(registry, "extractor", "obj", tmp_path / "x")
+    out.rmdir()
+    with pytest.raises(PluginFailure, match="OBJ failed: ZBrush did not write head.obj"):
+        extractor.extract(out, context)
+
+
+def test_runner_publishes_every_extract(registry, zb, tmp_path):
+    ZBrushHandler().save_as(str(tmp_path / "head_v001.zpr"))
+    runner = PublishRunner(registry, "zbrush")
+    outcomes = runner.extract(
+        tmp_path / "v001", runner.context(category="Model", name="head", publish_version=1)
+    )
+    assert {o.plugin: o.state for o in outcomes} == {"source": "ok", "tool": "ok", "obj": "ok"}
+
+
+def test_ingestors(registry, zb, tmp_path):
+    for name, file_name, role in (("tool", "head.ztl", "tool"), ("mesh", "body.fbx", "fbx")):
+        (tmp_path / file_name).write_text("x")
+        found = registry.get("ingestor", name, "zbrush").plugin()
+        request = IngestRequest("pv-" + name, 2, role, tmp_path / file_name, "import")
+        run_ingest(found, request, PluginContext(dcc=ZBrushHandler()))
+        zb.current = "PolyMesh3D"
+    assert [pv for pv, _n, _t in ZBrushHandler().iter_input_stamps()] == ["pv-tool", "pv-mesh"]
+
+
+# -- the menu, the installer and the hub ---------------------------------------------------------
+
+
+def test_menu_and_prompts(zb, monkeypatch):
+    menu.install()
+    assert zb.palettes == ["ZPlugin:Tik Manager"]
+    assert [path for path, _cb in zb.buttons] == [
+        "ZPlugin:Tik Manager:Tik Manager",
+        "ZPlugin:Tik Manager:New Version",
+        "ZPlugin:Tik Manager:Publish Scene",
+    ]
+    ran = []
+    monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
+    zb.buttons[2][1]()
+    monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
+    zb.buttons[1][1]()  # the error is printed, ZBrush goes on
+    assert ran == ["publish"]
+    zb.answers.append("detail")
+    assert launch._ask_notes("New Version", "Save") == "detail"
+    assert launch._ask_notes("New Version", "Save") is None
+    launch._tell("no")
+    launch._flash("saved")
+    assert zb.messages == ["no"] and zb.notes == ["Tik Manager: saved"]
+    assert launch.call_in_main(lambda: 3) == 3
+
+
+def test_new_version_from_the_menu(zb, project, monkeypatch):
+    session = Session(project["engine"], ZBrushHandler())
+    assert session.new_work(project["category"].id, "head", "start").ok
+    monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
+    monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
+    result = launch.menu_action("new_version")
+    assert result.ok and ZBrushHandler().current_scene().endswith("_v002.zpr")
+
+
+def test_install_writes_the_startup_script(tmp_path):
+    (path,) = zbrush_setup.install(str(tmp_path), str(BRIDGE), "/engine")
+    text = Path(path).read_text()
+    ast.parse(text, feature_version=(3, 9))
+    assert "_tik_menu.install()" in text
+    assert zbrush_setup.uninstall(str(tmp_path)) == [path]
+    Path(path).write_text("# mine\n")
+    assert zbrush_setup.uninstall(str(tmp_path)) == []
+
+
+def test_detect_and_install_zbrush(tmp_path):
+    program_files = tmp_path / "Program Files"
+    for folder in ("Maxon ZBrush 2025", "Pixologic/ZBrush 2022"):
+        (program_files / folder).mkdir(parents=True)
+        (program_files / folder / "ZBrush.exe").write_text("")
+    home = tmp_path / "home"
+    local = home / "AppData" / "Local"
+    host = Host(
+        system="windows",
+        home=home,
+        env={"LOCALAPPDATA": str(local)},
+        program_files=(program_files,),
+        registry=lambda dcc: [],
+    )
+    found = detect(host, ["zbrush"])
+    assert [(i.version, i.python, i.supported) for i in found] == [
+        ("2025", "3.11", True),
+        ("2022", None, None),  # ZBrush has Python from 2024
+    ]
+    actions = install(host, ["zbrush"], found, BRIDGE, "")
+    assert [a.status for a in actions] == ["installed"]
+    assert (local / "Tik" / "zbrush" / "tik_manager5.py").is_file()
+    assert zbrush_dir(host) == local / "Tik" / "zbrush"
+    assert is_installed(host, found[0])
+    removed = uninstall(host, ["zbrush"], found, BRIDGE)
+    assert [a.status for a in removed] == ["removed"] and not is_installed(host, found[0])
+
+
+def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
+    try:
+        from tik_manager5_hub import dccs
+    finally:
+        sys.path.pop(0)
+    assert dccs.dcc_for_file("/art/head_v001.zpr") == "zbrush"
+    assert dccs.dcc_for_file("/art/head_v001.ztl") == "zbrush"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    env = dccs.launch_env("/proj", base={"ZBRUSH_PLUGIN_PATH": "/studio"}, dcc="zbrush")
+    folders = env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)
+    assert folders[0].endswith(os.path.join("tik", "zbrush")) and folders[1] == "/studio"
+    again = dccs.launch_env("/proj", base=env, dcc="zbrush")
+    assert again["ZBRUSH_PLUGIN_PATH"] == env["ZBRUSH_PLUGIN_PATH"]
+    assert "ZBRUSH_PLUGIN_PATH" not in dccs.launch_env("/proj", base={}, dcc="maya")

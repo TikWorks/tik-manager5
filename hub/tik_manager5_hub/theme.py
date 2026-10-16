@@ -157,6 +157,23 @@ QLabel[role="badge-promoted"] {{ color: {promoted}; background: {promoted_soft};
 QLabel[role="badge-deleted"] {{ color: {danger}; background: {danger_soft};
                                border-radius: 4px; padding: 1px 6px; font-size: 11px;
                                font-weight: 600; }}
+QLabel[role="badge-warning"] {{ color: {warning}; background: {warning_soft};
+                               border-radius: 4px; padding: 1px 6px; font-size: 11px;
+                               font-weight: 600; }}
+QLabel[role="badge-muted"] {{ color: {muted}; background: {hover}; border-radius: 4px;
+                             padding: 1px 6px; font-size: 11px; font-weight: 600; }}
+QLabel[role="tone-live"] {{ color: {live}; background: {live_soft}; border-radius: 4px;
+                           padding: 3px 8px; font-weight: 600; }}
+QLabel[role="tone-info"] {{ color: {contrast}; background: {contrast_soft}; border-radius: 4px;
+                           padding: 3px 8px; font-weight: 600; }}
+QLabel[role="tone-promoted"] {{ color: {promoted}; background: {promoted_soft};
+                               border-radius: 4px; padding: 3px 8px; font-weight: 600; }}
+QLabel[role="tone-warning"] {{ color: {warning}; background: {warning_soft};
+                              border-radius: 4px; padding: 3px 8px; font-weight: 600; }}
+QLabel[role="tone-danger"] {{ color: {danger}; background: {danger_soft}; border-radius: 4px;
+                             padding: 3px 8px; font-weight: 600; }}
+QLabel[role="tone-muted"] {{ color: {muted}; background: {hover}; border-radius: 4px;
+                            padding: 3px 8px; font-weight: 600; }}
 QLabel[role="mono"] {{ font-family: "JetBrains Mono", "Cascadia Mono", Consolas, Menlo,
                       monospace; font-size: 12px; color: {muted}; }}
 
@@ -188,6 +205,21 @@ QPushButton[role="tab"]:checked {{ color: {text}; border-bottom: 2px solid {acce
 QPushButton[role="chip"] {{ padding: 3px 10px; border-radius: 11px; color: {muted}; }}
 QPushButton[role="chip"]:checked {{ background: {accent_soft}; color: {text};
                                border: 1px solid {accent}; }}
+QPushButton[role="status-live"] {{ color: {live}; background: {live_soft};
+    border: 1px solid {live_soft}; border-radius: 10px; padding: 2px 10px; font-size: 12px; }}
+QPushButton[role="status-live"]:hover {{ border: 1px solid {live}; }}
+QPushButton[role="status-info"] {{ color: {contrast}; background: {contrast_soft};
+    border: 1px solid {contrast_soft}; border-radius: 10px; padding: 2px 10px; font-size: 12px; }}
+QPushButton[role="status-info"]:hover {{ border: 1px solid {contrast}; }}
+QPushButton[role="status-warning"] {{ color: {warning}; background: {warning_soft};
+    border: 1px solid {warning}; border-radius: 10px; padding: 2px 10px; font-size: 12px; }}
+QPushButton[role="status-warning"]:hover {{ border: 1px solid {warning}; }}
+QPushButton[role="status-danger"] {{ color: {danger}; background: {danger_soft};
+    border: 1px solid {danger}; border-radius: 10px; padding: 2px 10px; font-size: 12px; }}
+QPushButton[role="status-danger"]:hover {{ border: 1px solid {danger}; }}
+QPushButton[role="status-muted"] {{ color: {muted}; background: {surface};
+    border: 1px solid {border}; border-radius: 10px; padding: 2px 10px; font-size: 12px; }}
+QPushButton[role="status-muted"]:hover {{ border: 1px solid {muted}; }}
 
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {surface_alt}; border: 1px solid {border}; border-radius: 6px;

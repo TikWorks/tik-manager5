@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtWidgets import QFrame, QPushButton
 
 from tik_manager5.engine import Engine, Principal
-from tik_manager5_hub.local_work import LegendDialog
+from tik_manager5_hub.local_work import LOCATION_KEYS
 
 ANIL = Principal("anil", "Anil Demir", "user")
 
@@ -153,12 +153,20 @@ def test_send_all_and_mark_a_dead_machine_lost(qtbot, local, dialogs):
     assert ("Lost", "danger", "danger_soft") in row["badges"]
 
 
-def test_legend(qtbot, local):
-    dialog = LegendDialog(local["window"])
-    qtbot.addWidget(dialog)
-    texts = [label.text() for label in dialog.findChildren(type(local["window"].status_text))]
-    for badge in ("At studio", "Local (not sent)", "Changed since sent", "Not here yet", "Lost"):
-        assert badge in texts
+def test_location_badges_use_the_hubs_badge_tones(qtbot, local):
+    """The location badges are TM5-173 badge keys: their tones and meanings are in
+    status.BADGES, and Help > Colours and Badges (the "?" too) explains the colours."""
+    from tik_manager5_hub.status import BADGES, LEGEND
+
+    window = local["window"]
+    for key in LOCATION_KEYS:
+        assert key in BADGES
+    examples = " ".join(row[3] for row in LEGEND)
+    for words in ("at studio", "local (not sent)", "changed since sent", "not here yet", "lost"):
+        assert words in examples
+    window.show_local_legend()
+    qtbot.addWidget(window.legend_dialog)
+    assert window.legend_dialog.windowTitle() == "Colours and Badges"
 
 
 def test_make_available_and_local_files(qtbot, local):

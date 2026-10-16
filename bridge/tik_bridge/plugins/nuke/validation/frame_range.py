@@ -17,6 +17,7 @@ def _wanted(metadata):
 
 class FrameRange(Validator):
     name = "frame_range"
+    fast = True  # runs after every save too (TM5-108)
     label = "Frame Range"
     dcc = "nuke"
 

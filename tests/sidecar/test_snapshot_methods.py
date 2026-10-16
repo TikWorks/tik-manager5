@@ -136,3 +136,46 @@ def test_direct_publish_of_a_file(checked, tmp_path):
     )
     assert made["publish_version"]["body"]["work_version_id"] == made["work_version"]["id"]
     assert Path(made["work_version"]["body"]["scene_path"]).suffix == ".pdf"
+
+
+GATE = """
+from tik_manager5.plugins import Hook
+
+
+class DeliveryGate(Hook):
+    label = "Delivery gate"
+    records = ("publish_version",)
+
+    def pre(self, event):
+        if "draft" in str(event.info.get("notes", "")).lower():
+            self.veto("drafts are not delivered")
+"""
+
+
+def test_a_hook_veto_reaches_the_hub_as_its_own_error(opened, delivery, rpc, tmp_path):
+    """TM5-170: a project hook stops a snapshot publish before a number is claimed; the
+    hub gets -32030 with the hook's own words."""
+    plugins = tmp_path / ".tik" / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "gate.py").write_text(textwrap.dedent(GATE))
+    c = opened["call"]
+    made = c(
+        "works.create_from_file",
+        category_id=opened["category"]["id"],
+        name="plate",
+        file_path=str(delivery),
+    )
+    params = {
+        "handle": opened["handle"],
+        "work_version_id": made["work_version"]["id"],
+        "notes": "Draft plate",
+    }
+    error = _error(rpc, "publish_versions.snapshot", params)
+    assert error["code"] == -32030
+    assert error["message"] == "Delivery gate stopped the publish: drafts are not delivered"
+    assert error["data"]["hook"] == "deliverygate"
+    assert error["data"]["reason"] == "drafts are not delivered"
+    published = c(
+        "publish_versions.snapshot", work_version_id=params["work_version_id"], notes="v1"
+    )
+    assert published["publish_version"]["body"]["number"] == 1

@@ -685,6 +685,11 @@ class FakeFlow(FakeServer):
         self.db: dict[str, list[dict[str, Any]]] = {kind: [] for kind in _FLOW_TYPES}
         self.ids = itertools.count(1)
         self.tokens: dict[str, dict[str, Any]] = {}
+        #: Refresh tokens given out (TM5-146): token -> the grant it renews.
+        self.refresh_tokens: dict[str, dict[str, Any]] = {}
+        #: Browser sign-ins (``internal_api/app_session_request``): id -> answer so far;
+        #: ``approve`` / ``deny`` play the person in the browser.
+        self.app_sessions: dict[str, dict[str, Any]] = {}
         #: (Version id, field) -> (file name, bytes) PUT by an upload.
         self.uploads: dict[tuple[int, str], tuple[str, bytes]] = {}
         self._build()
@@ -904,8 +909,47 @@ class FakeFlow(FakeServer):
             },
         )
 
+    def approve(self, request_id: str) -> None:
+        """The person approves the browser sign-in at the site."""
+        self.app_sessions[request_id] = {"approved": True}
+
+    def deny(self, request_id: str) -> None:
+        self.app_sessions.pop(request_id, None)
+
+    def _app_session(self, method: str, parts: list[str], raw: bytes):
+        """``POST internal_api/app_session_request`` starts one; ``PUT .../<id>`` polls."""
+        if method == "POST" and len(parts) == 2:
+            body = _json(raw) or {}
+            if not body.get("appName"):
+                raise self._error(400, "Bad request", "appName is required")
+            request_id = secrets.token_hex(6)
+            self.app_sessions[request_id] = {"approved": False}
+            return 200, {
+                "sessionRequestId": request_id,
+                "url": f"{self.url}/app_session_request/{request_id}",
+            }
+        if method == "PUT" and len(parts) == 3:
+            state = self.app_sessions.get(parts[2])
+            if state is None:
+                raise self._error(404, "Not found", "No such request")
+            if not state["approved"]:
+                return 200, {"approved": False}
+            del self.app_sessions[parts[2]]
+            session = "session-" + secrets.token_hex(8)
+            self.tokens[session] = {"grant": "session_token", "user": self.user, "web": True}
+            return 200, {"approved": True, "sessionToken": session, "userLogin": FLOW_LOGIN}
+        raise self._error(404, "Not found", "No route")
+
     def answer(self, method, path, query, headers, raw):
         parts = [p for p in path.split("/") if p]
+        if parts[:2] == ["internal_api", "app_session_request"]:
+            return self._app_session(method, parts, raw)
+        if method == "GET" and len(parts) == 2 and parts[0] == "app_session_request":
+            # The page a person opens in the browser: visiting it approves (practice only).
+            if parts[1] not in self.app_sessions:
+                raise self._error(404, "Not found", "No such sign-in request")
+            self.approve(parts[1])
+            return 200, {"message": "Approved: go back to Tik Manager."}
         if parts[:2] != ["api", "v1"]:
             raise self._error(404, "Not found", f"No route {path}")
         parts = parts[2:]
@@ -967,16 +1011,25 @@ class FakeFlow(FakeServer):
             and form.get("username") == FLOW_LOGIN
             and form.get("password") == FLOW_PASSWORD
         )
+        if grant == "refresh_token":
+            ok = form.get("refresh_token") in self.refresh_tokens
+        elif grant == "session_token":
+            web = self.tokens.get(form.get("session_token") or "")
+            ok = bool(web and web.get("web"))
         if not ok:
-            who = form.get("client_id") or form.get("username") or ""
+            who = form.get("client_id") or form.get("username") or grant or ""
             raise self._error(400, "Authentication failed", f"Can't authenticate {who!r}")
         token = "flow-" + secrets.token_hex(16)
-        self.tokens[token] = {"grant": grant, "user": self.user if grant == "password" else None}
+        script = grant == "client_credentials"
+        self.tokens[token] = {"grant": grant, "user": None if script else self.user}
+        refresh = "refresh-" + secrets.token_hex(8)
+        if not script:
+            self.refresh_tokens[refresh] = {"grant": grant}
         return 200, {
             "token_type": "Bearer",
             "access_token": token,
             "expires_in": 600,
-            "refresh_token": "refresh-" + secrets.token_hex(8),
+            "refresh_token": refresh,
         }
 
     def _check_fields(self, kind: str, fields) -> None:

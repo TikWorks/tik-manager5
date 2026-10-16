@@ -27,24 +27,55 @@ def test_nothing_found(tracker_config):
     assert found.describe() == {"found": False, "login": "", "kind": "", "source": ""}
 
 
-def test_saved_login_is_private_and_found_by_url(tracker_config):
-    path = save_credentials("kitsu", "https://Kitsu.example.com/", login="arda", password="pw")
+def test_a_saved_session_is_private_and_found_by_url(tracker_config):
+    path = save_credentials(
+        "kitsu", "https://Kitsu.example.com/", login="arda", token="acc", refresh_token="ref"
+    )
     assert path == tracker_config == config_path()
     if not sys.platform.startswith("win"):
         assert oct(os.stat(path).st_mode & 0o777) == "0o600"
     found = load_credentials("kitsu", "https://kitsu.example.com/api")
-    assert (found.login, found.password, found.token) == ("arda", "pw", "")
-    assert found.source == f"config file ({path})"
+    assert (found.login, found.password, found.token, found.refresh_token) == (
+        "arda",
+        "",
+        "acc",
+        "ref",
+    )
+    assert found.kind == "session" and found.store == "file"
+    assert found.source == f"a session kept in trackers.json, readable by you only ({path})"
     # What may be shown never holds the secret.
-    assert "pw" not in json.dumps(found.describe())
+    assert "acc" not in json.dumps(found.describe())
+    assert "ref" not in json.dumps(found.describe())
     assert not load_credentials("kitsu", "https://other.example.com").usable
     assert forget_credentials("kitsu", "https://kitsu.example.com")
     assert not load_credentials("kitsu", "https://kitsu.example.com").usable
     assert not forget_credentials("kitsu", "https://kitsu.example.com")
 
 
+def test_a_password_is_never_saved(tracker_config):
+    with pytest.raises(ValueError, match="never stores a password"):
+        save_credentials("kitsu", "https://k.example.com", login="arda", password="pw")
+    with pytest.raises(ValueError, match="nothing to remember"):
+        save_credentials("kitsu", "https://k.example.com", login="arda")
+    assert not tracker_config.exists()
+
+
+def test_a_password_from_before_still_works_and_says_to_sign_in_again(tracker_config):
+    tracker_config.parent.mkdir(parents=True)
+    tracker_config.write_text(
+        json.dumps({"kitsu": {"https://k.example.com": {"login": "arda", "password": "pw"}}})
+    )
+    found = load_credentials("kitsu", "https://k.example.com")
+    assert (found.login, found.password, found.kind) == ("arda", "pw", "password")
+    assert "sign in again" in found.source
+    # Signing in again replaces it with the session.
+    save_credentials("kitsu", "https://k.example.com", login="arda", refresh_token="r")
+    data = json.loads(tracker_config.read_text())
+    assert "pw" not in json.dumps(data)
+
+
 def test_environment_wins(tracker_config, monkeypatch):
-    save_credentials("kitsu", "https://k.example.com", login="file", password="pw")
+    save_credentials("kitsu", "https://k.example.com", login="file", token="filetok")
     monkeypatch.setenv("TIK_KITSU_EMAIL", "env@example.com")
     monkeypatch.setenv("TIK_KITSU_PASSWORD", "envpw")
     found = load_credentials("kitsu", "https://k.example.com")
@@ -85,7 +116,13 @@ def test_a_key_is_saved_with_whose_key_it_is(tracker_config):
     found = load_credentials("ftrack", "https://studio.ftrackapp.com/")
     assert (found.login, found.token, found.password) == ("arda", "key", "")
     data = json.loads(tracker_config.read_text(encoding="utf-8"))
-    assert data["ftrack"] == {"https://studio.ftrackapp.com": {"login": "arda", "token": "key"}}
+    assert data["ftrack"] == {
+        "https://studio.ftrackapp.com": {
+            "kind": "key",
+            "login": "arda",
+            "secret": {"store": "file", "value": '{"token": "key"}'},
+        }
+    }
     # A file written by hand may use the trackers' own words.
     data["flow"] = {
         "https://studio.shotgrid.autodesk.com": {"script_name": "tik", "script_key": "sk"}

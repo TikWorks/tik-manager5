@@ -6,6 +6,9 @@ post publishes.
                                              # asks for the API key (or --token-stdin)
     tik tracker login --tracker flow --url https://studio.shotgrid.autodesk.com \
         --login tik_pipeline --token-stdin   # a script name and its key
+    tik tracker login --tracker flow --url https://studio.shotgrid.autodesk.com --web
+                                             # SSO / Autodesk Identity: approve in a browser
+    tik tracker logout --url https://kitsu.example.com
     tik tracker projects --url https://kitsu.example.com
     tik tracker link ROOT --url https://kitsu.example.com --project "Sintel Shorts"
     tik tracker sync ROOT --dry-run          # what would be created, linked or renamed
@@ -17,8 +20,9 @@ post publishes.
 ``--tracker`` is ``kitsu`` by default for ``login``, ``projects`` and ``link``; the other
 actions use the tracker the project is linked to.
 
-Logins never go into the project: ``login`` saves them in the user's ``trackers.json``,
-and ``TIK_<TRACKER>_LOGIN``/``TIK_<TRACKER>_PASSWORD`` or ``TIK_<TRACKER>_TOKEN`` override it
+Logins never go into the project: ``login`` keeps the session it opens (never the
+password) in the OS secret store, noted in the user's ``trackers.json`` (TM5-146), and
+``TIK_<TRACKER>_LOGIN``/``TIK_<TRACKER>_PASSWORD`` or ``TIK_<TRACKER>_TOKEN`` override it
 (ftrack: ``TIK_FTRACK_API_USER``/``TIK_FTRACK_API_KEY``; Flow:
 ``TIK_FLOW_SCRIPT_NAME``/``TIK_FLOW_SCRIPT_KEY``; see ``tik_manager5.trackers.credentials``). Sync
 creates subprojects, tasks and categories the way TM4's tracker sync lays them out and never
@@ -43,12 +47,15 @@ from tik_manager5.trackers import (
     open_tracker,
     pick_status,
     require_link,
+    sign_in,
+    sign_out,
     status,
     tracker_info,
     unlink_project,
 )
-from tik_manager5.trackers.credentials import Credentials, config_path, save_credentials
+from tik_manager5.trackers.credentials import Credentials, config_path
 from tik_manager5.trackers.push import push_pending, push_publish_version
+from tik_manager5.trackers.secret_store import default_store
 from tik_manager5.trackers.sync import Sync, SyncResult
 
 _OPS = {"create": "+", "link": "=", "update": "~", "define": "*"}
@@ -95,8 +102,18 @@ def register(subparsers) -> None:
         help="read an API token or key from stdin (Kitsu: a bot token; ftrack: the API key; "
         "Flow: the script's key)",
     )
+    login.add_argument(
+        "--web",
+        action="store_true",
+        help="Flow: sign in in your browser (SSO, Autodesk Identity) instead of a password",
+    )
     login.add_argument("--no-remember", action="store_true", help="only check it; save nothing")
     login.set_defaults(func=run_login)
+
+    logout = actions.add_parser("logout", help="forget this user's session for a server")
+    tracker_arg(logout)
+    logout.add_argument("--url", required=True, help="e.g. https://kitsu.example.com")
+    logout.set_defaults(func=run_logout)
 
     projects = actions.add_parser("projects", help="list the tracker's projects")
     tracker_arg(projects)
@@ -202,7 +219,60 @@ _PROMPTS = {
 }
 
 
+def run_logout(args: argparse.Namespace) -> int:
+    label = tracker_info(args.tracker).label
+    if sign_out(args.tracker, args.url):
+        print(f"Signed out of {label} at {args.url} on this computer.")
+    else:
+        print(f"There was no {label} session for {args.url} on this computer.")
+    return 0
+
+
+#: Seconds between checks, and how long a browser sign-in is waited for.
+WEB_POLL, WEB_WAIT = 2.0, 300.0
+
+
+def run_web_login(args: argparse.Namespace) -> int:
+    import time
+    import webbrowser
+
+    from tik_manager5.trackers.flow import web_login_poll, web_login_start
+
+    if args.tracker != "flow":
+        raise CommandError("--web is for Flow sites (SSO, Autodesk Identity)")
+    try:
+        started = web_login_start(args.url)
+        print(f"Approve the sign-in in your browser: {started.browser_url}")
+        webbrowser.open(started.browser_url)
+        waited = 0.0
+        creds = None
+        while creds is None:
+            creds = web_login_poll(args.url, started.request_id)
+            if creds is None:
+                if waited >= WEB_WAIT:
+                    raise CommandError("Nobody approved the sign-in in time; run it again.")
+                time.sleep(WEB_POLL)
+                waited += WEB_POLL
+        user, _port = sign_in(args.tracker, args.url, creds, remember=not args.no_remember)
+    except TrackerError as exc:
+        raise _fail(exc) from None
+    print(f"Logged in to Flow at {args.url} as {user.name or user.login}")
+    if not args.no_remember:
+        _say_kept()
+    return 0
+
+
+def _say_kept() -> None:
+    """Where the session (or API key) went; never the password (TM5-146)."""
+    store = default_store()
+    print(f"Kept the session, never the password, in {store.label} ({config_path()})")
+    if store.warning:
+        print(f"Note: {store.warning}")
+
+
 def run_login(args: argparse.Namespace) -> int:
+    if args.web:
+        return run_web_login(args)
     label = tracker_info(args.tracker).label
     ask_login, ask_secret, secret_is_key = _PROMPTS.get(
         args.tracker, (f"{label} login: ", "Password: ", False)
@@ -229,13 +299,12 @@ def run_login(args: argparse.Namespace) -> int:
     if not creds.usable:
         raise CommandError("give a login and password, or a token")
     try:
-        user = open_tracker(args.tracker, args.url, creds).connect()
+        user, _port = sign_in(args.tracker, args.url, creds, remember=not args.no_remember)
     except TrackerError as exc:
         raise _fail(exc) from None
     print(f"Logged in to {label} at {args.url} as {user.name or user.login}")
     if not args.no_remember:
-        path = save_credentials(args.tracker, args.url, login=login, password=password, token=token)
-        print(f"Saved the login in {path} (readable by you only)")
+        _say_kept()
     return 0
 
 

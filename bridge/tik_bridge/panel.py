@@ -82,6 +82,12 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
 
         self.last_result: Optional[ActionResult] = None
         self.refresh()
+        # A save or publish made anywhere in this DCC (the hub, a script) refreshes the
+        # panel through the engine's post-save and post-publish hooks (TM5-170).
+        hooks = getattr(getattr(session, "engine", None), "hooks", None)
+        self._hook_listener = None
+        if hooks is not None and hasattr(hooks, "listen"):
+            self._hook_listener = hooks.listen(lambda _event: self.refresh())
 
         # Presence: keep "I have this open" fresh and the "also open by" label current.
         self.heartbeat_timer = qt.QtCore.QTimer(self)
@@ -122,6 +128,9 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self.heartbeat_timer.stop()
+        hooks = getattr(getattr(self.session, "engine", None), "hooks", None)
+        if self._hook_listener is not None and hooks is not None:
+            hooks.unlisten(self._hook_listener)
         self.session.close()
         super().closeEvent(event)
 

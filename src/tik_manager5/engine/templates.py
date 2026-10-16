@@ -22,7 +22,15 @@ Where templates come from, later ones replacing earlier ones with the same id:
 3. the user: ``*.json`` in the user's templates folder (``user_templates_dir``):
    ``%APPDATA%\\Tik\\templates`` on Windows, else ``$XDG_CONFIG_HOME/tik/templates`` or
    ``~/.config/tik/templates``; the user's ``general.user_templates`` setting or
-   ``TIK_USER_TEMPLATES`` names another folder. "Save as template" writes here.
+   ``TIK_USER_TEMPLATES`` names another folder.
+
+Save as Template (TM5-164) writes for "Me" (the user's folder) or for the "Studio"
+(``<studio folder>/templates``, which needs ``configure`` on the studio, as TM4's commons
+did), one file per template so two people saving different templates never overwrite each
+other. It keeps the subprojects, the tasks with their categories and metadata, and the
+project's own settings (``settings``: categories, metadata definitions, checks...). The
+template manager renames, duplicates and deletes them per scope; a deleted file goes to the
+folder's ``.trash`` folder, never removed.
 
 A template file is one template, in TM5's shape (``subprojects``, ``tasks``, ``metadata``) or
 in TM4's (``subs``, metadata keys on each node), or a whole TM4 ``structures.json`` (several
@@ -35,6 +43,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +66,7 @@ __all__ = [
     "STUDIO_PATH_ENV",
     "TM4_CATEGORIES",
     "USER_DIR_ENV",
+    "TRASH_DIR",
     "InvalidTemplate",
     "ProjectTemplate",
     "TemplateProblem",
@@ -64,10 +74,15 @@ __all__ = [
     "TemplateTask",
     "TemplateSet",
     "apply_template",
+    "delete_template_file",
+    "duplicate_template_file",
+    "editable_scope",
     "find_templates",
     "load_template_file",
     "parse_template",
+    "rename_template_file",
     "save_template",
+    "template_folder",
     "template_from_project",
     "template_id_for",
     "user_templates_dir",
@@ -85,6 +100,9 @@ DEFAULT_TEMPLATE = "empty"
 
 #: The task TM4 adds under the root of every new project.
 MAIN_TASK = "main"
+
+#: Where a deleted template file goes, inside its own folder (never removed).
+TRASH_DIR = ".trash"
 
 _ASSET_GROUPS = ["Characters", "Props", "Environment", "Vehicles"]
 
@@ -168,7 +186,7 @@ _KNOWN_TYPES = frozenset(
 _GENERIC_TYPE = "global"
 
 _TEMPLATE_KEYS = {"schema_version", "name", "description", "metadata", "main_task"}
-_TEMPLATE_KEYS |= {"subprojects", "tasks"}
+_TEMPLATE_KEYS |= {"subprojects", "tasks", "settings"}
 _SUBPROJECT_KEYS = {"name", "type", "metadata", "subprojects", "tasks"}
 _TASK_KEYS = {"name", "categories", "metadata"}
 #: Keys of a TM4 structure node that are not metadata.
@@ -224,6 +242,9 @@ class ProjectTemplate:
     origin: str = "builtin"
     #: The file it was read from (None for a built-in one).
     source: str | None = None
+    #: Project settings a new project starts with: ``{section: {key: value}}``
+    #: (``tik_manager5.core.settings``, project scope), written as setting annotations.
+    settings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     # -- reading
     def walk(self) -> Iterator[tuple[int, str, Any]]:
@@ -259,10 +280,13 @@ class ProjectTemplate:
         def n(count: int, word: str) -> str:
             return f"{count} {word}{'' if count == 1 else 's'}"
 
-        if c["category"] == 0 and c["task"] == 0 and c["subproject"] == 0:
+        settings = sum(len(v) for v in self.settings.values())
+        if c["category"] == 0 and c["task"] == 0 and c["subproject"] == 0 and not settings:
             return "Nothing: an empty project"
         parts = [n(c["subproject"], "subproject"), n(c["task"], "task")]
         parts.append(n(c["category"], "category").replace("categorys", "categories"))
+        if settings:
+            parts.append(n(settings, "project setting"))
         return ", ".join(parts)
 
     def preview(self) -> list[dict[str, Any]]:
@@ -290,6 +314,7 @@ class ProjectTemplate:
             "main_task": None if self.main_task is None else self.main_task.to_dict(),
             "counts": self.counts(),
             "summary": self.summary(),
+            "settings": {k: dict(v) for k, v in self.settings.items()},
         }
         if preview:
             out["preview"] = self.preview()
@@ -313,6 +338,8 @@ class ProjectTemplate:
             out["main_task"] = True
         out["subprojects"] = [s.to_dict() for s in self.subprojects]
         out["tasks"] = [t.to_dict() for t in self.tasks]
+        if self.settings:
+            out["settings"] = {k: dict(v) for k, v in self.settings.items()}
         return out
 
 
@@ -526,9 +553,35 @@ class _Parser:
         if main is not None:
             root_names.append(main.name)
         self.siblings(root_names, "the project")
+        settings = self.settings(self.obj(data.get("settings"), "settings"))
         return ProjectTemplate(
-            tid, name, description.strip(), meta, tuple(subs), tuple(tasks), main, origin, source
+            tid,
+            name,
+            description.strip(),
+            meta,
+            tuple(subs),
+            tuple(tasks),
+            main,
+            origin,
+            source,
+            settings,
         )
+
+    def settings(self, data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        """``{section: {key: value}}``, each value checked as a project setting."""
+        from tik_manager5.core import settings as st
+
+        out: dict[str, dict[str, Any]] = {}
+        for section_name, keys in data.items():
+            for key, value in self.obj(keys, f"settings.{section_name}").items():
+                if value is None:
+                    continue
+                try:
+                    checked = st.check_value(section_name, key, value, "project")
+                except (st.InvalidSetting, InvalidMetadata) as exc:
+                    raise self.fail(f"settings: {exc}") from None
+                out.setdefault(section_name, {})[key] = checked
+        return out
 
     # -- TM4 shape
     def tm4_node(self, data: Any, mode: str | None, where: str) -> TemplateSubproject:
@@ -689,8 +742,9 @@ def apply_template(
 ) -> list[Record]:
     """Write ``template`` under the (new) project: project metadata (``metadata`` replaces
     the template's value per key; a None value drops it), the subprojects breadth first with
-    their metadata and tasks, the template's root tasks, then TM4's ``main`` task. Only the
-    engine's create and set_metadata calls write. Returns every record written, in order."""
+    their metadata and tasks, the template's root tasks, then TM4's ``main`` task. The
+    template's project settings are written after the metadata. Only the engine's create,
+    set_metadata and set_setting calls write. Returns every record written, in order."""
     written: list[Record] = []
     values = dict(template.metadata)
     for key, value in (metadata or {}).items():
@@ -698,6 +752,10 @@ def apply_template(
     for key, value in values.items():
         if value is not None:
             written.append(engine.set_metadata(project_id, key, value))
+    # Settings before the tasks: the categories they define are the tasks' categories.
+    for section_name, keys in template.settings.items():
+        for key, value in keys.items():
+            written.append(engine.set_setting(section_name, key, value))
 
     def task(parent_id: str, t: TemplateTask) -> None:
         record = engine.create_task(parent_id, t.name, t.categories)
@@ -723,17 +781,39 @@ def apply_template(
 
 # ---------------------------------------------------------------------------- saving
 def template_from_project(
-    engine: Engine, project_id: str, name: str, description: str = ""
+    engine: Engine,
+    project_id: str,
+    name: str,
+    description: str = "",
+    *,
+    keep_tasks: bool = True,
+    keep_settings: bool = True,
 ) -> ProjectTemplate:
-    """TM4's "Set Project as A Structure Template": the live subprojects (labels, types)
-    with the metadata set on each, and the project's own metadata. Tasks are not kept, as in
-    TM4 (its structure holds no tasks); the new project gets the ``main`` task as usual."""
+    """TM4's "Set Project as A Structure Template", better: the live subprojects (labels,
+    types) with the metadata set on each, the project's own metadata, and (TM5-164) every
+    live task with its live categories and own metadata, and the project's own settings.
+    With ``keep_tasks`` false only the structure is kept, as in TM4, and a project made from
+    it gets the ``main`` task as usual."""
+    from tik_manager5.core import settings as st
+
     name = (name or "").strip()
     if not name:
         raise InvalidTemplate("Enter a name for the template.")
 
     def own(record_id: str) -> dict[str, Any]:
         return {i.key: i.value for i in engine.metadata(record_id) if i.overridden}
+
+    def tasks(parent_id: str) -> tuple[TemplateTask, ...]:
+        if not keep_tasks:
+            return ()
+        return tuple(
+            TemplateTask(
+                engine.label(t.id),
+                tuple(engine.label(c.id) for c in engine.children(t.id, "category")),
+                own(t.id),
+            )
+            for t in engine.children(parent_id, "task")
+        )
 
     def sub(record: Record) -> TemplateSubproject:
         children = engine.children(record.id, "subproject")
@@ -742,12 +822,30 @@ def template_from_project(
             engine.subproject_type(record.id),
             own(record.id),
             tuple(sub(c) for c in children),
+            tasks(record.id),
         )
 
     subs = tuple(sub(r) for r in engine.children(project_id, "subproject"))
-    main = TemplateTask(MAIN_TASK, tuple(TM4_CATEGORIES))
+    root_tasks = tasks(project_id)
+    main = None if keep_tasks else TemplateTask(MAIN_TASK, tuple(TM4_CATEGORIES))
+    settings: dict[str, dict[str, Any]] = {}
+    if keep_settings:
+        from tik_manager5.engine.settings import _annotated
+
+        for sec in st.SECTIONS.values():
+            if "project" in sec.scopes:
+                values = _annotated(engine, project_id, sec.name)
+                if values:
+                    settings[sec.name] = values
     data = ProjectTemplate(
-        template_id_for(name), name, description.strip(), own(project_id), subs, (), main
+        template_id_for(name),
+        name,
+        description.strip(),
+        own(project_id),
+        subs,
+        root_tasks,
+        main,
+        settings=settings,
     ).to_file_dict()
     # Read it back so a saved template is exactly what loading the file gives.
     return parse_template(data, template_id_for(name), origin="user")
@@ -779,3 +877,107 @@ def save_template(
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
     return path
+
+
+# ---------------------------------------------------------------------------- managing
+def template_folder(scope: str) -> Path:
+    """Where Save as Template writes for ``scope``: ``user`` (the user's folder) or
+    ``studio`` (``<studio folder>/templates``). Raises ``InvalidTemplate`` for a studio
+    scope with no studio folder."""
+    if scope == "user":
+        return user_templates_dir()
+    if scope == "studio":
+        from tik_manager5.engine.settings import studio_folder
+
+        studio = studio_folder()
+        if studio is None:
+            raise InvalidTemplate(
+                "There is no studio folder. Pick one under Settings > User > General first."
+            )
+        return studio / "templates"
+    raise InvalidTemplate(f"Save a template for the user or the studio, not {scope!r}.")
+
+
+def editable_scope(path: str | os.PathLike[str]) -> str:
+    """``user`` or ``studio``: the scope of a template file the manager may change. Raises
+    ``InvalidTemplate`` for anything else (a built-in template, a file elsewhere, a whole
+    TM4 ``structures.json``)."""
+    target = Path(path)
+    if target.suffix.lower() != ".json" or not target.is_file():
+        raise InvalidTemplate(f"There is no template file {target}.")
+    parent = os.path.normcase(os.path.abspath(target.parent))
+    scope = None
+    if parent == os.path.normcase(os.path.abspath(user_templates_dir())):
+        scope = "user"
+    elif parent in {os.path.normcase(os.path.abspath(d)) for d in studio_templates_dirs()}:
+        scope = "studio"
+    if scope is None:
+        raise InvalidTemplate(f"{target} is not in your or the studio's templates folder.")
+    if len(load_template_file(target, scope)) != 1:
+        raise InvalidTemplate(
+            f"{target.name} holds several TM4 structures; edit that file itself, or save "
+            "one of them again as a template of its own."
+        )
+    return scope
+
+
+def delete_template_file(path: str | os.PathLike[str]) -> Path:
+    """Move a template file into its folder's ``.trash`` folder (it can be put back by
+    hand). Returns where it went."""
+    source = Path(path)
+    editable_scope(source)
+    trash = source.parent / TRASH_DIR
+    trash.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = trash / f"{source.stem}.{stamp}.json"
+    count = 1
+    while target.exists():
+        count += 1
+        target = trash / f"{source.stem}.{stamp}-{count}.json"
+    os.replace(source, target)
+    return target
+
+
+def _renamed(path: Path, name: str, description: str | None, origin: str) -> ProjectTemplate:
+    (template,) = load_template_file(path, origin)
+    name = (name or "").strip()
+    if not name:
+        raise InvalidTemplate("Enter a name for the template.")
+    data = template.to_file_dict()
+    data["name"] = name
+    if description is not None:
+        data["description"] = description.strip()
+    return parse_template(data, template_id_for(name), origin=origin)
+
+
+def rename_template_file(
+    path: str | os.PathLike[str], name: str, description: str | None = None
+) -> Path:
+    """Give a template file a new name (and file name), in the same folder. The old file
+    goes to ``.trash``. Returns the new file."""
+    source = Path(path)
+    scope = editable_scope(source)
+    template = _renamed(source, name, description, scope)
+    same_file = template.id == template_id_for(source.stem)
+    written = save_template(template, source.parent, overwrite=same_file)
+    if os.path.normcase(str(written)) != os.path.normcase(str(source)):
+        delete_template_file(source)
+    return written
+
+
+def duplicate_template_file(
+    path: str | os.PathLike[str], name: str, scope: str | None = None
+) -> Path:
+    """Copy a template (any one New Project lists, built-in ones too, by file or id) under a
+    new name into ``scope``'s folder (default: the user's)."""
+    text = str(path)
+    if Path(text).is_file():
+        (template,) = load_template_file(text, "user")[:1]
+    else:
+        template = find_templates().get(text)
+    data = template.to_file_dict()
+    data["name"] = (name or "").strip()
+    if not data["name"]:
+        raise InvalidTemplate("Enter a name for the template.")
+    copy = parse_template(data, template_id_for(data["name"]), origin=scope or "user")
+    return save_template(copy, template_folder(scope or "user"))

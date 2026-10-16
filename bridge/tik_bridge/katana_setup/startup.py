@@ -17,6 +17,9 @@ CALLBACKS = ("onSceneLoad", "onSceneSave", "onNewScene")
 def install() -> None:
     from Katana import Callbacks
 
+    # Launched from the hub (TM5-174): serve it, so it attaches to this Katana on its own.
+    launch.ATTACH.attach_on_start()
+
     for name in CALLBACKS:
         kind = getattr(Callbacks.Type, name, None)
         if kind is not None:

@@ -24,6 +24,7 @@ from tik_manager5.engine.templates import (
     find_templates,
     save_template,
     studio_templates_dirs,
+    template_folder,
     template_from_project,
     user_templates_dir,
 )
@@ -55,6 +56,16 @@ def register(subparsers) -> None:
     save.add_argument("name", help="the template's name, e.g. 'Studio Show'")
     save.add_argument("--description", default="", help="one line for New Project")
     save.add_argument("--force", action="store_true", help="replace a template of that name")
+    save.add_argument(
+        "--studio",
+        action="store_true",
+        help="save it in the studio folder's templates, for everyone (needs configure)",
+    )
+    save.add_argument(
+        "--structure-only",
+        action="store_true",
+        help="keep only subprojects and metadata, as TM4 did (no tasks, no settings)",
+    )
     save.add_argument("--user", help="principal id to read as (default: $TIK_USER or login)")
     save.set_defaults(func=run_save)
 
@@ -121,8 +132,20 @@ def run_show(args: argparse.Namespace) -> int:
 def run_save(args: argparse.Namespace) -> int:
     engine, project = _open(args)
     try:
-        template = template_from_project(engine, project.id, args.name, args.description)
-        path = save_template(template, overwrite=args.force)
+        template = template_from_project(
+            engine,
+            project.id,
+            args.name,
+            args.description,
+            keep_tasks=not args.structure_only,
+            keep_settings=not args.structure_only,
+        )
+        folder = template_folder("studio" if args.studio else "user")
+        if args.studio:
+            studio = engine.studio()
+            if studio is not None:
+                studio.ensure()  # needs configure on the studio
+        path = save_template(template, folder, overwrite=args.force)
     except TikError as exc:
         raise CommandError(str(exc)) from None
     print(f"Saved template {template.name!r} ({template.id}): {template.summary()}")

@@ -192,9 +192,25 @@ The next time, open it from **Recent projects** on the start screen, or pass the
 `python hub\run_hub.py C:\TikTest\MyShow`. The command line
 still does the same (`tik init C:\TikTest\MyShow --name "My Show" --template empty`;
 `tik templates list` shows the templates). **Projects ▾ > Save as Template…** saves an open
-project's subprojects and settings as a template of your own, which New Project lists from
-then on (marked "yours"); a studio shares templates by putting `.json` files in a folder named
-by `TIK_TEMPLATES_PATH` (docs/schema.md, Project templates).
+project's subprojects, tasks, metadata and project settings as a template. **Save for: Me**
+keeps it for you (marked "yours"); **Studio** (once a studio folder is set under Settings >
+User > General) puts it in `<studio folder>\templates` for everyone. **Settings > User >
+Templates** and **Settings > Studio > Templates** list them with the tree each makes, and
+**Rename…**, **Duplicate…** and **Delete** them (a deleted one goes to `.trash` in the same
+folder). A studio can also put `.json` files in a folder named by `TIK_TEMPLATES_PATH`
+(docs/schema.md, Project templates).
+
+The studio can also give everyone a projects root, bookmarks and viewers. With a studio
+folder set, open **Settings > Studio > Projects**: set **Projects root on Windows** to
+`C:\TikTest`, click **Add** under **Bookmarked projects** and type `C:\TikTest\MyShow`,
+then **OK**. **Projects ▾ > Set Project…** now lists `C:\TikTest` and shows MyShow on the
+right, marked "From the studio". Remove the bookmark with **-**: it stays removed even
+though the studio has it (**Use the studio's** brings the studio's back). The same goes for
+**Settings > Studio > Viewers**: your own viewer under Settings > User > Viewers comes first.
+A new computer can be given the studio by the installer:
+`TikManager5-<version>-win-x64-setup.exe /STUDIO="\\server\tik_studio"`, or
+`tik defaults set --studio \\server\tik_studio`; `tik defaults show` says which studio
+applies and why.
 
 Now build an asset and a shot, the way you would in Tik Manager 4. Every action is in the
 right-click menu of the tree and in the buttons above it (**+ Subproject**, **+ Task**,
@@ -249,6 +265,12 @@ directly under the project. Tick **Everything below** and click a top subproject
 the works of every task under it. Type in the filters above the tree, the works and the
 versions (notes and authors match too), toggle **Mine**, and pick a sort; reopen the hub
 and the sort and chips are as you left them.
+
+Under the search bar a row of chips says, in words and colour, which project is open
+(click it to copy its path), the studio, the production tracker, the version-number relay
+and who you are; click one to open its settings. **Help > Colours and Badges** lists what
+each colour means: green live, cyan good to know, gold promoted, amber worth a look, red
+broken or gone, grey off.
 
 ## Step 6: Bring a file in and edit works and versions
 
@@ -344,6 +366,18 @@ value. Use the project from Step 5.
 6. To undo the override, open **Edit Metadata…** on SH010 again and click **Reset** next to
    **end_frame**, then **Save**. SH010 and anim use the project's 1100 again.
 
+7. Settings forms keep values in range and show only what applies. Open **Settings >
+   Project > Preview**. Scroll the page with the mouse wheel over the combo boxes and
+   number fields: nothing changes until you click a field. **CRF value** takes 0 to 51
+   only. Set **Format** to `image`: **Video codec** and **CRF value** disappear (they only
+   matter for a converted video). Tick **Viewport as it is**: the viewport options
+   (Display appearance, Show grid, the gates) disappear; tick **HUDs as they are** and the
+   HUD options go too. Set **Thumbnail resolution** to `320 x 180` and **Thumbnail display
+   ratio** to `1:1`, click **OK**: the versions list draws square thumbnail frames, and a
+   thumbnail you replace from a file (right-click a version > Replace Thumbnail) is scaled
+   to fit 320 x 180. In **Settings > Project > Metadata**, give a key a **Range** such as
+   `1..` and a value below it is refused (`fps` already refuses 0).
+
 When you save a **new work** from Maya (Step 8), the scene takes the fps, frame range and
 resolution its task uses.
 
@@ -386,6 +420,31 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    "open by" your name.
 6. In the hub, select `v001` and click **Open in Maya**. Maya opens that file. If the hub
    can't find Maya, set its path in the hub's **Settings**.
+7. Publish without opening Maya. Close Maya, then in the Command Prompt run (use the work
+   name you saw in the hub, or the path of its `v002` scene file):
+
+   ```
+   tik publish C:\TikTest\MyShow\Assets\Hero\model\Model\maya\model_Model_main\model_Model_main_v002.ma --notes "from the command line"
+   ```
+
+   It says `Publishing in mayapy.exe (maya)...`, then prints Maya's start-up lines and
+   `Published model_Model_main v002 ...`. Refresh the hub: the **Publish** tab has the new
+   publish version with your notes. If it says no `mayapy` was found, add
+   `--python "C:\Program Files\Autodesk\Maya2025\bin\mayapy.exe"`.
+8. In the hub opened from Maya, click **Tools** in the bar at the top. **Scene > Set FPS...**
+   and **Set Frame Range...** show what they would change and ask first; **Apply Project
+   Settings...** does fps, frame range and resolution at once. **Inputs > Reload All
+   References** reloads every reference (TM4's extension). A studio adds its own tools as
+   Python files in `<studio folder>\plugins\maya\extension` (see
+   `tik_manager5.plugins.Extension`); they appear in the same menu.
+9. Launch Maya from the hub instead: close Maya, open **Settings > Project > Launch
+   Profiles**, type `maya` and click **Add**. Set **Version** to `2025` (your version),
+   click **Environment...**, add a line such as `MY_TEST=hello`, then **OK** and **Apply**.
+   Select the `model` task and click **Launch** (above the works) and pick the profile. Maya
+   starts with no scene; after a moment the hub shows the Maya bar and its title says Maya,
+   without clicking Tik Manager in Maya. In Maya's Script Editor,
+   `import os; print(os.environ["MY_TEST"], os.environ["TIK_TASK_ID"])` prints `hello` and
+   the task's id. Close Maya: the hub's Maya bar goes away and it keeps working on its own.
 
 ## Step 9: Try a Tik Manager 4 project (optional)
 
@@ -468,14 +527,22 @@ window open while you try this; close it to stop the server. Its login is
    it printed), your Kitsu email and password, and click **Connect**. A wrong password
    says so in red. A right one says who you are logged in as.
    Your login is saved on this computer only, never in the project. Each person logs in
-   once on their own machine.
+   once on their own machine. Tik Manager keeps the session Kitsu opened, never your
+   password, in Windows' own protected storage (DPAPI). To check: open
+   `%APPDATA%\Tik\trackers.json` in Notepad. It must not contain your password or any
+   token, only `"store": "dpapi"` and a long `blob`. Close and reopen the hub: Connect
+   works without typing anything. **Sign out** (right of Connect) forgets it, and the
+   login fields come back.
 3. Pick the Kitsu project, and optionally type the status a publish should set, for example
    `Waiting For Approval`. Click **Save**. A **Sync with Kitsu** button appears at the top.
 4. Click **Sync with Kitsu**. The window lists everything it would add, with a **+** in front
    of each line, and anything it is leaving alone. Nothing has changed yet. Click
    **Apply** to add them.
 5. The tree now has **Assets** and **Shots**, with a small blue **Kitsu** badge on everything
-   that came from Kitsu. Point at a badge to see what it is linked to. Shots get their
+   that came from Kitsu. Point at a badge to see what it is linked to. Right-click a shot
+   and pick **Open in Kitsu**: your browser opens that shot's page in Kitsu (for the
+   practice server the page itself does not exist, but the address ends in the shot's id).
+   A publish version's menu and a work's menu (**Open the Category in Kitsu**) have it too. Shots get their
    frame range from Kitsu: click a shot and look at its metadata.
 6. Rename something in Kitsu (for the practice server you can skip this), then click **Sync
    with Kitsu** again. The rename shows as one change. After **Apply**, the hub shows the
@@ -497,6 +564,14 @@ Practice servers for both are in the source code:
 `python tests\trackers\fake_trackers.py --tracker ftrack` (user `arda`, API key
 `ftrack-key-3c1d9e`) or `--tracker flow` (script `tik_pipeline`, key `flow-key-9d2e41`).
 
+**Flow with your browser (SSO).** A Flow site where people sign in through the browser
+needs no script: pick **Flow Production Tracking**, type the site address and click **Sign
+in with browser**. Your browser opens Flow's page asking to approve Tik Manager; approve
+it, and within a few seconds the hub says **Connected as** you. On the practice Flow server,
+the page that opens just says "Approved" (there is nothing to click). From a Command Prompt:
+`tik tracker login --tracker flow --url <address> --web`. Signing in to a real Flow site
+this way has not been tried yet; please report what happens.
+
 ## Step 12: See and pick publish workflows (optional)
 
 A publish workflow says which checks and exports a publish runs, in what order. TDs write them
@@ -513,6 +588,24 @@ as small JSON files; the hub shows them and lets you pick one.
    **Reset to inherited** takes the choice away again.
 4. After publishing from Maya (Step 8), click the publish version on the **Publish** tab:
    **MADE BY WORKFLOW** lists the workflow and each step's plugin version.
+
+### Write and test a plugin (optional)
+
+1. In a Command Prompt, write a starter check into the project:
+   `tik plugins new validator no_todo --scope project --project C:\TikTest\MyShow`.
+   It says `Wrote C:\TikTest\MyShow\.tik\plugins\no_todo.py`. Open that file in a text
+   editor: every line you may change has a comment.
+2. Try it on any file:
+   `tik plugins test no_todo C:\TikTest\brief.txt --project C:\TikTest\MyShow`. It prints
+   `No todo (validator v1, project): OK` and `All good.`
+3. In the hub, open **Projects > Plugins...**. Every validator, extractor, ingestor and hook
+   is listed with where it comes from (Tik Manager, Studio, Project, User), its version and
+   its DCCs. **No todo** shows with the scope **Project**. Click it to see its file.
+4. Make the file broken: add a line `import nothing_here` at the top and save it. Click
+   **Refresh**: the header says `1 did not load`, and **Load errors** lists the file; click
+   it to read the error. Remove the line again.
+5. **New Plugin...** in the same window writes a template the same way: pick a kind, a name,
+   a DCC and a folder, then **OK**.
 
 ## Step 13: The studio's inbox and a freelancer's seat (optional)
 

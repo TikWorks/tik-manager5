@@ -158,6 +158,8 @@ class TreePanel(QFrame):
     #: Omit or Revive a task (TM5-147).
     omit_node = Signal(object)
     revive_node = Signal(object)
+    #: Open in Kitsu / Flow / ftrack on a node: (node, tracker name) (TM5-146).
+    open_in_tracker = Signal(object, str)
     show_deleted_changed = Signal(bool)
     show_omitted_changed = Signal(bool)
     #: "Everything below" toggled: a subproject lists the works of every task under it.
@@ -435,6 +437,9 @@ class TreePanel(QFrame):
         if not menu.isEmpty():
             menu.exec(self.tree.viewport().mapToGlobal(pos))
 
+    #: ``extender(menu, node)`` adds the window's own entries to a task's menu.
+    menu_extender = None
+
     def build_menu(self, node: dict[str, Any] | None) -> QMenu:
         """The right-click menu for ``node``, or for the empty space under the tree."""
         menu = QMenu(self)
@@ -478,6 +483,13 @@ class TreePanel(QFrame):
                     menu.addAction("Omit...", lambda: self.omit_node.emit(node))
             if kind in ("project", "subproject", "task") and not node.get("deleted"):
                 menu.addAction("Edit Metadata...", lambda: self.edit_metadata.emit(node))
+            for link in (self.root_node() or {}).get("trackers") or []:
+                menu.addAction(
+                    f"Open in {link['label']}",
+                    lambda n=link["tracker"]: self.open_in_tracker.emit(node, n),
+                )
+            if kind == "task" and not node.get("deleted") and self.menu_extender is not None:
+                self.menu_extender(menu, node)  # Launch (TM5-174)
             if node.get("deleted"):
                 action = menu.addAction("Restore", lambda: self.restore_node.emit(node))
             else:

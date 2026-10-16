@@ -86,6 +86,7 @@ def test_work_versions_details(api, opened, tmp_path):
     assert first["scene_exists"] is True
     assert first["thumbnail_path"] == str(tmp_path / v1.body["thumbnail"])
     assert first["published"] is False and first["deleted"] is False
+    assert first["out_of_date"] == 0  # no inputs (TM5-173)
     assert second["thumbnail_path"] is None
 
     (tmp_path / v2.body["scene_path"]).unlink()
@@ -161,6 +162,8 @@ def test_publish_versions_details(api, opened, tmp_path):
     # The work version's thumbnail is kept in the package (TM5-167).
     assert first["thumbnail_path"].endswith("v001/thumbnail.jpg")
     assert result["stable"] == {}
+    # Its input is no longer the live publish version: the lists badge it (TM5-173).
+    assert (first["out_of_date"], second["out_of_date"]) == (0, 1)
 
     engine.set_setting("publish", "stable_paths", "live_promoted")
     assert engine.publishing.refresh_stable_paths(pub1.parent_id) == []
