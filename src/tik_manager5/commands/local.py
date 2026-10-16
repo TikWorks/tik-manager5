@@ -3,7 +3,16 @@
 - ``tik local status ROOT``: the localization in effect for this project, every
   ``localization`` and ``local_cache`` setting with where its value comes from, and the
   Local Cache Folder with its problems.
-- ``tik local send ROOT [ID...] [--all]``: Send to Studio.
+- ``tik local send ROOT [ID...] [--all]``: Send to Studio; ``tik local sync ROOT`` sends
+  everything of yours saved here (TM4's Sync).
+- ``tik local pull ROOT ID...``: Make Available Locally (a version, work, task...).
+- ``tik local clean ROOT [--apply] [--limit-gb N] [--include-deleted-unsent]``: Free
+  Local Space; lists first, removes only with ``--apply``.
+- ``tik local verify ROOT``, ``tik local relink ROOT``: re-hash local copies; find them
+  again after moving the Local Cache Folder.
+- ``tik local report ROOT``: the Unsent Work report per artist and machine.
+- ``tik local lost ROOT ID [--reason R]`` / ``tik local lost ROOT --host HOST``: Mark as
+  Lost.
 """
 
 from __future__ import annotations
@@ -59,8 +68,127 @@ def run_send(args: argparse.Namespace) -> int:
     return 0 if all(r.ok for r in results) else 1
 
 
+def _register_files(sub) -> None:
+    sync = sub.add_parser("sync", help="send every version of yours saved on this machine")
+    _common(sync)
+    sync.set_defaults(func=lambda a: run_send(_with(a, all=True, record_ids=[])))
+    pull = sub.add_parser("pull", help="Make Available Locally: copy from the studio")
+    _common(pull)
+    pull.add_argument("record_ids", nargs="+", help="versions, works, tasks... to copy here")
+    pull.set_defaults(func=run_pull)
+    clean = sub.add_parser("clean", help="Free Local Space: list, then remove with --apply")
+    _common(clean)
+    clean.add_argument("--apply", action="store_true", help="remove what the plan lists")
+    clean.add_argument("--limit-gb", type=float, default=None, help="keep the area under N GB")
+    clean.add_argument(
+        "--include-deleted-unsent",
+        action="store_true",
+        help="also remove deleted versions never sent (recorded as lost)",
+    )
+    clean.set_defaults(func=run_clean)
+    verify = sub.add_parser("verify", help="re-hash this machine's local copies")
+    _common(verify)
+    verify.set_defaults(func=run_verify)
+    relink = sub.add_parser("relink", help="find local copies again after moving the folder")
+    _common(relink)
+    relink.set_defaults(func=run_relink)
+    report = sub.add_parser("report", help="the Unsent Work report per artist and machine")
+    _common(report)
+    report.set_defaults(func=run_report)
+    lost = sub.add_parser("lost", help="Mark as Lost: a version, or every one on a machine")
+    _common(lost)
+    lost.add_argument("record_id", nargs="?", help="the version whose file is gone")
+    lost.add_argument("--host", help="every unsent version saved on this machine")
+    lost.add_argument("--reason", default="", help="why (kept with it)")
+    lost.set_defaults(func=run_lost)
+
+
+def _with(args: argparse.Namespace, **values: Any) -> argparse.Namespace:
+    for key, value in values.items():
+        setattr(args, key, value)
+    return args
+
+
+def _print(args: argparse.Namespace, doc: Any, lines: list[str]) -> None:
+    if args.json:
+        json.dump(doc, sys.stdout, indent=2, sort_keys=True)
+        print()
+    else:
+        for line in lines:
+            print(line)
+
+
+def run_pull(args: argparse.Namespace) -> int:
+    results = open_engine(args).make_available(args.record_ids)
+    _print(
+        args,
+        [r.to_dict() for r in results],
+        [("ok    " if r.ok else "FAILED ") + r.message for r in results] or ["Nothing to copy."],
+    )
+    return 0 if all(r.ok for r in results) else 1
+
+
+def run_clean(args: argparse.Namespace) -> int:
+    engine = open_engine(args)
+    options = {"limit_gb": args.limit_gb, "include_deleted_unsent": args.include_deleted_unsent}
+    if not args.apply:
+        plan = engine.free_local_space(dry_run=True, **options)
+        free = sum(i.size for i in plan if i.action != "keep")
+        lines = [f"{i.action:<12} {i.rel_path}  ({i.reason})" for i in plan]
+        lines.append(f"{free / 1024**2:.1f} MB would be freed. Run again with --apply.")
+        _print(args, [i.to_dict() for i in plan], lines)
+        return 0
+    removed = engine.free_local_space(dry_run=False, **options)
+    freed = sum(i.size for i in removed)
+    lines = [f"removed {i.rel_path}" for i in removed]
+    lines.append(f"Freed {freed / 1024**2:.1f} MB.")
+    _print(args, [i.to_dict() for i in removed], lines)
+    return 0
+
+
+def run_verify(args: argparse.Namespace) -> int:
+    problems = open_engine(args).verify_local()
+    _print(args, problems, [p["problem"] for p in problems] or ["Every local copy is intact."])
+    return 1 if problems else 0
+
+
+def run_relink(args: argparse.Namespace) -> int:
+    found = open_engine(args).relink_local()
+    _print(args, {"found": found}, [f"Found {found} local copies."])
+    return 0
+
+
+def run_report(args: argparse.Namespace) -> int:
+    groups = open_engine(args).unsent_report()
+    lines = []
+    for group in groups:
+        lines.append(
+            f"{group['owner']} on {group['host']}: {len(group['versions'])} version(s) not "
+            f"sent, oldest saved {group['oldest']}"
+        )
+    _print(args, groups, lines or ["Nothing is waiting to be sent."])
+    return 0
+
+
+def run_lost(args: argparse.Namespace) -> int:
+    engine = open_engine(args)
+    if args.host:
+        written = engine.mark_host_lost(args.host, args.reason)
+        _print(
+            args,
+            [r.to_dict() for r in written],
+            [f"Marked {len(written)} version(s) on {args.host} as lost."],
+        )
+        return 0
+    if not args.record_id:
+        raise CommandError("name the version, or use --host")
+    written = engine.mark_lost(args.record_id, args.reason)
+    _print(args, written.to_dict(), ["Marked as lost."])
+    return 0
+
+
 #: Subcommand registrars, in order.
-_EXTRA: list = [_register_send]
+_EXTRA: list = [_register_send, _register_files]
 
 
 def _common(parser: argparse.ArgumentParser) -> None:

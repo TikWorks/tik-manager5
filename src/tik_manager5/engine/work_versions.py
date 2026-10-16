@@ -275,7 +275,12 @@ class WorkVersions:
                 f"v{number:03d} is published ({len(published)} publish version(s) reference it) "
                 "and is frozen; increment the version to keep your changes"
             )
-        path = self.ctx.file_path(work_version)
+        if work_version.body.get("storage") == "local":
+            path = self.ctx.file_path(work_version)
+        else:
+            # Saved at the studio: a save goes there, never into a copy made available on
+            # this machine (that copy is then stale and is no longer read).
+            path = self.ctx.abs_path(work_version.body["scene_path"])
         if work_version.body.get("storage") == "local" and not path.exists():
             # Its file is on another machine, or gone: saving here would write a stray file
             # at the studio (decision 0014).

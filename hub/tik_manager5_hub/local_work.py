@@ -202,10 +202,79 @@ class LocalWorkActions:
         self.requests_layout.setSpacing(4)
         panel.layout().insertWidget(1, self.requests_banner)
         self.requests_banner.hide()
+        # Local Files (TM5-136), in the header beside Settings.
+        self.local_files_button = QPushButton("Local Files")
+        self.local_files_button.setObjectName("local_files")
+        self.local_files_button.setToolTip(
+            "This machine's copies of the project's files: Make Available Locally, Free "
+            "Local Space, Verify, the Unsent Work report"
+        )
+        set_role(self.local_files_button, "ghost")
+        self.local_files_button.clicked.connect(self.show_local_files)
+        header = self.settings_button.parentWidget().layout()
+        header.insertWidget(header.indexOf(self.settings_button), self.local_files_button)
+        self.local_files_button.hide()
+        tree_menu = self.tree_panel.build_menu
+
+        def build_tree_menu(node):
+            menu = tree_menu(node)
+            if node and self._local_enabled() and node.get("kind") != "project":
+                menu.addSeparator()
+                menu.addAction(
+                    "Make Available Locally", lambda: self.make_available([node["id"]])
+                ).setToolTip("Copy the newest version of every work below to this machine")
+            return menu
+
+        self.tree_panel.build_menu = build_tree_menu
         self.tree_panel.nodes_changed.connect(self.load_local_overview)
         self._hub_timer = QTimer(self, interval=HUB_HEARTBEAT_S * 1000)
         self._hub_timer.timeout.connect(self._hub_heartbeat)
         self._hub_timer.start()
+
+    def _local_enabled(self: MainWindow) -> bool:
+        overview = getattr(self, "local_overview", None) or {}
+        return bool((overview.get("effective") or {}).get("enabled"))
+
+    def show_local_files(self: MainWindow) -> None:
+        from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+
+        labels = {n["id"]: str(n.get("label") or "") for n in self.works}
+        dialog = LocalFilesDialog(self.api, self.background, labels, parent=self)
+        self.local_files_dialog = dialog
+        dialog.finished.connect(lambda _r: self.reload())
+        dialog.open()
+
+    def make_available(self: MainWindow, ids: list[str]) -> None:
+        """Make Available Locally, off the UI thread."""
+        api = self.api
+        self.set_status("Copying to this machine...")
+
+        def fetch():
+            return api.call("local.pull", record_ids=ids)["results"]
+
+        def show(results):
+            failed = [r for r in results if not r.get("ok")]
+            copied = [r for r in results if r.get("outcome") == "pulled"]
+            if failed:
+                self.set_status(failed[0]["message"], error=True)
+            else:
+                self.set_status(
+                    f"{len(copied)} file{'s' if len(copied) != 1 else ''} copied to this machine."
+                    if copied
+                    else "Already on this machine."
+                )
+            self.reload()
+
+        self._local_run(fetch, show, lambda exc: self.fail(exc, "Could not copy"))
+
+    def build_work_menu(self: MainWindow, work: dict[str, Any]) -> QMenu:
+        menu = super().build_work_menu(work)
+        if self._local_enabled() and not work.get("deleted"):
+            menu.addSeparator()
+            menu.addAction(
+                "Make Available Locally", lambda: self.make_available([work["id"]])
+            ).setToolTip("Copy its newest work version and live publish to this machine")
+        return menu
 
     def show_local_legend(self: MainWindow) -> None:
         dialog = LegendDialog(self)
@@ -255,6 +324,7 @@ class LocalWorkActions:
         shown = enabled or bool(counts)
         self.unsent_chip.setVisible(shown)
         self.legend_button.setVisible(shown)
+        self.local_files_button.setVisible(shown)
         if not shown and self.unsent_chip.isChecked():
             self.unsent_chip.setChecked(False)
         mine = self.local_overview.get("mine_here") or []
@@ -468,6 +538,8 @@ class LocalWorkActions:
                     action.setToolTip(why)
         state = version.get("storage") or {}
         choices = self._local_choices(version, state.get("where"), {}, state)
+        if self._local_enabled() and state.get("where", "origin") == "origin":
+            choices.append(("pull", "Make Available Locally", "Copy it from the studio, verified"))
         if choices:
             menu.addSeparator()
             for key, label, tip in choices:
@@ -498,6 +570,8 @@ class LocalWorkActions:
             self.ask_to_send(version)
         elif key == "lost":
             self.mark_lost(version)
+        elif key == "pull":
+            self.make_available([version["id"]])
         elif key == "host_lost":
             self.mark_host_lost(str((version.get("storage") or {}).get("host") or ""))
 

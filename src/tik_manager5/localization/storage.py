@@ -115,9 +115,16 @@ def body_storage(record: Any) -> str:
 
 
 def storage_annotation(index: Any, record_id: str) -> dict[str, Any] | None:
-    """The current ``storage`` annotation value, or None."""
+    """The current ``storage`` annotation value, or None. A version whose files a purge at
+    the studio removed (the ``purged`` annotation, TM5-148: admin only, with every file's
+    hash) reads as ``{state: purged}``."""
     value = index.value(record_id, STORAGE)
-    return value if isinstance(value, dict) and value.get("state") in STORAGE_STATES else None
+    if isinstance(value, dict) and value.get("state") in STORAGE_STATES:
+        return value
+    purged = index.value(record_id, "purged")
+    if isinstance(purged, dict):
+        return {"state": "purged", "by": purged.get("by"), "files": purged.get("files")}
+    return None
 
 
 def owner_of(record: Any) -> str:

@@ -817,7 +817,64 @@ class Engine:
             from tik_manager5.localization.storage import FileUnreachable
 
             raise FileUnreachable(found.reason)
+        if found.where == "origin" and not found.local_copy and self._pull_on_open():
+            # Pull on open (decision 0014): a remote artist never opens a scene over a VPN.
+            try:
+                self.make_available([work_version_id])
+                opened = self.work_versions.open_work_version(work_version_id, self.principal)
+            except Exception as exc:  # noqa: BLE001 - the studio's file still opens
+                _log.info("could not make v%03d available here: %s", opened.number, exc)
         return opened
+
+    def _pull_on_open(self) -> bool:
+        found = self.localization()
+        return bool(found.enabled and found.pull_on_open and found.cache_works)
+
+    # Local files (decision 0014): Make Available Locally, Free Local Space ----------
+    def make_available(self, ids: Iterable[str], progress=None) -> list[Any]:
+        """Make Available Locally: copy versions (or every work under a task...) from the
+        studio into this machine's Local Cache Folder, verified by sha256."""
+        from tik_manager5.localization.files import pull
+
+        return pull(self, list(ids), progress)
+
+    def free_local_space(
+        self,
+        paths: Iterable[str] | None = None,
+        *,
+        dry_run: bool = True,
+        limit_gb: float | None = None,
+        include_deleted_unsent: bool = False,
+    ) -> list[Any]:
+        """Free Local Space: with ``dry_run`` the plan (every local copy, what would happen
+        and why); else remove the planned copies (only ``paths`` when given)."""
+        from tik_manager5.localization import files
+
+        if dry_run:
+            return files.clean_plan(
+                self, limit_gb=limit_gb, include_deleted_unsent=include_deleted_unsent
+            )
+        return files.clean(
+            self, paths, limit_gb=limit_gb, include_deleted_unsent=include_deleted_unsent
+        )
+
+    def verify_local(self) -> list[dict[str, Any]]:
+        """Re-hash this machine's local copies; the problems found."""
+        from tik_manager5.localization.files import verify
+
+        return verify(self)
+
+    def relink_local(self) -> int:
+        """After moving the Local Cache Folder: find this project's local copies again."""
+        from tik_manager5.localization.files import relink
+
+        return relink(self)
+
+    def unsent_report(self) -> list[dict[str, Any]]:
+        """The Unsent Work report: per artist and machine, versions never sent."""
+        from tik_manager5.localization.files import unsent_report
+
+        return unsent_report(self)
 
     def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
         """The work version whose scene file is ``abs_path``, or None. An indexed lookup.

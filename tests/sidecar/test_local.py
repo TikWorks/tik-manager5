@@ -86,3 +86,34 @@ def test_overview_heartbeat_and_latest_reachable(api, opened):
     found = opened["call"]("local.latest_reachable", work_id=opened["work"]["id"])
     assert [(n["number"], n["where"]) for n in found["newer"]] == [(7, "elsewhere")]
     assert found["record"] is None or found["record"]["id"] != record.id
+
+
+def test_local_files_pull_clean_verify(api, opened, monkeypatch, tmp_path):
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-files")))
+    engine = api.project(opened["handle"]).engine
+    work_id = opened["work"]["id"]
+    studio = engine.new_work_version(work_id, FakeSceneHandler(content="studio"))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    with pytest.raises(InvalidParams, match="name what"):
+        opened["call"]("local.pull", record_ids=[])
+    (pulled,) = opened["call"]("local.pull", record_ids=[work_id])["results"]
+    assert pulled["ok"] and pulled["outcome"] == "pulled"
+    files = opened["call"]("local.files")
+    assert [(f["record_id"], f["state"], f["exists"]) for f in files["files"]] == [
+        (studio.id, "pulled", True)
+    ]
+    assert opened["call"]("local.verify")["problems"] == []
+    plan = opened["call"]("local.clean")["items"]
+    assert [(i["record_id"], i["action"]) for i in plan] == [(studio.id, "remove")]
+    assert opened["call"]("local.files")["files"][0]["exists"]  # a plan removes nothing
+    removed = opened["call"]("local.clean", dry_run=False, paths=[plan[0]["path"]])["items"]
+    assert [i["record_id"] for i in removed] == [studio.id]
+    assert opened["call"]("local.relink")["found"] == 0
+    assert opened["call"]("local.report")["groups"] == []

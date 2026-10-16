@@ -340,6 +340,17 @@ number; only its file may live on one machine.
   host, pid, interval, hub: true}`), so "Anil's hub is open now" is known.
   `Engine.latest_work_version(work_id, reachable=True)` is the newest version this machine
   can open.
+- Local Files (TM5-136): Make Available Locally (`Engine.make_available`) copies a version's
+  files from the studio into the area, verified by sha256 against the record, and records a
+  `pulls` row in `local.sqlite` (`{project_id, record_id, role, origin_size, origin_mtime_ns}`). The
+  local copy is read only while the studio's file still has that size and mtime (or the
+  studio is unreachable); otherwise the studio's file is read. A save over a version whose
+  body says `origin` writes to the studio, never to a pulled copy. Free Local Space
+  (`Engine.free_local_space`) lists first and removes only copies the studio holds byte for
+  byte, not saved again since their send and not open on this machine; a deleted, never-sent
+  version goes only when asked and gets a `storage` `{state: lost}` annotation.
+  `verify_local`, `relink_local` and `unsent_report` complete the Local Files page. A
+  `purged` annotation (TM5-148) reads as storage `purged`.
 - `sync_request` (on a work or publish version): `{note}`, Ask to Send. A log like `note`:
   every request is kept, and a send satisfies them all. Needs `read_files`
   (`request_send`).

@@ -602,6 +602,15 @@ what is needed to the project folder on the share. This saves space, time and ba
     selects the newest version you can open. Click **Ask to Send...**, type a note, click
     **Ask**: their hub shows "<you> asked for ... v00N" with a **Send** button. **?** next to
     **Not sent** explains every badge; **Not sent** lists only works with unsent versions.
+11. Local Files: right-click a work in the hub and click **Make Available Locally**. The
+    status line says how many files were copied to this machine. Click **Local Files** in the
+    header: **On this machine** lists each copy ("pulled", "local" or "sent") with its size.
+    Click **Verify**: "Every local copy is intact." Open **Free Local Space**: the copies the
+    studio holds are ticked with "the studio has the same file (verified)"; your unsent
+    versions are greyed out with "send it first". Click **Remove N (...)**: the files go from
+    `%LOCALAPPDATA%\Tik\files\Demo-...` and nothing changes in `C:\TikTest\Demo`.
+    **Unsent Work** lists, per artist and machine, what was never sent. The same from a
+    Command Prompt: `tik local clean C:\TikTest\Demo` lists, `--apply` removes.
 
 ---
 

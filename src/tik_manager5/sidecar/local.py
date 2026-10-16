@@ -259,3 +259,111 @@ def _local_latest_reachable(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any
                 for r in newer
             ],
         }
+
+
+@method(
+    "local.pull",
+    "Make Available Locally: copy versions from the studio into this machine's Local Cache "
+    "Folder, verified by sha256. A work brings its newest work version and its live "
+    "publish version; a category, task, subproject or the project every work below it. "
+    "Never over a copy that is the only one or was changed since its send.",
+    (HANDLE, Param("record_ids", "array")),
+    result="{results: PullResult[]}",
+)
+def _local_pull(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    ids = [i for i in p["record_ids"] or [] if isinstance(i, str)]
+    if not ids:
+        raise InvalidParams("name what to make available")
+    with project.lock:
+        engine.refresh()
+        return {"results": [r.to_dict() for r in engine.make_available(ids)]}
+
+
+@method(
+    "local.files",
+    "This project's local copies on this machine: path, size, state (local, sent, "
+    "pulled), where the version is, last used.",
+    (HANDLE,),
+    result="{files: LocalFile[], folder: string, area: string | null}",
+)
+def _local_files(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.localization.files import local_files
+
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        area = engine.local_area()
+        return {
+            "files": local_files(engine),
+            "folder": str(engine.local.folder),
+            "area": str(area.root) if area is not None else None,
+        }
+
+
+@method(
+    "local.clean",
+    "Free Local Space. dry_run (default): the plan, every local copy with what would "
+    "happen and why; nothing is removed. Else remove the planned copies (only paths when "
+    "given), each checked again first: verified at the studio (both hashed), not changed "
+    "since its send, not open here. limit_gb removes the least recently used until the "
+    "area fits. include_deleted_unsent also removes deleted, never-sent versions and "
+    "records them as lost.",
+    (
+        HANDLE,
+        Param("dry_run", "boolean", required=False, default=True),
+        Param("paths", "array", required=False, nullable=True, default=None),
+        Param("limit_gb", "number", required=False, nullable=True, default=None),
+        Param("include_deleted_unsent", "boolean", required=False, default=False),
+    ),
+    result="{items: CleanItem[]}",
+)
+def _local_clean(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        items = engine.free_local_space(
+            p["paths"],
+            dry_run=bool(p["dry_run"]),
+            limit_gb=p["limit_gb"],
+            include_deleted_unsent=bool(p["include_deleted_unsent"]),
+        )
+        return {"items": [i.to_dict() for i in items]}
+
+
+@method(
+    "local.verify",
+    "Re-hash this machine's local copies of the project against their sha256.",
+    (HANDLE,),
+    result="{problems: {record_id, role, path, problem}[]}",
+)
+def _local_verify(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return {"problems": engine.verify_local()}
+
+
+@method(
+    "local.relink",
+    "After moving the Local Cache Folder (Settings > Localization): find this project's "
+    "local copies in it again.",
+    (HANDLE,),
+    result="{found: integer}",
+)
+def _local_relink(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"found": engine.relink_local()}
+
+
+@method(
+    "local.report",
+    "The Unsent Work report: per artist and machine, the versions saved there and never "
+    "sent, with how many asked for each.",
+    (HANDLE,),
+    result="{groups: {owner, host, oldest, versions}[]}",
+)
+def _local_report(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"groups": engine.unsent_report()}

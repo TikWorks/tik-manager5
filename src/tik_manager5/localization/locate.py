@@ -56,6 +56,18 @@ def version_rel_path(record: Record, role: str | None = None) -> tuple[str, str 
     return str(first.get("path") or ""), first.get("role"), bool(first.get("bundled"))
 
 
+def role_of(record: Record, rel: str) -> str:
+    """The element role of a publish version that ``rel`` is (or is inside); "" for a
+    work version's scene."""
+    if record.kind != "publish_version":
+        return ""
+    for element in record.body.get("elements") or ():
+        path = str(element.get("path") or "") if isinstance(element, Mapping) else ""
+        if path and (rel == path or rel.startswith(path.rstrip("/") + "/")):
+            return str(element.get("role") or "")
+    return ""
+
+
 def _exists(path: Path | None, folder: bool) -> bool:
     if path is None:
         return False
@@ -214,9 +226,26 @@ class Localizer:
         area = self._area_if_any(record)
         if area is not None:
             local = area.path(rel)
-            if local.exists():
+            if local.exists() and self._fresh_pull(area, record, rel, origin):
                 return local
         return origin
+
+    def _fresh_pull(self, area: LocalArea, record: Record, rel: str, origin: Path) -> bool:
+        """False for a copy made available from the studio that the studio has replaced
+        since (its file's size or mtime changed); True for any other local copy."""
+        try:
+            pulled = self.db().pulled_from(area.project_id, record.id, role_of(record, rel))
+        except Exception:  # noqa: BLE001 - an unreadable DB never stops a read
+            return True
+        if pulled is None:
+            return True
+        try:
+            stat = os.stat(origin)
+        except OSError:
+            return True  # the studio is out of reach (offline): the copy is what there is
+        from tik_manager5.localization.db import _size_of
+
+        return (_size_of(origin, stat), stat.st_mtime_ns) == tuple(pulled)
 
     def _rel(self, record: Record) -> str:
         try:

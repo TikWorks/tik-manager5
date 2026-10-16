@@ -1986,6 +1986,49 @@ judged from heartbeats seen to change, never from clocks.
 version this machine can open, and the newer ones it cannot (each `Location` with its
 `number`). Open and Increment start from it; the hub selects it and names the newer ones.
 
+#### `local.pull`
+`{handle, record_ids: Id[]}` → `{results: PullResult[]}`. Make Available Locally (TM5-136):
+copy versions from the studio into this machine's Local Cache Folder. A work version or
+publish version brings its own files; a work its newest work version and its live publish
+version; a category, task, subproject or the project every work below it. Each copy goes
+through a hidden temp, is checked by size and sha256 against its record (a studio file that
+does not match is refused, never copied), and is remembered with the studio file's size and
+mtime: the local copy is read only while the studio's file is still that one. Never over a
+copy that is the only one or was saved again since its send. A `PullResult` is `{record_id,
+role, ok, outcome, message, size}`; `outcome` is `pulled`, `already`, `skipped` or `refused`.
+With localization on and `pull_on_open`, `works.open_version` pulls the same way first.
+
+#### `local.files`
+`{handle}` → `{files: LocalFile[], folder: string, area: string | null}`: this project's
+copies on this machine. A `LocalFile` is the local files DB row (`record_id`, `role`,
+`rel_path`, `size`, `sha256`, `state`: `local`, `sent` or `pulled`, `last_used`) with
+`path`, `exists`, `number`, `kind`, `work_id`, `where`, `badge` and `unsent`.
+
+#### `local.clean`
+`{handle, dry_run?: boolean = true, paths?: string[] | null, limit_gb?: number | null,
+include_deleted_unsent?: boolean = false}` → `{items: CleanItem[]}`. Free Local Space.
+`dry_run` (the default) only lists: every local copy with what would happen and why.
+Otherwise the planned copies (only `paths` when given) are checked again and removed. A
+copy goes only when the studio holds the same file (both hashed), it was not saved again
+since its send and it is not open in an application on this machine. `limit_gb` keeps the
+most recently used copies up to that size. `include_deleted_unsent` also removes deleted
+versions that were never sent, writing a `storage` `{state: lost}` annotation for each. A
+`CleanItem` is `{record_id, role, rel_path, path, size, action, reason, number, kind,
+last_used}`; `action` is `remove`, `remove_lost` or `keep`.
+
+#### `local.verify`
+`{handle}` → `{problems: {record_id, role, path, problem}[]}`: re-hash every local copy
+against its sha256; empty when all are intact. A never-sent copy that is gone is a problem.
+
+#### `local.relink`
+`{handle}` → `{found: integer}`: after the Local Cache Folder moved (Settings >
+Localization), find this project's area in the new folder and remember its copies again.
+
+#### `local.report`
+`{handle}` → `{groups: {owner, host, oldest, versions: {record_id, kind, number, work_id,
+requests}[]}[]}`: the Unsent Work report for leads, per artist and machine. `oldest` is the
+writer's own time, for display only.
+
 ### events (live refresh)
 
 Every record written by anyone produces a `record.created` event in its writer's

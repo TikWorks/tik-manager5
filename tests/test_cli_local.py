@@ -59,3 +59,34 @@ def test_send_names_versions_or_all(root, capsys, monkeypatch, tmp_path):
     assert doc["outcome"] == "already"
     assert main(["local", "send", str(root), "--all"]) == 0
     assert capsys.readouterr().out.strip() == "Nothing to send."
+
+
+def test_pull_clean_verify_relink_report_lost(root, capsys, monkeypatch, tmp_path):
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path / "local-files"))
+    engine = Engine.open(root, ARDA, studio=None)
+    engine.set_setting("localization", "policy", "off")
+    (work,) = engine.index.records("work")
+    studio = engine.new_work_version(work.id, FakeSceneHandler(content="studio"))
+    engine.set_setting("localization", "policy", "required")
+    assert main(["local", "pull", str(root), work.id]) == 0
+    assert capsys.readouterr().out.startswith("ok    v001 is now here.")
+    assert main(["local", "verify", str(root)]) == 0
+    assert "intact" in capsys.readouterr().out
+    assert main(["local", "clean", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "remove" in out and "--apply" in out
+    assert main(["local", "clean", str(root), "--apply", "--json"]) == 0
+    (removed,) = json.loads(capsys.readouterr().out)
+    assert removed["record_id"] == studio.id
+    assert main(["local", "relink", str(root)]) == 0
+    assert "Found 0" in capsys.readouterr().out
+    assert main(["local", "report", str(root)]) == 0
+    assert "Nothing is waiting" in capsys.readouterr().out
+    assert main(["local", "lost", str(root)]) != 0
+    capsys.readouterr()
+    assert main(["local", "lost", str(root), "--host", "NOPE"]) == 0
+    assert "Marked 0" in capsys.readouterr().out
+    assert main(["local", "sync", str(root)]) == 0
+    assert "Nothing to send." in capsys.readouterr().out

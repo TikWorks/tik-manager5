@@ -141,3 +141,44 @@ def test_legend(qtbot, local):
     texts = [label.text() for label in dialog.findChildren(type(local["window"].status_text))]
     for badge in ("At studio", "Local (not sent)", "Changed since sent", "Not here yet", "Lost"):
         assert badge in texts
+
+
+def test_make_available_and_local_files(qtbot, local):
+    from PySide6.QtCore import Qt
+
+    from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+
+    window, info = local["window"], local["info"]
+    assert window.local_files_button.isVisible()
+    menu = window.build_work_menu({"id": info["layout_work_id"], "label": "layout"})
+    assert "Make Available Locally" in [a.text() for a in menu.actions()]
+    window.make_available([info["layout_work_id"]])
+    window.settle()
+    window.settle()
+    assert "copied to this machine" in window.status_text.text()
+    labels = {w["id"]: w["label"] for w in window.works}
+    dialog = LocalFilesDialog(window.api, window.background, labels, parent=window)
+    qtbot.addWidget(dialog)
+    window.settle()
+    states = {dialog.files.topLevelItem(i).text(3) for i in range(dialog.files.topLevelItemCount())}
+    assert {"pulled", "local"} <= states
+    dialog.verify()
+    window.settle()
+    assert dialog.status.text() == "Every local copy is intact."
+    dialog.tabs.setCurrentIndex(1)
+    window.settle()
+    rows = [dialog.plan.topLevelItem(i) for i in range(dialog.plan.topLevelItemCount())]
+    ticked = [r for r in rows if r.checkState(0) == Qt.CheckState.Checked]
+    assert ticked and all("verified" in r.text(1) for r in ticked)
+    assert any("send it first" in r.text(1) for r in rows)  # mine, never sent
+    assert dialog.remove_button.isEnabled() and dialog.remove_button.text().startswith("Remove")
+    dialog.remove_button.click()
+    window.settle()
+    window.settle()
+    assert dialog.status.text().startswith("Removed")
+    dialog.tabs.setCurrentIndex(2)
+    window.settle()
+    owners = [
+        dialog.report.topLevelItem(i).text(0) for i in range(dialog.report.topLevelItemCount())
+    ]
+    assert "anil on ws-anil" in owners

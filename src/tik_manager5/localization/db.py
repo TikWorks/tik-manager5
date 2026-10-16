@@ -9,6 +9,9 @@ both together. Standard library ``sqlite3`` only. Two tables:
   when it was last used. It proves possession (a renamed machine still knows its own
   files) and tells a copy saved again after its send ("changed since sent").
 - ``jobs``: the per-machine transfer queue (``tik_manager5.localization.queue``).
+- ``pulls``: for a copy made available here from the studio, the studio file's size and
+  modification time when it was copied, so a copy the studio has since replaced is never
+  read in its place.
 
 The DB is a cache of facts about local files, never the truth about the studio: the
 records and the ``storage`` annotations are.
@@ -63,6 +66,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state, next_try);
+CREATE TABLE IF NOT EXISTS pulls (
+    project_id TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    origin_size INTEGER,
+    origin_mtime_ns INTEGER,
+    PRIMARY KEY (project_id, record_id, role)
+);
 """
 
 
@@ -198,6 +209,43 @@ class LocalDB:
             else:
                 conn.execute(
                     "DELETE FROM files WHERE project_id=? AND record_id=? AND role=?",
+                    (project_id, record_id, role),
+                )
+
+    def record_pull(
+        self, project_id: str, record_id: str, role: str, origin: str | os.PathLike[str]
+    ) -> None:
+        """Remember the studio file a pulled copy was made from (its size and mtime)."""
+        try:
+            stat = os.stat(origin)
+            size, mtime = _size_of(Path(origin), stat), stat.st_mtime_ns
+        except OSError:
+            size, mtime = None, None
+        with self.connect(write=True) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO pulls VALUES (?,?,?,?,?)",
+                (project_id, record_id, role, size, mtime),
+            )
+
+    def pulled_from(self, project_id: str, record_id: str, role: str = "") -> tuple | None:
+        """``(origin size, origin mtime_ns)`` a pulled copy was made from, or None."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT origin_size, origin_mtime_ns FROM pulls WHERE project_id=? AND "
+                "record_id=? AND role=?",
+                (project_id, record_id, role),
+            ).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def forget_pull(self, project_id: str, record_id: str, role: str | None = None) -> None:
+        with self.connect(write=True) as conn:
+            if role is None:
+                conn.execute(
+                    "DELETE FROM pulls WHERE project_id=? AND record_id=?", (project_id, record_id)
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM pulls WHERE project_id=? AND record_id=? AND role=?",
                     (project_id, record_id, role),
                 )
 
