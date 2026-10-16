@@ -345,8 +345,10 @@ class SidecarApi:
         store = self.store_factory(root, actor)
         if policy == "grants":
             engine_policy = GrantPolicy(store)
-        else:
+        elif self.trusted:
             engine_policy = AllowAllPolicy()
+        else:
+            engine_policy = None  # the project's access mode decides (AccessPolicy)
         engine = Engine(
             store, root, principal, engine_policy, index=self._cache_for(root, actor, store)
         )

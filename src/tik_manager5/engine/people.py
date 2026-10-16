@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from tik_manager5.core.errors import RecordExists, RecordNotFound
+from tik_manager5.core.errors import PermissionDenied, RecordExists, RecordNotFound
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import PRINCIPAL_TYPES, Principal
@@ -197,6 +197,7 @@ class People:
             raise ValueError(f"principal_type must be one of {sorted(PRINCIPAL_TYPES)}")
         with self.studio._lock:
             self.studio._require()
+            self.studio.authorize("manage_access")
             name = self._check_name(name)
             keys = self._check_logins(logins)
             engine = self.studio.engine()
@@ -222,6 +223,7 @@ class People:
 
     def _set(self, person_id: str, field: str, value: Any) -> Person:
         self.get(person_id)
+        self.studio.authorize("manage_access")
         self.studio.annotate(person_id, field, value, reserved=field not in ("label", "deleted"))
         self.studio.expire()
         return self.get(person_id)
@@ -255,7 +257,20 @@ class People:
         return self._set(person_id, "aliases", list(dict.fromkeys([*person.aliases, alias])))
 
     def deactivate(self, person_id: str) -> Person:
-        """They left: a ``deleted`` annotation. Their records stay theirs."""
+        """They left: a ``deleted`` annotation. Their records stay theirs, and they hold
+        nothing anywhere any more (their grants and assignments end with it). Nobody
+        deactivates themselves or the studio's last owner."""
+        from tik_manager5.engine.grants import Grants, Rights
+
+        person = self.get(person_id)
+        me = Rights(self.studio).person_for(self.studio.principal)
+        if me is not None and me.id == person.id:
+            raise PermissionDenied("nobody deactivates themselves: ask another owner")
+        owners = Grants(self.studio).owners()
+        if person.id in owners and len(owners) == 1:
+            raise PermissionDenied(
+                f"{person.name} is the studio's last owner: make someone else owner first"
+            )
         return self._set(person_id, "deleted", True)
 
     def reactivate(self, person_id: str) -> Person:

@@ -403,6 +403,23 @@ access; `tik people deactivate NAME` keeps a leaver's history theirs. Logins com
 operating system, never from `USERNAME`; `TIK_USER` and `--user` count only in access mode
 open, or for the farm's service person started with `tik sidecar --service`.
 
+Roles come from TM4's levels: Observer, Artist, Lead, Admin and Owner. A role is given at
+the studio (every project) or at one place in a project:
+
+```
+tik access show                                   # the mode, the roles, who holds what
+tik access grant anil lead --project \\nas\jobs\Show --at Shots/SQ010
+tik access can create_task --project \\nas\jobs\Show --at Shots/SQ020
+tik access preview --mode enforced                # who would lose what, before changing
+tik access mode guardrails
+```
+
+The hub has the same in **Settings > Studio > People** and **Settings > Project > Access**,
+and greys out what you may not do, saying whose role it needs and whom to ask. Nobody can
+change their own role, give more than they hold, or remove the last owner. If every owner
+has left, IT runs `tik studio recover-owner FOLDER --principal NAME --reason TEXT` on the
+studio folder; the recovery stays as a red banner until another owner acknowledges it.
+
 ## Who can change what: what each setup guarantees
 
 People, roles and the access mode are the same records in every setup (decision 0013). What

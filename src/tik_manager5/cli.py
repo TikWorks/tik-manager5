@@ -12,6 +12,7 @@ import sys
 from tik_manager5 import __version__
 from tik_manager5.commands import command_modules
 from tik_manager5.commands._common import CommandError
+from tik_manager5.core.errors import PermissionDenied
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -45,6 +46,9 @@ def main(argv: list[str] | None = None) -> int:
     except CommandError as exc:
         print(f"tik: error: {exc}", file=sys.stderr)
         return exc.code
+    except PermissionDenied as exc:  # the access mode refused it (decision 0013)
+        print(f"tik: error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

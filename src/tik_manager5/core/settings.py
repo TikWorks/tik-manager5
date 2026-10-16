@@ -552,6 +552,15 @@ SECTIONS: dict[str, Section] = {
             _ACCESS,
         ),
         Section(
+            "roles",
+            "Roles",
+            ("project", "studio"),
+            "Roles the studio adds to the presets (observer, artist, lead, admin, owner, "
+            "external), or presets it changes: each a label and the capabilities it holds, "
+            "such as supervisor = lead + promote.",
+            definitions=True,
+        ),
+        Section(
             "plugins",
             "Plugin Settings",
             ("project", "studio"),
@@ -616,6 +625,8 @@ def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
             return _check_category(key, value)
         if section_name == "plugins":
             return _check_plugin_settings(key, value)
+        if section_name == "roles":
+            return _check_role(key, value)
         return _check_metadata_definition(key, value)
     definition = sec.key(key)
     if definition is None:
@@ -681,6 +692,34 @@ def _check_plugin_settings(name: str, value: Any) -> dict[str, Any]:
         return json.loads(json.dumps(dict(value)))
     except (TypeError, ValueError):
         raise InvalidSetting(f"plugin {name}: values must be JSON (text, numbers, lists)") from None
+
+
+def _check_role(name: str, value: Any) -> dict[str, Any]:
+    """A role definition: ``{label, capabilities, description}`` (decision 0013)."""
+    from tik_manager5.engine.auth import CAPABILITIES
+
+    if name == "owner":
+        raise InvalidSetting("the owner role holds everything and cannot be changed")
+    if not isinstance(value, Mapping):
+        raise InvalidSetting(f"role {name}: give {{label, capabilities, description}}")
+    unknown = sorted(set(value) - {"label", "capabilities", "description"})
+    if unknown:
+        raise InvalidSetting(f"role {name}: unknown fields {', '.join(unknown)}")
+    caps = value.get("capabilities", [])
+    if not isinstance(caps, (list, tuple)) or not all(isinstance(c, str) for c in caps):
+        raise InvalidSetting(f"role {name}: capabilities must be a list of names")
+    bad = sorted(set(caps) - CAPABILITIES)
+    if bad:
+        raise InvalidSetting(f"role {name}: unknown capabilities {', '.join(bad)}")
+    label = value.get("label", name)
+    description = value.get("description", "")
+    if not isinstance(label, str) or not isinstance(description, str):
+        raise InvalidSetting(f"role {name}: label and description are text")
+    return {
+        "label": label.strip() or name,
+        "capabilities": sorted(set(caps)),
+        "description": description,
+    }
 
 
 def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:

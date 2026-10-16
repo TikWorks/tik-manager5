@@ -1,0 +1,137 @@
+"""The person chip, Settings > Studio > People, Settings > Project > Access, read-only
+settings pages and greyed-out actions (TM5-123, TM5-124)."""
+
+from __future__ import annotations
+
+import pytest
+
+from tik_manager5.engine import identity as identity_module
+from tik_manager5.engine.settings import UserSettings
+from tik_manager5_hub.views.settings_dialog import SettingsDialog
+
+
+@pytest.fixture
+def login(monkeypatch):
+    state = {"login": "arda"}
+    monkeypatch.setattr(identity_module, "os_login", lambda: state["login"])
+    return state
+
+
+@pytest.fixture
+def studio_world(window, tmp_path, login):
+    """Studio X in guardrails, founded by Arda's login; a project with Shots/SQ010."""
+    folder = tmp_path / "x_common"
+    folder.mkdir()
+    window.api.raw("studio.init", folder=str(folder), name="Studio X")
+    UserSettings.load().set("general", "studio_folder", str(folder))
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    created = window.api.raw("project.create", parent_folder=str(jobs), name="Show")
+    root = created["project_root"]
+    window.open_project(root)
+    window.settle()
+    project_id = created["project"]["id"]
+    shots = window.api.call(
+        "create.subproject", parent_id=project_id, name="Shots", subproject_type="sequence"
+    )
+    window.api.call(
+        "create.subproject", parent_id=shots["id"], name="SQ010", subproject_type="sequence"
+    )
+    window.reload()
+    window.settle()
+    return {"folder": folder, "root": root, "project_id": project_id, "shots": shots}
+
+
+def _dialog(qtbot, window, page=""):
+    dialog = SettingsDialog(window.api, window.settings, parent=window, page=page)
+    qtbot.addWidget(dialog)
+    return dialog
+
+
+def test_person_chip_and_people_page(qtbot, window, studio_world, login, dialogs):
+    chip = window.person_chip
+    chip.load(window.api)
+    assert chip.text() == "arda · Owner · Guardrails"
+    assert "prevents mistakes, not a lock" in chip.toolTip()
+
+    dialog = _dialog(qtbot, window, "studio/people")
+    page = dialog.pages["studio/people"]
+    assert page.table.rowCount() == 1 and page.table.item(0, 1).text() == "Owner"
+    dialogs.answers = [{"name": "Anil Yilmaz", "login": "anil", "role": "lead"}]
+    assert page.add_person()
+    page = dialog.pages["studio/people"]
+    rows = {page.table.item(r, 0).text(): r for r in range(page.table.rowCount())}
+    assert page.table.item(rows["Anil Yilmaz"], 1).text() == "Lead"
+    assert page.table.item(rows["Anil Yilmaz"], 2).text() == "anil"
+
+    # The mode change says who would lose what first.
+    page.mode_combo.setCurrentIndex(page.mode_combo.findData("enforced"))
+    assert "Anil Yilmaz" in page.loss_label.text()
+
+    # A newcomer asks for access; the People page lists them with Add and Bind.
+    login["login"] = "ece"
+    window.open_project(studio_world["root"])
+    window.settle()
+    window.person_chip.load(window.api)
+    assert window.person_chip.text().endswith("newcomer")
+    window.api.call("access.request", message="I light shots")
+    login["login"] = "arda"
+    window.open_project(studio_world["root"])
+    window.settle()
+    dialog = _dialog(qtbot, window, "studio/people")
+    page = dialog.pages["studio/people"]
+    assert page.seen_table is not None and page.seen_table.item(0, 0).text() == "ece"
+    page.seen_table.selectRow(0)
+    dialogs.answers = [{"name": "Ece", "role": "artist"}]
+    assert page.add_seen()
+    page = dialog.pages["studio/people"]
+    assert page.seen_table is None
+    rows = {page.table.item(r, 0).text(): r for r in range(page.table.rowCount())}
+    page.table.selectRow(rows["Ece"])
+    dialogs.answers = [{}]
+    assert page.toggle_active()
+    page = dialog.pages["studio/people"]
+    rows = {page.table.item(r, 0).text(): r for r in range(page.table.rowCount())}
+    assert page.table.item(rows["Ece (inactive)"], 4).text() == "Inactive"
+
+
+def test_access_tab_greyed_actions_and_read_only_settings(
+    qtbot, window, studio_world, login, dialogs
+):
+    anil = window.api.call("principals.create", name="Anil", logins=["anil"])
+    dialog = _dialog(qtbot, window, "project/access")
+    page = dialog.pages["project/access"]
+    sq010 = next(sid for sid, path in page.scopes.items() if path == "Shots/SQ010")
+    dialogs.answers = [{"person": anil["id"], "role": "lead", "scope": sq010}]
+    assert page.set_role()
+    page = dialog.pages["project/access"]
+    wheres = [page.table.item(r, 2).text() for r in range(page.table.rowCount())]
+    assert "Shots/SQ010" in wheres
+
+    login["login"] = "anil"
+    window.open_project(studio_world["root"])
+    window.settle()
+    window.person_chip.load(window.api)
+    assert window.person_chip.text() == "Anil · Artist · Guardrails"
+    # The tree's menu on Shots: New task needs Lead there; on SQ010 Anil is one.
+    nodes = window.tree_panel.nodes
+    shots = next(n for n in nodes.values() if n["label"] == "Shots")
+    sq = next(n for n in nodes.values() if n["label"] == "SQ010")
+    menu = window.tree_panel.build_menu(shots)
+    disabled = window.gate_menu(menu, shots)
+    assert "New task..." in disabled and "Delete..." in disabled
+    refused = next(a for a in menu.actions() if a.text() == "New task...")
+    assert "needs Lead" in refused.toolTip() and "Ask arda" in refused.toolTip()
+    menu = window.tree_panel.build_menu(sq)
+    assert "New task..." not in window.gate_menu(menu, sq)
+
+    # Studio and project settings pages are read-only for Anil, naming who manages them.
+    dialog = _dialog(qtbot, window, "studio/preview")
+    preview = dialog.pages["studio/preview"]
+    assert not preview.widget().isEnabled()
+    people = dialog.pages["studio/people"]
+    assert not people.add_button.isEnabled() and "Ask arda" in people.add_button.toolTip()
+    assert all(not b.isEnabled() for b in people.seen_buttons)
+    rows = {people.table.item(r, 0).text(): r for r in range(people.table.rowCount())}
+    # Anil leads SQ010 only: his studio-wide role stays the member role.
+    assert people.table.item(rows["Anil"], 1).text() == "Artist (member)"

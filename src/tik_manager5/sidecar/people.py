@@ -14,6 +14,7 @@ from tik_manager5.engine.access import (
     MODE_LABELS,
     mode_for,
     request_access,
+    role_label,
     seen_not_in_studio,
 )
 from tik_manager5.engine.identity import resolve
@@ -74,6 +75,7 @@ def _whoami(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             mode = mode_for(engine)
             principal = engine.principal
             chip = engine.chip()
+            role = role_label(engine)
     else:
         studio = studio_for(api, p)
         mode = "open"
@@ -82,6 +84,16 @@ def _whoami(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         identity = None if api.trusted else resolve(studio, mode=mode, host=api.host)
         principal = identity.principal if identity is not None else api.principal
         chip = principal.display_name
+        role = ""
+        if studio is not None and studio.record() is not None:
+            from tik_manager5.engine.grants import Rights
+
+            rights = Rights(studio)
+            names = rights.role_names(principal)
+            roles = rights.roles()
+            if names:
+                best = max(names, key=lambda n: len(roles[n].capabilities) if n in roles else 0)
+                role = roles[best].label if best in roles else best
     status = studio.status() if studio is not None else None
     return {
         "principal": {"id": principal.id, "name": principal.name, "type": principal.type},
@@ -89,6 +101,7 @@ def _whoami(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         "studio": status,
         "mode": mode,
         "mode_label": MODE_LABELS.get(mode, mode),
+        "role": role,
         "chip": chip,
     }
 
@@ -227,3 +240,206 @@ def _deactivate(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     if p["reactivate"]:
         return people.reactivate(p["id"]).to_dict()
     return people.deactivate(p["id"]).to_dict()
+
+
+# Roles and grants (TM5-124) ----------------------------------------------------------------
+#: Hub actions that follow TM4's owner rules: the action depends on the record.
+_OWNER_ACTIONS = ("delete", "restore", "rename", "note")
+
+
+def _action_for(engine, action: str, target_id: str | None) -> str:
+    """The engine action a hub action needs on ``target_id`` (owner rules included)."""
+    from tik_manager5.engine.deletion import delete_action, rename_action
+
+    if action not in _OWNER_ACTIONS or target_id is None:
+        return action
+    target = engine.index.find(target_id)
+    if target is None:
+        return "read"
+    if action in ("delete", "restore"):
+        if target.kind in ("grant", "principal"):
+            return "create_grant"
+        found = delete_action(engine.index, engine.principal, target, restoring=action == "restore")
+        return found or "annotate.deleted"
+    if action == "rename":
+        return rename_action(engine.principal, target) or "annotate.label"
+    author = target.body.get("author") or target.created_by
+    if target.kind in ("work_version", "publish_version") and engine.principal.is_me(author):
+        return "note_own"
+    return "annotate.note"
+
+
+@method(
+    "access.can",
+    "Whether the person acting in the open project may do each action on each record, and "
+    "if not why, the role that would allow it and who can grant it: the hub greys out "
+    "actions before anyone clicks. Actions are engine actions (publish, create_task, "
+    "annotate.status, ...) or delete, restore, rename and note, which follow TM4's owner "
+    "rules.",
+    (
+        Param("handle", "string", description="The open project's handle."),
+        Param("checks", "array", description="{action, target_id} objects."),
+    ),
+    result="{results: {action, target_id, allowed, reason, role, granters}[]}",
+)
+def _can(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.auth import capability_for
+
+    project = api.project(p["handle"])
+    results = []
+    with project.lock:
+        engine = project.engine
+        engine.refresh()
+        locked = engine.read_only_reason()
+        policy = engine.ctx.policy
+        for check in p["checks"]:
+            if not isinstance(check, dict) or "action" not in check:
+                raise InvalidParams("each check is {action, target_id}")
+            target_id = check.get("target_id")
+            try:
+                action = _action_for(engine, str(check["action"]), target_id)
+                capability = capability_for(action)
+            except ValueError as exc:
+                raise InvalidParams(str(exc)) from None
+            out = {
+                "action": check["action"],
+                "target_id": target_id,
+                "capability": capability,
+                "allowed": True,
+                "reason": "",
+                "role": "",
+                "granters": [],
+            }
+            if locked and capability not in ("read_meta", "read_files"):
+                out.update(allowed=False, reason=locked)
+            elif not policy.allows(engine.principal, capability, target_id):
+                out["allowed"] = False
+                rights = getattr(policy, "rights", None)
+                if rights is not None:
+                    refusal = rights().refusal(engine.principal, capability, target_id)
+                    out.update(
+                        reason=refusal.text(engine.principal.display_name),
+                        role=refusal.role,
+                        granters=refusal.granters,
+                    )
+                else:
+                    out["reason"] = f"needs {capability}"
+            results.append(out)
+    return {"results": results}
+
+
+def _grants_for(api: SidecarApi, p: dict[str, Any]):
+    """``(Grants, project engine or None)`` for a call: the studio's grants, or a personal
+    project's own."""
+    from tik_manager5.engine.access import studio_applies
+    from tik_manager5.engine.grants import Grants
+
+    engine = api.project(p["handle"]).engine if p.get("handle") else None
+    if engine is not None and not studio_applies(engine):
+        return Grants(engine=engine), engine
+    return Grants(acting_studio(api, p)), engine
+
+
+def _grants_result(grants, engine) -> dict[str, Any]:
+    from tik_manager5.engine.grants import grant_dict
+
+    rights = grants.rights(engine)
+    project_id = engine.ctx.project_id() if engine is not None else None
+    index = engine.index if engine is not None else None
+    listed = grants.list(project_id=project_id)
+    return {
+        "grants": [grant_dict(g, rights, index) for g in listed],
+        "owners": grants.owners(),
+        "recoveries": [grant_dict(g, rights, index) for g in grants.recoveries()],
+        "roles": [r.to_dict() for r in rights.roles().values()],
+        "mode": rights.mode(),
+    }
+
+
+@method(
+    "grants.list",
+    "The role grants that apply here (the studio's, and the open project's), the owners, "
+    "unacknowledged owner recoveries (a red banner), every role and the access mode.",
+    HANDLE_OR_STUDIO,
+    result="{grants: Grant[], owners: Id[], recoveries: Grant[], roles: Role[], mode}",
+)
+def _grants_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    grants, engine = _grants_for(api, p)
+    return _grants_result(grants, engine)
+
+
+@method(
+    "grants.set_role",
+    "Give a person a role at a scope in one call (the new grant, the old one there revoked): "
+    "the open project (or the studio without one), or a subproject, task or category of it "
+    "('Lead on Shots/SQ010'). A null role only revokes. Refused for yourself, for more than "
+    "you hold there, for owner or admin unless you are an owner, and when it would leave "
+    "no owner.",
+    (
+        *HANDLE_OR_STUDIO,
+        Param("principal_id", "string", description="The person."),
+        Param("role", "string", nullable=True, description="A role name, or null."),
+        Param("scope_id", "string", required=False, nullable=True),
+    ),
+    result="{grant: Grant | null} & grants.list",
+)
+def _grants_set_role(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.grants import grant_dict
+
+    grants, engine = _grants_for(api, p)
+    scope = p["scope_id"] or (engine.ctx.project_id() if engine is not None else None)
+    record = grants.set_role(p["principal_id"], p["role"], scope_id=scope, project_engine=engine)
+    out = _grants_result(grants, engine)
+    index = engine.index if engine is not None else None
+    out["grant"] = grant_dict(record, grants.rights(engine), index) if record else None
+    return out
+
+
+@method(
+    "grants.revoke",
+    "Revoke one grant (a deleted annotation, kept in its history).",
+    (*HANDLE_OR_STUDIO, Param("id", "string", description="The grant.")),
+    result="grants.list",
+)
+def _grants_revoke(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    grants, engine = _grants_for(api, p)
+    grants.revoke(p["id"], project_engine=engine)
+    return _grants_result(grants, engine)
+
+
+@method(
+    "grants.acknowledge",
+    "Another owner acknowledges an owner recovery (tik studio recover-owner): its banner "
+    "goes away.",
+    (*HANDLE_OR_STUDIO, Param("id", "string", description="The recovered owner grant.")),
+    result="grants.list",
+)
+def _grants_acknowledge(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    grants, engine = _grants_for(api, p)
+    grants.acknowledge(p["id"])
+    return _grants_result(grants, engine)
+
+
+@method(
+    "access.preview",
+    "Who would lose what before a change: switching the access mode, or changing a role's "
+    "capabilities. Nothing is written.",
+    (
+        *HANDLE_OR_STUDIO,
+        Param(
+            "mode", "string", required=False, nullable=True, enum=("open", "guardrails", "enforced")
+        ),
+        Param("role", "string", required=False, nullable=True),
+        Param("capabilities", "array", required=False, nullable=True),
+    ),
+    result="{losses: {id, name, lost: string[]}[]}",
+)
+def _preview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.grants import preview_losses
+
+    grants, engine = _grants_for(api, p)
+    return {
+        "losses": preview_losses(
+            grants.rights(engine), mode=p["mode"], role=p["role"], capabilities=p["capabilities"]
+        )
+    }

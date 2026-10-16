@@ -541,7 +541,11 @@ Assignments still derive rights, capped to `read_meta`, `read_files`,
 `write_work_versions`, `submit`, `publish` and `review`. Engine rules: every studio keeps
 one live owner; nobody edits their own grants or deactivates themselves; you grant only
 what you hold there, and only owners grant `owner` or `manage_access`. Whoever creates a
-studio gets the owner grant in the same operation. `tik studio recover-owner` writes an
+studio gets the owner grant in the same operation (a founder person with a derived id, so
+two machines founding the same folder agree). Creating a project in a studio writes its
+creator an owner grant on that project (`creator_grant_id(project_id)`); a personal
+project's owner is simply its `created_by`. Grants written in a studio project's own store
+are capped like assignments: only the studio's own records can give admin rights. `tik studio recover-owner` writes an
 owner grant with `recovery`; an `acknowledged` annotation (true) on it by another owner
 clears the banner.
 

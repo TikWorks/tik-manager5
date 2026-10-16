@@ -200,10 +200,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.search_results.itemClicked.connect(self._search_pick)
         self.search_results.hide()
 
-        from tik_manager5_hub.views.access_chips import StudioChip
+        from tik_manager5_hub.views.access_chips import PersonChip, StudioChip
 
+        self.person_chip = PersonChip()
+        self.person_chip.clicked.connect(lambda: self.open_settings(self.person_chip.page()))
+        row.addWidget(self.person_chip)
         self.studio_chip = StudioChip()
         self.studio_chip.clicked.connect(lambda: self.open_settings("studio/studio"))
+        self.studio_chip.changed.connect(lambda _status: self.person_chip.load(self.api))
         row.addWidget(self.studio_chip)
         self.sync_button = QPushButton("Sync")
         self.sync_button.setToolTip("Bring the linked tracker's changes into this project")
@@ -244,6 +248,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         layout.addWidget(split)
 
         self.tree_panel = TreePanel()
+        self.tree_panel.menu_gate = self.gate_menu
         self.works_panel = WorksPanel()
         self.details = DetailsPanel()
         self.tree_panel.setMinimumWidth(240)
@@ -634,6 +639,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.setWindowTitle(title)
         self.update_dcc_buttons()
         self.studio_chip.load(self.api)
+
+    def gate_menu(self, menu, record: dict[str, Any] | None) -> list[str]:
+        """Grey out what the person may not do on ``record`` (TM5-124)."""
+        from tik_manager5_hub.views.access_gate import gate_menu
+
+        return gate_menu(self.api, menu, (record or {}).get("id"))
 
     # -- loading -------------------------------------------------------------------------
 

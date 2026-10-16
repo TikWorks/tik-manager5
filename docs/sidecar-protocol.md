@@ -1319,7 +1319,8 @@ them. Names and logins are unique (`NameCollision`, -32004).
 
 #### `access.whoami`
 `{handle?}` → `{principal, identity: Identity | null, studio: StudioStatus | null, mode,
-mode_label, chip}`. Who acts in the open project (else in the user's studio), how they were
+mode_label, role, chip}`. `role` is the label of the person's highest role here ("Artist");
+`chip` reads "Anil Yilmaz · Artist · Studio X · 3f9a1c · Guardrails". Who acts in the open project (else in the user's studio), how they were
 found, the access mode (`open`, `guardrails`, `enforced`) with its fixed label, and the chip
 text every client shows. `identity` is null for a sidecar given an explicit principal.
 
@@ -1352,6 +1353,66 @@ stay theirs (the login becomes an alias).
 `{handle?, folder?, id, reactivate?}` → `Person`. A person who left: their records stay
 theirs and read "Name (inactive)", and their login acts as a newcomer again. `reactivate`
 brings them back.
+
+
+#### Roles, grants and the access mode
+
+Who may change what is decided by the project's access mode (`open`, `guardrails`,
+`enforced`; the studio's is a floor a project can raise, never lower), never by the caller.
+In `guardrails` every local engine checks roles, grants and TM4's owner rules on every
+call; a refusal is `PermissionDenied` (-32001) whose message names what is needed, the role
+that allows it and who can grant it, for example "Anil: Create, rename or restore structure
+on SQ010 needs Lead. Leads: Arda. Ask Arda. (Guardrails: prevents mistakes, not a lock.)".
+Reads are never refused. docs/schema.md lists the capabilities and role presets.
+
+```ts
+Role = {name: string, label: string, capabilities: string[], description: string,
+        preset: boolean, tm4: string}            // tm4: "2 Experienced" for lead
+Grant = {id: Id, principal_id: Id, name: string, role: string | null, role_label: string,
+         capabilities: string[], scope_id: Id, project_id: Id | null,
+         where: string,                           // "Studio", or the scope's label
+         recovery: {os_login, host, reason} | null, created_by: Id}
+```
+
+#### `access.can`
+`{handle, checks: {action, target_id}[]}` → `{results: {action, target_id, capability,
+allowed, reason, role, granters}[]}`. Whether the acting person may do each action, so the
+hub greys out what they may not before anyone clicks. `action` is an engine action
+(`publish`, `create_task`, `promote_publish_version`, `annotate.status`, ...) or one of
+`delete`, `restore`, `rename`, `note`, which follow TM4's owner rules for that record (your
+own unpublished work needs only `write_work_versions`). A read-only project answers its
+reason.
+
+#### `grants.list`
+`{handle?, folder?}` → `{grants: Grant[], owners: Id[], recoveries: Grant[], roles: Role[],
+mode}`. The grants that apply (the studio's; with a handle, studio-wide ones and the open
+project's), live owners, owner recoveries no other owner acknowledged yet (show a red
+banner), every role. A personal project answers its own project-store grants.
+
+#### `grants.set_role`
+`{handle?, folder?, principal_id, role, scope_id?}` → `grants.list & {grant: Grant | null}`.
+Give a person a role at a scope in one call: the open project (default with a handle),
+the studio (default without), or a subproject, task or category of the open project ("Lead
+on Shots/SQ010"; the studio's own record id is the studio scope). The old grant at
+that scope is revoked; a null `role` only revokes. Refused (`PermissionDenied`) for your
+own grants, for more than you hold there, for `owner` or `manage_access` unless you are an
+owner, and when it would leave the studio without an owner.
+
+#### `grants.revoke`
+`{handle?, folder?, id}` → `grants.list`. The same rules.
+
+#### `grants.acknowledge`
+`{handle?, folder?, id}` → `grants.list`. Another owner acknowledges an owner recovery
+(`tik studio recover-owner`); its banner goes.
+
+#### `access.preview`
+`{handle?, folder?, mode?, role?, capabilities?}` → `{losses: {id, name, lost: string[]}[]}`.
+Who would lose what when the mode changes, or when `role` is given `capabilities`. Nothing
+is written.
+
+`settings.get` also answers `can_write: {user, project, studio}` and `managed_by: {project:
+string[], studio: string[]}`: show pages the person may not change read-only, "Managed by
+Arda".
 
 ### plugins (publish plugins)
 

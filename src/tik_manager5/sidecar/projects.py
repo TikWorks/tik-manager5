@@ -212,7 +212,7 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     root.mkdir(exist_ok=True)
     actor = f"{principal.id}@{api.host}"
     store = api.store_factory(root, actor)
-    engine = Engine(store, root, principal, AllowAllPolicy())
+    engine = Engine(store, root, principal, AllowAllPolicy() if api.trusted else None)
     if not api.trusted:
         requested = p["principal"]
         api.resolve_identity(engine, parse_principal(requested).id if requested else None)

@@ -11,7 +11,16 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
 
-__all__ = ["MODES", "MODE_LABELS", "studio_chip", "chip_text", "mode_for", "studio_applies"]
+__all__ = [
+    "MODES",
+    "MODE_LABELS",
+    "MODE_SHORT",
+    "studio_chip",
+    "chip_text",
+    "role_label",
+    "mode_for",
+    "studio_applies",
+]
 
 #: The access modes, weakest first (decision 0013).
 MODES = ("open", "guardrails", "enforced")
@@ -67,8 +76,35 @@ def studio_chip(status: dict[str, Any] | None) -> str:
     return text
 
 
+#: The mode as the chip names it (the full label is in its tooltip).
+MODE_SHORT = {"open": "Open", "guardrails": "Guardrails", "enforced": "Enforced"}
+
+
+def role_label(engine: Engine) -> str:
+    """The person's role in this project, as the chip shows it ("Artist", "Lead on
+    SQ010" is in the Access tab); "" when no studio or role applies."""
+    from tik_manager5.engine.grants import Rights
+    from tik_manager5.engine.roles import PRESETS
+
+    try:
+        studio = engine.studio() if studio_applies(engine) else None
+        rights = Rights(studio, engine)
+        names = rights.role_names(engine.principal, engine.ctx.project_id())
+        roles = rights.roles()
+    except Exception:  # noqa: BLE001 - the chip never breaks a panel
+        return ""
+    if "inactive" in names:
+        return "Inactive"
+    if not names:
+        return ""
+    best = max(names, key=lambda n: len(roles.get(n, PRESETS["observer"]).capabilities))
+    role = roles.get(best)
+    return role.label if role is not None else best
+
+
 def chip_text(engine: Engine) -> str:
-    """The line the DCC panel shows above its context (the hub shows the same parts)."""
+    """The line the hub and the DCC panel show: who acts, their role here, the studio and
+    the access mode ("Anil Yilmaz · Artist · Studio X · 3f9a1c · Guardrails")."""
     studio = engine.studio()
     status = None
     if studio is not None:
@@ -76,7 +112,19 @@ def chip_text(engine: Engine) -> str:
             status = studio.status()
         except Exception:  # noqa: BLE001 - the chip never breaks a panel
             status = None
-    return f"{engine.principal.display_name} · {studio_chip(status)}"
+    try:
+        mode = mode_for(engine)
+        governed = mode != "open" or studio_applies(engine)
+    except Exception:  # noqa: BLE001 - the chip never breaks a panel
+        mode, governed = "open", False
+    parts = [engine.principal.display_name]
+    role = role_label(engine) if governed else ""
+    if role:
+        parts.append(role)
+    parts.append(studio_chip(status))
+    if governed:
+        parts.append(MODE_SHORT.get(mode, mode))
+    return " · ".join(parts)
 
 
 # Newcomers asking for access (decision 0013) -----------------------------------------------

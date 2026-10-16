@@ -77,6 +77,7 @@ ANNOTATION_FIELDS = frozenset(
         "initials",
         "aliases",
         "restricted",
+        "acknowledged",
     }
 )
 
@@ -104,6 +105,7 @@ RESERVED_ANNOTATION_FIELDS = frozenset(
         "initials",
         "aliases",
         "restricted",
+        "acknowledged",
     }
 )
 

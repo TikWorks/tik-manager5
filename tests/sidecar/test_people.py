@@ -27,11 +27,13 @@ def test_people_and_whoami(rpc, login, tmp_path):
     studio = tmp_path / "x_common"
     studio.mkdir()
     rpc.call("studio.init", {"folder": str(studio), "name": "Studio X"})
+    # Whoever makes the studio is its first person, and its owner.
     who = rpc.call("access.whoami", {})
-    assert who["identity"]["source"] == "newcomer" and who["principal"]["id"] == "login:arda"
-    assert who["mode"] == "open" and who["mode_label"]
+    assert who["identity"]["source"] == "person" and who["mode"] == "guardrails"
+    assert who["mode_label"] == "Guardrails: prevents mistakes, not a lock"
+    arda = rpc.call("principals.update", {"id": who["principal"]["id"], "name": "Arda Kutlu"})
+    assert arda["logins"] == ["arda"]
 
-    arda = rpc.call("principals.create", {"name": "Arda Kutlu", "logins": ["arda"]})
     anil = rpc.call("principals.create", {"name": "Anil", "initials": "AY"})
     with pytest.raises(NameCollision):
         rpc.call("principals.create", {"name": "anil"})
@@ -55,6 +57,9 @@ def test_people_and_whoami(rpc, login, tmp_path):
     theirs = rpc.call("project.open", {"project_root": created["project_root"]})["handle"]
     assert rpc.call("access.whoami", {"handle": theirs})["principal"]["id"] == "login:ece"
     rpc.call("access.request", {"handle": theirs, "message": "I light shots"})
+    with pytest.raises(PermissionDenied):
+        rpc.call("principals.create", {"handle": theirs, "name": "Ece", "logins": ["ece"]})
+    login["login"] = "arda"
     seen = rpc.call("principals.seen", {"handle": handle})["seen"]
     assert seen[0]["login"] == "ece" and seen[0]["requested"]
     ece = rpc.call("principals.create", {"handle": handle, "name": "Ece", "logins": ["ece"]})
@@ -62,6 +67,8 @@ def test_people_and_whoami(rpc, login, tmp_path):
     gone = rpc.call("principals.deactivate", {"id": ece["id"]})
     assert gone["display_name"] == "Ece (inactive)" and not gone["active"]
     assert rpc.call("principals.deactivate", {"id": ece["id"], "reactivate": True})["active"]
+    with pytest.raises(PermissionDenied, match="themselves"):
+        rpc.call("principals.deactivate", {"id": arda["id"]})
 
 
 def test_asking_for_someone_else_is_refused_outside_open_mode(rpc, login, tmp_path):
@@ -97,3 +104,43 @@ def test_policy_and_startup_principal_are_only_requests(login, tmp_path):
     assert not who["identity"]["assured"] and who["identity"]["login"] == "arda"
     service = Dispatcher(SidecarApi(host="ws1", service=True))
     assert service.call("project.open", {"project_root": str(root), "policy": "grants"})
+
+
+def test_grants_preview_and_read_only_settings(rpc, login, tmp_path):
+    studio = tmp_path / "x_common"
+    studio.mkdir()
+    rpc.call("studio.init", {"folder": str(studio), "name": "Studio X"})
+    anil = rpc.call("principals.create", {"name": "Anil", "logins": ["anil"]})
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    created = rpc.call("project.create", {"parent_folder": str(jobs), "name": "Show"})
+    handle = rpc.call("project.open", {"project_root": created["project_root"]})["handle"]
+    listed = rpc.call("grants.list", {"handle": handle})
+    assert listed["mode"] == "guardrails" and len(listed["owners"]) == 1
+    assert [r["name"] for r in listed["roles"]][:4] == ["observer", "artist", "lead", "admin"]
+    preview = rpc.call("access.preview", {"role": "artist", "capabilities": ["read_meta"]})
+    assert preview["losses"] == [
+        {"id": anil["id"], "name": "Anil", "lost": ["publish", "write_work_versions"]}
+    ]
+    made = rpc.call(
+        "grants.set_role", {"handle": handle, "principal_id": anil["id"], "role": "lead"}
+    )
+    assert made["grant"]["role_label"] == "Lead" and made["grant"]["where"] == "Show"
+    with pytest.raises(PermissionDenied, match="their own"):
+        rpc.call("grants.set_role", {"principal_id": listed["owners"][0], "role": "artist"})
+
+    # Anil may not change studio or project settings: the hub shows them read-only.
+    login["login"] = "anil"
+    theirs = rpc.call("project.open", {"project_root": created["project_root"]})["handle"]
+    settings = rpc.call("settings.get", {"handle": theirs})
+    assert settings["can_write"] == {"user": True, "project": False, "studio": False}
+    assert settings["managed_by"]["studio"] == ["arda"]
+    with pytest.raises(PermissionDenied, match="needs Admin"):
+        rpc.call(
+            "settings.set",
+            {"scope": "studio", "section": "checks", "key": "fps", "value": "block"},
+        )
+    assert rpc.call("access.whoami", {"handle": theirs})["role"] == "Lead"
+    login["login"] = "arda"
+    revoked = rpc.call("grants.revoke", {"handle": handle, "id": made["grant"]["id"]})
+    assert made["grant"]["id"] not in [g["id"] for g in revoked["grants"]]

@@ -1,4 +1,9 @@
-"""The header's studio chip (TM5-121) and the studio lock banner (TM5-122).
+"""The header's person chip (TM5-124), studio chip (TM5-121) and the studio lock banner
+(TM5-122).
+
+The person chip says who acts, their role in the open project and the access mode
+("Anil Yilmaz · Artist · Guardrails"), and warns when TIK_USER or --user, not the login,
+named the person.
 
 The chip names the studio that applies, by name and short uid, and its state; clicking it
 opens Settings > Studio. A project bound to a studio this machine does not know opens
@@ -101,3 +106,72 @@ class StudioLockBanner(QFrame):
             return False
         self.located.emit()
         return True
+
+
+def person_chip_text(whoami: dict[str, Any] | None) -> str:
+    """``Anil Yilmaz · Artist · Guardrails``: the engine's chip without the studio part,
+    which the studio chip beside it shows."""
+    if not whoami:
+        return ""
+    from tik_manager5.engine.access import MODE_SHORT
+
+    parts = [whoami["principal"].get("name") or whoami["principal"]["id"]]
+    if whoami.get("role"):
+        parts.append(whoami["role"])
+    mode = whoami.get("mode") or "open"
+    if mode != "open" or whoami.get("role"):
+        parts.append(MODE_SHORT.get(mode, mode))
+    identity = whoami.get("identity") or {}
+    text = " · ".join(parts)
+    if identity.get("source") == "requested":
+        text += " · not your login"
+    elif identity.get("source") == "newcomer":
+        text += " · newcomer"
+    return text
+
+
+class PersonChip(QPushButton):
+    """Shows ``access.whoami`` for the open project (or the user's studio)."""
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self.setFlat(True)
+        self.whoami: dict[str, Any] | None = None
+        set_role(self, "chip")
+
+    def load(self, api: HubApi) -> None:
+        try:
+            whoami = api.raw("access.whoami", handle=api.handle)
+        except HubError:
+            whoami = None
+        self.show_whoami(whoami)
+
+    def page(self) -> str:
+        studio = (self.whoami or {}).get("studio") or {}
+        return "studio/people" if studio.get("exists") else "studio/studio"
+
+    def show_whoami(self, whoami: dict[str, Any] | None) -> None:
+        self.whoami = whoami
+        self.setText(person_chip_text(whoami))
+        if not whoami:
+            self.setToolTip("")
+            return
+        identity = whoami.get("identity") or {}
+        lines = [whoami.get("mode_label") or ""]
+        source = identity.get("source")
+        if source == "person":
+            lines.append(f"Your login {identity.get('login')} is bound to this person.")
+        elif source == "newcomer":
+            lines.append(
+                f"The studio does not know your login ({identity.get('login')} on "
+                f"{identity.get('host')}) yet: ask an owner to add you."
+            )
+        elif source == "requested":
+            lines.append(
+                f"Named by TIK_USER or --user, not by your login ({identity.get('login')}): "
+                "only open mode honours that."
+            )
+        elif source == "login":
+            lines.append("No studio applies: you act as your login.")
+        self.setToolTip("\n".join(line for line in lines if line))
+        set_role(self, "danger" if source == "requested" else "chip")

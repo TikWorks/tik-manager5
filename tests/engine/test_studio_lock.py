@@ -20,8 +20,9 @@ def studios(tmp_path):
     x_dir, my_dir = tmp_path / "x_common", tmp_path / "my_commons"
     x_dir.mkdir()
     my_dir.mkdir()
-    x = Studio.init(x_dir, "Studio X", ARDA)
-    mine = Studio.init(my_dir, "Mine", ARDA)
+    # Open mode: these tests are about the lock, not roles.
+    x = Studio.init(x_dir, "Studio X", ARDA, mode="open")
+    mine = Studio.init(my_dir, "Mine", ARDA, mode="open")
     x.set("categories", "Groom", {"type": "asset"})
     mine.set("categories", "Doodle", {"type": ""})
     return x, mine

@@ -24,7 +24,7 @@ from tik_manager5.engine.auth import (
     Principal,
 )
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact
+from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact, rename_action
 from tik_manager5.engine.errors import (
     BatchRefused,
     InvalidName,
@@ -55,6 +55,8 @@ STRUCTURE_KINDS = ("subproject", "task", "category")
 
 #: Numbered records under a work. Deleted and restored by annotation; files never move.
 VERSION_KINDS = ("work_version", "publish_version")
+#: Settings sections that say who may change what: changing them needs manage_access.
+ACCESS_SECTIONS = ("access", "roles")
 
 
 #: Annotation fields only a person (a ``principal`` record) has (decision 0013).
@@ -377,7 +379,8 @@ class Projects:
         lineage = self.ctx.index.lineage(task.id)
         assignee = self.ctx.index.find(principal_id)
         if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
-            raise WrongKind(f"{principal_id} is not a principal of this project")
+            if not self._studio_person(principal_id):
+                raise WrongKind(f"{principal_id} is not a principal of this project")
         caps = sorted(set(ASSIGNMENT_CAPABILITIES if capabilities is None else capabilities))
         unknown = set(caps) - CAPABILITIES
         if unknown:
@@ -394,6 +397,17 @@ class Projects:
             "inputs": refs,
         }
         return self.ctx.write(Record.new("assignment", task.id, principal.id, body))
+
+    def _studio_person(self, principal_id: str) -> bool:
+        """``principal_id`` is a live person of the studio this project is bound to (studio
+        people are assigned like the project's own principals, decision 0013)."""
+        studio = self.ctx.studio() if callable(getattr(self.ctx, "studio", None)) else None
+        if studio is None:
+            return False
+        from tik_manager5.engine.people import People
+
+        person = People(studio).find(principal_id)
+        return person is not None and person.active
 
     # Annotations -----------------------------------------------------------
     def annotate(
@@ -429,7 +443,8 @@ class Projects:
         if metadata_key is not None:
             action = "annotate.metadata"
         elif setting is not None:
-            action = "annotate.setting"
+            # Who may change what is access, not a setting.
+            action = "annotate.access" if setting[0] in ACCESS_SECTIONS else "annotate.setting"
         elif tracker is not None:
             # Linking structure configures the project; recording what a publish posted to
             # the tracker is part of publishing.
@@ -437,7 +452,7 @@ class Projects:
             published = target is not None and target.kind in publish_kinds
             action = "annotate.tracker_publish" if published else "annotate.tracker"
         elif action is None:
-            action = f"annotate.{field}"
+            action = self._owner_action(principal, target_id, field, value) or f"annotate.{field}"
         self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
@@ -483,6 +498,8 @@ class Projects:
             )
         if field in _PERSON_FIELDS and target.kind != "principal":
             raise WrongKind(f"{field} is set on a person; {target_id} is a {target.kind}")
+        if field == "acknowledged" and target.kind != "grant":
+            raise WrongKind(f"only a recovered owner grant is acknowledged; {target_id} is not")
         if field == "released" and target.kind != "studio_project":
             raise WrongKind(
                 f"only a studio's accepted project is released; {target_id} is a {target.kind}"
@@ -599,6 +616,29 @@ class Projects:
             )
         return target
 
+    def _owner_action(
+        self, principal: Principal, target_id: str, field: str, value: Any
+    ) -> str | None:
+        """TM4's owner rules for a plain annotation: deleting, restoring and renaming
+        your own work, editing your own notes (``tik_manager5.engine.deletion``)."""
+        if field not in ("deleted", "label", "note"):
+            return None
+        target = self.ctx.index.find(target_id)
+        if target is None:
+            return None
+        if field == "deleted":
+            if target.kind in ("grant", "principal"):
+                return "create_grant"
+            if target.kind == "assignment":
+                return "create_assignment"
+            return delete_action(self.ctx.index, principal, target, restoring=value is not True)
+        if field == "label":
+            return rename_action(principal, target)
+        author = target.body.get("author") or target.created_by
+        if target.kind in VERSION_KINDS and principal.is_me(author):
+            return "note_own"
+        return None
+
     def rename(self, principal: Principal, target_id: str, label: str) -> Record:
         """Change the display label. Files on disk keep the name the record was created with."""
         return self.annotate(principal, target_id, "label", label)
@@ -623,7 +663,7 @@ class Projects:
 
     def revive(self, principal: Principal, target_id: str) -> Record:
         target = self.ctx.get(target_id)
-        action = delete_action(self.ctx.index, principal, target)
+        action = delete_action(self.ctx.index, principal, target, restoring=True)
         return self.annotate(principal, target_id, "deleted", False, action=action)
 
     def _check_not_purged(self, target: Record) -> None:
@@ -900,9 +940,9 @@ def _validate_value(field: str, value: Any) -> Any:
             raise ValueError(f"{field} must be a list of names")
         values = [v.strip().casefold() if field == "login" else v.strip() for v in value]
         return list(dict.fromkeys(values))
-    if field == "restricted":
+    if field in ("restricted", "acknowledged"):
         if not isinstance(value, bool):
-            raise ValueError("restricted must be true or false")
+            raise ValueError(f"{field} must be true or false")
         return value
     if field == "email":
         if value in (None, ""):

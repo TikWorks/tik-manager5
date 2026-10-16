@@ -210,12 +210,59 @@ class Studio:
         principal: Principal,
         *,
         host: str | None = None,
+        mode: str = "guardrails",
+        newcomer_role: str = "artist",
+        owner_name: str | None = None,
+        owner_login: str | None = None,
     ) -> Studio:
         """Make ``folder`` a studio named ``name`` (``tik studio init``), or give an existing
-        studio from before uids its uid. Two machines doing this at once make one studio."""
+        studio from before uids its uid. Two machines doing this at once make one studio.
+
+        A new studio gets its founder in the same operation (decision 0013): a person
+        (``owner_name``, default the principal's name, bound to ``owner_login``, default
+        this OS login) with the owner grant, the access ``mode`` (guardrails: prevents
+        mistakes, not a lock) and the ``newcomer_role`` of logins it does not know yet
+        (artist: everyone who can reach the folder works; observer: only people added)."""
         studio = cls(folder, principal, host=host, max_age=0)
+        existed = studio.record() is not None
         studio.create(name)
+        if not existed:
+            studio._found(mode, newcomer_role, owner_name, owner_login)
         return studio
+
+    def _found(
+        self, mode: str, newcomer_role: str, owner_name: str | None, owner_login: str | None
+    ) -> None:
+        from tik_manager5.core.ids import is_id
+        from tik_manager5.engine.grants import Grants, founder_ids
+        from tik_manager5.engine.identity import os_login
+        from tik_manager5.engine.people import NEWCOMER_PREFIX, People
+
+        pid = self.principal.id
+        bare = pid[len(NEWCOMER_PREFIX) :] if pid.startswith(NEWCOMER_PREFIX) else pid
+        login = (owner_login or os_login()).casefold()
+        if owner_login is None and bare.casefold() != login:
+            login = ""  # a principal given by name (a service, a test): bind no login
+        aliases = []
+        if not is_id(pid):
+            aliases = [a for a in dict.fromkeys([pid, bare]) if a.casefold() != login]
+        people = People(self)
+        person_id, grant_id = founder_ids()
+        founder = people.find(person_id)
+        if founder is None:
+            name = owner_name or self.principal.display_name
+            if name.startswith(NEWCOMER_PREFIX):
+                name = name[len(NEWCOMER_PREFIX) :]
+            taken = people.by_login(login) if login else None
+            founder = people.add(
+                name,
+                logins=[login] if login and taken is None else [],
+                aliases=aliases,
+                id=person_id,
+            )
+        Grants(self).grant_owner(founder.id, id=grant_id)
+        self.set("access", "newcomer_role", newcomer_role)
+        self.set("access", "mode", mode)
 
     @property
     def metadata_root(self) -> Path:
@@ -478,6 +525,7 @@ class Studio:
             engine = self.engine()
             found = engine.index.find(acceptance_id(project_id))
             if found is None:
+                self.authorize("create_project")
                 body = {"project_id": project_id, "name": name, "roots": dict(roots)}
                 record = Record.new(
                     "studio_project",
@@ -508,11 +556,14 @@ class Studio:
                 raise StudioNotFound(
                     f"{self.name} never accepted project {project_id}", str(self.folder)
                 )
+            self.authorize("manage_access")
             return self.annotate(found.id, "released", True, reserved=True)
 
     def set(self, section: str, key: str, value: Any) -> Record:
         """Write the studio's value (null unsets it): one annotation. Raises
-        ``StudioNotFound`` when the folder holds no studio."""
+        ``StudioNotFound`` when the folder holds no studio. Access and roles need
+        ``manage_access``, other settings ``manage_settings`` (outside open mode)."""
+        self.authorize("manage_access" if section in ("access", "roles") else "manage_settings")
         return self.annotate(STUDIO_RECORD_ID, st.field_for(section, key), value)
 
     def rename(self, name: str) -> Record:
@@ -520,7 +571,32 @@ class Studio:
         name = str(name or "").strip()
         if not name:
             raise ValueError("give the studio a name")
+        self.authorize("manage_settings")
         return self.annotate(STUDIO_RECORD_ID, "label", name)
+
+    def mode(self) -> str:
+        """The studio's access mode: the floor of every project it accepted."""
+        return str(self.values("access").get("mode") or "open")
+
+    def can(self, capability: str) -> bool:
+        """Whether this studio's principal may ``capability`` at the studio itself."""
+        if self.mode() == "open" or self.record() is None:
+            return True
+        from tik_manager5.engine.grants import Rights
+
+        return capability in Rights(self).capabilities(self.principal, None)
+
+    def authorize(self, capability: str) -> None:
+        """Refuse a studio change this person may not make (guardrails and enforced: the
+        studio's roles and grants decide; open: everyone)."""
+        if self.can(capability):
+            return
+        from tik_manager5.engine.grants import Rights
+
+        rights = Rights(self)
+        raise PermissionDenied(
+            rights.refusal(self.principal, capability, None).text(self.principal.display_name)
+        )
 
     def annotate(
         self, target_id: str, field_name: str, value: Any, *, reserved: bool = False

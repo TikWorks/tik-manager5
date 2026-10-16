@@ -929,7 +929,9 @@ class VersionActions:
         return True
 
     def work_context_menu(self: MainWindow, work: dict[str, Any], pos) -> None:
-        self.build_work_menu(work).exec(pos)
+        menu = self.build_work_menu(work)
+        self.gate_menu(menu, work)
+        menu.exec(pos)
 
     def _add_omit(self: MainWindow, menu: QMenu, work: dict[str, Any]) -> None:
         """Omit or Revive the work, or on the Publish tab its publish (TM5-147)."""
@@ -1003,7 +1005,9 @@ class VersionActions:
             self.set_status(f"Deleted {label}")
 
     def version_context_menu(self: MainWindow, version: dict[str, Any], pos) -> None:
-        self.build_version_menu(version).exec(pos)
+        menu = self.build_version_menu(version)
+        self.gate_menu(menu, version)
+        menu.exec(pos)
 
     def build_version_menu(self: MainWindow, version: dict[str, Any]) -> QMenu:
         menu = QMenu(self)

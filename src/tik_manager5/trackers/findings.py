@@ -42,7 +42,7 @@ def hide(engine, tracker: str, record_id: str, reason: str = "missing") -> None:
     if reason not in REASONS:
         raise ValueError(f"reason must be one of {', '.join(REASONS)}")
     engine.refresh()
-    engine.authorize("configure", record_id)
+    engine.authorize("resolve_finding", record_id)
     value = _link_value(engine, record_id, tracker)
     value["hidden"] = {"by_sync": True, "reason": reason, "by": engine.principal.id}
     with engine.acting_as(SYNC_PRINCIPAL):
@@ -54,7 +54,7 @@ def hide(engine, tracker: str, record_id: str, reason: str = "missing") -> None:
 def restore(engine, tracker: str, record_id: str) -> None:
     """Show a hidden linked record again; the next sync updates it as usual."""
     engine.refresh()
-    engine.authorize("configure", record_id)
+    engine.authorize("resolve_finding", record_id)
     value = _link_value(engine, record_id, tracker)
     with engine.acting_as(SYNC_PRINCIPAL):
         if value.pop("hidden", None) is not None:

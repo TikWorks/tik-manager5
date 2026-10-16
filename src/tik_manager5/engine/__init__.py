@@ -36,6 +36,7 @@ from tik_manager5.engine.cache_index import CacheIndex, as_index
 from tik_manager5.engine.conflicts import Conflicts, ConflictValue, FieldConflict, NotConflicted
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.grants import AccessPolicy
 from tik_manager5.engine.index import IndexPort, ProjectIndex
 from tik_manager5.engine.metadata import Metadata, MetadataItem, ResolvedMetadata
 from tik_manager5.engine.numbering import RELAY_FIELD, Numbering, RelayStatus
@@ -157,7 +158,7 @@ class Engine:
         self.ctx = EngineContext(
             store=store,
             project_root=Path(os.path.abspath(project_root)),
-            policy=policy if policy is not None else AllowAllPolicy(),
+            policy=policy if policy is not None else AccessPolicy(),
             index=index,
             host=host,
             numbering=numbering if numbering is not None else Numbering(),
@@ -167,6 +168,9 @@ class Engine:
         self._studio_lock = threading.RLock()
         self._choice: tuple[Any, float, Any] | None = None
         self.ctx.studio = self.studio
+        if isinstance(self.ctx.policy, AccessPolicy) and self.ctx.policy.engine is None:
+            # The project's access mode decides (decision 0013), never the caller.
+            self.ctx.policy.engine = self
         self.ctx.read_only = self.read_only_reason
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
@@ -399,10 +403,19 @@ class Engine:
         studio = None if personal else self.studio()
         if studio is not None and studio.record() is None:
             studio = None  # a studio folder that is not a studio yet binds nothing
+        from tik_manager5.engine.grants import Grants, Rights, creator_grant_id
+
         if studio is None:
+            # A personal project's creator owns it: its record names them (created_by).
             return self.projects.create_project(self.principal, name, settings)
         project_id = new_id()
         studio.accept(project_id, name, {_system(): str(self.project_root)})
+        creator = Rights(studio).person_for(self.principal)
+        Grants(studio).grant_owner(
+            creator.id if creator is not None else self.principal.id,
+            id=creator_grant_id(project_id),
+            project_id=project_id,
+        )
         record = self.projects.create_project(self.principal, name, settings, id=project_id)
         from tik_manager5.engine.studios import binding_for
 
@@ -524,13 +537,13 @@ class Engine:
     @contextlib.contextmanager
     def override_lock(self, reason: str):
         """Change a tracker-driven project's structure by hand inside the block (an owner
-        fixing what the tracker cannot). Needs ``configure`` on the project and a reason,
+        fixing what the tracker cannot). Needs ``manage_integrations`` on the project and a reason,
         which is kept in the project's history as a note."""
         reason = (reason or "").strip()
         if not reason:
             raise ValueError("say why the tracker's structure lock is overridden")
         project = self.index.records("project")[0]
-        self.authorize("configure", project.id)
+        self.authorize("override_lock", project.id)
         owner = self.structure_owner()
         owner = _TRACKER_LABELS.get(owner, owner) if owner else "the tracker"
         self.projects.annotate(
@@ -679,7 +692,8 @@ class Engine:
 
     def delete_work(self, work_id: str, reason: str = "") -> Record:
         """Delete a work. Your own work with nothing published needs
-        ``write_work_versions``; published or someone else's needs ``publish``."""
+        ``write_work_versions``; someone else's, or published work, needs ``delete``
+        (TM4: an admin's)."""
         return self.projects.delete_work(self.principal, work_id, reason)
 
     def restore_work(self, work_id: str, with_parents: bool = False) -> Record:

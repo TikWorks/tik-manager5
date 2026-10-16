@@ -9,6 +9,8 @@
   studio is mounted here (it must have the binding's uid).
 - ``tik studio known``: the studios this machine knows.
 - ``tik studio rename PATH NAME``: rename it (its uid never changes).
+- ``tik studio recover-owner PATH --principal ID --reason TEXT``: an owner again when every
+  owner is gone; recorded, with a banner until another owner acknowledges it.
 """
 
 from __future__ import annotations
@@ -59,6 +61,18 @@ def register(subparsers) -> None:
 
     known = sub.add_parser("known", help="the studios this machine knows")
     known.set_defaults(func=run_known)
+
+    recover = sub.add_parser(
+        "recover-owner",
+        help="make someone owner when every owner is gone (recorded, with a banner)",
+        description="The deliberate backdoor: it needs only write access to the studio "
+        "folder, records who ran it and why, and shows a red banner until another owner "
+        "runs 'tik access acknowledge'.",
+    )
+    recover.add_argument("folder", help="the studio folder")
+    recover.add_argument("--principal", required=True, help="the person: an id, name or login")
+    recover.add_argument("--reason", required=True, help="why")
+    recover.set_defaults(func=run_recover_owner)
 
     rename = sub.add_parser("rename", help="rename the studio")
     rename.add_argument("folder", help="the studio folder")
@@ -151,4 +165,27 @@ def run_rename(args: argparse.Namespace) -> int:
     except (TikError, ValueError) as exc:
         raise CommandError(str(exc)) from None
     _print_status(studio.status())
+    return 0
+
+
+def run_recover_owner(args: argparse.Namespace) -> int:
+    from tik_manager5.engine.grants import Grants
+    from tik_manager5.engine.identity import login_principal, os_login
+    from tik_manager5.engine.people import People
+
+    studio = Studio(args.folder, login_principal(), host=host_name(), max_age=0)
+    if studio.record() is None:
+        raise CommandError(f"{args.folder} is not a studio")
+    people = People(studio)
+    person = people.find(args.principal) or people.lookup(args.principal)
+    if person is None:
+        raise CommandError(f"no person {args.principal!r} in {studio.name}")
+    try:
+        grant = Grants(studio).recover_owner(
+            person.id, args.reason, login=os_login(), host=host_name()
+        )
+    except (TikError, ValueError) as exc:
+        raise CommandError(str(exc)) from None
+    print(f"{person.name} is an owner of {studio.name} again (grant {grant.id}).")
+    print("A banner shows until another owner runs: tik access acknowledge " + grant.id)
     return 0

@@ -72,7 +72,8 @@ def test_people_are_unique_bound_renamed_and_deactivated(studio):
     assert people.by_login("anil") is None and people.label_of(anil.id) == "Anil Y. (inactive)"
     assert people.reactivate(anil.id).active
     assert not people.unbind_login(ece.id, "ece").logins
-    assert [p.name for p in people.list()] == ["Anil Y.", "Ece"]
+    # Arda founded the studio: a person with the owner grant (decision 0013).
+    assert [p.name for p in people.list()] == ["Anil Y.", "Arda", "Ece"]
 
 
 def test_resolve_person_newcomer_login_and_requests(studio):
@@ -116,7 +117,7 @@ def test_a_project_s_access_mode_decides_whether_tik_user_counts(tmp_path, studi
     assert apply(other, requested="arda", service=False).source == "requested"
     # An honoured request is never silent: the record says which login asked.
     made = other.create_subproject(other.ctx.project_id(), "Assets", "asset")
-    assert made.created_by == "arda"
+    assert made.created_by == People(studio).lookup("arda").id  # the founder, by alias
     stored = other.store.get_record(made.id).meta["identity"]
     assert stored == {"login": "anil", "host": "ws1", "source": "requested"}
 
@@ -124,9 +125,11 @@ def test_a_project_s_access_mode_decides_whether_tik_user_counts(tmp_path, studi
 def test_the_same_person_from_the_sidecar_the_cli_and_a_dcc(tmp_path, studio, login, capsys):
     from tik_bridge.session import open_engine as bridge_open
     from tik_manager5.commands._common import open_engine as cli_open
+    from tik_manager5.engine.grants import Grants
     from tik_manager5.sidecar.api import SidecarApi
 
     anil = People(studio).add("Anil", logins=["anil"])
+    Grants(studio).set_role(anil.id, "lead")  # leads create structure (TM4 level 2)
     root = tmp_path / "show"
     _project(root)
     api = SidecarApi(host=host_name())

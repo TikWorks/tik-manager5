@@ -32,7 +32,7 @@ def test_new_project_is_bound_and_an_unknown_studio_shows_the_lock(
 
     folder = tmp_path / "x_common"
     folder.mkdir()
-    uid = Studio.init(folder, "Studio X", Principal("arda")).uid
+    uid = Studio.init(folder, "Studio X", Principal("arda"), mode="open").uid
     UserSettings.load().set("general", "studio_folder", str(folder))
     jobs = tmp_path / "jobs"
     jobs.mkdir()

@@ -607,6 +607,24 @@ Maya. Use the studio from Step 14.
 5. `tik people deactivate "Your Name"`, then `tik people list`: you show as "(inactive)" and
    your work is still yours. `tik people reactivate "Your Name"` brings you back.
 
+## Step 16: Roles and greyed-out actions (optional)
+
+Use the studio from Step 14 and the person from Step 15. A new studio starts in
+**Guardrails**: Tik Manager stops mistakes, not a determined person.
+
+1. `tik access show`. You are **Owner** on the Studio; the mode says "prevents mistakes, not
+   a lock".
+2. `tik people add "Test Artist" --login testartist`, then
+   `tik access grant testartist lead --project <the Locked project> --at <a subproject>`.
+3. In the hub open **Settings > Project > Access**: the grant is listed with its place.
+   **Settings > Studio > People** lists both people; pick **Enforced** in the mode box and
+   read who would lose what, then put it back without pressing Change mode.
+4. Ask a colleague (or a second Windows account named `testartist`) to open the hub: the
+   chip reads "Test Artist · Artist · Guardrails". Right-click another subproject: **New
+   task** and **Delete** are greyed, and the tooltip says "needs Lead" and whom to ask. On
+   the subproject from step 2 New task works.
+5. As that account, Settings > Studio pages are read-only and say "Managed by Your Name".
+
 ---
 
 ## If something goes wrong

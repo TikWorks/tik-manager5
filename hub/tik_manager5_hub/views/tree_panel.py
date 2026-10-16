@@ -8,6 +8,7 @@ at once."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
@@ -166,6 +167,8 @@ class TreePanel(QFrame):
         set_role(self, "panel")
         self.nodes: dict[str, dict[str, Any]] = {}
         self._items: dict[str, QTreeWidgetItem] = {}
+        #: Called as ``gate(menu, node)`` before a right-click menu opens (access, TM5-124).
+        self.menu_gate: Callable[[QMenu, dict[str, Any] | None], Any] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 14, 12, 12)
@@ -430,6 +433,8 @@ class TreePanel(QFrame):
         elif item is None:
             self.tree.clearSelection()
         menu = self.build_menu(node)
+        if self.menu_gate is not None:
+            self.menu_gate(menu, node)  # greys out what the person may not do (TM5-124)
         if not menu.isEmpty():
             menu.exec(self.tree.viewport().mapToGlobal(pos))
 

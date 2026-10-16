@@ -12,7 +12,7 @@ from typing import Any
 
 from tik_manager5.engine.settings import Studio, UserSettings, short_uid, studio_folder
 from tik_manager5.engine.studios import KnownStudios
-from tik_manager5.sidecar.api import Param, SidecarApi, method
+from tik_manager5.sidecar.api import Param, SidecarApi, default_principal, method
 from tik_manager5.sidecar.errors import InvalidParams
 
 FOLDER = Param(
@@ -94,7 +94,9 @@ def _studio_init(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     if not str(p["name"]).strip():
         raise InvalidParams("give the studio a name")
     folder = Path(p["folder"])
-    studio = Studio.init(folder, p["name"], api.principal, host=api.host)
+    # Untrusted: the founder is this login now, read fresh from the process token.
+    founder = api.principal if api.trusted else default_principal()
+    studio = Studio.init(folder, p["name"], founder, host=api.host)
     KnownStudios.load().remember(studio)
     if p["use_as_default"]:
         user = UserSettings.load()

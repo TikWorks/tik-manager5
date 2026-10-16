@@ -85,17 +85,17 @@ def test_authors_delete_their_own_unpublished_work(make_engine, shot):
     admin.refresh()
     admin.publish(v1.id, _extract({"main": ("a.abc", b"x")}), "main")
     anil.refresh()
-    with pytest.raises(PermissionDenied, match="'publish' for delete_any"):
-        anil.delete_version(v1.id)  # published from: a lead's call
+    with pytest.raises(PermissionDenied, match="'delete' for delete_any"):
+        anil.delete_version(v1.id)  # published from: an admin's call (TM4 level 3)
     with pytest.raises(PermissionDenied, match="delete_any"):
         anil.delete_work(mine.id)  # it has publishes now
     arda_version = admin.new_work_version(shot["work"].id, handler)
     anil.refresh()
     with pytest.raises(PermissionDenied, match="delete_any"):
         anil.delete_version(arda_version.id)  # someone else's
-    with pytest.raises(PermissionDenied, match="configure"):
-        anil.delete(shot["task"].id)  # structure stays with owners
-    admin.create_grant(project.id, ANIL.id, project.id, ["publish"])
+    with pytest.raises(PermissionDenied, match="delete_nonempty"):
+        anil.delete(shot["task"].id)  # structure holding work stays with admins
+    admin.create_grant(project.id, ANIL.id, project.id, ["delete"])
     anil.delete_version(v1.id)
 
 
@@ -172,5 +172,5 @@ def test_purge_needs_configure(make_engine, shot):
     project = shot["project"]
     admin.create_grant(project.id, ANIL.id, project.id, ["publish", "write_work_versions"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
-    with pytest.raises(PermissionDenied, match="configure"):
+    with pytest.raises(PermissionDenied, match="delete_nonempty"):
         plan(anil)

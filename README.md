@@ -30,8 +30,9 @@ Each package carries its own Python with PySide6, makes no network calls and wor
 Teams sharing a project through Dropbox or another sync folder can run a small relay so two
 machines never save the same version number (`docs/installing.md`, "Running a relay").
 A studio folder holds what every project shares, people included: each OS login is bound to
-one person, so the hub, `tik` and every DCC write the same name (`docs/installing.md`,
-"Setting up a studio").
+one person, so the hub, `tik` and every DCC write the same name, and TM4's roles (Observer,
+Artist, Lead, Admin, Owner) can be given studio-wide or on one sequence (`tik access`;
+`docs/installing.md`, "Setting up a studio").
 Studios working with freelancers can run a gateway: each freelancer sees only the tasks
 assigned to them, and their publishes wait in the studio's inbox until accepted
 (`docs/installing.md`, "Running a gateway").

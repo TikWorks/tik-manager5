@@ -1060,6 +1060,16 @@ class SettingsDialog(QDialog):
                 self._add_page(group, "studio/studio", "Studio", StudioPage(self, studio))
                 if not studio.get("exists"):
                     continue
+                from tik_manager5_hub.views.people_page import PeoplePage
+
+                self._add_page(group, "studio/people", "People", PeoplePage(self, studio))
+            managed = (self.resolved.get("managed_by") or {}).get(scope) or []
+            if not (self.resolved.get("can_write") or {"project": True, "studio": True}).get(
+                scope, True
+            ):
+                # Pages this person may not change are read-only, naming who can (TM5-124).
+                who = ", ".join(managed[:3]) or "the studio's admins"
+                where_text = f"Managed by {who}: read-only for you. {where_text}"
             for name in ("preview", "checks", "publish", "categories", "metadata", "plugins"):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
@@ -1067,14 +1077,15 @@ class SettingsDialog(QDialog):
                 cls = _DefinitionsPage if section["definitions"] else _KeysPage
                 if name == "plugins":
                     cls = _PluginsPage
-                self._add_page(
-                    group,
-                    f"{scope}/{name}",
-                    section["label"],
-                    cls(self, scope, section, items, where_text),
-                )
+                page_widget = cls(self, scope, section, items, where_text)
+                if where_text.startswith("Managed by"):
+                    page_widget.widget().setEnabled(False)
+                self._add_page(group, f"{scope}/{name}", section["label"], page_widget)
             if scope == "project":
                 self._add_tracker_page(group, where_text)
+                from tik_manager5_hub.views.people_page import AccessPage
+
+                self._add_page(group, "project/access", "Access", AccessPage(self))
         self.nav.expandAll()
         self.nav.blockSignals(False)
         self.select_page(page if page in self.pages else "user/general")
