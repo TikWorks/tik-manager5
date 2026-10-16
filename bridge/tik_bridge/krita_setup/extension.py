@@ -29,6 +29,8 @@ def _extension_class():
             notifier.setActive(True)
             for signal in ("imageCreated", "imageSaved", "imageClosed", "viewCreated"):
                 getattr(notifier, signal).connect(launch.notify)
+            # Launched from the hub (TM5-174): serve it, so it attaches to this Krita on its own.
+            launch.ATTACH.attach_on_start()
 
         def createActions(self, window) -> None:  # noqa: N802 - Krita's name
             actions = []

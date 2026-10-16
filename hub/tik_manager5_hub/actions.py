@@ -33,11 +33,9 @@ from PySide6.QtWidgets import (
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
-    DccResolver,
     display_name,
     has_scene_for,
     normalise_dcc,
-    open_in_dcc,
     open_with_viewer,
     reveal,
 )
@@ -712,34 +710,11 @@ class VersionActions:
                 self.reveal_path(scene)
             return
         body = (version.get("record") or {}).get("body") or {}
-        pinned = self._pinned_version(work["id"], dcc)
-        exe = DccResolver(self.settings.dcc_executables).resolve(
-            dcc, body.get("dcc_version"), pinned=pinned
-        )
-        if exe is None:
-            wanted = f"{display_name(dcc)} {pinned or body.get('dcc_version') or ''}".strip()
-            self.set_status(
-                f"{wanted} is not installed here. Set its path in Settings > DCC "
-                "Applications, or TIK_" + dcc.upper() + "_EXE.",
-                error=True,
-            )
-            return
-        try:
-            open_in_dcc(exe, scene, self.api.project_root, self.settings.plugin_dirs)
-        except OSError as exc:
-            self.fail(exc, f"Could not start {display_name(dcc)}")
-            return
-        self.set_status(f"Opening {work.get('label')} {version['number_text']} in {exe.path}")
-
-    def _pinned_version(self: MainWindow, record_id: str, dcc: str) -> str:
-        """The version of ``dcc`` the project pins for ``record_id`` (TM5-153), or ""."""
-        from tik_manager5.engine.preflight import pinned_version
-
-        try:
-            values = self.api.call("metadata.get", record_id=record_id)["values"]
-        except HubError:
-            return ""
-        return pinned_version(values or {}, dcc)
+        # The DCC's launch profile, version constraint and attach (TM5-174), as Launch.
+        if self.launch(
+            work["id"], dcc=dcc, scene=scene, scene_version=body.get("dcc_version") or None
+        ):
+            self.set_status(f"Opening {work.get('label')} {version['number_text']} in {dcc}")
 
     def edit_notes(self: MainWindow, version: dict[str, Any]) -> None:
         dialog = FormDialog(
@@ -1366,15 +1341,17 @@ class DccActions:
         self.dcc_bar.set_dcc(dcc)
         self.dcc_bar.show()
         self.dcc_bar_holder.show()
-        self.dcc_bar.increment_requested.connect(self.increment_version)
-        self.dcc_bar.preview_requested.connect(self.create_preview)
-        self.dcc_bar.check_requested.connect(self.check_scene)
-        self.dcc_bar.publish_requested.connect(self.publish_scene)
-        self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
-        self.dcc_bar.inventory_requested.connect(self.show_inventory)
-        from tik_manager5_hub.views.tools_menu import connect_tools
+        if not getattr(self, "_dcc_bar_wired", False):  # a launched DCC attaches again
+            self._dcc_bar_wired = True
+            self.dcc_bar.increment_requested.connect(self.increment_version)
+            self.dcc_bar.preview_requested.connect(self.create_preview)
+            self.dcc_bar.check_requested.connect(self.check_scene)
+            self.dcc_bar.publish_requested.connect(self.publish_scene)
+            self.dcc_bar.show_scene_requested.connect(self.show_scene_work)
+            self.dcc_bar.inventory_requested.connect(self.show_inventory)
+            from tik_manager5_hub.views.tools_menu import connect_tools
 
-        connect_tools(self)  # the Tools menu (TM5-154)
+            connect_tools(self)  # the Tools menu (TM5-154)
         self._update_project_ui()
         self.refresh_dcc_state()
         api = self.api

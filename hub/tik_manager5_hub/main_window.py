@@ -37,8 +37,11 @@ from tik_manager5_hub.actions import DccActions, StructureActions, VersionAction
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.launching import LaunchActions
 from tik_manager5_hub.plugin_actions import PluginActions
 from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.status import badge, badges_tooltip
+from tik_manager5_hub.status_actions import StatusActions
 from tik_manager5_hub.studio_defaults import load_studio_defaults
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
@@ -50,7 +53,6 @@ from tik_manager5_hub.views.tracker_sync import (
     INTERVAL_MS,
     OFFLINE_INTERVAL_MS,
     TrackerFindingsDialog,
-    chip_text,
 )
 from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
@@ -67,7 +69,48 @@ def _type_card(path_or_ext: str) -> str:
     return ext.upper()[:6]
 
 
-class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QMainWindow):
+def _badges(keys: list[str], detail: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The badges of ``keys``, in words (TM5-173): "2 inputs behind"."""
+    behind = int(detail.get("out_of_date") or 0)
+    shown = [
+        badge(k, f"{behind} input{'s' if behind != 1 else ''} behind")
+        if k == "inputs_behind"
+        else badge(k)
+        for k in keys
+    ]
+    issues = issue_badge(detail.get("checks"))  # validate while you work (TM5-108)
+    return shown + [issues] if issues is not None else shown
+
+
+def mark_not_latest(
+    versions: list[dict[str, Any]], dcc_open: str | None = None
+) -> list[dict[str, Any]]:
+    """Mark "not latest" on the work versions someone has open (or the attached DCC has
+    open) while a newer one exists: whoever has it open is behind (TM5-173). Every other
+    row keeps its badges, so a long list does not shout on every old version."""
+    live = [int(v.get("number") or 0) for v in versions if not v.get("deleted")]
+    newest = max(live) if live else 0
+    out = []
+    for v in versions:
+        keys = [k for k in v.get("badge_keys") or [] if k != "not_latest"]
+        opened = bool(v.get("open_by_names")) or (dcc_open is not None and v["id"] == dcc_open)
+        if opened and int(v.get("number") or 0) < newest:
+            keys.append("not_latest")
+        out.append(
+            {**v, "badge_keys": keys, "badges": _badges(keys, v), "badge_tip": badges_tooltip(keys)}
+        )
+    return out
+
+
+class MainWindow(
+    StructureActions,
+    VersionActions,
+    DccActions,
+    PluginActions,
+    LaunchActions,
+    StatusActions,
+    QMainWindow,
+):
     def __init__(
         self,
         api: HubApi,
@@ -141,12 +184,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         self.status_text = QLabel("")
         self.statusBar().addWidget(self.status_dot)
         self.statusBar().addWidget(self.status_text, 1)
-        self.tracker_chip = QPushButton("")
-        self.tracker_chip.setFlat(True)
-        self.tracker_chip.setToolTip("The linked production tracker: what the last sync did")
-        self.tracker_chip.clicked.connect(self.review_tracker)
-        self.tracker_chip.hide()
-        self.statusBar().addPermanentWidget(self.tracker_chip)
+        # The tracker's state is a chip in the header's status row (TM5-173).
+        self.tracker_chip = self.chips["tracker"]
         self.statusBar().setSizeGripEnabled(False)
 
         self.start_page.open_folder_requested.connect(self.choose_project)
@@ -162,9 +201,17 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
     def _build_header(self) -> QWidget:
         bar = QFrame()
         set_role(bar, "bar")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 10, 16, 10)
+        column = QVBoxLayout(bar)
+        column.setContentsMargins(16, 10, 16, 8)
+        column.setSpacing(8)
+        row = QHBoxLayout()
         row.setSpacing(10)
+        column.addLayout(row)
+        # Project, studio, tracker, relay and person at a glance (TM5-173).
+        chips = QHBoxLayout()
+        chips.setContentsMargins(40, 0, 0, 0)
+        chips.addWidget(self.build_chip_row())
+        column.addLayout(chips)
         logo = QLabel("T5")
         logo.setFixedSize(30, 30)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -218,12 +265,17 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         self.settings_button = QPushButton("Settings")
         self.settings_button.setToolTip("Your settings, the project's and the studio's")
         self.settings_button.clicked.connect(lambda: self.open_settings())
+        help_button = QPushButton("Help")
+        help_menu = QMenu(help_button)
+        help_menu.addAction("Colours and Badges...", lambda: self.show_legend())
+        help_button.setMenu(help_menu)
         for button in (
             self.sync_button,
             self.refresh_button,
             projects,
             theme_button,
             self.settings_button,
+            help_button,
         ):
             set_role(button, "ghost")
             row.addWidget(button)
@@ -268,6 +320,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
             )
         )
         self.works_panel.blank_menu.connect(lambda pos: self.build_works_menu().exec(pos))
+        # Start a DCC for the selected task through a launch profile (TM5-174).
+        self.launch_button = self.works_panel.add_action(QPushButton("Launch \u25be"))
+        self.launch_button.setToolTip(
+            "Start a DCC for the selected task with the project's launch profile; it "
+            "attaches to this hub on its own"
+        )
+        self.launch_button.clicked.connect(self.show_launch_menu)
+        self.tree_panel.menu_extender = self.add_launch_menu
         self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
@@ -344,6 +404,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         dialog.exec()
         if self.api.is_open:
             self.load_display_ratio()  # the project's display ratio may have changed
+            self.refresh_status_chips()  # the studio folder may have changed
             if dialog.synced:
                 self.reload()
             else:
@@ -571,6 +632,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         self.refresh_dcc_state()
         self.tracker_status = None
         self.show_tracker_status()
+        self.refresh_status_chips()
         if self.tracker_sync:
             self.auto_sync_tracker()
 
@@ -635,6 +697,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         self.project_label.setText(self._project_name if is_open else "")
         self.refresh_button.setEnabled(is_open)
         self.search.setEnabled(is_open)
+        self.launch_button.setEnabled(is_open)
         self.sync_button.setVisible(is_open and bool(self.tracker_links()))
         title = "Tik Manager 5"
         if self.api.dcc:
@@ -643,6 +706,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
             title += f" - {self._project_name}"
         self.setWindowTitle(title)
         self.update_dcc_buttons()
+        self.update_chips()
 
     # -- loading -------------------------------------------------------------------------
 
@@ -764,6 +828,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
                     ],
                     "publish_id": (publish or {}).get("id"),
                     "publish_omitted": publish_omitted,
+                    # Ever published, in words (TM5-173).
+                    "badges": [badge("published" if publish else "never_published")],
+                    "badge_tip": badges_tooltip(["published" if publish else "never_published"]),
                 }
             )
         for work in works:
@@ -829,6 +896,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
                 return
             if works_tab:
                 versions = [self._decorate_work_version(work, v) for v in found]
+                versions = mark_not_latest(versions, self._dcc_open_version())
             else:
                 versions = [self._decorate_publish_version(v) for v in found]
             versions.sort(key=lambda v: v["number"], reverse=True)
@@ -860,17 +928,24 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
             )
             work = self.works_panel.selected_work()
             if work is not None:
+                rows = [
+                    {**v, "open_by_names": self._open_by_names(work, v)}
+                    for v in self.works_panel._all_versions
+                    if v.get("kind") == "work_version"
+                ]
+                marked = {v["id"]: v for v in mark_not_latest(rows, self._dcc_open_version())}
+                panel = self.works_panel
+                panel._all_versions = [marked.get(v.get("id"), v) for v in panel._all_versions]
                 self.works_panel.update_rows(
-                    self.works_panel.versions,
-                    lambda v: (
-                        {**v, "open_by_names": self._open_by_names(work, v)}
-                        if v.get("kind") == "work_version"
-                        else v
-                    ),
+                    self.works_panel.versions, lambda v: marked.get(v.get("id"), v)
                 )
                 self.on_version_selected(self.works_panel.selected_version())
 
         self.background.run(fetch, show, lambda _exc: None)
+
+    def _dcc_open_version(self) -> str | None:
+        """The work version the attached DCC has open, if any."""
+        return ((self.dcc_state or {}).get("context") or {}).get("work_version_id")
 
     def _open_by_names(self, work: dict[str, Any], version: dict[str, Any]) -> list[str]:
         return [
@@ -882,16 +957,16 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
     def _decorate_work_version(self, work, detail: dict[str, Any]) -> dict[str, Any]:
         record = detail["record"]
         number = int((record.get("body") or {}).get("number") or 0)
-        badges = []
-        if detail.get("published"):
-            badges.append(("published", "contrast", "contrast_soft"))
-        if detail.get("deleted"):
-            badges.append(("deleted", "danger", "danger_soft"))
-        if detail.get("conflicts"):
-            badges.append(("conflict", "warning", "warning_soft"))
-        issues = issue_badge(detail.get("checks"))  # validate while you work (TM5-108)
-        if issues is not None:
-            badges.append(issues)
+        keys = [
+            k
+            for k, on in (
+                ("published", detail.get("published")),
+                ("deleted", detail.get("deleted")),
+                ("conflict", detail.get("conflicts")),
+                ("inputs_behind", detail.get("out_of_date")),
+            )
+            if on
+        ]
         open_by = self._open_by_names(work, record)
         body = record.get("body") or {}
         scene = detail.get("abs_path") or ""
@@ -902,7 +977,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
             "kind": "work_version",
             "number": number,
             "number_text": f"v{number:03d}",
-            "badges": badges,
+            "badge_keys": keys,
+            "badges": _badges(keys, detail),
+            "badge_tip": badges_tooltip(keys),
             "open_by_names": open_by,
             # What a row shows: its thumbnail, else a file work's own image (TM5-151),
             # else a card naming the file type.
@@ -916,13 +993,16 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         record = detail["record"]
         body = record.get("body") or {}
         number = int(body.get("number") or 0)
-        badges = []
-        if detail.get("is_live"):
-            badges.append(("live", "live", "live_soft"))
-        if detail.get("is_promoted"):
-            badges.append(("promoted", "promoted", "promoted_soft"))
-        if detail.get("deleted"):
-            badges.append(("deleted", "danger", "danger_soft"))
+        keys = [
+            k
+            for k, on in (
+                ("live", detail.get("is_live")),
+                ("promoted", detail.get("is_promoted")),
+                ("deleted", detail.get("deleted")),
+                ("inputs_behind", detail.get("out_of_date")),
+            )
+            if on
+        ]
         elements = detail.get("elements") or []
         entry = next((e for e in elements if e.get("entry")), elements[0] if elements else None)
         image = next(
@@ -939,7 +1019,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
             "kind": "publish_version",
             "number": number,
             "number_text": f"v{number:03d}",
-            "badges": badges,
+            "badges": _badges(keys, detail),
+            "badge_tip": badges_tooltip(keys),
             "open_by_names": [],
             "folder": (entry or {}).get("abs_path"),
             "thumb": detail.get("thumbnail_path") or image,
@@ -1214,13 +1295,6 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
     def _schedule_tracker_sync(self, interval: int) -> None:
         if self.tracker_sync and self.api.is_open:
             self._tracker_timer.start(interval)
-
-    def show_tracker_status(self) -> None:
-        text = chip_text(self.tracker_status)
-        self.tracker_chip.setText(text)
-        self.tracker_chip.setVisible(bool(text))
-        state = (self.tracker_status or {}).get("state")
-        set_role(self.tracker_chip, "danger" if state in ("offline", "login", "failed") else "")
 
     def review_tracker(self) -> TrackerFindingsDialog | None:
         """The findings of the last sync, with Hide, Restore and Sync Now."""

@@ -110,7 +110,7 @@ class _Row:
         self.origin = QLabel()
         set_role(self.origin, "muted")
         self.state = QLabel()
-        set_role(self.state, "badge-promoted")
+        set_role(self.state, "badge-warning")  # a change not applied yet (TM5-173)
         self.line = QWidget()
         under = QHBoxLayout(self.line)
         under.setContentsMargins(2, 0, 0, 8)

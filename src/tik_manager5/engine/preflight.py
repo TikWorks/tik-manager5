@@ -209,12 +209,15 @@ def preflight(
     policies: Mapping[str, str] | None = None,
     work_dcc_version: str = "",
     action: str = "save",
+    profile_version: str = "",
 ) -> list[Finding]:
     """What in the open scene differs from the project before ``action``.
 
     ``scene``: ``dcc``, ``dcc_version``, ``fps`` (None: the DCC has none), ``ranges``
     (four numbers, or None), ``single_range``. ``policies``: ``{check: warn|block|off}``.
-    Before ``open`` the scene is not loaded yet, so only the versions are checked."""
+    Before ``open`` the scene is not loaded yet, so only the versions are checked.
+    ``profile_version`` is the version the DCC's launch profile asks for (TM5-174); the
+    metadata's pin wins over it, as when the hub picked the executable."""
     policies = {k: str(v) for k, v in (policies or {}).items()}
 
     def policy(check: str) -> str:
@@ -259,7 +262,7 @@ def preflight(
                         blocking=policy("frame_range") == "block",
                     )
                 )
-    pinned = pinned_version(metadata, dcc)
+    pinned = pinned_version(metadata, dcc) or str(profile_version or "").strip()
     if policy("dcc_version") != "off" and pinned and running:
         try:
             spec = VersionSpec.parse(pinned)

@@ -50,3 +50,5 @@ def install(application) -> None:
     for script in scripts.children():
         watch(script)
     scripts.childAddedSignal().connect(lambda _parent, child: watch(child), scoped=False)
+    # Launched from the hub (TM5-174): serve it, so it attaches to this Gaffer on its own.
+    launch.ATTACH.attach_on_start()

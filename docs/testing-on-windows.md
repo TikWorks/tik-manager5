@@ -266,6 +266,12 @@ the works of every task under it. Type in the filters above the tree, the works 
 versions (notes and authors match too), toggle **Mine**, and pick a sort; reopen the hub
 and the sort and chips are as you left them.
 
+Under the search bar a row of chips says, in words and colour, which project is open
+(click it to copy its path), the studio, the production tracker, the version-number relay
+and who you are; click one to open its settings. **Help > Colours and Badges** lists what
+each colour means: green live, cyan good to know, gold promoted, amber worth a look, red
+broken or gone, grey off.
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any
@@ -431,6 +437,14 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    References** reloads every reference (TM4's extension). A studio adds its own tools as
    Python files in `<studio folder>\plugins\maya\extension` (see
    `tik_manager5.plugins.Extension`); they appear in the same menu.
+9. Launch Maya from the hub instead: close Maya, open **Settings > Project > Launch
+   Profiles**, type `maya` and click **Add**. Set **Version** to `2025` (your version),
+   click **Environment...**, add a line such as `MY_TEST=hello`, then **OK** and **Apply**.
+   Select the `model` task and click **Launch** (above the works) and pick the profile. Maya
+   starts with no scene; after a moment the hub shows the Maya bar and its title says Maya,
+   without clicking Tik Manager in Maya. In Maya's Script Editor,
+   `import os; print(os.environ["MY_TEST"], os.environ["TIK_TASK_ID"])` prints `hello` and
+   the task's id. Close Maya: the hub's Maya bar goes away and it keeps working on its own.
 
 ## Step 9: Try a Tik Manager 4 project (optional)
 

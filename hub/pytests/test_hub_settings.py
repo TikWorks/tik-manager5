@@ -108,6 +108,7 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
         "Categories",
         "Metadata",
         "Plugin Settings",
+        "Launch Profiles",
         "Projects",
         "Viewers",
         "Templates",

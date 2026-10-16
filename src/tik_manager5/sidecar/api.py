@@ -2093,6 +2093,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "inputs": [
                         _input_dict(index, i) for i in work_version.body.get("inputs") or []
                     ],
+                    "out_of_date": _out_of_date_count(engine, work_version),
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
@@ -2126,6 +2127,17 @@ def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str,
         found = _project_file(engine, rel, False) if rel else None
         media = found["abs_path"] if found else None
     return {"previews": len(previews), "preview_media": media}
+
+
+def _out_of_date_count(engine: Engine, record: Record) -> int:
+    """How many of ``record``'s inputs are behind (``Engine.out_of_date``; TM5-173): the
+    lists badge it. Read from the index, no file is touched."""
+    if not record.body.get("inputs"):
+        return 0
+    try:
+        return len(engine.out_of_date(record.id))
+    except Exception:  # a broken input never hides the version
+        return 0
 
 
 def _input_dict(index, input_id: Any) -> dict[str, Any]:
@@ -2233,6 +2245,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
                     "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
+                    "out_of_date": _out_of_date_count(engine, pv),
                     "thumbnail_path": _existing(engine, current_thumbnail(index, pv), check),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),

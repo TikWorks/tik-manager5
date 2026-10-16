@@ -230,3 +230,38 @@ def test_one_hub_per_dcc(host, monkeypatch):
     monkeypatch.setattr(dcc_host, "HUB_GONE_AFTER_S", 0.0)
     assert not host.hub_attached()  # it stopped polling: gone
     assert "capabilities" in client.call("engine.hello")["dcc"]
+
+
+def test_a_dcc_the_hub_launched_serves_it_from_the_launch_folder(tmp_path, handler, monkeypatch):
+    """TM5-174: started with TIK_HUB_RUNTIME_DIR, the DCC serves from that folder at start
+    (the hub watching it attaches on its own), and takes the variable once."""
+    import os
+
+    from tik_bridge.hub_attach import LAUNCH_RUNTIME_ENV, HubAttach, launch_focus
+    from tik_manager5.engine.launch import RUNTIME_ENV
+
+    assert LAUNCH_RUNTIME_ENV == RUNTIME_ENV
+    attach = HubAttach(
+        lambda: handler,
+        "Maya 2023 or newer",
+        call_in_main=lambda fn: fn(),
+        tell=print,
+        flash=print,
+        ask_notes=lambda title, button: "",
+    )
+    monkeypatch.delenv(RUNTIME_ENV, raising=False)
+    assert attach.attach_on_start() is None  # started by hand: nothing to serve
+    assert attach.started is None
+    folder = tmp_path / "launch" / "maya-1"
+    monkeypatch.setenv(RUNTIME_ENV, str(folder))
+    host = attach.attach_on_start()
+    try:
+        assert host is not None and host.runtime_dir == str(folder)
+        assert RUNTIME_ENV not in os.environ  # a DCC this one starts does not answer
+        client = SidecarClient.from_discovery(str(folder), timeout=10)
+        assert client.call("engine.hello")["dcc"]["name"] == handler.name
+    finally:
+        host.stop()
+    monkeypatch.setenv("TIK_TASK_ID", "task-1")
+    assert launch_focus("") == "task-1"  # the hub opened from it shows the task
+    assert launch_focus("/shots/a.ma") is None  # a scene says where it is itself

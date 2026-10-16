@@ -643,7 +643,7 @@ class ImportTM4Dialog(_Dialog):
         row.setSpacing(8)
         error = problem.get("severity") == "error"
         badge = QLabel("left out" if error else "warning")
-        set_role(badge, "badge-deleted" if error else "badge-promoted")
+        set_role(badge, "badge-deleted" if error else "badge-warning")
         badge.setAlignment(Qt.AlignmentFlag.AlignTop)
         row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
         text = QVBoxLayout()

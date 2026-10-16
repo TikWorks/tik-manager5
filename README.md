@@ -127,7 +127,17 @@ editors, and fields that only show when they apply; the mouse wheel never change
 you have not clicked. The studio gives everyone its projects root, bookmarked projects and
 viewers (Settings > Studio > Projects and Viewers), read live under each person's own;
 `tik defaults set --studio PATH` (the installers' `/STUDIO=` and `--studio`) gives a new
-workstation its studio. `--smoke PROJECT_ROOT` opens the project and builds the window off screen,
+workstation its studio. Publish buttons. **Launch** starts a DCC for the selected task (the task's right-click
+menu has it too) through the project's launch profiles (Settings > Launch Profiles, at
+project or studio scope: the DCC, the version it must be, environment, extra paths and
+arguments); the DCC attaches to the hub on its own, and Open uses the DCC's profile. The
+profile's version is the one the scene checks compare against, unless the metadata pins
+another (TM5-174). Under the search, one row of chips shows the project (its path to
+copy), the studio, the tracker, the version-number relay and who you are, each in words
+and opening what it describes; works say whether they were ever published, and versions
+say "not latest" when someone has an older one open and "2 inputs behind" when their
+inputs moved on. Each colour means one thing in every pane (Help > Colours and Badges;
+TM5-173). `--smoke PROJECT_ROOT` opens the project and builds the window off screen,
 then exits 0 when that worked; `--version` prints the version. Settings (DCC executables,
 recent projects, projects root, bookmarks) live in `hub.json`: `%APPDATA%\Tik` on Windows,
 `~/Library/Application Support/Tik` on macOS, `~/.config/tik` elsewhere. DCCs not set there

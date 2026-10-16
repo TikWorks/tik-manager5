@@ -1,10 +1,10 @@
 """Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
 
 The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
-Scene Checks, Publishing, Categories, Metadata, Plugin Settings, Production Tracker) for
-the open project, and Studio (the same, without the tracker) for the studio folder. Each
-value shows where it comes from: set on this page, inherited from the studio,
-or the built-in default. Editing a value sets it on this page; Reset drops this page's
+Scene Checks, Publishing, Categories, Metadata, Plugin Settings, Launch Profiles,
+Production Tracker) for the open project, and Studio (the same, without the tracker) for
+the studio folder. Each value shows where it comes from: set on this page, inherited from
+the studio, or the built-in default. Editing a value sets it on this page; Reset drops this page's
 value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
 throws the changes away, as in TM4 (decision 0011).
 
@@ -65,6 +65,7 @@ from tik_manager5_hub.views.category_publish import (
     summary,
 )
 from tik_manager5_hub.views.form_fields import DictEditor, ListEditor, is_visible, number_box
+from tik_manager5_hub.views.launch_profile import LaunchProfileDialog, profile_summary
 
 __all__ = ["SettingsDialog"]
 
@@ -205,21 +206,23 @@ class _Editor(QWidget):
 
 
 class _Badge(QLabel):
-    """Where a value comes from: Set here, Studio, Default... and unsaved changes."""
+    """Where a value comes from: Set here, Studio, Default... and unsaved changes. Amber
+    for a change not applied yet, cyan for set here, grey for inherited (TM5-173: gold
+    means promoted and green live, everywhere)."""
 
     def show_source(self, source: str, *, here: bool, pending: bool = False) -> None:
         if pending:
             self.setText("Changed")
-            set_role(self, "badge-promoted")
+            set_role(self, "badge-warning")
         elif here:
             self.setText("Set here")
-            set_role(self, "badge-live")
+            set_role(self, "badge")
         elif source == "default":
             self.setText("Default")
             set_role(self, "muted")
         else:
             self.setText(f"From {_SOURCE_TEXT.get(source, source)}")
-            set_role(self, "badge")
+            set_role(self, "badge-muted")
 
 
 # Pages -------------------------------------------------------------------------------------
@@ -461,16 +464,20 @@ class _KeysPage(_Page):
 
 
 class _DefinitionsPage(_Page):
-    """A definitions section at one scope: categories or metadata keys, one row each."""
+    """A definitions section at one scope: categories, metadata keys or launch profiles,
+    one row each."""
 
     def __init__(self, dialog: SettingsDialog, scope: str, section: dict, items: dict, where=""):
         super().__init__(section["label"], section.get("help", ""), where)
         self.dialog, self.scope, self.section = dialog, scope, section["name"]
         self.items = {k: v for (s, k), v in items.items() if s == self.section}
         self.categories = self.section == "categories"
+        self.launch = self.section == "launch"
         columns = (
             ["Name", "Type", "Archived", "Publish", "From", ""]
             if self.categories
+            else ["Profile", "DCC", "Version", "Environment", "From", ""]
+            if self.launch
             else ["Key", "Type", "Default", "Choices", "Range", "From", ""]
         )
         self.table = QTableWidget(0, len(columns))
@@ -488,7 +495,11 @@ class _DefinitionsPage(_Page):
         add_row = QHBoxLayout()
         self.new_name = QLineEdit()
         self.new_name.setPlaceholderText(
-            "New category, e.g. Groom" if self.categories else "New key, e.g. shot_code"
+            "New category, e.g. Groom"
+            if self.categories
+            else "New profile, e.g. maya or maya_2025"
+            if self.launch
+            else "New key, e.g. shot_code"
         )
         self.new_name.returnPressed.connect(self._add)
         add = QPushButton("Add")
@@ -553,6 +564,28 @@ class _DefinitionsPage(_Page):
             publish.clicked.connect(lambda _=False, k=key: self.edit_publish(k))
             self.table.setCellWidget(row, 3, publish)
             widgets: list[QWidget] = [kind, archived]
+        elif self.launch:
+            dcc = QComboBox()
+            for dcc_id in KNOWN_DCCS:
+                dcc.addItem(display_name(dcc_id), dcc_id)
+            dcc.setCurrentIndex(max(dcc.findData(value.get("dcc", "")), 0))
+            version = QLineEdit(str(value.get("version") or ""))
+            version.setPlaceholderText("any; 2025, 2025.* or >=20.5,<21")
+            version.setToolTip(
+                "The version this DCC must be. The hub picks the executable with it and the "
+                "scene checks compare the running DCC with it; a version the task's metadata "
+                "pins (dcc_versions) wins over it."
+            )
+            dcc.currentIndexChanged.connect(lambda _i, k=key: self._edited(k))
+            version.editingFinished.connect(lambda k=key: self._edited(k))
+            more = QPushButton(profile_summary(value))
+            set_role(more, "small")
+            more.setToolTip("The environment, extra paths and arguments the DCC starts with.")
+            more.clicked.connect(lambda _=False, k=key: self.edit_profile(k))
+            self.table.setCellWidget(row, 1, dcc)
+            self.table.setCellWidget(row, 2, version)
+            self.table.setCellWidget(row, 3, more)
+            widgets = [dcc, version]
         else:
             kind = QComboBox()
             for t in _METADATA_TYPES:
@@ -601,6 +634,22 @@ class _DefinitionsPage(_Page):
             self.publish_edited(key, dialog.value())
         return dialog
 
+    def edit_profile(self, key: str, exec_dialog: bool = True) -> LaunchProfileDialog | None:
+        """Open a launch profile's environment editor; OK stages the new profile."""
+        row = self._row_of(key)
+        if row < 0:
+            return None
+        dialog = LaunchProfileDialog(key, self._value_of(key) or {}, parent=self)
+        if exec_dialog and dialog.exec() == QDialog.DialogCode.Accepted:
+            self.profile_edited(key, dialog.value())
+        return dialog
+
+    def profile_edited(self, key: str, value: dict[str, Any]) -> None:
+        row = self._row_of(key)
+        self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
+        self.table.cellWidget(row, 3).setText(profile_summary(value))
+        self._edited(key)
+
     def publish_edited(self, key: str, value: dict[str, Any]) -> None:
         row = self._row_of(key)
         self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
@@ -620,6 +669,17 @@ class _DefinitionsPage(_Page):
             kind, archived = widgets
             kept = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {}
             return dict(kept, type=kind.currentData(), archived=archived.isChecked())
+        if self.launch:
+            from tik_manager5.core import settings as st
+
+            dcc, version = widgets
+            kept = dict(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {})
+            kept.update(dcc=dcc.currentData(), version=version.text().strip())
+            try:
+                return st.check_value("launch", key, kept, self.scope)
+            except st.InvalidSetting as exc:
+                self._show_problem(str(exc))
+                return None
         kind, default, choices, limits = widgets
         enum = [c.strip() for c in choices.text().split(",") if c.strip()]
         value: dict[str, Any] = {"type": kind.currentData(), "default": None}
@@ -683,6 +743,8 @@ class _DefinitionsPage(_Page):
         value = (
             {"type": "", "archived": False}
             if self.categories
+            else {"dcc": normalise_dcc(key) or KNOWN_DCCS[0]}
+            if self.launch
             else {"type": "string", "default": None}
         )
         self._show_problem("")
@@ -1150,7 +1212,15 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
-            for name in ("preview", "checks", "publish", "categories", "metadata", "plugins"):
+            for name in (
+                "preview",
+                "checks",
+                "publish",
+                "categories",
+                "metadata",
+                "plugins",
+                "launch",
+            ):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
                     continue

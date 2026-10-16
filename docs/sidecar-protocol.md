@@ -1113,6 +1113,7 @@ WorkVersionDetail = {
   inputs: Input[],                // publish versions its scene used: {id, number,
                                   // publish_id, publish_label}, from input stamps and,
                                   // for unstamped files, their paths
+  out_of_date: integer,           // how many inputs are behind (publish_versions.out_of_date)
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
   conflicts: string[],            // fields edited concurrently (see conflicts.list)
@@ -1158,6 +1159,7 @@ PublishVersionDetail = {
             }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
+  out_of_date: integer,                  // inputs that are behind, as in WorkVersionDetail
   thumbnail_path: string | null,         // the thumbnail kept in the package (TM5-167)
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
   conflicts: string[]                    // as in WorkVersionDetail
@@ -1817,7 +1819,18 @@ The DCC's Tik Manager button starts the sidecar inside the DCC
 (`tik_bridge.dcc_host.DccHost`) and opens the hub with `--runtime-dir` pointing at
 its discovery folder, so the hub attaches to it. `engine.hello` then carries `dcc`
 and these methods are served. Scene actions run on the DCC's main thread, under the
-project lock. Each action returns
+project lock.
+
+**A DCC the hub launched** (TM5-174) attaches the other way round: the hub makes a new
+folder, `<runtime dir>/launch/<dcc>-<id>`, and starts the DCC with it in
+`TIK_HUB_RUNTIME_DIR` (with `TIK_PROJECT_ROOT`, `TIK_TASK_ID` and `TIK_LAUNCH_PROFILE`).
+The bridge's start-up script serves the sidecar from that folder at once
+(`HubAttach.attach_on_start`, and takes the variable out of its environment so nothing the
+DCC starts answers too); the hub, watching the folder, reads the discovery file when it
+appears and works through that sidecar from then on. When the DCC exits the hub goes back
+to its own engine. A hub already attached to a DCC launches others without the variable.
+
+Each action returns
 `DccResult = {action, ok, message, details: string[], work_version_id?, work_id?,
 publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an RPC error.
 
