@@ -177,9 +177,10 @@ does:
    `Vehicles`, then `Shots`, and the `main` task with TM4's eleven categories) and its
    settings, which fill the boxes below. Click **Empty Project** again for this walk-through:
    the steps below build the asset and the shot by hand.
-5. Optional, TM4's project settings: Frame rate `25`, Resolution `1920x1080`, Start frame
-   `1001`, End frame `1100`. Try End frame `900` first: Create Project says the end frame
-   comes before the start frame. Leave a box empty to set nothing.
+5. Optional, **Project metadata**: every key the studio defines, TM4's project settings
+   first. Tick a key to set it (typing in its box ticks it): fps `25`, resolution
+   `1920x1080`, start_frame `1001`, end_frame `1100`. Try end_frame `900` first: Create
+   Project says the end frame comes before the start frame. An unticked key is not set.
 6. Click **Create Project**. The project opens at once, showing "MyShow", with TM4's `main`
    task in the tree (Model, Assembly, LookDev, Rig, Animation, Layout, Lighting, Fx, Comp,
    Temp, Garbage). Right-click the empty space below it, choose **Project Metadata…**: the
@@ -249,6 +250,19 @@ directly under the project. Tick **Everything below** and click a top subproject
 the works of every task under it. Type in the filters above the tree, the works and the
 versions (notes and authors match too), toggle **Mine**, and pick a sort; reopen the hub
 and the sort and chips are as you left them.
+
+To try the dialogs' checks (TM5-158): in **+ Subproject**, type `SH0030?`: the dialog says
+under the name that it cannot contain `?` and **Create** stays grey. Pick a type: the line
+under it says what the type drives. Click **Set its metadata now** to give the new
+subproject its own fps or frame range before it exists. **Edit Task** shows how many works
+each category holds and asks before removing one that has works. Close a dialog after
+typing notes: it asks before throwing them away. In **Settings > Publishing**, set **Notes
+are required** to `always` and **Shortest notes** to `10`: every save and publish dialog
+holds its button until the notes are that long, and the engine refuses shorter ones from a
+DCC or the command line too. In **Projects > Set Project...**, select a folder that is not
+a project yet and click **Make This Folder a Project...**: New Project runs on it and its
+files stay where they are (a drive, your home folder or a folder inside another project
+are refused).
 
 ## Step 6: Bring a file in and edit works and versions
 

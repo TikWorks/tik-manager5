@@ -86,6 +86,12 @@ at the project's root. Tick Everything below to list the works of every task und
 subproject. Each pane has a filter, and the works have Mine, Assigned to me and This DCC
 chips and a sort menu, remembered per project.
 
+The dialogs check names as you type, Save New Work picks the subproject, task and category
+and shows the folder and file it will write before anything is claimed, and the hub's
+project picker can make an existing folder a project in place. `tik init` refuses a drive
+root, your home folder or a folder inside another project unless you pass `--force`.
+Setting `publish.notes_required` to `publish` or `always` makes notes compulsory.
+
 ## Run the hub
 
 Needs Python 3.11+ with PySide6 (`pip install -e ".[dev]" PySide6 pytest-qt`).

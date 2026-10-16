@@ -125,9 +125,13 @@ class ProjectDialog(QDialog):
         background=None,
         current: str = "",
         parent: QWidget | None = None,
+        adopter: Callable[[str], bool] | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Set Project")
+        #: "Make This Folder a Project" (TM5-158): runs New Project on the picked folder;
+        #: True when it made and opened the project.
+        self.adopter = adopter
         self.setModal(True)
         self.resize(980, 520)
         self.settings = settings
@@ -216,6 +220,14 @@ class ProjectDialog(QDialog):
         self.selected_label = QLabel("")
         set_role(self.selected_label, "muted")
         footer.addWidget(self.selected_label, 1)
+        self.adopt_button = QPushButton("Make This Folder a Project...")
+        self.adopt_button.setToolTip(
+            "Turn the selected folder into a Tik Manager project, its files staying where "
+            "they are: pick its structure, metadata and settings as in New Project"
+        )
+        self.adopt_button.clicked.connect(self.adopt_selected)
+        self.adopt_button.setVisible(adopter is not None)
+        footer.addWidget(self.adopt_button)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         self.set_button = QPushButton("Set Project")
@@ -375,6 +387,18 @@ class ProjectDialog(QDialog):
     def _update_selected(self) -> None:
         self.set_button.setEnabled(bool(self._selected))
         self.selected_label.setText(self._selected or "")
+        plain = bool(self._selected) and not is_project(self._selected or "")
+        self.adopt_button.setEnabled(plain)
+        self.set_button.setDefault(not plain)
+
+    def adopt_selected(self) -> None:
+        """Make the selected plain folder a project, then close (it is open by then)."""
+        if not self._selected or self.adopter is None or is_project(self._selected):
+            return
+        if self.adopter(self._selected):
+            self.chosen = self._selected
+            self.settings.save()
+            self.accept()
 
     def _show_message(self, text: str, error: bool = False) -> None:
         self.problem.setText(text)

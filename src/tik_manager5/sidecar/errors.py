@@ -134,6 +134,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     engine_errors.NotConflicted: INVALID_VALUE,
     engine_errors.InvalidTemplate: INVALID_VALUE,
     engine_errors.BatchRefused: INVALID_VALUE,
+    engine_errors.NotesRequired: INVALID_VALUE,
     InvalidSetting: INVALID_VALUE,
     core.ClaimCollision: CLAIM_COLLISION,
     core.ClaimNotOwned: CLAIM_NOT_OWNED,

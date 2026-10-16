@@ -1,0 +1,110 @@
+"""``naming.check``, the save and publish dry runs and ``notes.rule``.
+
+Registered into ``tik_manager5.sidecar.api.REGISTRY`` when ``tik_manager5.sidecar.api`` is
+imported. They back the hub's live checks (TM5-158: a name's problem as it is typed, the
+folder and file a save or publish would write, whether notes are required). Nothing here
+writes or claims a number.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from tik_manager5.engine import naming
+from tik_manager5.engine.errors import InvalidName
+from tik_manager5.engine.locations import plan_new_work, plan_publish, plan_work_version
+from tik_manager5.engine.required_notes import notes_rule
+from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method
+
+_WHAT = ("subproject name", "task name", "category name", "work name", "name")
+
+
+@method(
+    "naming.check",
+    "Whether a typed subproject, task, category or work name can become a folder: ok, or "
+    "the sentence saying why not (the engine's check_name). Needs no project.",
+    (
+        Param("name", "string"),
+        Param("what", "string", required=False, default="name", enum=_WHAT),
+    ),
+    result="{ok, problem}",
+)
+def _naming_check(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    try:
+        naming.check_name(p["name"], p["what"])
+    except InvalidName as exc:
+        text = str(exc)
+        return {"ok": False, "problem": text[:1].upper() + text[1:] + "."}
+    return {"ok": True, "problem": ""}
+
+
+PLAN_RESULT = (
+    "{ok, problem, work_name, folder, file_name, path, abs_folder, abs_path, number, "
+    "existing_work_id?}"
+)
+
+
+@method(
+    "work_versions.plan_new",
+    "Save New Work's dry run: the work's full name (<task>_<category>_<name>), the folder, "
+    "file name and version number it would get (the next version of a live work of that "
+    "name and DCC, else v001), or the problem. Claims nothing.",
+    (
+        HANDLE,
+        Param("category_id", "id"),
+        Param("name", "string"),
+        Param("dcc", "string"),
+        Param("file_format", "string", required=False, nullable=True, default=None),
+    ),
+    result=PLAN_RESULT,
+)
+def _plan_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.authorize("read", p["category_id"])
+        return plan_new_work(engine.ctx, p["category_id"], p["name"], p["dcc"], p["file_format"])
+
+
+@method(
+    "work_versions.plan_next",
+    "Increment Version's and Ingest Version's dry run: the folder, file name and number "
+    "the next work version of a work would get. Claims nothing.",
+    (
+        HANDLE,
+        Param("work_id", "id"),
+        Param("file_format", "string", required=False, nullable=True, default=None),
+    ),
+    result=PLAN_RESULT,
+)
+def _plan_next(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.authorize("read", p["work_id"])
+        return plan_work_version(engine.ctx, p["work_id"], p["file_format"])
+
+
+@method(
+    "publish_versions.plan",
+    "A publish's dry run: the publish version folder and number a publish of this work "
+    "version would get now. Claims nothing.",
+    (HANDLE, Param("work_version_id", "id")),
+    result=PLAN_RESULT,
+)
+def _plan_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.authorize("read", p["work_version_id"])
+        return plan_publish(engine.ctx, p["work_version_id"])
+
+
+@method(
+    "notes.rule",
+    "Whether the project requires notes (publish.notes_required): the shortest note a "
+    "publish or a work version needs, 0 when notes are optional.",
+    (HANDLE, Param("what", "string", enum=("publish", "work_version"))),
+    result="{min_length}",
+)
+def _notes_rule(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"min_length": notes_rule(engine.ctx, p["what"])}

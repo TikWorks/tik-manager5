@@ -2448,8 +2448,10 @@ def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 # Families registered by their own modules: inbox.* and seat.* (external seats'
 # submissions, this machine's seats), project.check_new / project.create and tm4.*
 # (making a project before one is open), settings.* (user, project and studio settings),
-# tracker.* (production trackers) and workflows.* (publish workflows).
+# tracker.* (production trackers) and workflows.* (publish workflows); locations: naming.check,
+# the save and publish dry runs, paths.of and notes.rule (TM5-158, TM5-159).
 from tik_manager5.sidecar import inbox as _inbox  # noqa: E402, F401
+from tik_manager5.sidecar import locations as _locations  # noqa: E402, F401
 from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
 from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401

@@ -391,6 +391,23 @@ _PUBLISH = _keys(
             "tracked as unprotected inputs. forbid: only publishes can be brought in.",
             ("warn", "forbid"),
         ),
+        (
+            "notes_required",
+            "combo",
+            "off",
+            "Notes are required",
+            "off: notes are optional. publish: every publish needs notes (the hub, the DCC "
+            "and the engine refuse one without). always: every new work version too (Save "
+            "New Work, Increment Version, Ingest Version, files copied in).",
+            ("off", "publish", "always"),
+        ),
+        (
+            "notes_min_length",
+            "integer",
+            1,
+            "Shortest notes",
+            "When notes are required: the fewest characters a note must have.",
+        ),
     ],
 )
 

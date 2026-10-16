@@ -74,6 +74,12 @@ same person. The author of a work omits it (and its publish) with `write_work_ve
 `publish.omitted_closes` the engine refuses new works, work versions and publishes under
 an omitted task or work, or on an omitted publish (`Omitted`, a `PermissionDenied`).
 
+Notes (TM5-158) are optional unless the project or studio setting `publish.notes_required`
+says `publish` (every publish version needs `body.notes`) or `always` (every work version
+too), with at least `publish.notes_min_length` characters. The engine refuses shorter
+notes (`NotesRequired`) before a number is claimed, on every path: the hub, a DCC, the
+CLI, an ingest.
+
 Deleting (TM5-148) keeps its reason as a note "Deleted: <reason>". The structure needs
 `configure`; your own work or work version with nothing published from it needs
 `write_work_versions` (action `delete_own`); a publish version, published work and other

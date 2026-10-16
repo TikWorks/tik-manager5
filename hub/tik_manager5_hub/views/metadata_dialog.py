@@ -189,6 +189,8 @@ class MetadataEditor(QWidget):
         self.record_id = record_id
         self.kind = kind
         self.rows: dict[str, _Row] = {}
+        #: Show every value as inherited: the editor stands in for a record not made yet.
+        self.inherit_only = False
         self.definitions: dict[str, md.MetadataDefinition] = {}
         self._defaults: dict[str, str] = {}
 
@@ -259,7 +261,8 @@ class MetadataEditor(QWidget):
         }
         for row in list(self.rows.values()):
             self._drop(row)
-        own = resolved.get("owner_id") == self.record_id
+        # A record not made yet (New Subproject, TM5-158) only inherits its parent's.
+        own = resolved.get("owner_id") == self.record_id and not self.inherit_only
         for item in resolved.get("items", []):
             if not own:
                 item = {**item, "overridden": False}

@@ -607,3 +607,61 @@ def test_unsaved_changes_increment_then_load(maya_window, dialogs, monkeypatch):
     versions = real_call("work_versions.details", work_id=info["anim_work_id"])
     numbers = [v["record"]["body"]["number"] for v in versions["work_versions"]]
     assert max(numbers) == newest + 1
+
+
+def test_save_new_work_picks_where_and_previews_the_path(maya_window, dialogs):
+    """TM5-158: subproject, task and category pickers in Save New Work, and the folder and
+    file name shown live from the engine's dry run."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    layout = next(n for n in window.nodes if n["id"] == info["layout_category_id"])
+    layout_task = next(n for n in window.nodes if n["id"] == layout["parent_id"])
+    seen = {}
+
+    def pick_layout(dialog):
+        seen["start"] = dialog.plan_text.text()
+        fields = dialog.fields
+        assert fields["category"].currentData() == info["anim_category_id"]
+        fields["subproject"].setCurrentIndex(
+            fields["subproject"].findData(layout_task["parent_id"])
+        )
+        fields["task"].setCurrentIndex(fields["task"].findData(layout_task["id"]))
+        fields["category"].setCurrentIndex(fields["category"].findData(layout["id"]))
+        dialog.recheck()
+        seen["moved"] = dialog.plan_text.text()
+
+    dialogs.answers = [{"name": "pickers", "notes": "Picked", "_before": pick_layout}]
+    window.save_new_work()
+    window.settle()
+    assert "v001 of a new work, anim_Animation_pickers" in seen["start"]
+    assert "File: anim_Animation_pickers_v001.ma" in seen["start"]
+    assert "In: " in seen["start"] and "/anim/Animation/maya/" in seen["start"]
+    assert f"{layout_task['name']}_{layout['name']}_pickers_v001.ma" in seen["moved"]
+    work = window.works_panel.selected_work()
+    assert work["parent_id"] == layout["id"]
+
+    shown = {}
+
+    def look(dialog):
+        shown["text"] = dialog.plan_text.text()
+
+    dialogs.answers = [{"notes": "Next", "_before": look}]
+    window.increment_version()
+    window.settle()
+    assert "v002 of" in shown["text"] and "_pickers_v002.ma" in shown["text"]
+
+
+def test_works_menus_follow_the_tab_and_the_dcc(maya_window):
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    blank = [a.text() for a in window.build_works_menu().actions()]
+    assert blank[0] == "Save New Work (the open Maya scene)..."
+    work = window.works_panel.selected_work()
+    texts = [a.text() for a in window.build_work_menu(work).actions()]
+    assert any(t.startswith("Ingest Version") for t in texts)
+    window.works_panel.set_tab(WorksPanel.PUBLISH)
+    window.settle()
+    texts = [a.text() for a in window.build_work_menu(work).actions()]
+    assert not any(t.startswith("Ingest Version") for t in texts)

@@ -18,6 +18,7 @@ from typing import Any
 
 from tik_manager5.engine import AllowAllPolicy, Engine
 from tik_manager5.engine.new_project import (
+    check_adopt_folder,
     check_new_project,
     is_tm4_project,
     parse_project_metadata,
@@ -65,6 +66,24 @@ PARENT = Param(
     "parent_folder", "string", description="Absolute path of the folder the project goes in."
 )
 NAME = Param("name", "string", description="The project's name; its folder is named after it.")
+#: Make an existing folder a project instead (TM5-158): its files stay where they are.
+ADOPT = Param(
+    "folder",
+    "string",
+    required=False,
+    nullable=True,
+    description="An existing folder to make the project (its files stay); parent_folder is "
+    "then ignored. Refused for a drive root, the home folder, a folder inside another "
+    "project and a folder that already is a TM5 or TM4 project.",
+)
+
+
+def _check(p: dict[str, Any]):
+    if p.get("folder"):
+        return check_adopt_folder(p["folder"], p["name"])
+    return check_new_project(p["parent_folder"], p["name"])
+
+
 TM4_PATH = Param("tm4_path", "string", description="Absolute path of the TM4 project folder.")
 DATABASE = Param(
     "database",
@@ -115,11 +134,11 @@ def _tracker_source(spec: Any):
     "for the filesystem>) and whether it can: refused, in plain words, for an empty name, "
     "a folder that is already a TM5 or TM4 project, or a folder that is not empty. Writes "
     "nothing. Needs no open project.",
-    (PARENT, NAME),
+    (PARENT, NAME, ADOPT),
     result="NewProjectCheck",
 )
 def _project_check_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    return check_new_project(p["parent_folder"], p["name"]).to_dict()
+    return _check(p).to_dict()
 
 
 @method(
@@ -156,6 +175,7 @@ def _project_templates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     (
         PARENT,
         NAME,
+        ADOPT,
         Param(
             "metadata",
             "object",
@@ -188,7 +208,7 @@ def _project_templates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "template: Template | null, structure: Record[], sync: SyncResult | null}",
 )
 def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    check = check_new_project(p["parent_folder"], p["name"])
+    check = _check(p)
     if not check.ok:
         raise ProjectNotCreated(
             check.problem or "cannot create the project", data={"code": check.code}

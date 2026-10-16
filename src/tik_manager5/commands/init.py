@@ -17,6 +17,7 @@ from tik_manager5.commands._common import (
 )
 from tik_manager5.core.errors import TikError
 from tik_manager5.engine import Engine
+from tik_manager5.engine.new_project import unsafe_project_folder
 from tik_manager5.engine.templates import apply_template, find_templates
 
 
@@ -34,6 +35,11 @@ def register(subparsers) -> None:
         "Without it the project starts empty",
     )
     parser.add_argument("--user", help="principal id to write as (default: $TIK_USER or login)")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="make it even in a drive root, your home folder or inside another project",
+    )
     parser.set_defaults(func=run)
 
 
@@ -42,6 +48,9 @@ def run(args: argparse.Namespace) -> int:
     meta = metadata_root(args)
     if not args.name.strip():
         raise CommandError("--name must not be empty")
+    unsafe = unsafe_project_folder(root)  # TM5-158: never a drive, home, or inside a project
+    if unsafe is not None and not args.force:
+        raise CommandError(unsafe[1] + " (--force makes it anyway)")
     template = None
     if args.template is not None:
         try:  # read and check the whole template before anything is written

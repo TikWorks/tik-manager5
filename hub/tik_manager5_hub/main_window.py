@@ -433,9 +433,33 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             return None if self.open_project(root) else self.last_problem
 
         dialog = ProjectDialog(
-            self.settings, opener, self.background, self.api.project_root, parent=self
+            self.settings,
+            opener,
+            self.background,
+            self.api.project_root,
+            parent=self,
+            adopter=self.adopt_folder,
         )
         dialog.exec()
+
+    def adopt_folder(self, folder: str) -> bool:
+        """Set Project's "Make This Folder a Project" (TM5-158): New Project's whole flow
+        (structure template, metadata) on an existing folder, then open it."""
+        from tik_manager5_hub.views.new_project import NewProjectDialog
+
+        dialog = NewProjectDialog(
+            self.api,
+            os.path.dirname(os.path.normpath(folder)),
+            parent=self,
+            background=self.background,
+            adopt_folder=folder,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.created:
+            return False
+        root = dialog.created["project_root"]
+        self.open_project(root)
+        self.set_status(f"Made {os.path.basename(os.path.normpath(root))} a project")
+        return True
 
     def open_project(self, root: str, focus: str | None = None) -> bool:
         """Start opening ``root``; it shows where it was left once read. False (and

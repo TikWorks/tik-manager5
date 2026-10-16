@@ -19,6 +19,7 @@ __all__ = [
     "StructureLocked",
     "Omitted",
     "BatchRefused",
+    "NotesRequired",
 ]
 
 
@@ -110,3 +111,8 @@ class BatchRefused(TikError, ValueError):
             if count > 1
             else f"nothing was created: {lines}"
         )
+
+
+class NotesRequired(TikError, ValueError):
+    """The project requires notes on this publish or work version (``publish.notes_required``,
+    TM5-158) and none, or too short ones, were given."""

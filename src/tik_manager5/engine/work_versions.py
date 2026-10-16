@@ -38,6 +38,7 @@ from tik_manager5.engine.publishing import (
     hash_tree,
     inputs_from_paths,
 )
+from tik_manager5.engine.required_notes import check_notes
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -156,6 +157,7 @@ class WorkVersions:
         subprojects, task_name, category_name, dcc, work_name = self.ctx.work_path_names(work)
         names = (subprojects, task_name, category_name, dcc, work_name)
 
+        check_notes(self.ctx, notes, "work_version")  # TM5-158, before a number is claimed
         # Validate names before claiming so a bad name does not burn a number.
         naming.work_file_path(*names, 1, ext)
 

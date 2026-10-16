@@ -47,6 +47,7 @@ from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
 from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.required_notes import check_notes
 from tik_manager5.engine.sequences import describe_folder
 from tik_manager5.store.port import Claim
 
@@ -425,6 +426,7 @@ class Publishing:
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
         checked = check_validations(validations, required)
+        check_notes(self.ctx, notes, "publish")
         publish = self.ctx.get(ticket.publish_id, "publish")
         work_version = self.ctx.get(ticket.work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
@@ -528,6 +530,7 @@ class Publishing:
         ``elements`` may be a callable (the extractors) that receives the package
         directory, writes into it and returns ``(role, path)`` pairs.
         """
+        check_notes(self.ctx, notes, "publish")  # before a number is claimed (TM5-158)
         ticket = self.prepare_publish(work_version_id, principal)
         try:
             spec = elements(ticket.directory) if callable(elements) else elements

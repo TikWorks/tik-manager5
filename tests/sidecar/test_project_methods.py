@@ -378,3 +378,36 @@ def test_save_template_from_an_open_project(rpc, tmp_path, monkeypatch):
     assert [r["body"]["name"] for r in made["structure"] if r["kind"] == "subproject"] == [
         "Assets", "Characters", "Props", "Environment", "Vehicles",
     ]  # fmt: skip
+
+
+# Make This Folder a Project (TM5-158) ---------------------------------------------------
+def test_a_folder_with_files_becomes_a_project_in_place(rpc, tmp_path):
+    folder = tmp_path / "old_show"
+    (folder / "plates").mkdir(parents=True)
+    (folder / "plates" / "a.exr").write_bytes(b"exr")
+    checked = rpc.call(
+        "project.check_new", {"parent_folder": "", "name": "Old Show", "folder": str(folder)}
+    )
+    assert checked["ok"] and checked["project_root"] == str(folder)
+    made = rpc.call(
+        "project.create",
+        {"parent_folder": "", "name": "Old Show", "folder": str(folder), "template": "simple"},
+    )
+    assert made["project_root"] == str(folder) and made["structure"]
+    assert (folder / ".tik").is_dir() and (folder / "plates" / "a.exr").read_bytes() == b"exr"
+    again = rpc.call("project.check_new", {"parent_folder": "", "name": "X", "folder": str(folder)})
+    assert again["code"] == "already_project"
+    inner = folder / "plates"
+    inside = rpc.call("project.check_new", {"parent_folder": "", "name": "X", "folder": str(inner)})
+    assert inside["code"] == "inside_project" and "inside the project" in inside["problem"]
+    nested = rpc.call("project.check_new", {"parent_folder": str(folder), "name": "Nested"})
+    assert nested["code"] == "inside_project"
+
+
+def test_a_drive_root_or_the_home_folder_never_becomes_a_project(tmp_path, monkeypatch):
+    from tik_manager5.engine.new_project import check_adopt_folder
+
+    assert check_adopt_folder(Path(tmp_path.anchor), "Root").code == "drive_root"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert check_adopt_folder(tmp_path, "Home").code == "home_folder"
+    assert check_adopt_folder(tmp_path / "missing", "X").code == "folder_missing"

@@ -304,8 +304,15 @@ Errors: `-32602 ProjectRootNotFound` if the folder does not exist; `-32602` for 
 malformed principal.
 
 #### `project.check_new`
-`{parent_folder: string, name: string}` → `NewProjectCheck`. Needs no open project and
-writes nothing. The hub calls it as the user types in New Project.
+`{parent_folder: string, name: string, folder?: string | null}` → `NewProjectCheck`. Needs
+no open project and writes nothing. The hub calls it as the user types in New Project.
+
+With `folder` (TM5-158, Set Project's "Make This Folder a Project"), that existing folder
+becomes the project as it is: its files stay, `.tik` is added, and `parent_folder` is
+ignored. It is refused for a drive or filesystem root (`drive_root`), the user's home
+folder (`home_folder`), a folder inside another project (`inside_project`, also refused
+for a new project's folder), a missing folder (`folder_missing`) and a folder that already
+is a TM5 or TM4 project. A folder that is not empty is fine.
 
 A new project is the folder `<parent_folder>/<name made safe>`: TM4 names the project
 folder after the project, so TM5 does too. The record keeps the name as typed (trimmed);
@@ -367,6 +374,7 @@ PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {
 |---|---|---|
 | `parent_folder` | string | absolute path of the folder the project goes in |
 | `name` | string | the project's name |
+| `folder?` | string \| null | an existing folder to make the project, as for `project.check_new` |
 | `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts set nothing |
 | `template?` | string \| null | a template `id` or `name` from `project.templates`. Null or absent: no structure |
 | `principal?` | string \| Principal \| null = sidecar default | who creates it |
@@ -1173,6 +1181,47 @@ WorkHit = {
 `{handle, path: string}` → `WorkVersionLocation | null`: the work version whose
 scene file is `path` (absolute). Null when the file is outside the project,
 unknown or its work version is deleted.
+
+### dry runs and live checks (TM5-158)
+
+What the hub's dialogs check while the artist types. None of them writes anything or
+claims a number; the number shown is the one a save or publish would get now.
+
+#### `naming.check`
+`{name: string, what?: "subproject name" | "task name" | "category name" | "work name" |
+"name" = "name"}` → `{ok: boolean, problem: string}`: whether a typed name can become a
+folder (the engine's `check_name`), and the sentence saying why not ("Task name 'a:b'
+cannot contain :."). Needs no project.
+
+#### `work_versions.plan_new`
+`{handle, category_id, name, dcc, file_format?: string | null}` → `Plan & {work_name,
+existing_work_id: Id | null}`: Save New Work's dry run. The work's full name
+(`<task>_<category>_<name>`), and the folder, file name and number its version would get:
+the next version of a live work of that name and DCC (`existing_work_id`), else v001. A
+null `file_format` is a folder work version (no extension).
+
+#### `work_versions.plan_next`
+`{handle, work_id, file_format?: string | null}` → `Plan & {work_name}`: the next work
+version of a work (Increment Version, Ingest Version).
+
+#### `publish_versions.plan`
+`{handle, work_version_id}` → `Plan & {work_name}`: the publish version folder and number
+a publish of this work version would get now (`file_name` is "").
+
+```ts
+Plan = {
+  ok: boolean, problem: string,   // problem: why it cannot happen, a sentence; "" when ok
+  folder: string, file_name: string, path: string,  // relative to the project root (POSIX)
+  abs_folder: string, abs_path: string,             // on this machine
+  number: number                                    // 0 when not ok
+}
+```
+
+#### `notes.rule`
+`{handle, what: "publish" | "work_version"}` → `{min_length: number}`: the shortest note
+the project requires (settings `publish.notes_required`: `off`, `publish` or `always`, and
+`publish.notes_min_length`); 0 when notes are optional. The engine refuses a publish or
+save with shorter notes (`NotesRequired`, code -32007) whatever the client checked.
 
 ### settings (user, project and studio settings)
 

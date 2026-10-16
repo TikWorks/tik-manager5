@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -45,7 +46,7 @@ from tik_manager5_hub.owner import set_owner
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.bundle_dialog import BundleDialog
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
-from tik_manager5_hub.views.dialogs import FormDialog, confirm
+from tik_manager5_hub.views.dialogs import FormDialog, confirm, name_problem
 from tik_manager5_hub.views.display import local_time
 from tik_manager5_hub.views.inventory_dialog import InventoryDialog
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
@@ -65,6 +66,31 @@ SUBPROJECT_TYPES = ("asset", "character", "prop", "sequence", "shot", "episode",
 ASSET_CATEGORIES = ("Model", "Assembly", "LookDev", "Rig")
 SHOT_CATEGORIES = ("Layout", "Animation", "Lighting", "Fx", "Comp")
 SHOT_TYPES = ("shot", "sequence", "episode", "season")
+
+#: What a subproject's type drives (TM5-158), shown under the Type field.
+TYPE_HINTS = {
+    "asset": "Asset: New Task under it ticks the asset categories (Model, Rig, LookDev...), "
+    "its tasks are asset tasks and it shows the asset icon.",
+    "shot": "Shot: New Task under it ticks the shot categories (Layout, Animation, "
+    "Lighting...), its tasks are shot tasks, and the frame range metadata applies.",
+    "global": "Global: shared work (libraries, tools). New Task ticks the asset categories; "
+    "its tasks are global tasks.",
+}
+
+
+def type_hint(subproject_type: str) -> str:
+    """What choosing ``subproject_type`` changes, in a sentence."""
+    kind = str(subproject_type or "").strip().lower()
+    if kind in SHOT_TYPES:
+        hint = TYPE_HINTS["shot"]
+    elif kind == "global":
+        hint = TYPE_HINTS["global"]
+    else:
+        hint = TYPE_HINTS["asset"]
+    if kind and kind not in SUBPROJECT_TYPES:
+        hint = f"{kind} is your own type, treated as an asset. " + hint.split(": ", 1)[1]
+    return hint
+
 
 _IMPACT_WORDS = (
     ("subproject", "subproject", "subprojects"),
@@ -128,9 +154,11 @@ class CategoryPicker(QWidget):
     checking a deleted one restores it. Presets not taken yet show unchecked.
     """
 
-    def __init__(self, presets, checked=(), existing=(), parent=None):
+    def __init__(self, presets, checked=(), existing=(), parent=None, counts=None):
         super().__init__(parent)
         self.boxes: list[tuple[QCheckBox, str | None, bool]] = []
+        #: Live works per category id, shown beside it (TM5-158).
+        self.counts: dict[str, int] = dict(counts or {})
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.grid = QGridLayout()
@@ -153,17 +181,38 @@ class CategoryPicker(QWidget):
         row.addWidget(self.new_name, 1)
         row.addWidget(add)
         layout.addLayout(row)
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        layout.addWidget(self.problem)
 
     def _add(self, label: str, record_id: str | None, deleted: bool, checked: bool) -> None:
-        box = QCheckBox(label + ("  (deleted)" if deleted else ""))
+        count = self.counts.get(record_id or "", 0)
+        extra = (
+            "  (deleted)"
+            if deleted
+            else (f"  ({count} work{'s' if count != 1 else ''})" if count else "")
+        )
+        box = QCheckBox(label + extra)
+        if count:
+            box.setToolTip(f"{count} live work{'s' if count != 1 else ''} in it")
         box.setChecked(checked)
         index = len(self.boxes)
         self.grid.addWidget(box, index // 3, index % 3)
         self.boxes.append((box, record_id, deleted))
 
+    def name_of(self, box: QCheckBox) -> str:
+        return box.text().split("  (")[0]
+
     def _add_typed(self) -> None:
         name = self.new_name.text().strip()
         if not name:
+            return
+        problem = name_problem(name, "category name")
+        self.problem.setText(problem)
+        self.problem.setVisible(bool(problem))
+        if problem:
             return
         for box, _id, _deleted in self.boxes:
             if box.text().split("  (")[0].lower() == name.lower():
@@ -172,6 +221,14 @@ class CategoryPicker(QWidget):
         else:
             self._add(name, None, False, checked=True)
         self.new_name.clear()
+
+    def emptied(self) -> list[tuple[str, int]]:
+        """``(name, works)`` of each live category unticked that holds works."""
+        return [
+            (self.name_of(box), self.counts[record_id])
+            for box, record_id, deleted in self.boxes
+            if record_id and not deleted and not box.isChecked() and self.counts.get(record_id)
+        ]
 
     def changes(self) -> dict[str, list]:
         """``{"create": [names], "delete": [ids], "restore": [ids]}``."""
@@ -252,21 +309,81 @@ class StructureActions:
         return f"In {name}" + (f" / {crumbs}" if crumbs else "")
 
     def new_subproject(self: MainWindow, parent: dict[str, Any] | None) -> None:
+        """New Subproject, with its name checked as it is typed, what its type drives, and
+        its metadata set in the same dialog (TM5-158), written right after it is made."""
+        from tik_manager5_hub.views.metadata_dialog import MetadataEditor
+
         parent = parent or self.tree_panel.root_node()
         if parent is None:
             return
         dialog = FormDialog(self, "New Subproject", self._where(parent), action="Create")
-        dialog.add_text("name", "Name", placeholder="SH0030, Hero, Props...")
-        dialog.add_choice(
+        dialog.add_name(
+            "name", "Name", placeholder="SH0030, Hero, Props...", what="subproject name"
+        )
+        combo = dialog.add_choice(
             "type", "Type", [(t, t) for t in SUBPROJECT_TYPES], "asset", editable=True
         )
-        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
-        dialog.apply = lambda d: self.api.call(
-            "create.subproject",
-            parent_id=parent["id"],
-            name=d.value("name").strip(),
-            subproject_type=str(d.value("type")).strip() or "asset",
+        hint = dialog.add_hint("type_hint", type_hint("asset"))
+        combo.currentTextChanged.connect(lambda text: hint.setText(type_hint(text)))
+        toggle = QPushButton("Set its metadata now \u25b8")
+        toggle.setObjectName("metadata_toggle")
+        toggle.setCheckable(True)
+        set_role(toggle, "small")
+        toggle.setToolTip(
+            "Give the subproject its own fps, resolution, frame range or any key, starting "
+            "from what it inherits"
         )
+        line = QHBoxLayout()
+        line.addWidget(toggle)
+        line.addStretch(1)
+        dialog.body.addLayout(line)
+        editor = MetadataEditor(self.api, parent["id"], "subproject")
+        editor.inherit_only = True
+        editor.hide()
+        editor.changed.connect(dialog.recheck)
+        dialog.add_widget(editor)
+        dialog.metadata_editor = editor
+        state = {"loaded": False}
+
+        def show_metadata(on: bool) -> None:
+            if on and not state["loaded"]:
+                try:
+                    editor.load()
+                except HubError as exc:
+                    dialog.show_problem(f"Could not read the inherited metadata: {exc.message}")
+                    toggle.setChecked(False)
+                    return
+                state["loaded"] = True
+            editor.setVisible(on)
+            toggle.setText("Set its metadata now \u25be" if on else "Set its metadata now \u25b8")
+            dialog.setMinimumWidth(640 if on else 460)
+            dialog.adjustSize()
+
+        toggle.toggled.connect(show_metadata)
+        dialog.show_metadata = show_metadata
+        dialog.validate = lambda d: editor.problem_text() if state["loaded"] else ""
+
+        def apply(d):
+            created = self.api.call(
+                "create.subproject",
+                parent_id=parent["id"],
+                name=d.value("name").strip(),
+                subproject_type=str(d.value("type")).strip() or "asset",
+            )
+            if state["loaded"] and editor.has_changes:
+                editor.record_id = created["id"]
+                try:
+                    editor.apply()
+                except HubError as exc:
+                    raise HubError(
+                        f"Created the subproject, but its metadata was not all set: "
+                        f"{exc.message}. Edit Metadata sets the rest.",
+                        exc.type,
+                        exc.data,
+                    ) from exc
+            return created
+
+        dialog.apply = apply
         if dialog.exec() == QDialog.DialogCode.Accepted:
             created = dialog.result_value or {}
             self.tree_panel.set_nodes(self.nodes)
@@ -298,12 +415,11 @@ class StructureActions:
             where,
             action="Create",
         )
-        dialog.add_text("name", "Name", placeholder="model, anim, light...")
+        dialog.add_name("name", "Name", placeholder="model, anim, light...", what="task name")
         presets, ticked = _presets(parents[0].get("type"), self.category_definitions())
         dialog._label("Categories")
         picker = CategoryPicker(presets, ticked)
         dialog.add_widget(picker)
-        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
 
         def apply(d):
             name = d.value("name").strip()
@@ -344,8 +460,7 @@ class StructureActions:
 
     def new_category(self: MainWindow, task: dict[str, Any]) -> None:
         dialog = FormDialog(self, "New Category", self._where(task), action="Create")
-        dialog.add_text("name", "Name", placeholder="Model, Animation...")
-        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+        dialog.add_name("name", "Name", placeholder="Model, Animation...", what="category name")
         dialog.apply = lambda d: self.api.call(
             "create.category", task_id=task["id"], name=d.value("name").strip()
         )
@@ -356,7 +471,7 @@ class StructureActions:
     def edit_node(self: MainWindow, node: dict[str, Any]) -> None:
         kind = node["kind"]
         dialog = FormDialog(self, f"Edit {kind.title()}", self._where(node), action="Save")
-        name = dialog.add_text("name", "Name", str(node.get("label", "")))
+        name = dialog.add_name("name", "Name", str(node.get("label", "")), what=f"{kind} name")
         locked = str(node.get("locked_by") or "")
         dialog.add_hint(
             "hint",
@@ -387,15 +502,34 @@ class StructureActions:
                 for n in everything
                 if n["kind"] == "category" and n["parent_id"] == node["id"]
             ]
+            mine = {e[1] for e in existing}
+            counts: dict[str, int] = {}
+            for n in everything:
+                if n["kind"] == "work" and n["parent_id"] in mine and not n.get("deleted"):
+                    counts[n["parent_id"]] = counts.get(n["parent_id"], 0) + 1
             parent = next((n for n in self.nodes if n["id"] == node.get("parent_id")), None)
             presets, _ticked = _presets((parent or {}).get("type"), self.category_definitions())
             dialog._label("Categories")
-            picker = CategoryPicker(presets, (), existing)
+            picker = CategoryPicker(presets, (), existing, counts=counts)
             picker.setEnabled(not locked)
             dialog.add_widget(picker)
-        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
 
         def apply(d):
+            if picker is not None and picker.emptied():
+                # Warn before a category that holds works leaves the task (TM5-158).
+                listed = ", ".join(
+                    f"{n} ({c} work{'s' if c != 1 else ''})" for n, c in picker.emptied()
+                )
+                if not confirm(
+                    self,
+                    "Remove categories with works?",
+                    f"Remove {listed} from {node.get('label', '')}?",
+                    "Their works leave the task's lists for everyone. No file is touched, "
+                    "and ticking the category again (Show deleted) brings them back.",
+                    action="Remove",
+                    danger=True,
+                ):
+                    raise HubError("Nothing was saved. Tick the categories again to keep them.")
             label = d.value("name").strip()
             if label != node.get("label"):
                 self.api.call("structure.rename", record_id=node["id"], label=label)
@@ -956,7 +1090,11 @@ class VersionActions:
         if work.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict(work))
             menu.addSeparator()
-        if self.api.dcc and not work.get("deleted"):
+        if (
+            self.api.dcc
+            and not work.get("deleted")
+            and self.works_panel.tab == WorksPanel.WORKS  # a scene goes into a work, not a publish
+        ):
             menu.addAction(
                 f"Ingest Version (the open {display_name(self.api.dcc.get('name'))} scene)",
                 self.ingest_version,
@@ -974,8 +1112,7 @@ class VersionActions:
         dialog = FormDialog(
             self, "Rename work", "Its folder and files keep their name.", action="Save"
         )
-        dialog.add_text("name", "Name", str(work.get("label", "")))
-        dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
+        dialog.add_name("name", "Name", str(work.get("label", "")), what="work name")
         dialog.apply = lambda d: self.api.call(
             "works.rename", work_id=work["id"], label=d.value("name").strip()
         )
@@ -1074,6 +1211,12 @@ class VersionActions:
         """The works list's empty-area menu."""
         menu = QMenu(self)
         has_category = self.selected_category() is not None
+        if self.api.dcc:  # TM4's blank-area menu starts with Save New Work (TM5-158)
+            name = display_name(self.api.dcc.get("name"))
+            menu.addAction(
+                f"Save New Work (the open {name} scene)...", lambda: self.save_new_work()
+            ).setEnabled(has_category)
+            menu.addSeparator()
         menu.addAction("New Work from File...", lambda: self.work_from_file()).setEnabled(
             has_category
         )
@@ -1131,6 +1274,7 @@ class VersionActions:
         about = dialog.add_hint("about")
         name = dialog.add_text("name", "Name", templates[0]["label"])
         dialog.add_notes("notes", "Notes", placeholder="From the template, unless you say more")
+        dialog.require_notes("notes", self.notes_rule("work_version"))
         state = {"label": templates[0]["label"]}
 
         def describe(*_args) -> None:
@@ -1197,6 +1341,7 @@ class VersionActions:
         dialog.add_choice("dcc", "Application", DCC_CHOICES)
         dialog.add_text("vendor", "Delivered by", placeholder="Vendor or client (optional)")
         dialog.add_notes("notes", "Notes")
+        dialog.require_notes("notes", self.notes_rule("work_version"))
         dialog.add_check("publish", "Publish it now as a snapshot (Direct Publish)")
 
         def validate(d):
@@ -1283,7 +1428,13 @@ class VersionActions:
             action="Publish",
         )
         dialog.add_notes("notes", "Notes", placeholder="What is this publish?")
-        dialog.validate = lambda d: "" if d.value("notes").strip() else "Notes are required."
+        dialog.require_notes("notes", max(1, self.notes_rule("publish")))
+        self._add_plan_card(dialog)
+        try:
+            plan = self.api.call("publish_versions.plan", work_version_id=version["id"])
+        except HubError as exc:
+            plan = {"ok": False, "problem": exc.message}
+        dialog.validate = lambda d: self._show_plan(d, plan)
         dialog.apply = lambda values: self.api.call(
             "publish_versions.snapshot",
             work_version_id=version["id"],
@@ -1448,8 +1599,13 @@ class DccActions:
         dialog.background = self.background
         dialog.busy_text = f"{display_name((self.api.dcc or {}).get('name'))} is working..."
         if with_name:
-            dialog.add_text("name", "Name", placeholder="main, blocking, proxy...")
-            dialog.add_hint("preview", "")
+            dialog.add_name(
+                "name",
+                "Name",
+                placeholder="main, blocking, proxy...",
+                what="work name",
+                optional=True,
+            )
         if with_format:
             formats, default = self._formats()
             if len(formats) > 1:
@@ -1457,7 +1613,157 @@ class DccActions:
             else:
                 dialog.add_hint("format", default)
         dialog.add_notes("notes", "Notes", placeholder="What changed in this version?")
+        dialog.require_notes("notes", self.notes_rule("work_version"))
+        self._add_plan_card(dialog)
         return dialog
+
+    def notes_rule(self: MainWindow, what: str) -> int:
+        """The shortest notes the project requires on ``what`` (TM5-158); 0: optional."""
+        try:
+            return int(self.api.call("notes.rule", what=what).get("min_length") or 0)
+        except HubError:  # an older sidecar: the engine still checks
+            return 0
+
+    def _add_plan_card(self: MainWindow, dialog: FormDialog) -> None:
+        """Where the save or publish writes, shown live (TM5-158): a card under the fields
+        that ``_show_plan`` fills from a dry run."""
+        card = QFrame()
+        card.setObjectName("plan_card")
+        set_role(card, "card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(2)
+        heading = QLabel("WRITES")
+        set_role(heading, "section")
+        lay.addWidget(heading)
+        text = QLabel("")
+        text.setObjectName("plan_text")
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(text)
+        dialog.add_widget(card)
+        dialog.plan_text = text
+        dialog.plan_card = card
+
+    def _show_plan(self: MainWindow, dialog: FormDialog, plan: dict[str, Any] | None) -> str:
+        """Fill the dialog's plan card; the plan's problem, or ""."""
+        text = getattr(dialog, "plan_text", None)
+        card = getattr(dialog, "plan_card", None)
+        if card is not None:
+            card.setVisible(plan is not None)
+        if plan is None:
+            if text is not None:
+                text.setText("")
+            return ""
+        if not plan.get("ok"):
+            problem = str(plan.get("problem") or "It cannot be saved here.")
+            if text is not None:
+                text.setText(problem)
+            return problem
+        number = int(plan.get("number") or 0)
+        if plan.get("file_name"):
+            if "existing_work_id" in plan:
+                what = (
+                    f"v{number:03d}, the next version of the work {plan.get('work_name')}"
+                    if plan.get("existing_work_id")
+                    else f"v{number:03d} of a new work, {plan.get('work_name')}"
+                )
+            else:
+                what = f"v{number:03d} of {plan.get('work_name')}"
+            lines = [what, f"File: {plan.get('file_name')}", f"In: {plan.get('abs_folder')}"]
+        else:
+            lines = [f"Publish version v{number:03d}", f"In: {plan.get('abs_folder')}"]
+        lines.append("The number is claimed when the files are written.")
+        if text is not None:
+            text.setText("\n".join(lines))
+        return ""
+
+    def _structure_pickers(self: MainWindow, dialog: FormDialog, category: dict[str, Any]):
+        """Subproject, Task and Category pickers (TM5-158), starting at ``category``: the
+        work goes where they point. Returns a function giving the chosen category id."""
+        nodes = {n["id"]: n for n in self.nodes}
+
+        def live(n: dict[str, Any]) -> bool:
+            return not n.get("deleted") and n.get("status") != "omitted"
+
+        tasks = [n for n in self.nodes if n["kind"] == "task" and live(n)]
+        categories = [n for n in self.nodes if n["kind"] == "category" and live(n)]
+        with_categories = {c["parent_id"] for c in categories}
+        tasks = [t for t in tasks if t["id"] in with_categories]
+        holders = sorted(
+            {t["parent_id"] for t in tasks},
+            key=lambda i: (
+                self.breadcrumb(i).lower() if nodes.get(i, {}).get("kind") != "project" else ""
+            ),
+        )
+
+        def holder_text(node_id: str) -> str:
+            node = nodes.get(node_id) or {}
+            return (
+                "(the project root)" if node.get("kind") == "project" else self.breadcrumb(node_id)
+            )
+
+        task = nodes.get(category.get("parent_id") or "") or {}
+        # One row: where the work goes reads left to right, as its folder does.
+        dialog._label("Goes in")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(2)
+        boxes = []
+        for column, (key, text) in enumerate(
+            (("subproject", "Subproject"), ("task", "Task"), ("category", "Category"))
+        ):
+            caption = QLabel(text)
+            set_role(caption, "muted")
+            box = QComboBox()
+            box.setObjectName(key)
+            box.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            box.setMinimumContentsLength(8)
+            box.currentIndexChanged.connect(dialog.recheck)
+            grid.addWidget(caption, 0, column)
+            grid.addWidget(box, 1, column)
+            grid.setColumnStretch(column, 2 if key == "subproject" else 1)
+            dialog.fields[key] = box
+            boxes.append(box)
+        dialog.body.addLayout(grid)
+        sub, task_box, category_box = boxes
+        for label, data in [(holder_text(h), h) for h in holders]:
+            sub.addItem(label, data)
+        start = sub.findData(task.get("parent_id"))
+        sub.setCurrentIndex(max(0, start))
+
+        def fill(box, items, current) -> None:
+            box.blockSignals(True)
+            box.clear()
+            for label, data in items:
+                box.addItem(label, data)
+            index = box.findData(current)
+            box.setCurrentIndex(index if index >= 0 else 0)
+            box.blockSignals(False)
+
+        def fill_categories(*_args) -> None:
+            chosen = task_box.currentData()
+            items = [
+                (str(c.get("label", "")), c["id"]) for c in categories if c["parent_id"] == chosen
+            ]
+            fill(category_box, items, category["id"])
+            dialog.recheck()
+
+        def fill_tasks(*_args) -> None:
+            chosen = sub.currentData()
+            items = sorted(
+                ((str(t.get("label", "")), t["id"]) for t in tasks if t["parent_id"] == chosen),
+                key=lambda x: x[0].lower(),
+            )
+            fill(task_box, items, task.get("id"))
+            fill_categories()
+
+        sub.currentIndexChanged.connect(fill_tasks)
+        task_box.currentIndexChanged.connect(fill_categories)
+        fill_tasks()
+        return lambda: category_box.currentData()
 
     def _after_scene_action(self: MainWindow, result: dict[str, Any], status: str) -> None:
         self.refresh_dcc_state()
@@ -1479,41 +1785,71 @@ class DccActions:
         self.save_new_work(selection=True)
 
     def save_new_work(self: MainWindow, selection: bool = False) -> None:
+        """TM4's Save New Work, with the subproject, task and category picked in the dialog
+        and the full folder and file name shown as the name is typed (TM5-158)."""
         category = self.selected_category()
         if category is None or not self.api.dcc:
             return
         if selection and not self.can_save_selection():
             return
-        task = next((n for n in self.nodes if n["id"] == category["parent_id"]), {})
         title = "Export Selection as Work" if selection else "Save New Work"
         # Save New Work sets the scene's fps and ranges itself; only the versions remain.
         if not run_preflight(self, "new_work", category["id"], skip_fixable=not selection):
             return
-        dialog = self._scene_dialog(
+        dialog = FormDialog(
+            self,
             title,
-            self.breadcrumb(category["id"]),
-            "Export" if selection else "Save",
-            with_name=True,
+            "Where the work goes, and its name.",
+            action="Export" if selection else "Save",
         )
+        dialog.background = self.background
+        dialog.busy_text = f"{display_name((self.api.dcc or {}).get('name'))} is working..."
+        chosen = self._structure_pickers(dialog, category)
+        dialog.add_name(
+            "name", "Name", placeholder="main, blocking, proxy...", what="work name", optional=True
+        )
+        formats, default = self._formats()
+        if len(formats) > 1:
+            dialog.add_choice("format", "File format", [(f, f) for f in formats], default)
+        else:
+            dialog.add_hint("format", default)
+        dialog.add_notes("notes", "Notes", placeholder="What changed in this version?")
+        dialog.require_notes("notes", self.notes_rule("work_version"))
         if selection:
             dialog.add_hint(
                 "about",
                 "Only what is selected is saved, as the work's next version. The open scene "
                 "keeps its name and any unsaved changes.",
             )
-        _formats, default = self._formats()
-        prefix = f"{task.get('name', '')}_{category.get('name', '')}"
+        self._add_plan_card(dialog)
+        dcc = str((self.api.dcc or {}).get("name") or "")
 
         def validate(d):
-            typed = d.value("name").strip()
-            d.fields["preview"].setText(f"The work will be named {prefix}_{typed or '...'}")
-            return ""
+            category_id = chosen()
+            if not category_id:
+                self._show_plan(d, None)
+                return "Pick a category."
+            typed = d.fields["name"].text()
+            if typed.strip() and name_problem(typed, "work name"):
+                self._show_plan(d, None)
+                return ""  # the name's own problem shows under it
+            try:
+                plan = self.api.call(
+                    "work_versions.plan_new",
+                    category_id=category_id,
+                    name=d.value("name").strip(),
+                    dcc=dcc,
+                    file_format=d.value("format") or default or None,
+                )
+            except HubError as exc:
+                return self._show_plan(d, {"ok": False, "problem": exc.message})
+            return self._show_plan(d, plan)
 
         dialog.validate = validate
         dialog.apply = lambda d: _ok(
             self.api.call(
                 "dcc.save_selection_as_work" if selection else "dcc.save_new_work",
-                category_id=category["id"],
+                category_id=d.value("category"),
                 name=d.value("name").strip(),
                 notes=d.value("notes").strip(),
                 file_format=d.value("format") or default,
@@ -1522,6 +1858,23 @@ class DccActions:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             done = "Exported the selection" if selection else "Saved the new work"
             self._after_scene_action(dialog.result_value or {}, done)
+
+    def _plan_next(self: MainWindow, dialog: FormDialog, work_id: str | None, default: str):
+        """Show the next work version of ``work_id`` in the dialog as it changes."""
+
+        def validate(d) -> str:
+            if not work_id:
+                return ""
+            fmt = d.value("format") if "format" in d.fields else default
+            try:
+                plan = self.api.call(
+                    "work_versions.plan_next", work_id=work_id, file_format=fmt or default or None
+                )
+            except HubError as exc:
+                return self._show_plan(d, {"ok": False, "problem": exc.message})
+            return self._show_plan(d, plan)
+
+        dialog.validate = validate
 
     def increment_version(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")
@@ -1540,6 +1893,7 @@ class DccActions:
             return
         dialog = self._scene_dialog("Increment Version", str(ctx.get("label", "")), "Save")
         _formats, default = self._formats()
+        self._plan_next(dialog, ctx.get("work_id"), default)
         dialog.apply = lambda d: _ok(
             self.api.call(
                 "dcc.increment_version",
@@ -1559,6 +1913,7 @@ class DccActions:
         where = f"{self.breadcrumb(work['parent_id'])} / {work.get('label', '')}"
         dialog = self._scene_dialog("Ingest Version", where, "Save")
         _formats, default = self._formats()
+        self._plan_next(dialog, work["id"], default)
         dialog.apply = lambda d: _ok(
             self.api.call(
                 "dcc.ingest_version",
@@ -1720,6 +2075,8 @@ class DccActions:
         if not ctx:
             return
         window = PublishWindow(self.api, self.background, parent=self)
+        window.work_version_id = ctx.get("work_version_id")  # its folder shows (TM5-158)
+        window.notes_min = self.notes_rule("publish")
         window.load()
         if window.exec() == QDialog.DialogCode.Accepted and window.result:
             self._after_scene_action(window.result, "Published")
