@@ -105,3 +105,76 @@ def _local_mark_host_lost(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     with project.lock:
         written = _checked(engine.mark_host_lost, p["host"], p["reason"] or "")
         return {"annotations": [record_dict(r) for r in written]}
+
+
+def _roots(api: SidecarApi) -> list[str]:
+    """Every open project's folder: a Local Cache Folder may be inside none of them."""
+    with api._lock:
+        return [str(p.project_root) for p in api._projects.values()]
+
+
+def check_folder(api: SidecarApi, p: dict[str, Any], folder: str) -> dict[str, Any]:
+    from tik_manager5.engine.settings import studio_folder
+    from tik_manager5.localization.area import check_cache_folder, free_space
+
+    studio = None
+    if p.get("handle"):
+        found = api.project(p["handle"]).engine.studio()
+        studio = found.folder if found is not None else None
+    else:
+        studio = studio_folder()
+    problems = check_cache_folder(folder, project_roots=_roots(api), studio_folder=studio)
+    return {"folder": folder, "problems": problems, "free_bytes": free_space(folder)}
+
+
+@method(
+    "local.check_folder",
+    "Check a folder as this machine's Local Cache Folder: writable, free space, not inside "
+    "a project, the studio folder or a Dropbox/Drive/OneDrive/Syncthing folder. Created "
+    "when missing.",
+    (
+        Param("handle", "string", required=False, nullable=True, default=None),
+        Param("folder", "string"),
+    ),
+    result="{folder, problems: string[], free_bytes: integer | null}",
+)
+def _local_check_folder(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return check_folder(api, p, p["folder"])
+
+
+@method(
+    "local.status",
+    "The localization in effect for this person (in the open project with a handle), the "
+    "project's policy, this machine's Local Cache Folder with its problems and free space, "
+    "and this project's area.",
+    (Param("handle", "string", required=False, nullable=True, default=None),),
+    result="LocalStatus",
+)
+def _local_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.settings import UserSettings, resolve
+    from tik_manager5.localization.area import default_cache_folder
+    from tik_manager5.localization.policy import effective
+
+    if p.get("handle"):
+        project, engine = _engine(api, p)
+        with project.lock:
+            found = engine.localization(fresh=True)
+            settings = engine.settings()
+            area = engine.local_area()
+            folder = str(engine.local.folder)
+            unsent = len(engine.unsent_versions(engine.ctx.host))
+    else:
+        settings = resolve(user=UserSettings.load())
+        found = effective(settings, None)
+        area, folder, unsent = None, found.cache_folder, 0
+    checked = check_folder(api, p, folder)
+    return {
+        "effective": found.to_dict(),
+        "policy_cache_publishes": bool(settings.get("localization", "cache_publishes", False)),
+        "default_folder": str(default_cache_folder()),
+        "folder": folder,
+        "problems": checked["problems"],
+        "free_bytes": checked["free_bytes"],
+        "area": None if area is None else {"root": str(area.root), "exists": area.exists()},
+        "unsent_here": unsent,
+    }

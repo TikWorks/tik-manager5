@@ -119,6 +119,13 @@ def _apply_one(api: SidecarApi, p: dict[str, Any], scope, section, key, value) -
         st.check_value(section, key, value, scope)
     else:
         st.section(section)
+    if scope == "user" and (section, key) == ("local_cache", "cache_folder") and value:
+        # The Local Cache Folder is checked when it is set (decision 0014).
+        from tik_manager5.sidecar.local import check_folder
+
+        problems = check_folder(api, p, str(value))["problems"]
+        if problems:
+            raise InvalidParams(" ".join(problems))
     if scope == "user":
         user = UserSettings.load()
         if value is None:

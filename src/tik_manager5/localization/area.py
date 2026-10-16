@@ -244,6 +244,8 @@ def check_cache_folder(
             break
     if any((p / ".stfolder").exists() for p in (path, *path.parents)):
         problems.append(f"{path} is inside a Syncthing folder. Pick one that stays here.")
+    if problems:
+        return problems  # never create a folder in a place it must not be
     try:
         path.mkdir(parents=True, exist_ok=True)
         probe = path / f".tik-probe-{secrets.token_hex(4)}"

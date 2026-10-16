@@ -107,4 +107,9 @@ project opens once it has been imported with `tik import-tm4`. A DCC's "Open hub
 hub with `TIK_HUB_PYTHON`, else the Python an installer put beside it, else the DCC's own
 Python when it has 3.11+ and PySide6; `TIK_HUB_COMMAND` replaces the whole command.
 
+Local work (TM4's Localization, decision 0014): with the project's Localization Policy
+allowing it, an artist turns on Settings > User > Localization and works in a Local Cache
+Folder on their own disk; only what is needed is sent to the project folder.
+`tik local status PROJECT_ROOT` shows what is in effect and where each value comes from.
+
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.

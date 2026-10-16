@@ -40,7 +40,7 @@ def _item(window, section, key):
 def test_without_a_project_only_user_pages_open(qtbot, window):
     dialog = _dialog(qtbot, window)
     nav = _nav(dialog)
-    assert nav["User"] == ["General", "DCC Applications", "Viewers"]
+    assert nav["User"] == ["General", "DCC Applications", "Viewers", "Localization"]
     assert nav["Project"] == ["Open a project to change its settings."]
     assert nav["Studio"][0].startswith("Pick a studio folder")
     assert dialog.current_page() == "user/general"
@@ -108,6 +108,7 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
         "Categories",
         "Metadata",
         "Plugin Settings",
+        "Localization Policy",
     ]
 
     # A studio category for asset tasks, and the project archives Temp.

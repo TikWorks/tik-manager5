@@ -1025,6 +1025,15 @@ class SettingsDialog(QDialog):
             self._add_page(
                 user, "user/viewers", "Viewers", _KeysPage(self, "user", sections["viewers"], items)
             )
+        if "local_cache" in sections:  # Localization (decision 0014)
+            from tik_manager5_hub.views.localization_page import LocalizationPage
+
+            self._add_page(
+                user,
+                "user/localization",
+                sections["local_cache"]["label"],
+                LocalizationPage(self, sections["local_cache"], items, where.get("user", "")),
+            )
 
         groups = (
             ("project", "Project", project["name"] if project else "", project is not None),
@@ -1051,7 +1060,15 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
-            for name in ("preview", "checks", "publish", "categories", "metadata", "plugins"):
+            for name in (
+                "preview",
+                "checks",
+                "publish",
+                "categories",
+                "metadata",
+                "plugins",
+                "localization",
+            ):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:
                     continue

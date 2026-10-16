@@ -564,6 +564,24 @@ python hub\run_hub.py C:\TikTest\InboxGateway\jane-sandbox
 8. Close the gateway's window (or press Ctrl+Z, then Enter, in it). Reopen Jane's sandbox:
    the banner says the gateway is unreachable and shows the states as last pulled.
 
+## Step 14: Local work (Localization) (optional)
+
+Artists can work in a folder on their own disk (the **Local Cache Folder**) and send only
+what is needed to the project folder on the share. This saves space, time and bandwidth.
+
+1. Open your test project in the hub and click **Settings**. Under **Project**, click
+   **Localization Policy** and set **Localization** to `optional`. Click **Apply**.
+2. Under **User**, click **Localization**. **Local Cache Folder** already shows a folder on
+   this machine (`%LOCALAPPDATA%\Tik\files`) and how much space is free. The options below
+   it are greyed out.
+3. Type `C:\Users\<you>\Dropbox\tik` into **Local Cache Folder** and press Tab: a red
+   sentence says it is inside a Dropbox folder. Clear the field again.
+4. Set **This project** to **On for this project**: Cache Work Files and the rest turn on.
+   **Cache Publish Files** stays greyed out: the project's policy keeps publishes at the
+   studio. Click **OK**.
+5. In a Command Prompt: `tik local status C:\TikTest\Demo` prints "Localization: on", every
+   localization setting and where its value comes from.
+
 ---
 
 ## If something goes wrong

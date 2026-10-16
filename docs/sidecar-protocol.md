@@ -1912,6 +1912,21 @@ reach the file, and `reason` says so in a sentence. A `StorageState` is `{storag
 where, host, owner, unsent, requests, badge, tooltip}`, from records alone.
 `work_versions.details` and `publish_versions.details` carry one as `storage`.
 
+#### `local.status`
+`{handle?: string | null}` → `{effective, policy_cache_publishes, default_folder, folder,
+problems, free_bytes, area: {root, exists} | null, unsent_here}`. `effective` is the
+localization in effect (`{policy, enabled, locked, cache_works, cache_publishes,
+publish_staging, send_source_on_publish, auto_send_latest, max_unsent_days,
+keep_local_after_send, pull_on_open, cache_limit_gb, cache_folder, source, reason}`): the
+artist's `local_cache` choice clamped by the project's or studio's `localization` policy.
+`source` says where the choice comes from (`policy`, `project`, `switch`, `default`).
+
+#### `local.check_folder`
+`{handle?, folder: string}` → `{folder, problems: string[], free_bytes}`. Checks a folder as
+the Local Cache Folder (created when missing): writable, free space, not inside an open
+project, the studio folder or a sync tool's folder. `settings.set`/`settings.apply` run the
+same check when `local_cache.cache_folder` is set and refuse it with the sentences.
+
 #### `local.locate`
 `{handle, record_id: Id, role?: string | null}` → `Location`. A publish version's element by
 `role`, else its entry.
