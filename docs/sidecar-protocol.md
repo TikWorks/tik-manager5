@@ -1237,6 +1237,39 @@ its package. `link` is `tik://<project id>/<record id>`, which survives renames 
 `local` is the local copy's folder once local work exists; null now. `tik path` prints the
 same from the command line.
 
+### the Info view and continuing a version (TM5-160)
+
+#### `records.info`
+`{handle, record_id}` → `RecordInfo`: everything about one record, for the hub's Info view
+and its Copy as JSON.
+
+```ts
+RecordInfo = {
+  envelope: {kind, id, parent_id, schema_version, created_by, created_at, host, revision},
+  label: string,
+  written: Written,          // who wrote the record
+  body: object, meta: object,// as written (meta.tm4 for an imported TM4 record)
+  current: {[field]: any},   // each annotated field's current value (not notes)
+  history: (Written & {id, field, value, current: boolean, conflicted: boolean})[],
+  references: {role: "under" | "continued from" | "worked from publish version" |
+               "published from" | "input", id, kind: string | null, label}[],
+  where: PathsOf | null      // paths.of
+}
+Written = {actor: string, seq: number | null, by: string, host: string, clock: string}
+```
+
+`clock` is the writer's clock (`created_at` as the machine that wrote it read it), labelled
+so in the hub. `actor` and `seq` are the writer's own event count, which orders one
+writer's records; `seq` is null for a record no event names (found by a scan). `history`
+is every annotation on the record (notes, labels, deletes, live, promote, metadata),
+sorted by field, then actor, then seq: never across machines by clock.
+
+#### `work_versions.continue_from`
+`{handle, work_version_id, notes?: string = ""}` → `Record`: TM4's "save as new version"
+from an old one. The old work version's file or folder is copied, verified by sha256, as
+the next work version of its work, `derived_from` the old one. The project's notes rule
+applies (`NotesRequired`); a missing file is `SourceFileError`.
+
 ### settings (user, project and studio settings)
 
 What Tik Manager 4's Settings dialog holds, at three scopes, nearest first: **user** (this

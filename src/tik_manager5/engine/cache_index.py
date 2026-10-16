@@ -112,6 +112,10 @@ class CacheIndex:
             if r.body.get("field") == field
         ]
 
+    def event_of(self, record_id: str) -> tuple[str, int | None]:
+        self.get(record_id)  # raises RecordNotFound
+        return self.cache.event_of(record_id)
+
     def notes(self, record_id: str) -> list[Record]:
         return [
             r

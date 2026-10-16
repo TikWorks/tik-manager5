@@ -508,6 +508,19 @@ class Engine:
             template={"id": template.id, "scope": template.scope, "label": template.label},
         )
 
+    def continue_from(self, work_version_id: str, notes: str = "") -> Record:
+        """Save an old work version as the next one of its work (``derived_from`` it), a
+        verified copy of its file or folder (TM5-160)."""
+        return self.works.continue_from(self.principal, work_version_id, notes)
+
+    def record_info(self, record_id: str) -> dict[str, Any]:
+        """Everything about a record for the Info view (``engine.record_info``): envelope,
+        body, meta, who wrote it (actor, seq, the writer's clock), its annotation history,
+        the records it names and where it is on disk."""
+        from tik_manager5.engine.record_info import record_info
+
+        return record_info(self.ctx, self.get(record_id))
+
     def publish_snapshot(
         self,
         work_version_id: str,

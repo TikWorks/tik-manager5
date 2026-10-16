@@ -109,6 +109,12 @@ class IndexPort(Protocol):
 
     def notes(self, record_id: str) -> list[Record]: ...
 
+    def event_of(self, record_id: str) -> tuple[str, int | None]:
+        """(actor, seq) of the record's ``record.created`` event: the writer and its own
+        count, which order one writer's records. ``created_by@host`` and None when no
+        event names it (found by a scan)."""
+        ...
+
     def metadata_keys(self, target_id: str) -> list[str]:
         """Keys with at least one ``metadata.<key>`` annotation on the target, sorted. The
         latest of them may be null (unset): resolve each with ``value``."""
@@ -375,6 +381,14 @@ class ProjectIndex:
     def notes(self, record_id: str) -> list[Record]:
         """Every note annotation (notes are a log, not a single value)."""
         return self.annotations(record_id, "note")
+
+    def event_of(self, record_id: str) -> tuple[str, int | None]:
+        record = self.get(record_id)
+        with self._lock:
+            pos = self._event_pos.get(record_id)
+        return annotation_actor(
+            record.created_by, record.host, (pos.actor, pos.seq) if pos else None
+        )
 
     def is_deleted(self, record_id: str) -> bool:
         return self.value(record_id, "deleted", False) is True

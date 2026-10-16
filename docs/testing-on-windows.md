@@ -273,6 +273,15 @@ element's path). Rename `Hero` to `Heroine` and **Open folder** still opens
 From a terminal, `tik path C:\Projects\MyShow Assets/Hero/model` prints the same folder
 (`--file`, `--id`, `--link`, `--json`, `--version N`).
 
+To try the version Info view (TM5-160): pick a version and click **Info** beside its number
+(or right-click it, **Info...**). It shows who saved it, on which workstation, with which
+application and version, when (the writer's clock, and that writer's change number), every
+field of the record (meta.tm4 for an imported TM4 version), the History tab with every
+note, delete, live and promote, and the Links tab. **Copy as JSON** copies all of it for a
+support ticket. Right-click an old work version and pick **Continue from This Version...**:
+the dialog shows the number it will get; the new version is a copy of the old file, and its
+Info says "continued from" the old one.
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any

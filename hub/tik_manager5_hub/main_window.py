@@ -40,6 +40,7 @@ from tik_manager5_hub.dccs import display_name, normalise_dcc
 from tik_manager5_hub.locate import LocateActions
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.version_info import VersionInfoActions
 from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
@@ -65,7 +66,9 @@ def _type_card(path_or_ext: str) -> str:
     return ext.upper()[:6]
 
 
-class MainWindow(StructureActions, VersionActions, DccActions, LocateActions, QMainWindow):
+class MainWindow(
+    StructureActions, VersionActions, DccActions, LocateActions, VersionInfoActions, QMainWindow
+):
     def __init__(
         self,
         api: HubApi,
@@ -282,6 +285,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, LocateActions, QM
         self.details.open_requested.connect(self.open_version)
         self.details.reveal_requested.connect(self.reveal_path)
         self.details.edit_notes_requested.connect(self.edit_notes)
+        self.details.info_requested.connect(self.show_info)
         self.details.import_requested.connect(self.import_publish)
         self.details.ingest_requested.connect(self.ingest_element)
         self.details.bundle_requested.connect(self.ingest_pieces)

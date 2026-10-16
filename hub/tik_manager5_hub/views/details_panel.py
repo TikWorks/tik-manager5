@@ -154,6 +154,8 @@ class DetailsPanel(QFrame):
     open_requested = Signal(object)
     reveal_requested = Signal(str)
     edit_notes_requested = Signal(object)
+    #: Every field of the version, its history and links (TM5-160).
+    info_requested = Signal(object)
     import_requested = Signal(object, bool)
     #: Bring one element in: (publish version, element, ingestor name, "import" or "reference").
     ingest_requested = Signal(object, object, str, str, object)
@@ -341,7 +343,13 @@ class DetailsPanel(QFrame):
             line.addStretch(1)
             self.body.addLayout(line)
 
-    def _title(self, caption: str, number: str, badges: list[tuple[str, str]]) -> None:
+    def _title(
+        self,
+        caption: str,
+        number: str,
+        badges: list[tuple[str, str]],
+        version: dict[str, Any] | None = None,
+    ) -> None:
         self.body.addWidget(_label(caption, "muted"))
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -349,6 +357,13 @@ class DetailsPanel(QFrame):
         for text, role in badges:
             row.addWidget(_label(text, role, wrap=False))
         row.addStretch(1)
+        if version is not None:
+            info = QPushButton("Info")
+            info.setObjectName("version_info")
+            set_role(info, "small")
+            info.setToolTip("Every field of this version, its history and what it links to")
+            info.clicked.connect(lambda: self.info_requested.emit(version))
+            row.addWidget(info)
         self.body.addLayout(row)
 
     def show_nothing(self, text: str = "Pick a version to see its details.") -> None:
@@ -367,7 +382,7 @@ class DetailsPanel(QFrame):
         body = record.get("body") or {}
         self._preview(version)
         badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
-        self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
+        self._title(str(work.get("label", "")), version.get("number_text", ""), badges, version)
         self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
         self.body.addSpacing(8)
 
@@ -468,7 +483,7 @@ class DetailsPanel(QFrame):
         record = version.get("record") or {}
         self._preview(version)
         badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
-        self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
+        self._title(str(work.get("label", "")), version.get("number_text", ""), badges, version)
         self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
         self.body.addSpacing(8)
 

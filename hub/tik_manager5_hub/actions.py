@@ -1169,6 +1169,10 @@ class VersionActions:
                     ).setEnabled(not deleted)
             snapshot = menu.addAction("Publish Snapshot...", lambda: self.publish_snapshot(version))
             snapshot.setEnabled(not deleted and version.get("scene_exists") is not False)
+            go_on = menu.addAction(  # TM5-160
+                "Continue from This Version...", lambda: self.continue_from(version)
+            )
+            go_on.setEnabled(not deleted and version.get("scene_exists") is not False)
         else:
             if self.api.dcc:
                 menu.addAction("Import", lambda: self.import_publish(version, False))
@@ -1191,6 +1195,7 @@ class VersionActions:
                     lambda p=path: QGuiApplication.clipboard().setText(p),
                 )
         menu.addSeparator()
+        menu.addAction("Info...", lambda: self.show_info(version))  # TM5-160
         menu.addAction("Edit notes...", lambda: self.edit_notes(version))
         menu.addAction("Dependencies...", lambda: self.show_dependencies(version))
         self.add_thumbnail_menu(menu, version)

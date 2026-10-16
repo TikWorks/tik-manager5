@@ -94,6 +94,9 @@ Setting `publish.notes_required` to `publish` or `always` makes notes compulsory
 Every tree node, work and version has Open folder and a Copy menu (folder, file, id,
 `tik://` link); `tik path ROOT Assets/Hero/model` prints the same folder, and a renamed
 record still gives its real one.
+A version's **Info** shows every field of its record, its history and what it links to
+(Copy as JSON for support), and **Continue from This Version** saves an old work version
+as the next one.
 
 ## Run the hub
 
