@@ -141,6 +141,9 @@ class MayaHandler(DccHandler):
         if cmds.about(batch=True):
             return False  # no viewport to playblast in batch mode
         frame = cmds.currentTime(query=True)
+        # The thumbnail follows a save; setting the image format (even back to what it
+        # was) dirties the scene, so a scene that was clean is marked clean again.
+        was_modified = bool(cmds.file(query=True, modified=True))
         stored = cmds.getAttr("defaultRenderGlobals.imageFormat")
         cmds.setAttr("defaultRenderGlobals.imageFormat", _JPEG_IMAGE_FORMAT)
         try:
@@ -157,6 +160,8 @@ class MayaHandler(DccHandler):
             )
         finally:
             cmds.setAttr("defaultRenderGlobals.imageFormat", stored)
+            if not was_modified:
+                cmds.file(modified=False)
         return True
 
     # -- timeline ---------------------------------------------------------------------

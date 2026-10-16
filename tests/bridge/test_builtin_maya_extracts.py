@@ -125,6 +125,7 @@ class FakeCmds:
         self._log("AbcExport", (), {"j": j})
         tokens = shlex.split(j)
         Path(tokens[tokens.index("-file") + 1]).write_bytes(b"abc")
+        self.modified = True  # Maya's AbcExport marks the scene modified
 
     def mayaUSDExport(self, **kwargs):  # noqa: N802
         self._log("mayaUSDExport", (), kwargs)
@@ -420,6 +421,16 @@ def test_alembic_puts_time_back(registry, maya, tmp_path):
     assert extract_with(plugin, out, context).state == "ok"
     assert cmds.time == 1042.0
     assert cmds.ranges["minTime"] == 1001.0
+
+
+@pytest.mark.parametrize("was_modified", [False, True])
+def test_alembic_keeps_the_modified_flag(registry, maya, tmp_path, was_modified):
+    """AbcExport dirties the scene; publishing a saved work version must leave it saved."""
+    cmds, _ = maya
+    cmds.modified = was_modified
+    plugin, context, out = make(registry, "alembic", tmp_path)
+    assert extract_with(plugin, out, context).state == "ok"
+    assert cmds.modified is was_modified
 
 
 @pytest.mark.parametrize(

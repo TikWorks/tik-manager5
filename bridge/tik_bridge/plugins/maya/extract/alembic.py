@@ -101,7 +101,8 @@ class Alembic(Extractor):
         target = _extract.output_file(self, output_dir, context, ".abc")
         job = self.job(target, context)
         cmds = _maya.cmds()
-        with _extract.keep_time():
+        # AbcExport marks the scene modified; a saved work version stays saved.
+        with _extract.keep_modified(), _extract.keep_time():
             try:
                 cmds.AbcExport(j=job)
             except RuntimeError as exc:

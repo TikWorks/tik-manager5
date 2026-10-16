@@ -83,6 +83,9 @@ class FakeCmds:
             return [ns + ":geo"]
         if kwargs.get("loadReference") or kwargs.get("removeReference"):
             return None
+        if "modified" in kwargs:
+            self.modified = kwargs["modified"]
+            return None
         if kwargs.get("exportSelected"):
             Path(args[0]).write_text("//Maya selection")
             return args[0]
@@ -130,7 +133,9 @@ class FakeCmds:
     def setAttr(self, plug, *value, **kwargs):  # noqa: N802
         self._log("setAttr", (plug, *value), kwargs)
         if plug in self.render_globals:
+            # As Maya: any setAttr dirties the scene, even with the value it had.
             self.render_globals[plug] = value[0]
+            self.modified = True
             return
         node, attr = plug.split(".")
         slot = self.nodes[node]["attrs"][attr]
@@ -270,6 +275,22 @@ def test_thumbnail_playblasts_current_frame(maya, tmp_path):
     assert kwargs["viewer"] is False and kwargs["showOrnaments"] is False
     # The render globals image format is put back.
     assert cmds.render_globals["defaultRenderGlobals.imageFormat"] == 32
+
+
+def test_thumbnail_keeps_a_saved_scene_unmodified(maya, tmp_path):
+    """The thumbnail is taken right after a save: setting the render globals' image
+    format (and putting it back) must not leave the just-saved scene dirty."""
+    cmds, _ = maya
+    cmds.modified = False
+    assert MayaHandler().capture_thumbnail(str(tmp_path / "t.jpg"), 220, 124)
+    assert cmds.modified is False
+
+
+def test_thumbnail_keeps_unsaved_changes_flagged(maya, tmp_path):
+    cmds, _ = maya
+    cmds.modified = True
+    assert MayaHandler().capture_thumbnail(str(tmp_path / "t.jpg"), 220, 124)
+    assert cmds.modified is True
 
 
 def test_thumbnail_skipped_in_batch(maya, tmp_path):
