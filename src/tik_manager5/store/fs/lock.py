@@ -76,6 +76,11 @@ class FileLock:
                 self._content = content
                 return
 
+            # Checked on every pass: on an SMB share a lock file can stay pending
+            # deletion for good (create denied, read failing), and every path below
+            # must still end at the timeout.
+            if time.monotonic() - start >= self.timeout:
+                raise StoreBusy(f"lock {self.path} is held by someone else")
             try:
                 current = atomic.read_bytes_shared(self.path)
             except FileNotFoundError:
@@ -87,10 +92,10 @@ class FileLock:
                 seen, seen_since = current, now
             elif now - seen_since >= self.stale_after:
                 self._break()
-                seen = None
+                # A break that could not rename the file must not be retried at once:
+                # watch it for another ``stale_after`` first.
+                seen, seen_since = None, now
                 continue
-            if now - start >= self.timeout:
-                raise StoreBusy(f"lock {self.path} is held by someone else")
             time.sleep(min(0.05, 0.001 * (2**attempt)) * (0.5 + random.random() / 2))
             attempt += 1
 

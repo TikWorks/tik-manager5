@@ -189,3 +189,45 @@ def test_lock_permission_error_is_real_off_windows(tmp_path, monkeypatch):
     monkeypatch.setattr(lock_mod.os, "open", denied)
     with pytest.raises(PermissionError):
         lock_mod.FileLock(tmp_path / "p.lock").acquire()
+
+
+def _acquire_in_thread(lock, seconds):
+    """``lock.acquire()`` in a thread: its outcome, or "hung" after ``seconds``."""
+    import threading
+
+    outcome = {}
+
+    def run():
+        try:
+            lock.acquire()
+            outcome["result"] = "acquired"
+        except StoreBusy as exc:
+            outcome["result"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return outcome.get("result", "hung")
+
+
+@pytest.mark.parametrize(
+    "read_error",
+    [PermissionError(errno.EACCES, "Access is denied"), FileNotFoundError(errno.ENOENT, "gone")],
+    ids=["unreadable", "vanishing"],
+)
+def test_lock_times_out_on_a_lock_file_stuck_pending_deletion(tmp_path, monkeypatch, read_error):
+    """On an SMB share a lock file can stay pending deletion: creating it is denied and
+    reading it fails, for good. The waiter gives up at its timeout instead of spinning."""
+    from tik_manager5.store.fs import lock as lock_mod
+
+    def denied(path, flags, mode=0o777):
+        raise PermissionError(errno.EACCES, "Access is denied", str(path))
+
+    def unreadable(path):
+        raise read_error
+
+    monkeypatch.setattr(lock_mod.os, "name", "nt")
+    monkeypatch.setattr(lock_mod.os, "open", denied)
+    monkeypatch.setattr(lock_mod.atomic, "read_bytes_shared", unreadable)
+    lock = lock_mod.FileLock(tmp_path / "p.lock", stale_after=0.1, timeout=0.5)
+    assert isinstance(_acquire_in_thread(lock, 5.0), StoreBusy)
