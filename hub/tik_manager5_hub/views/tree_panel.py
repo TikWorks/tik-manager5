@@ -208,6 +208,8 @@ class TreePanel(QFrame):
         set_role(self, "panel")
         self.nodes: dict[str, dict[str, Any]] = {}
         self._items: dict[str, QTreeWidgetItem] = {}
+        #: Node ids to expand on the next first fill (the project's saved layout, TM5-161).
+        self.restore_expanded: set[str] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 14, 12, 12)
@@ -328,9 +330,13 @@ class TreePanel(QFrame):
                 add(item, node["id"])
 
         add(None, root["id"] if root else None)
+        restore, self.restore_expanded = self.restore_expanded, None
         for node_id, item in self._items.items():
             kind = self.nodes[node_id]["kind"]
-            item.setExpanded(node_id in expanded or (first_fill and kind == "subproject"))
+            if first_fill and restore is not None:
+                item.setExpanded(node_id in restore)
+            else:
+                item.setExpanded(node_id in expanded or (first_fill and kind == "subproject"))
         self.apply_filter()
         self.tree.blockSignals(False)
         if selected and selected in self._items:
@@ -465,6 +471,10 @@ class TreePanel(QFrame):
         (self.restore_node if node.get("deleted") else self.delete_node).emit(node)
 
     # -- moving and ordering (TM5-171) --------------------------------------------------
+
+    def expanded_ids(self) -> list[str]:
+        """The open nodes, to restore them next time (TM5-161)."""
+        return sorted(i for i, item in self._items.items() if item.isExpanded())
 
     def category_ids(self, task_id: str) -> list[str]:
         """The task's categories as the tree shows them (its order)."""

@@ -100,6 +100,10 @@ as the next one.
 Subprojects and tasks move (Move to..., or drag them; files stay where they are) and
 duplicate (structure and metadata, no works), and a task's categories reorder by drag or
 Move Up / Move Down (`tik move`, `tik duplicate`).
+The hub remembers its window (fitted to the screens there are now), panes, View toggles
+(header, DCC bar, compact) and, per project id, its expanded nodes and tree toggles. F1
+lists the keyboard shortcuts and Ctrl+K every command. A first start shows a skippable
+setup card for the projects folder, the studio folder and how people are known.
 
 ## Run the hub
 

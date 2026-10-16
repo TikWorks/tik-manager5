@@ -1490,7 +1490,7 @@ class DccActions:
             return
         self.dcc_bar.set_dcc(dcc)
         self.dcc_bar.show()
-        self.dcc_bar_holder.show()
+        self.dcc_bar_holder.setVisible(getattr(self, "_dcc_bar_wanted", True))  # TM5-161
         self.dcc_bar.increment_requested.connect(self.increment_version)
         self.dcc_bar.preview_requested.connect(self.create_preview)
         self.dcc_bar.check_requested.connect(self.check_scene)

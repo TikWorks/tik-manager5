@@ -37,8 +37,11 @@ from tik_manager5_hub.actions import DccActions, StructureActions, VersionAction
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.first_run import FirstRunActions
+from tik_manager5_hub.layout import LayoutActions
 from tik_manager5_hub.locate import LocateActions
 from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.shortcuts import ShortcutActions
 from tik_manager5_hub.structure_moves import StructureMoveActions
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.version_info import VersionInfoActions
@@ -74,6 +77,9 @@ class MainWindow(
     LocateActions,
     VersionInfoActions,
     StructureMoveActions,
+    LayoutActions,
+    ShortcutActions,
+    FirstRunActions,
     QMainWindow,
 ):
     def __init__(
@@ -161,12 +167,19 @@ class MainWindow(
         self.start_page.import_tm4_requested.connect(self.import_tm4_project)
         self.start_page.set_recent(settings.recent_projects)
         self._update_project_ui()
+        # TM5-161: the remembered layout, the command registry, the first-run card.
+        self.project_id: str | None = None
+        self.install_commands()
+        self.restore_window_layout()
+        QTimer.singleShot(0, self.maybe_show_first_run)
 
     # -- layout --------------------------------------------------------------------------
 
     def _build_header(self) -> QWidget:
         bar = QFrame()
         set_role(bar, "bar")
+        self.header_bar = bar
+        self._header_on = True
         row = QHBoxLayout(bar)
         row.setContentsMargins(16, 10, 16, 10)
         row.setSpacing(10)
@@ -220,6 +233,10 @@ class MainWindow(
         for name in ("system", "dark", "light"):
             theme_menu.addAction(name.title(), lambda n=name: self.set_theme(n))
         theme_button.setMenu(theme_menu)
+        view_button = QPushButton("View")  # TM5-161
+        self.view_menu = QMenu(view_button)
+        self.view_menu.aboutToShow.connect(lambda: self.build_view_menu(self.view_menu))
+        view_button.setMenu(self.view_menu)
         self.settings_button = QPushButton("Settings")
         self.settings_button.setToolTip("Your settings, the project's and the studio's")
         self.settings_button.clicked.connect(lambda: self.open_settings())
@@ -227,6 +244,7 @@ class MainWindow(
             self.sync_button,
             self.refresh_button,
             projects,
+            view_button,
             theme_button,
             self.settings_button,
         ):
@@ -236,9 +254,13 @@ class MainWindow(
 
     def _build_body(self) -> QWidget:
         body = QWidget()
+        self.body_widget = body
         layout = QHBoxLayout(body)
         layout.setContentsMargins(12, 12, 12, 12)
         split = QSplitter(Qt.Orientation.Horizontal)
+        self.body_split = split
+        self.density = "comfortable"
+        self._dcc_bar_wanted = True
         split.setHandleWidth(10)
         split.setChildrenCollapsible(False)
         layout.addWidget(split)
@@ -576,6 +598,14 @@ class MainWindow(
         self.tree_panel.nodes = {}
         self.load_display_ratio()
         self._update_project_ui()
+        self.project_id = project_id
+        if self.restore_project_layout(project_id) and not any(
+            n.get("deleted") for n in nodes
+        ):  # Show deleted was on: read the tree with the deleted nodes
+            try:
+                nodes = self.api.call("project.tree", include_deleted=True)["nodes"]
+            except HubError:
+                pass
         self.nodes = nodes
         self.tree_panel.set_nodes(self.nodes)
         self.set_status(f"Opened {self._project_name}")
@@ -610,6 +640,7 @@ class MainWindow(
                 },
             },
         )
+        self.save_project_layout()  # TM5-161: by the project's id
         self.settings.save()
 
     def restore_selection(self) -> None:
@@ -1250,6 +1281,7 @@ class MainWindow(
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
         self.remember_selection()
+        self.save_window_layout()
         self.stop_live_updates()
         self._tracker_token += 1
         self._tracker_timer.stop()

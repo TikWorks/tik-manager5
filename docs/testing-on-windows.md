@@ -291,6 +291,18 @@ and no works. Drag a category above another in its task, or use **Move Up** / **
 Down**: the order holds after a refresh and on every machine. From a terminal: `tik move
 ROOT Assets/Hero/rig Assets/Lantern` and `tik duplicate ROOT Assets/Hero Assets Villain`.
 
+To try the remembered layout and the shortcuts (TM5-161): drag the pane dividers, pick
+**View > Compact**, expand a few tree nodes, tick **Show omitted**, then close and reopen
+the hub: it comes back as you left it (the expanded nodes and toggles per project, by the
+project's id, so a remapped drive resumes too). Unplug a second monitor the hub was on
+and reopen it: the window comes back on the screen you have. **View > Reset the Layout**
+undoes it all. Press **F1** for the shortcut list and **Ctrl+K** for every command (F5
+refresh, Ctrl+F find, Ctrl+I version info, Ctrl+E open folder, Ctrl+Shift+C copy path,
+Delete deletes the selection after its confirm, Ctrl+S increments in a DCC). With a fresh
+`%APPDATA%\Tik\hub.json` (rename yours), the start page shows **Set up Tik Manager**
+beside Open a project: the projects folder, the studio folder and how people are known,
+each skippable.
+
 ## Step 6: Bring a file in and edit works and versions
 
 You don't need a DCC for this step. It uses Tik Manager 4's **New Work from File**: any
