@@ -273,7 +273,13 @@ the built-in default.
   studio) holds `fps`, `frame_range` and `dcc_version`, each `warn`, `block` or `off`: the
   pre-flight's policies (TM5-153, see Metadata). `categories` and `metadata` hold definitions, merged name by name across the scopes:
   a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
-  enum}` (TM4's types). `plugins` (Plugin Settings, project and studio, TM5-169) holds
+  enum}` (TM4's types) with optional form rules `min`, `max`, `decimals`, `placeholder` and
+  `required` (TM5-165): a value outside them is refused, as a wrong type is. Fixed keys,
+  plugin settings (`Setting(23, minimum=0, maximum=51, visible_if={"key": "format",
+  "equals": "video"})`) and metadata definitions share one form schema,
+  `tik_manager5.core.forms`; `visible_if` (TM4's `disables`) only hides a field in the
+  hub, the value still applies. Every fixed key is read by code (a test checks it), so no
+  setting the Settings window shows does nothing. `plugins` (Plugin Settings, project and studio, TM5-169) holds
   one definition per plugin name, `{setting: value}` with groups as nested objects; the
   project's entry goes on top of the studio's setting by setting, never replacing it whole.
   The user's own file holds `general` (`studio_folder`, `user_templates`) and `viewers`.

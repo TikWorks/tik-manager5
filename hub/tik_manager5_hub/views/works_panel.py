@@ -156,6 +156,9 @@ class _WorkDelegate(_RowDelegate):
 
 
 class _VersionDelegate(_RowDelegate):
+    #: The thumbnail frame's width: THUMB_H times the project's display ratio (TM5-165).
+    thumb_w = THUMB_W
+
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return QSize(300, THUMB_H + 12)
 
@@ -166,9 +169,9 @@ class _VersionDelegate(_RowDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._background(painter, option, index)
         rect = option.rect
-        thumb_rect = QRect(rect.left() + 8, rect.top() + 6, THUMB_W, THUMB_H)
+        thumb_rect = QRect(rect.left() + 8, rect.top() + 6, self.thumb_w, THUMB_H)
         source = version.get("thumb", version.get("thumbnail_path"))
-        pixmap = thumbnails().get(source, THUMB_W, THUMB_H, fit=True)
+        pixmap = thumbnails().get(source, self.thumb_w, THUMB_H, fit=True)
         _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
         if pixmap is not None:
             # Letterboxed, never cropped (TM5-151): the whole image, in the middle.
@@ -181,7 +184,7 @@ class _VersionDelegate(_RowDelegate):
             painter.drawPixmap(target, pixmap)
             painter.setClipping(False)
         elif version.get("card") and (
-            not source or thumbnails().missing(source, THUMB_W, THUMB_H, True)
+            not source or thumbnails().missing(source, self.thumb_w, THUMB_H, True)
         ):
             # No image at all: a card naming the file type, as TM4's file works had.
             painter.setPen(QColor(palette.accent))
@@ -447,6 +450,15 @@ class WorksPanel(QFrame):
         self.lists.setVisible(not text)
 
     # -- filter, chips and sort --------------------------------------------------------
+
+    def set_display_ratio(self, ratio: float | None) -> None:
+        """Frame the versions' thumbnails at the project's display ratio (Settings >
+        Preview, TM5-165); None ("as captured") keeps the usual frame."""
+        width = THUMB_W if not ratio else max(THUMB_H, min(round(THUMB_H * ratio), 160))
+        delegate = self.versions.itemDelegate()
+        if isinstance(delegate, _VersionDelegate) and delegate.thumb_w != width:
+            delegate.thumb_w = width
+            self.versions.viewport().update()
 
     def set_context(self, me: str, dcc: str | None) -> None:
         """Who "Mine" and "Assigned to me" mean, and the DCC "This DCC" means (None:

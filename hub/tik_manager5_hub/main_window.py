@@ -52,6 +52,7 @@ from tik_manager5_hub.views.tracker_sync import (
 )
 from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
+from tik_manager5_hub.wheel_guard import install_wheel_guard
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
 
 __all__ = ["MainWindow"]
@@ -75,6 +76,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         tracker_sync: bool = True,
     ):
         super().__init__()
+        install_wheel_guard()  # TM5-165: the wheel never changes an unfocused field
+        #: Settings > Preview > Thumbnail resolution: a replaced thumbnail fits in it.
+        self.thumbnail_size: tuple[int, int] | None = None
         self.api = api
         self.settings = settings
         self.background = background or Background()
@@ -353,6 +357,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         for item in resolved.get("items", []):
             if item.get("section") == "preview" and item.get("key") == "thumbnail_display_ratio":
                 self.details.display_ratio = parse_ratio(item.get("value"))
+                # The versions list frames its thumbnails the same way (TM5-165).
+                self.works_panel.set_display_ratio(self.details.display_ratio)
+            if item.get("section") == "preview" and item.get("key") == "thumbnail_resolution":
+                value = item.get("value")
+                if isinstance(value, list) and len(value) == 2:
+                    self.thumbnail_size = (int(value[0]), int(value[1]))
 
     # -- projects ------------------------------------------------------------------------
 

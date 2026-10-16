@@ -1222,9 +1222,18 @@ ResolvedSettings = {
   sections: {name: string, label: string, help: string,
              scopes: ("user" | "project" | "studio")[],   // where its settings are set
              definitions: boolean,                        // keys are names a studio adds (categories, metadata)
-             keys: {key, type, default, label, help, choices?}[]}[],   // fixed keys (definitions: [])
+             keys: ({key, type, default, label, help, choices?, dccs?} & FormRules)[]}[],   // fixed keys (definitions: [])
   items: SettingItem[]
 }
+// TM5-165: the one form schema (tik_manager5.core.forms) every declared form shares:
+// settings keys, plugin settings (CatalogPlugin.settings) and metadata definitions.
+FormRules = {
+  min?: number, max?: number,          // each number of a vector too
+  decimals?: number,                   // a float field's decimals
+  placeholder?: string,                // what an empty text field means
+  required?: boolean,                  // may not be left empty
+  visible_if?: {key: string, equals: any}[]   // shown while every named key of the same
+}                                             // form holds that value (a list: any of them)
 SettingItem = {
   section: string, key: string, value: any,
   source: "user" | "project" | "studio" | "default",       // the nearest scope that sets it
@@ -1287,8 +1296,9 @@ CatalogPlugin = {
   scope: string, ignorable: boolean, optional: boolean, extensions: string[],
   dccs: string[],                                  // the DCCs that have it
   dcc_extensions: {[dcc: string]: string[]},       // what it writes in each of them
-  settings: {[key: string]: {default, type, label, choices: any[], help,
-                             from_metadata?: string}   // the metadata key that feeds it
+  settings: {[key: string]: ({default, type, label, choices: any[], help,
+                              from_metadata?: string}   // the metadata key that feeds it
+                             & FormRules)               // min, max, visible_if... (TM5-165)
                            | {group: {...}}}
 }
 ```

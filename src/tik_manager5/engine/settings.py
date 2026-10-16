@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tik_manager5.core import forms
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
 from tik_manager5.core.errors import RecordExists
@@ -459,6 +460,7 @@ def _metadata_defaults(engine: Engine | None, project_id: str | None) -> dict[st
         value: dict[str, Any] = {"type": d.type, "default": d.default}
         if d.enum:
             value["enum"] = list(d.enum)
+        value.update(d.rules.to_dict())
         out[key] = value
     return out
 
@@ -477,5 +479,9 @@ def metadata_definitions(
                 continue
             enum = tuple(str(e) for e in value.get("enum") or ())
             kind = value.get("type") if value.get("type") in md.TYPES else "string"
-            out[key] = md.MetadataDefinition(key, kind, value.get("default"), enum)
+            try:
+                rules = forms.rules_from({k: value[k] for k in md.RULE_FIELDS if k in value})
+            except forms.InvalidRules:
+                rules = forms.Rules()
+            out[key] = md.MetadataDefinition(key, kind, value.get("default"), enum, rules)
     return out

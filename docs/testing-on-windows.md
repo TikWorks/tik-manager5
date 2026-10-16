@@ -348,6 +348,18 @@ value. Use the project from Step 5.
 6. To undo the override, open **Edit Metadata…** on SH010 again and click **Reset** next to
    **end_frame**, then **Save**. SH010 and anim use the project's 1100 again.
 
+7. Settings forms keep values in range and show only what applies. Open **Settings >
+   Project > Preview**. Scroll the page with the mouse wheel over the combo boxes and
+   number fields: nothing changes until you click a field. **CRF value** takes 0 to 51
+   only. Set **Format** to `image`: **Video codec** and **CRF value** disappear (they only
+   matter for a converted video). Tick **Viewport as it is**: the viewport options
+   (Display appearance, Show grid, the gates) disappear; tick **HUDs as they are** and the
+   HUD options go too. Set **Thumbnail resolution** to `320 x 180` and **Thumbnail display
+   ratio** to `1:1`, click **OK**: the versions list draws square thumbnail frames, and a
+   thumbnail you replace from a file (right-click a version > Replace Thumbnail) is scaled
+   to fit 320 x 180. In **Settings > Project > Metadata**, give a key a **Range** such as
+   `1..` and a value below it is refused (`fps` already refuses 0).
+
 When you save a **new work** from Maya (Step 8), the scene takes the fps, frame range and
 resolution its task uses.
 

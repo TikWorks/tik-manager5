@@ -31,6 +31,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from tik_manager5.core import forms
 from tik_manager5.core import metadata as md
 from tik_manager5.core.errors import TikError
 
@@ -108,6 +109,9 @@ class SettingDef:
     #: The DCCs that use this key; empty: every DCC (TM5-152). The hub greys out a key the
     #: attached DCC does not use, so no setting looks as if it did something it does not.
     dccs: tuple[str, ...] = ()
+    #: Range, decimals, placeholder, required and visible_if (``tik_manager5.core.forms``,
+    #: TM5-165): the same rules plugin options and metadata definitions declare.
+    rules: forms.Rules = forms.Rules()
 
     @property
     def value_type(self) -> str:
@@ -116,9 +120,13 @@ class SettingDef:
     def check(self, value: Any) -> Any:
         definition = md.MetadataDefinition(self.key, self.value_type, self.default, self.choices)
         try:
-            return md.check_value(self.key, value, {self.key: definition})
+            value = md.check_value(self.key, value, {self.key: definition})
         except md.InvalidMetadata as exc:
             raise InvalidSetting(f"{self.section}.{exc}") from None
+        problem = self.rules.problem(value)
+        if problem:
+            raise InvalidSetting(f"{self.section}.{self.key} {problem}")
+        return value
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -132,6 +140,7 @@ class SettingDef:
             out["choices"] = list(self.choices)
         if self.dccs:
             out["dccs"] = list(self.dccs)
+        out.update(self.rules.to_dict())
         return out
 
 
@@ -259,7 +268,7 @@ _PREVIEW = _keys(
         ("post_conversion", "boolean", True, "Convert after playblast"),
         (
             "ffmpeg_path",
-            "string",
+            "file",
             "",
             "ffmpeg path",
             "The ffmpeg that converts previews to mp4. Empty: TIK_FFMPEG, then PATH.",
@@ -339,6 +348,55 @@ _MAYA_ONLY_PREVIEW = {
 }
 _PREVIEW = tuple(
     dataclasses.replace(k, dccs=("maya",)) if k.key in _MAYA_ONLY_PREVIEW else k for k in _PREVIEW
+)
+
+#: TM4's preview dialog limits and its ``disables`` (TM5-165): what each key allows, and the
+#: keys that only show while they still apply. A hidden key keeps its value.
+_VIDEO = ({"key": "format", "equals": "video"}, {"key": "post_conversion", "equals": True})
+_OWN_VIEWPORT = {"key": "viewport_as_it_is", "equals": False}
+_OWN_HUDS = {"key": "huds_as_it_is", "equals": False}
+_PREVIEW_RULES: dict[str, forms.Rules] = {
+    "thumbnail_resolution": forms.rules_from(minimum=16, maximum=4096),
+    "resolution": forms.rules_from(minimum=16, maximum=16384),
+    "resolution_percentage": forms.rules_from(minimum=1, maximum=400),
+    "quality": forms.rules_from(minimum=0, maximum=100),
+    "percent": forms.rules_from(minimum=1, maximum=100),
+    "crf_value": forms.rules_from(minimum=0, maximum=51, visible_if=_VIDEO),
+    "codec": forms.rules_from(visible_if=_VIDEO),
+    "ffmpeg_path": forms.rules_from(placeholder="Empty: TIK_FFMPEG, then ffmpeg on PATH"),
+    **{
+        key: forms.rules_from(visible_if=_OWN_VIEWPORT)
+        for key in (
+            "display_appearance",
+            "display_textures",
+            "polygon_only",
+            "wire_on_shaded",
+            "use_default_material",
+            "show_grid",
+            "display_field_chart",
+            "display_gate_mask",
+            "display_film_gate",
+            "display_film_origin",
+            "display_film_pivot",
+            "display_resolution",
+            "display_safe_action",
+            "display_safe_title",
+        )
+    },
+    **{
+        key: forms.rules_from(visible_if=_OWN_HUDS)
+        for key in (
+            "show_frame_number",
+            "show_frame_range",
+            "show_fps",
+            "show_scene_name",
+            "show_category",
+        )
+    },
+}
+_PREVIEW = tuple(
+    dataclasses.replace(k, rules=_PREVIEW_RULES[k.key]) if k.key in _PREVIEW_RULES else k
+    for k in _PREVIEW
 )
 
 _PUBLISH = _keys(
@@ -441,6 +499,29 @@ _PATHS = _keys(
         ("linux", "string", "", "Linux", _PATHS_HELP.format(os="Linux")),
         ("darwin", "string", "", "macOS", _PATHS_HELP.format(os="macOS")),
     ],
+)
+
+#: The grey text an empty field shows: what empty means for it (TM5-165).
+_PLACEHOLDERS = {
+    ("general", "studio_folder"): "Empty: the folder TIK_STUDIO names",
+    ("general", "user_templates"): "Empty: templates next to your settings",
+    ("general", "scene_templates"): "Empty: scene_templates next to your settings",
+    ("paths", "windows"): r"P:\Projects;\\server\projects",
+    ("paths", "linux"): "/mnt/projects;/net/server/projects",
+    ("paths", "darwin"): "/Volumes/projects",
+}
+_GENERAL, _PATHS = (
+    tuple(
+        dataclasses.replace(k, rules=forms.rules_from(placeholder=_PLACEHOLDERS[k.section, k.key]))
+        for k in keys
+    )
+    for keys in (_GENERAL, _PATHS)
+)
+_VIEWERS = tuple(
+    dataclasses.replace(
+        k, rules=forms.rules_from(placeholder="Empty: the program your system uses")
+    )
+    for k in _VIEWERS
 )
 
 #: Every section, in the order the hub's Settings window lists them.
@@ -643,7 +724,7 @@ def _check_plugin_settings(name: str, value: Any) -> dict[str, Any]:
 def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise InvalidSetting(f"metadata {key}: give {{type, default, enum}}")
-    unknown = sorted(set(value) - {"type", "default", "enum"})
+    unknown = sorted(set(value) - {"type", "default", "enum", *md.RULE_FIELDS})
     if unknown:
         raise InvalidSetting(f"metadata {key}: unknown fields {', '.join(unknown)}")
     kind = value.get("type")
@@ -658,9 +739,14 @@ def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"type": kind, "default": None}
     if enum:
         out["enum"] = enum
+    try:
+        rules = forms.rules_from({k: value[k] for k in md.RULE_FIELDS if k in value})
+    except forms.InvalidRules as exc:
+        raise InvalidSetting(f"metadata {key}: {exc}") from None
+    out.update(rules.to_dict())
     default = value.get("default")
     if default is not None:
-        definition = md.MetadataDefinition(key, kind, None, tuple(enum))
+        definition = md.MetadataDefinition(key, kind, None, tuple(enum), rules)
         try:
             out["default"] = md.check_value(key, default, {key: definition})
         except md.InvalidMetadata as exc:
@@ -722,6 +808,7 @@ def default_metadata_definitions() -> dict[str, dict[str, Any]]:
         value: dict[str, Any] = {"type": d.type, "default": d.default}
         if d.enum:
             value["enum"] = list(d.enum)
+        value.update(d.rules.to_dict())
         out[key] = value
     return out
 

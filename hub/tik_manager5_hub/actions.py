@@ -827,7 +827,7 @@ class VersionActions:
                     image = grab_region(self.window())
                     if image is None or image.isNull():
                         return False
-                    path = temporary = save_jpeg(image)
+                    path = temporary = save_jpeg(image, size=self.thumbnail_size)
                 else:
                     chosen, _filter = QFileDialog.getOpenFileName(
                         self,
@@ -838,7 +838,7 @@ class VersionActions:
                     if not chosen:
                         return False
                     try:
-                        path, made = prepare_image(chosen)
+                        path, made = prepare_image(chosen, self.thumbnail_size)
                     except ValueError as exc:
                         self.set_status(str(exc), error=True)
                         return False
