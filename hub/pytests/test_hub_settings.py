@@ -111,6 +111,7 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     assert _nav(dialog)["Studio  ·  Studio X"] == [
         "Studio",
         "People",
+        "Plugin approval",
         "Preview",
         "Scene Checks",
         "Publishing",

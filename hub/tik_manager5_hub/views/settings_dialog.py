@@ -1060,9 +1060,15 @@ class SettingsDialog(QDialog):
                 self._add_page(group, "studio/studio", "Studio", StudioPage(self, studio))
                 if not studio.get("exists"):
                     continue
-                from tik_manager5_hub.views.people_page import PeoplePage
+                from tik_manager5_hub.views.people_page import PeoplePage, PluginApprovalPage
 
                 self._add_page(group, "studio/people", "People", PeoplePage(self, studio))
+                self._add_page(
+                    group,
+                    "studio/plugin-approval",
+                    "Plugin approval",
+                    PluginApprovalPage(self, studio),
+                )
             managed = (self.resolved.get("managed_by") or {}).get(scope) or []
             if not (self.resolved.get("can_write") or {"project": True, "studio": True}).get(
                 scope, True

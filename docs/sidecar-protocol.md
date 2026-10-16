@@ -651,8 +651,10 @@ publish.
 or the promoted one (`via: "promoted"`). Null when there is none.
 
 #### `publish_versions.promote`
-`{handle, publish_version_id}` → the promoted publish version `Record`. Moves
-`promoted/<publish_id>` to it, forward or back (TM4's Promote). Needs `publish`.
+`{handle, publish_version_id, reason?}` → the promoted publish version `Record`. Writes a
+`promoted` annotation on the publish (`{publish_version_id, number, latest_number, reason}`:
+who, from which machine and why), then moves `promoted/<publish_id>` to it, forward or back
+(TM4's Promote). Needs `promote` (Supervisor, Admin, Owner; TM4 left it to admins).
 
 #### `publish_versions.consumers_of`
 `{handle, publish_version_id}` → `{records: Record[]}`: work versions and publish
@@ -934,9 +936,11 @@ one is deleted, `live` resolves to the newest one left, and while the promoted o
 deleted nothing is promoted. Needs `configure`.
 
 #### `publish_versions.set_live`
-`{handle, publish_version_id}` → the publish version `Record`. Moves `live/<publish_id>`
-to it, forward or back (TM4's Set Live). The next publish makes the new publish version
-live again. `PublishError` when it or its publish is deleted. Needs `publish`.
+`{handle, publish_version_id, reason?}` → the publish version `Record`. Writes a `live_set`
+annotation on the publish, then moves `live/<publish_id>` to it, forward or back (TM4's Set
+Live). The next publish makes the new publish version live again. `PublishError` when it or
+its publish is deleted. Needs `promote`. The pointers are a cache of these annotations:
+`tik verify --repair-pointers` rebuilds one a sync folder lost.
 
 #### `notes.add`
 `{handle, record_id, text: string}` → the `note` annotation `Record`. Edits the notes of a
@@ -1414,6 +1418,31 @@ is written.
 string[], studio: string[]}`: show pages the person may not change read-only, "Managed by
 Arda".
 
+#### `studio.plugins`
+`{handle?, folder?}` → `{required: boolean, files: {scope, file, path, sha256, approved,
+changed}[], approved: {sha256, file, scope}[]}`. Every studio plugin file (and the open
+project's `.tik/plugins`) with its hash. `required`: the studio is outside access mode open,
+so only approved files are imported. `changed`: an earlier version of the file was approved.
+
+#### `studio.approve_plugins`
+`{handle?, folder?, files?: {sha256, file, scope}[], revoke?: sha256[]}` → `studio.plugins`.
+Approve files (as `studio.plugins` lists them) or take approvals back: `plugin_approval`
+studio settings. Needs `manage_integrations` (Admin).
+
+#### `records.history`
+`{handle, record_id}` → `{history: HistoryEntry[]}`. The record's creation, then every change
+to it, oldest first in causal order: one machine's changes in their own order, a change after
+the ones it superseded, never by wall clock across machines.
+
+```ts
+HistoryEntry = {id: Id, change: "created" | "changed" | "note", field: string, value: any,
+                by: Id, by_name: string, host: string,
+                at: string,          // the writer's own clock: shown, never used to order
+                actor: string, identity: {login, host, source, acting_for?} | null,
+                current: boolean,    // the value in force (notes: always)
+                concurrent: boolean} // the same field changed elsewhere at the same time
+```
+
 ### plugins (publish plugins)
 
 A publish loads its validators, extractors and ingestors from installed packages' entry
@@ -1423,10 +1452,12 @@ commons layout `<dcc>/validation|extract|ingest` included), project (`.tik/plugi
 an earlier one's plugin of the same kind, DCC and name (`tik_manager5.plugins.folders`).
 
 #### `plugins.list`
-`{handle?, dcc, entry_points?}` → `{folders: {scope, path, exists}[], plugins: PluginInfo[],
-errors: {origin, source, message, traceback}[]}`. Loads the plugins as a publish in `dcc`
-would, in the sidecar's Python: a plugin that imports the DCC's own module is listed under
-`errors` here.
+`{handle?, dcc, entry_points?}` → `{folders: {scope, path, exists, needs_approval}[],
+plugins: PluginInfo[], errors: {origin, source, message, traceback}[], blocked: {source,
+scope, sha256, reason}[]}`. Loads the plugins as a publish in `dcc` would, in the sidecar's
+Python: a plugin that imports the DCC's own module is listed under `errors` here. A studio or
+project plugin the studio has not approved (outside access mode open) is never imported: it
+is in `blocked`, and in `errors` with origin `approval` and the reason.
 
 #### `plugins.catalog`
 `{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, plugins: CatalogPlugin[],

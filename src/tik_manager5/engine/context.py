@@ -41,6 +41,9 @@ class EngineContext:
     #: Why the project is read-only right now ("" when it is not): a project bound to a
     #: studio this machine does not know (the studio lock, decision 0013).
     read_only: Callable[[], str] = field(default=lambda: "")
+    #: Called with each record this context wrote (a studio tells its other readers in
+    #: this process to read again).
+    on_write: Callable[[Record], None] | None = None
 
     def project_id(self) -> str | None:
         projects = self.index.records("project")
@@ -111,6 +114,8 @@ class EngineContext:
             {"kind": record.kind, "parent_id": record.parent_id},
         )
         self.index.add(record, event)
+        if self.on_write is not None:
+            self.on_write(record)
         return record
 
     def get(self, record_id: str, kind: str | None = None) -> Record:

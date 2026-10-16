@@ -909,14 +909,28 @@ def _publish_versions_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
 
 @method(
     "publish_versions.promote",
-    "Make a publish version the promoted one of its publish (TM4's Promote).",
-    (HANDLE, Param("publish_version_id", "id")),
+    "Make a publish version the promoted one of its publish (TM4's Promote): a promoted "
+    "annotation on the publish says who, from which machine and why, then the pointer moves. "
+    "Needs the promote capability (supervisor, admin, owner).",
+    (
+        HANDLE,
+        Param("publish_version_id", "id"),
+        Param(
+            "reason",
+            "string",
+            required=False,
+            default="",
+            description="Why, kept in the attributed annotation (History).",
+        ),
+    ),
     result="Record (the promoted publish version)",
 )
 def _publish_versions_promote(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.promote_publish_version(p["publish_version_id"]))
+        return record_dict(
+            engine.promote_publish_version(p["publish_version_id"], p.get("reason") or "")
+        )
 
 
 @method(
@@ -1723,14 +1737,27 @@ del _kind, _words
 @method(
     "publish_versions.set_live",
     "Make a publish version the live one of its publish, forward or back (TM4's Set Live). "
-    "The next publish makes the new publish version live.",
-    (HANDLE, Param("publish_version_id", "id")),
+    "The next publish makes the new publish version live. A live_set annotation records "
+    "who did it first.",
+    (
+        HANDLE,
+        Param("publish_version_id", "id"),
+        Param(
+            "reason",
+            "string",
+            required=False,
+            default="",
+            description="Why, kept in the attributed annotation (History).",
+        ),
+    ),
     result="Record (the live publish version)",
 )
 def _publish_versions_set_live(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        return record_dict(engine.set_live_publish_version(p["publish_version_id"]))
+        return record_dict(
+            engine.set_live_publish_version(p["publish_version_id"], p.get("reason") or "")
+        )
 
 
 @method(

@@ -1,0 +1,165 @@
+"""A record's history (TM5-125): who changed what, from which machine, in causal order.
+
+Every change to a record is a write-once annotation, so the history is the record's
+creation followed by its annotations. They are never ordered by wall clock across
+machines: one actor's (``created_by@host``) changes keep their own order, and a change that
+superseded another (``body.supersedes``) comes after it. Two changes of the same field
+that nothing orders against each other were concurrent: they are grouped by actor and
+marked ``concurrent``. ``at`` is
+the writer's own clock, shown, never used to order.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import heapq
+from typing import Any
+
+from tik_manager5.core.annotations import annotation_actor
+from tik_manager5.core.records import Record
+
+__all__ = ["history"]
+
+
+def _name(rights, principal_id: str) -> str:
+    if rights is None:
+        return principal_id
+    try:
+        person = rights.person_for(principal_id)
+    except Exception:  # noqa: BLE001 - a studio that cannot be read names nobody
+        person = None
+    return person.display_name if person is not None else principal_id
+
+
+def _actor(record: Record) -> str:
+    return annotation_actor(record.created_by, record.host, None)[0]
+
+
+def _ordered(annotations: list[Record]) -> list[tuple[Record, bool]]:
+    """Causal order: within an actor by its own clock, across actors by ``supersedes``.
+    Each with whether something else is concurrent with it."""
+    by_actor: dict[str, list[Record]] = {}
+    for record in annotations:
+        by_actor.setdefault(_actor(record), []).append(record)
+    position: dict[str, tuple[str, int]] = {}
+    after: dict[str, set[str]] = {r.id: set() for r in annotations}
+    for actor, records in by_actor.items():
+        # One machine's clock orders that machine's own writes only.
+        records.sort(key=lambda r: (r.created_at, r.id))
+        for i, record in enumerate(records):
+            position[record.id] = (actor, i)
+            if i:
+                after[record.id].add(records[i - 1].id)
+    for record in annotations:
+        for older in record.body.get("supersedes") or ():
+            if older in after:
+                after[record.id].add(str(older))
+    # x is concurrent with y when neither comes (transitively) after the other.
+    ancestors: dict[str, set[str]] = {}
+
+    def ancestors_of(rid: str, trail: frozenset = frozenset()) -> set[str]:
+        if rid in ancestors:
+            return ancestors[rid]
+        found: set[str] = set()
+        for dep in after[rid]:
+            if dep in trail:
+                continue  # a cycle (a hand-written record)
+            found.add(dep)
+            found |= ancestors_of(dep, trail | {rid})
+        ancestors[rid] = found
+        return found
+
+    ids = list(after)
+    for rid in ids:
+        ancestors_of(rid)
+    field_of = {r.id: r.body.get("field") for r in annotations}
+    # Only changes of the same field compete; other fields' writes are simply unordered.
+    concurrent = {
+        rid: any(
+            other != rid
+            and field_of[other] == field_of[rid]
+            and other not in ancestors[rid]
+            and rid not in ancestors[other]
+            for other in ids
+        )
+        for rid in ids
+    }
+    waiting = {rid: set(deps) for rid, deps in after.items()}
+    heap = [position[rid] + (rid,) for rid, deps in waiting.items() if not deps]
+    heapq.heapify(heap)
+    found = {r.id: r for r in annotations}
+    out: list[tuple[Record, bool]] = []
+    done: set[str] = set()
+    while heap:
+        _actor_name, _i, rid = heapq.heappop(heap)
+        done.add(rid)
+        out.append((found[rid], concurrent[rid]))
+        for other, deps in waiting.items():
+            if rid in deps:
+                deps.discard(rid)
+                if not deps and other not in done:
+                    heapq.heappush(heap, position[other] + (other,))
+    # A cycle (a hand-written record) cannot hide anything: the rest follow by actor.
+    rest = sorted((r for r in annotations if r.id not in done), key=lambda r: position[r.id])
+    out.extend((r, True) for r in rest)
+    return out
+
+
+def history(engine, record_id: str) -> list[dict[str, Any]]:
+    """The record's creation, then every change to it, oldest first (see the module)."""
+    engine.authorize("read", record_id)
+    index = engine.index
+    record = index.get(record_id)
+    rights = None
+    try:
+        from tik_manager5.engine.access import studio_applies
+        from tik_manager5.engine.grants import Rights
+
+        if studio_applies(engine):
+            rights = Rights(engine.studio(), engine)
+    except Exception:  # noqa: BLE001
+        rights = None
+    annotations = [
+        a for f in index.annotated_fields(record_id, "") for a in index.annotations(record_id, f)
+    ]
+    current = {}
+    for field in {a.body.get("field") for a in annotations}:
+        winner = index.current(record_id, str(field))
+        if winner is not None:
+            current[winner.id] = True
+    entries = [
+        {
+            "id": record.id,
+            "change": "created",
+            "field": "",
+            "value": record.body.get("name", record.body.get("number", "")),
+            "by": record.created_by,
+            "by_name": _name(rights, record.created_by),
+            "host": record.host,
+            "at": record.created_at,
+            "actor": _actor(record),
+            "identity": record.meta.get("identity"),
+            "current": True,
+            "concurrent": False,
+        }
+    ]
+    for annotation, concurrent in _ordered(annotations):
+        field = str(annotation.body.get("field", ""))
+        entries.append(
+            {
+                "id": annotation.id,
+                "change": "note" if field == "note" else "changed",
+                "field": field,
+                "value": annotation.body.get("value"),
+                "by": annotation.created_by,
+                "by_name": _name(rights, annotation.created_by),
+                "host": annotation.host,
+                "at": annotation.created_at,
+                "actor": _actor(annotation),
+                "identity": annotation.meta.get("identity"),
+                "current": field == "note" or annotation.id in current,
+                "concurrent": concurrent,
+            }
+        )
+    return entries

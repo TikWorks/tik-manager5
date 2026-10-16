@@ -16,6 +16,11 @@ replacement is recorded in :attr:`PluginRegistry.shadowed`.
 
 A broken plugin never breaks discovery: its import error or bad declaration
 is kept in :attr:`PluginRegistry.errors` with the traceback.
+
+A folder can require approval (TM5-125): with ``approved`` (a set of sha256), a file whose
+hash is not in it is never imported. It is listed in :attr:`PluginRegistry.blocked`, and in
+``errors`` with origin ``approval`` and the reason, so every place that shows load errors
+shows it too.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import sys
 import traceback
 import types
 from collections.abc import Iterable
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
@@ -34,7 +40,13 @@ from typing import Any
 
 from tik_manager5.plugins.api import KINDS, PLUGIN_API_VERSION, Plugin
 
-__all__ = ["ENTRY_POINT_GROUP", "PluginInfo", "PluginLoadError", "PluginRegistry"]
+__all__ = [
+    "ENTRY_POINT_GROUP",
+    "PluginBlocked",
+    "PluginInfo",
+    "PluginLoadError",
+    "PluginRegistry",
+]
 
 ENTRY_POINT_GROUP = "tik_manager5.plugins"
 
@@ -87,10 +99,29 @@ class PluginLoadError:
     traceback: str = ""
 
 
+@dataclass(frozen=True)
+class PluginBlocked:
+    """A plugin file that was not imported because the studio has not approved its hash."""
+
+    source: str
+    scope: str
+    sha256: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "scope": self.scope,
+            "sha256": self.sha256,
+            "reason": self.reason,
+        }
+
+
 class PluginRegistry:
     def __init__(self) -> None:
         self._plugins: dict[tuple[str, str, str], PluginInfo] = {}
         self.errors: list[PluginLoadError] = []
+        self.blocked: list[PluginBlocked] = []
         self.shadowed: list[tuple[PluginInfo, PluginInfo]] = []
 
     # -- loading -------------------------------------------------------------
@@ -145,10 +176,16 @@ class PluginRegistry:
         return loaded
 
     def load_directory(
-        self, directory: Path | str, *, tm4_dcc: str | None = None, scope: str = ""
+        self,
+        directory: Path | str,
+        *,
+        tm4_dcc: str | None = None,
+        scope: str = "",
+        approved: AbstractSet[str] | None = None,
     ) -> list[PluginInfo]:
         """Load every ``*.py`` in ``directory`` (not recursive), sorted by file name.
-        ``scope`` is recorded on each plugin (where it came from, for people)."""
+        ``scope`` is recorded on each plugin (where it came from, for people). With
+        ``approved``, only files whose sha256 is in it are imported."""
         directory = Path(directory)
         if not directory.is_dir():
             self.errors.append(
@@ -159,8 +196,23 @@ class PluginRegistry:
         for path in sorted(directory.glob("*.py")):
             if path.name.startswith("_"):
                 continue
+            if approved is not None and not self._approved(path, scope, approved):
+                continue
             loaded.extend(self.load_file(path, tm4_dcc=tm4_dcc, scope=scope))
         return loaded
+
+    def _approved(self, path: Path, scope: str, approved: AbstractSet[str]) -> bool:
+        sha = _sha256(path) or ""
+        if sha in approved:
+            return True
+        reason = (
+            f"not approved by the studio (sha256 {sha[:12]}): an admin approves it with "
+            "tik studio approve-plugins"
+        )
+        blocked = PluginBlocked(str(path), scope, sha, reason)
+        self.blocked.append(blocked)
+        self.errors.append(PluginLoadError("approval", str(path), reason))
+        return False
 
     def load_file(
         self, path: Path | str, *, tm4_dcc: str | None = None, scope: str = ""

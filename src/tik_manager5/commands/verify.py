@@ -12,9 +12,13 @@ Problems (exit status 1):
 - ``latest/<work>``, ``live/<publish>`` and ``promoted/<publish>`` pointers that name a
   missing record, a record of
   the wrong kind or a record of another parent;
+- ``live/`` and ``promoted/`` pointers that disagree with the attributed ``live_set`` and
+  ``promoted`` annotations (a pointer a sync folder lost or reverted); ``--repair-pointers``
+  moves them back;
 - claims marked recorded whose record is missing, and sync-tool conflict copies of claims;
 - with ``--against``: anything the snapshot lists that the store no longer has.
 
+Publish versions whose files became writable again (``publish.write_protect``) are notes.
 Abandoned claims are reported as notes; they are normal after a crash. So are unpublished
 work versions whose file changed since its save (a DCC's own Save over it).
 """
@@ -64,6 +68,11 @@ def register(subparsers) -> None:
     parser.add_argument(
         "--against", metavar="SNAPSHOT", help="also report what this snapshot lists but is gone"
     )
+    parser.add_argument(
+        "--repair-pointers",
+        action="store_true",
+        help="move live and promoted pointers back to what their annotations say",
+    )
     parser.set_defaults(func=run)
 
 
@@ -78,6 +87,8 @@ def run(args: argparse.Namespace) -> int:
     publish_versions = _check_publish_versions(inv, ctx, problems)
     _check_work_versions(inv, ctx, problems, notes)
     _check_pointers(inv, problems, notes)
+    _check_attributed_pointers(inv, ctx, problems, notes, getattr(args, "repair_pointers", False))
+    _check_protection(inv, ctx, notes)
     _check_claims(inv, problems, notes)
     if args.against:
         _check_snapshot(inv, args.against, problems, notes)
@@ -237,6 +248,65 @@ def _check_pointers(inv: Inventory, problems: list[str], notes: list[str]) -> No
             problems.append(
                 f"pointer {name} points at {_name(inv, target.id)} of another parent "
                 f"({target.parent_id})"
+            )
+
+
+def _check_attributed_pointers(
+    inv: Inventory, ctx: EngineContext, problems: list[str], notes: list[str], repair: bool
+) -> None:
+    """Pointers are a cache of the ``live_set`` and ``promoted`` annotations (TM5-125)."""
+    publishing = Publishing(ctx, None)
+    for publish in sorted(inv.records.values(), key=lambda r: r.id):
+        if publish.kind != "publish":
+            continue
+        try:
+            expected = publishing.expected_pointers(publish.id)
+        except (TikError, KeyError, ValueError, TypeError) as exc:
+            problems.append(f"publish {publish.id}: cannot read its pointers' history: {exc}")
+            continue
+        wrong: dict[str, str] = {}
+        for branch, field in (("live", "live_set"), ("promoted", "promoted")):
+            want = expected[branch]
+            pointer = inv.pointers.get(f"{branch}/{publish.id}")
+            if want is None or (pointer is not None and pointer.value == want):
+                continue
+            has_history = ctx.index.current(publish.id, field) is not None
+            if pointer is not None and not has_history and pointer.value in inv.records:
+                continue  # an imported or older pointer: nothing says otherwise
+            wrong[branch] = (
+                f"pointer {branch}/{publish.id} names "
+                f"{pointer.value if pointer else 'nothing'}, its history says {_name(inv, want)}"
+            )
+        if not wrong:
+            continue
+        if repair:
+            for line in publishing.repair_pointers(publish.id, branches=list(wrong)):
+                notes.append(f"repaired {line}")
+        else:
+            problems.extend(f"{line} (tik verify --repair-pointers)" for line in wrong.values())
+
+
+def _check_protection(inv: Inventory, ctx: EngineContext, notes: list[str]) -> None:
+    from tik_manager5.engine.protect import writable_files
+
+    try:
+        wanted = bool(ctx.shared_setting("publish", "write_protect"))
+    except Exception:  # noqa: BLE001
+        wanted = True
+    if not wanted:
+        return
+    publishing = Publishing(ctx, None)
+    for record in sorted(inv.records.values(), key=lambda r: r.id):
+        if record.kind != "publish_version":
+            continue
+        try:
+            found = writable_files(publishing.package_dir(record))
+        except (TikError, KeyError, ValueError, TypeError):
+            continue
+        if found:
+            notes.append(
+                f"{_publish_version_label(inv, record)}: {len(found)} file(s) are writable "
+                f"again, such as {found[0].name}"
             )
 
 

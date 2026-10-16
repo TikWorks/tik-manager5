@@ -99,7 +99,7 @@ def test_info_counts(project, capsys):
     assert doc["records"]["subproject"] == 4
     assert doc["records"]["task"] == 2
     assert doc["records"]["category"] == 2
-    assert doc["records"]["annotation"] == 5
+    assert doc["records"]["annotation"] == 6  # the promote is attributed (TM5-125)
     assert doc["total_records"] == sum(doc["records"].values())
     assert [(c["stream_id"], c["number"]) for c in doc["abandoned_claims"]] == [
         (ids["anim_work"], 2)
@@ -138,11 +138,15 @@ def test_verify_clean_project(project, capsys):
 
 
 def test_verify_detects_tampered_and_missing_package_files(project, capsys):
+    from tik_manager5.engine.protect import unprotect
+
     root, ids = project
     store = _store(root)
     geo1 = store.get_record(ids["geo1"])
     geo2 = store.get_record(ids["geo2"])
-    (root / geo1.body["elements"][0]["path"]).write_bytes(b"tampered")
+    tampered = root / geo1.body["elements"][0]["path"]
+    unprotect(tampered)  # published files are read-only (TM5-125); someone forces it
+    tampered.write_bytes(b"tampered")
     package2 = root / geo2.body["elements"][0]["path"].rsplit("/", 1)[0]
     (package2 / MANIFEST_NAME).unlink()
     code, out, _ = _run(capsys, "verify", root)
@@ -193,6 +197,34 @@ def test_verify_detects_bad_pointers(project, capsys):
     assert f"pointer {name} points at work version v005" in out and "another parent" in out
     assert f"pointer {live} points at a work version, not a publish version" in out
     assert f"pointer {promoted} points at a work, not a publish version" in out
+
+
+def test_verify_rebuilds_pointers_from_their_history(project, capsys):
+    # TM5-125: a sync folder loses promoted/<publish>; its promoted annotation still says
+    # who promoted what, so verify names it and --repair-pointers moves it back.
+    root, ids = project
+    store = _store(root)
+    promoted = f"promoted/{ids['publish']}"
+    was = store.read_pointer(promoted).value
+    (root / ".tik" / "pointers" / "promoted" / f"{ids['publish']}.json").unlink()
+    code, out, _ = _run(capsys, "verify", root)
+    assert code == 1 and f"pointer {promoted} names nothing, its history says" in out
+    assert "tik verify --repair-pointers" in out
+    code, out, _ = _run(capsys, "verify", root, "--repair-pointers")
+    assert code == 0, out
+    assert f"repaired {promoted}: nothing -> v001" in out
+    assert _store(root).read_pointer(promoted).value == was
+
+
+def test_verify_notes_publish_files_that_became_writable(project, capsys):
+    from tik_manager5.engine.protect import unprotect
+
+    root, ids = project
+    geo1 = _store(root).get_record(ids["geo1"])
+    unprotect(root / geo1.body["elements"][0]["path"])
+    code, out, _ = _run(capsys, "verify", root)
+    assert code == 0, out
+    assert "model_Model_main v001" in out and "1 file(s) are writable again" in out
 
 
 def test_verify_detects_unreadable_and_missing_records(project, capsys):

@@ -785,15 +785,22 @@ class Engine:
         self.authorize("read", version_id)
         return previews_of(self.index, self.index.get(version_id))
 
+    def history(self, record_id: str) -> list[dict[str, Any]]:
+        """Who changed what on this record, from which machine, in causal order (TM5-125)."""
+        from tik_manager5.engine.history import history
+
+        return history(self, record_id)
+
     def notes_of(self, record_id: str) -> list[dict[str, Any]]:
         return self.projects.notes_of(self.principal, record_id)
 
     def current_notes(self, record: Record) -> str:
         return self.projects.current_notes(record)
 
-    def set_live_publish_version(self, publish_version_id: str) -> Record:
-        """Make this the live publish version of its publish, forward or back (TM4's Set Live)."""
-        return self.publishing.set_live(publish_version_id, self.principal)
+    def set_live_publish_version(self, publish_version_id: str, reason: str = "") -> Record:
+        """Make this the live publish version of its publish, forward or back (TM4's Set
+        Live), recording who did it and why first."""
+        return self.publishing.set_live(publish_version_id, self.principal, reason)
 
     def subproject_type(self, subproject_id: str) -> str:
         """The current type: a ``subproject_type`` annotation, else the one it was made with."""
@@ -1093,9 +1100,18 @@ class Engine:
         """Release a prepared publish whose extraction failed. Its number is never reused."""
         return self.publishing.abandon_publish(ticket, self.principal, reason)
 
-    def promote_publish_version(self, publish_version_id: str) -> Record:
-        """Make this the promoted publish version of its publish (TM4's Promote)."""
-        return self.publishing.promote(publish_version_id, self.principal)
+    def promote_publish_version(self, publish_version_id: str, reason: str = "") -> Record:
+        """Make this the promoted publish version of its publish (TM4's Promote), recording
+        who did it and why first."""
+        return self.publishing.promote(publish_version_id, self.principal, reason)
+
+    def repair_pointers(self, *, dry_run: bool = False) -> list[str]:
+        """Rebuild every publish's live and promoted pointers from their annotations."""
+        self.authorize("promote_publish_version", self.ctx.project_id())
+        moved: list[str] = []
+        for publish in self.index.records("publish"):
+            moved.extend(self.publishing.repair_pointers(publish.id, dry_run=dry_run))
+        return moved
 
     def resolve(
         self, publish_id: str, pinned_number: int | None = None, *, via: str = "live"

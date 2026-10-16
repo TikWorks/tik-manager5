@@ -443,3 +443,62 @@ def _preview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             grants.rights(engine), mode=p["mode"], role=p["role"], capabilities=p["capabilities"]
         )
     }
+
+
+# Plugin approval (TM5-125) ------------------------------------------------------------------
+@method(
+    "studio.plugins",
+    "Every studio plugin file (and the open project's) with its sha256 and whether the studio "
+    "approved it: outside access mode open only approved ones are imported. changed: an "
+    "earlier version of the file was approved.",
+    HANDLE_OR_STUDIO,
+    result="{required, files: PluginFile[], approved: Approval[]}",
+)
+def _studio_plugins(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.plugin_approval import plugin_status
+
+    studio = acting_studio(api, p)
+    root = api.project(p["handle"]).engine.project_root if p.get("handle") else None
+    return plugin_status(studio, root)
+
+
+@method(
+    "studio.approve_plugins",
+    "Approve plugin files by sha256 (each {sha256, file, scope}, as studio.plugins lists "
+    "them), or with revoke take approvals back. Needs manage_integrations (Admin).",
+    (
+        *HANDLE_OR_STUDIO,
+        Param("files", "array", required=False, default=[], description="{sha256, file, scope}"),
+        Param("revoke", "array", required=False, default=[], description="sha256 to revoke"),
+    ),
+    result="studio.plugins",
+)
+def _studio_approve_plugins(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine import plugin_approval
+
+    studio = acting_studio(api, p)
+    for sha in p["revoke"] or []:
+        plugin_approval.revoke(studio, str(sha))
+    plugin_approval.approve(studio, list(p["files"] or []))
+    root = api.project(p["handle"]).engine.project_root if p.get("handle") else None
+    return plugin_approval.plugin_status(studio, root)
+
+
+# History (TM5-125) --------------------------------------------------------------------------
+@method(
+    "records.history",
+    "Who changed what on a record and from which machine: its creation, then every change "
+    "(each a write-once annotation) in causal order, never by wall clock across machines. "
+    "concurrent marks changes nothing orders against another; current the value in force; "
+    "identity who really wrote it when acting for someone.",
+    (
+        Param("handle", "string", description="An open project."),
+        Param("record_id", "id"),
+    ),
+    result="{history: HistoryEntry[]}",
+)
+def _records_history(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project = api.project(p["handle"])
+    with project.lock:
+        project.engine.refresh()
+        return {"history": project.engine.history(p["record_id"])}

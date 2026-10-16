@@ -436,6 +436,45 @@ password or a password hash on a share.
 | **Gateway** (external seats today; studio members in Phase 2) | Real sign-in, a 403 for everything outside the person's view, immediate revocation and an audit log of every request. | Staff who can still write the share directly are only under guardrails until the share's permissions make the gateway the only writer. |
 | **Server** (Phase 3) | The server is the only writer of project records and publish folders; artists have read-only access to the share. The only setup that also holds against insiders. | |
 
+### Hardening the studio folder
+
+Guardrails trust everyone who can write the studio folder, since its records are just
+files. On a plain share, let only admins write it: then the studio's people, roles, grants,
+access mode, settings, accepted projects and plugin approvals are protected by the file
+server, not by Tik Manager. `tik access acl-plan` prints the commands for your studio folder
+(it changes nothing):
+
+```
+tik access acl-plan --admins "STUDIOX\tik-admins" --artists "STUDIOX\tik-artists"
+```
+
+- **Windows file server** (an elevated Command Prompt), the whole studio folder, its
+  `.tik-studio`, `templates`, `plugins` and `workflows` included:
+  `icacls "\\nas\x_common" /inheritance:r /grant:r "STUDIOX\tik-admins:(OI)(CI)F"
+  "STUDIOX\tik-artists:(OI)(CI)RX" "SYSTEM:(OI)(CI)F" /T`
+- **Linux or macOS file server** (as root): `chown -R root:tik-admins /srv/x_common`,
+  `chmod -R u=rwX,g=rwX,o=rX /srv/x_common` and
+  `find /srv/x_common -type d -exec chmod g+s {} +`. A file's owner can make it writable
+  again, so nothing in there may be owned by an artist.
+
+Then log in as an **artist** and run `tik studio check`. It tries to write a probe file in
+each part and says **Protected** only when every write is refused; run as an admin it says
+"Not proven", since an admin's writes prove nothing. Projects stay writable by artists, so
+their records stay at guardrails level.
+
+**Plugins.** A studio or project plugin runs inside every artist's DCC, so outside access
+mode open Tik Manager imports only the plugin files an admin approved (by sha256). After
+adding or changing one, approve it: `tik studio approve-plugins` lists every file and
+approves the pending ones (`--list` only lists, `--file` picks, `--revoke SHA` takes one
+back), or use **Settings > Studio > Plugin approval** in the hub. An unapproved plugin shows
+up in the publish's plugin errors with the reason.
+
+**Published files** are made read-only once they are hashed (`publish.write_protect`, on by
+default), so a DCC or a script cannot save over a publish by mistake; `tik verify` notes
+any that became writable again. Promote and Set Live record who did it, from which
+machine and why before the pointer moves; `tik verify --repair-pointers` rebuilds a pointer
+a sync folder lost. Every record has a **History** (right-click > History...).
+
 ## Running a gateway
 
 Only needed when freelancers outside the studio work on a project. A freelancer never mounts

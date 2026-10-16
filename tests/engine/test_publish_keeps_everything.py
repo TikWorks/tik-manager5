@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.engine.publishing import MANIFEST_NAME
 from tik_manager5.plugins import ExtractedElement
 
@@ -67,6 +68,7 @@ def test_the_manifest_keeps_each_folders_hash_tree(engine, shot):
         "hero/albedo.exr",
         "hero/albedo.png",
     ]
+    unprotect(package / "textures" / "hero" / "albedo.png")  # read-only (TM5-125)
     (package / "textures" / "hero" / "albedo.png").write_text("changed")
     (package / "textures" / "flicker.0002.png").unlink()
     problems = engine.verify_publish_version(pv.id)
@@ -82,6 +84,7 @@ def test_the_thumbnail_is_kept_in_the_package(engine, shot, tmp_path):
     )
     assert len(pv.body["thumbnail_sha256"]) == 64
     assert engine.verify_publish_version(pv.id) == []
+    unprotect(engine.ctx.abs_path(pv.body["thumbnail"]))  # read-only (TM5-125)
     engine.ctx.abs_path(pv.body["thumbnail"]).write_bytes(b"other")
     assert engine.verify_publish_version(pv.id) == [
         f"thumbnail: {pv.body['thumbnail']} is missing or changed"

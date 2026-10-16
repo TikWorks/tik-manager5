@@ -38,7 +38,8 @@ CATALOG_DCCS = ("maya", "3dsmax", "houdini", "blender", "nuke")
         Param("dcc", "string", description="The DCC: maya, houdini, nuke, blender..."),
         Param("entry_points", "boolean", required=False, default=True),
     ),
-    result="{folders: PluginFolder[], plugins: PluginInfo[], errors: PluginLoadError[]}",
+    result="{folders: PluginFolder[], plugins: PluginInfo[], errors: PluginLoadError[], "
+    "blocked: PluginBlocked[]}",
 )
 def _plugins_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     root = api.project(p["handle"]).engine.project_root if p.get("handle") else None
@@ -46,6 +47,7 @@ def _plugins_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     registry = PluginRegistry()
     load_plugins(registry, p["dcc"], folders=folders, entry_points=p["entry_points"])
     return {
+        "blocked": [b.to_dict() for b in registry.blocked],
         "folders": [f.to_dict() for f in folders],
         "plugins": [
             {**info.to_dict(), "label": info.label} for info in registry.plugins(dcc=p["dcc"])

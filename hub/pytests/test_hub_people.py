@@ -135,3 +135,33 @@ def test_access_tab_greyed_actions_and_read_only_settings(
     rows = {people.table.item(r, 0).text(): r for r in range(people.table.rowCount())}
     # Anil leads SQ010 only: his studio-wide role stays the member role.
     assert people.table.item(rows["Anil"], 1).text() == "Artist (member)"
+
+
+def test_history_and_plugin_approval(qtbot, window, studio_world, login, dialogs):
+    from tik_manager5_hub.views.history_dialog import HistoryDialog
+
+    # Every tree menu offers History...; it lists the creation and each rename.
+    shots = studio_world["shots"]
+    window.api.call("annotations.set", target_id=shots["id"], field="label", value="Shots2")
+    window.reload()
+    window.settle()
+    node = next(n for n in window.tree_panel.nodes.values() if n["id"] == shots["id"])
+    menu = window.tree_panel.build_menu(node)
+    window.gate_menu(menu, node)
+    assert "History..." in [a.text() for a in menu.actions()]
+    dialog = HistoryDialog(window.api, node, parent=window)
+    qtbot.addWidget(dialog)
+    whats = [dialog.table.item(r, 3).text() for r in range(dialog.table.rowCount())]
+    assert whats == ["Created", "Renamed"]
+    assert dialog.table.item(1, 1).text() == "arda" and dialog.table.item(1, 4).text() == "Shots2"
+
+    # A studio plugin waits for approval on Settings > Studio > Plugin approval.
+    (studio_world["folder"] / "plugins").mkdir()
+    (studio_world["folder"] / "plugins" / "naming.py").write_text("x = 1\n")
+    settings = _dialog(qtbot, window, "studio/plugin-approval")
+    page = settings.pages["studio/plugin-approval"]
+    assert page.table.item(0, 0).text() == "naming.py"
+    assert page.table.item(0, 2).text() == "Not approved"
+    assert page.approve(everything=True)
+    page = settings.pages["studio/plugin-approval"]
+    assert page.table.item(0, 2).text() == "Approved"

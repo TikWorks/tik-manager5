@@ -47,6 +47,7 @@ from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
 from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.protect import protect_tree
 from tik_manager5.engine.sequences import describe_folder
 from tik_manager5.store.port import Claim
 
@@ -81,6 +82,13 @@ def live_pointer(publish_id: str) -> str:
 
 def promoted_pointer(publish_id: str) -> str:
     return f"promoted/{publish_id}"
+
+
+def _ignored_a_check(publish_version: Record) -> bool:
+    return any(
+        isinstance(v, Mapping) and v.get("ignored")
+        for v in publish_version.body.get("validations") or ()
+    )
 
 
 def publish_id_for(work_id: str) -> str:
@@ -488,6 +496,9 @@ class Publishing:
         if trees:
             manifest["files"] = trees
         (ticket.directory / MANIFEST_NAME).write_bytes(canonical.dumps(manifest))
+        if self._write_protect():
+            for problem in protect_tree(ticket.directory):
+                LOG.warning("could not make a published file read-only: %s", problem)
 
         record = self.ctx.write(
             Record.new("publish_version", publish.id, principal.id, body, id=publish_version_id)
@@ -721,19 +732,131 @@ class Publishing:
         return self.ctx.abs_path(rel)
 
     # Live and promoted -----------------------------------------------------
-    def promote(self, publish_version_id: str, principal: Principal) -> Record:
-        """Point ``promoted/<publish_id>`` at this publish version (TM4's Promote)."""
+    def promote(self, publish_version_id: str, principal: Principal, reason: str = "") -> Record:
+        """Make this the promoted publish version of its publish (TM4's Promote, which only
+        an admin could do; here the ``promote`` capability). A ``promoted`` annotation on
+        the publish says who, from which machine and why, before ``promoted/<publish_id>``
+        moves; the pointer is a cache ``repair_pointers`` rebuilds from it."""
         self.ctx.authorize(principal, "promote_publish_version", publish_version_id)
-        record = self._point_at(promoted_pointer, publish_version_id)
+        record = self._pointable(publish_version_id)
+        self._move(principal, record, "promoted", promoted_pointer, reason)
         self.refresh_stable_paths(record.parent_id or "")
         return record
 
-    def set_live(self, publish_version_id: str, principal: Principal) -> Record:
+    def set_live(self, publish_version_id: str, principal: Principal, reason: str = "") -> Record:
         """Point ``live/<publish_id>`` at this publish version, forward or back (TM4's
-        Set Live). The next publish moves it forward to the new publish version again."""
+        Set Live), after a ``live_set`` annotation records who did it. The next publish
+        moves it forward to the new publish version again."""
         self.ctx.authorize(principal, "set_live_publish_version", publish_version_id)
-        record = self._point_at(live_pointer, publish_version_id)
+        record = self._pointable(publish_version_id)
+        self._move(principal, record, "live_set", live_pointer, reason)
         self.refresh_stable_paths(record.parent_id or "")
+        return record
+
+    def _move(
+        self,
+        principal: Principal,
+        record: Record,
+        field: str,
+        pointer: Callable[[str], str],
+        reason: str,
+    ) -> None:
+        publish_id = record.parent_id or ""
+        current = self.ctx.store.read_pointer(pointer(publish_id))
+        if current is not None and current.value == record.id:
+            return
+        numbers = [int(r.body["number"]) for r in self.ctx.index.publish_versions(publish_id)]
+        value = {
+            "publish_version_id": record.id,
+            "number": int(record.body["number"]),
+            # Publish versions numbered above this were published after it (numbers are
+            # claimed in order), so a rebuilt live pointer moves on to them.
+            "latest_number": max(numbers, default=0),
+            "reason": str(reason or ""),
+        }
+        action = "promote_publish_version" if field == "promoted" else "set_live_publish_version"
+        self.projects.annotate(principal, publish_id, field, value, reserved=True, action=action)
+        self._point_at(pointer, record.id)
+
+    def _write_protect(self) -> bool:
+        try:
+            return bool(self.ctx.shared_setting("publish", "write_protect"))
+        except Exception:  # noqa: BLE001 - a setting that cannot be read keeps the default
+            return True
+
+    def expected_pointers(self, publish_id: str) -> dict[str, str | None]:
+        """What ``live/`` and ``promoted/`` should name, from the attributed annotations:
+        the latest ``promoted``; the latest ``live_set``, or a publish version published
+        after it that moved live on (``auto_live``), else the highest one. None: no
+        opinion (nothing promoted, or no publish version)."""
+        out: dict[str, str | None] = {"live": None, "promoted": None}
+        promoted = self.ctx.index.value(publish_id, "promoted")
+        if isinstance(promoted, Mapping):
+            found = self._valid(str(promoted.get("publish_version_id") or ""), publish_id)
+            out["promoted"] = found.id if found is not None else None
+        versions = self.ctx.index.publish_versions(publish_id)
+        live_set = self.ctx.index.value(publish_id, "live_set")
+        floor = 0
+        if isinstance(live_set, Mapping):
+            found = self._valid(str(live_set.get("publish_version_id") or ""), publish_id)
+            if found is not None:
+                out["live"] = found.id
+                floor = int(live_set.get("latest_number") or 0)
+        clean_only = self._setting("auto_live") == "clean"
+        for version in versions:  # ordered by claimed number
+            if int(version.body["number"]) <= floor:
+                continue
+            held = clean_only and out["live"] is not None and _ignored_a_check(version)
+            if not held:
+                out["live"] = version.id
+        return out
+
+    def repair_pointers(
+        self,
+        publish_id: str,
+        *,
+        dry_run: bool = False,
+        branches: Iterable[str] = ("live", "promoted"),
+    ) -> list[str]:
+        """Move ``live/`` and ``promoted/`` back to what the annotations say (a pointer a
+        sync folder lost or reverted). Returns one line per pointer it moved (or would)."""
+        moved = []
+        wanted = set(branches)
+        for branch, pointer in (("live", live_pointer), ("promoted", promoted_pointer)):
+            if branch not in wanted:
+                continue
+            want = self.expected_pointers(publish_id)[branch]
+            if want is None:
+                continue
+            current = self.ctx.store.read_pointer(pointer(publish_id))
+            if current is not None and current.value == want:
+                continue
+            record = self.ctx.index.get(want)
+            was = current.value if current is not None else "nothing"
+            moved.append(
+                f"{pointer(publish_id)}: {was} -> v{int(record.body['number']):03d} ({want})"
+            )
+            if not dry_run:
+                self._point_at(pointer, want)
+        if moved and not dry_run:
+            self.refresh_stable_paths(publish_id)
+        return moved
+
+    def _setting(self, key: str) -> Any:
+        try:
+            return self.ctx.shared_setting("publish", key)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _valid(self, publish_version_id: str, publish_id: str) -> Record | None:
+        record = self.ctx.index.find(publish_version_id) if publish_version_id else None
+        if (
+            record is None
+            or record.kind != "publish_version"
+            or record.parent_id != publish_id
+            or self.ctx.index.is_deleted(record.id)
+        ):
+            return None
         return record
 
     def stable_dir(self, publish_id: str) -> Path:
@@ -777,14 +900,26 @@ class Publishing:
             except Exception as exc:  # a file held open (Windows), a share gone away
                 LOG.warning("could not refresh %s of %s: %s", branch, publish_id, exc)
                 problems.append(f"{sp.BRANCH_FOLDERS[branch]}: {exc}")
+        if self._write_protect():
+            # Removing a hard link to a read-only file makes Windows clear the attribute,
+            # which every link shares: protect the packages again.
+            for version in self.ctx.index.publish_versions(publish_id):
+                try:
+                    problems.extend(protect_tree(self.package_dir(version)))
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"protect v{int(version.body['number']):03d}: {exc}")
         return problems
 
-    def _point_at(self, pointer: Callable[[str], str], publish_version_id: str) -> Record:
+    def _pointable(self, publish_version_id: str) -> Record:
         record = self.ctx.get(publish_version_id, "publish_version")
         if self.ctx.index.is_deleted(record.id):
             raise PublishError(f"publish version v{int(record.body['number']):03d} is deleted")
         if self.ctx.index.is_deleted(record.parent_id or ""):
             raise PublishError(f"the publish of v{int(record.body['number']):03d} is deleted")
+        return record
+
+    def _point_at(self, pointer: Callable[[str], str], publish_version_id: str) -> Record:
+        record = self._pointable(publish_version_id)
         name = pointer(record.parent_id or "")
         for _ in range(_MAX_PROMOTE_ATTEMPTS):
             current = self.ctx.store.read_pointer(name)

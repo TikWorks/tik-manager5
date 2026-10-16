@@ -1,10 +1,11 @@
 """Roles: named bundles of capabilities (decision 0013, docs/schema.md "Roles").
 
 The presets reproduce Tik Manager 4's four permission levels exactly (observer 0, artist 1,
-lead 2 "Experienced", admin 3) plus owner and external, and the two services TM5 runs
-itself. Studios add roles, or change a preset other than owner, in the ``roles`` settings
-section (``{label, capabilities, description}`` per name); a project may add its own on
-top. Rights are resolved when they are checked, so a role edit applies at once.
+lead 2 "Experienced", admin 3) plus supervisor (a lead who promotes), owner and external,
+and the two services TM5 runs itself. Studios add roles, or change a preset other than
+owner, in the ``roles`` settings section (``{label, capabilities, description}`` per
+name); a project may add its own on top. Rights are resolved when they are checked, so a
+role edit applies at once.
 """
 
 from __future__ import annotations
@@ -91,6 +92,15 @@ PRESETS: dict[str, Role] = {
             2,
         ),
         Role(
+            "supervisor",
+            "Supervisor",
+            frozenset(_LEAD | {"promote"}),
+            "A lead who also promotes and sets live publish versions (TM4 left this to admins).",
+            True,
+            "",
+            3,
+        ),
+        Role(
             "admin",
             "Admin",
             frozenset(_ADMIN),
@@ -98,7 +108,7 @@ PRESETS: dict[str, Role] = {
             "settings, trackers, people and projects (TM4 level 3, Admin).",
             True,
             "3 Admin",
-            3,
+            4,
         ),
         Role(
             OWNER,
@@ -107,7 +117,7 @@ PRESETS: dict[str, Role] = {
             "An admin who also makes owners and admins and edits roles. A studio always keeps one.",
             True,
             "",
-            4,
+            5,
         ),
         Role(
             "external",
@@ -116,7 +126,7 @@ PRESETS: dict[str, Role] = {
             "Someone outside the studio: only what their assignments give.",
             True,
             "",
-            5,
+            6,
         ),
         Role(
             "tik-farm",
@@ -125,7 +135,7 @@ PRESETS: dict[str, Role] = {
             "The render farm: publishes for the person who sent the job.",
             True,
             "",
-            6,
+            7,
         ),
         Role(
             "tik-tracker-sync",
@@ -142,7 +152,7 @@ PRESETS: dict[str, Role] = {
             "Production tracker sync: builds and hides the structure the tracker drives.",
             True,
             "",
-            7,
+            8,
         ),
     )
 }

@@ -296,3 +296,15 @@ def test_a_five_person_studio_takes_under_a_minute_with_no_password(tmp_path, lo
     for name, role in (("Anil", "artist"), ("Ece", "artist"), ("Lee", "lead"), ("Ada", "admin")):
         grants.set_role(people.add(name, logins=[name.lower()]).id, role)
     assert len(people.list()) == 5 and time.monotonic() - start < 60
+
+
+def test_promote_needs_supervisor_and_is_attributed(world, login):
+    lee = _as(world, login, "lee")  # a lead
+    with pytest.raises(PermissionDenied, match="needs Supervisor"):
+        lee.promote_publish_version(world["published"].id)
+    owner = _as(world, login, "arda")
+    Grants(world["studio"]).set_role(world["ids"]["lee"], "supervisor", project_engine=owner)
+    lee = _as(world, login, "lee")
+    lee.promote_publish_version(world["published"].id, reason="dailies")
+    history = lee.index.current(world["published"].parent_id, "promoted")
+    assert history.created_by == world["ids"]["lee"]

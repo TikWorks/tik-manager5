@@ -78,6 +78,9 @@ ANNOTATION_FIELDS = frozenset(
         "aliases",
         "restricted",
         "acknowledged",
+        # Who promoted or set live which publish version, before the pointer moved (TM5-125).
+        "promoted",
+        "live_set",
     }
 )
 
@@ -91,6 +94,8 @@ ANNOTATION_FIELDS = frozenset(
 #: ``released`` (a studio letting a project go) by ``Studio.release`` (decision 0013).
 #: The person fields (``login``, ``email``, ``initials``, ``aliases``, ``restricted``) by
 #: ``tik_manager5.engine.people``, which checks that names and logins stay unique.
+#: ``promoted`` and ``live_set`` (who moved a publish's pointers) by
+#: ``tik_manager5.engine.publishing``.
 RESERVED_ANNOTATION_FIELDS = frozenset(
     {
         "ingest",
@@ -106,6 +111,8 @@ RESERVED_ANNOTATION_FIELDS = frozenset(
         "aliases",
         "restricted",
         "acknowledged",
+        "promoted",
+        "live_set",
     }
 )
 

@@ -9,6 +9,8 @@
   raise the studio's mode, never lower it).
 - ``tik access preview (--mode MODE | --role ROLE --capabilities A,B)``: who would lose what.
 - ``tik access acknowledge GRANT``: another owner acknowledges an owner recovery.
+- ``tik access acl-plan [--studio FOLDER]``: the Windows and POSIX permissions that make the
+  studio folder admin-only (docs/installing.md, "Hardened studio folder").
 
 Everything is written as whoever this login is in the studio; the engine refuses what the
 rules refuse (yourself, more than you hold, the last owner).
@@ -68,6 +70,18 @@ def register(subparsers) -> None:
     preview.add_argument("--capabilities", help="comma-separated, with --role")
     _project_option(preview)
     preview.set_defaults(func=run_preview)
+
+    acl = sub.add_parser(
+        "acl-plan",
+        help="print the file permissions that make the studio folder admin-only",
+        description="Prints icacls (Windows) and chgrp/chmod (Linux, macOS) commands; it "
+        "changes nothing. Run them as the file server's administrator, then run "
+        "'tik studio check' as an artist to prove it.",
+    )
+    acl.add_argument("--studio", metavar="FOLDER", help="default: your studio folder")
+    acl.add_argument("--admins", default="tik-admins", help="the admins' group")
+    acl.add_argument("--artists", default="tik-artists", help="everyone else's group")
+    acl.set_defaults(func=run_acl_plan)
 
     ack = sub.add_parser("acknowledge", help="acknowledge an owner recovery")
     ack.add_argument("grant", help="the recovered owner grant's id")
@@ -238,4 +252,33 @@ def run_acknowledge(args: argparse.Namespace) -> int:
     grants = Grants(_studio(args.studio))
     _run(lambda: grants.acknowledge(args.grant))
     print("Acknowledged.")
+    return 0
+
+
+def acl_plan(folder: str, admins: str = "tik-admins", artists: str = "tik-artists") -> str:
+    """The commands that let only ``admins`` write the studio folder (its store, templates,
+    plugins and workflows included) while ``artists`` read it."""
+    win = folder.rstrip("\\/")
+    posix = folder.rstrip("/")
+    return "\n".join(
+        [
+            "# Windows (an elevated Command Prompt on the file server):",
+            f'icacls "{win}" /inheritance:r /grant:r "{admins}:(OI)(CI)F" '
+            f'"{artists}:(OI)(CI)RX" "SYSTEM:(OI)(CI)F" /T',
+            "# Linux or macOS (as root on the file server):",
+            f'chown -R root:"{admins}" "{posix}"',
+            f'chmod -R u=rwX,g=rwX,o=rX "{posix}"',
+            f'find "{posix}" -type d -exec chmod g+s {{}} +',
+            f"# Artists ({artists}) must not be in {admins}: a file's owner can make it",
+            "# writable again, so nothing in the studio folder may be owned by an artist.",
+            "# Then, logged in as an artist: tik studio check",
+        ]
+    )
+
+
+def run_acl_plan(args: argparse.Namespace) -> int:
+    folder = args.studio or studio_folder()
+    if folder is None:
+        raise CommandError("no studio folder: give one with --studio")
+    print(acl_plan(str(folder), args.admins, args.artists))
     return 0

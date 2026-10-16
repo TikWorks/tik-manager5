@@ -527,6 +527,7 @@ holds `{label, capabilities, description}` per role. The presets reproduce TM4's
 | `observer` | level 0, Observer | `read_meta`, `read_files` |
 | `artist` | level 1, Generic | observer + `write_work_versions`, `publish` |
 | `lead` | level 2, Experienced | artist + `create_structure`, `review`, `assign` |
+| `supervisor` | | lead + `promote` (TM4 left promote to admins) |
 | `admin` | level 3, Admin | lead + `delete`, `delete_nonempty`, `promote`, `manage_settings`, `manage_integrations`, `manage_access`, `create_project` |
 | `owner` | | admin's, and the only role that grants `owner` or edits roles |
 | `external` | | nothing; rights come from assignments |
@@ -545,9 +546,9 @@ studio gets the owner grant in the same operation (a founder person with a deriv
 two machines founding the same folder agree). Creating a project in a studio writes its
 creator an owner grant on that project (`creator_grant_id(project_id)`); a personal
 project's owner is simply its `created_by`. Grants written in a studio project's own store
-are capped like assignments: only the studio's own records can give admin rights. `tik studio recover-owner` writes an
-owner grant with `recovery`; an `acknowledged` annotation (true) on it by another owner
-clears the banner.
+are capped like assignments: only the studio's own records can give admin rights. `tik
+studio recover-owner` writes an owner grant with `recovery`; an `acknowledged` annotation
+(true) on it by another owner clears the banner.
 
 **Access mode.** The `access` settings section (studio and project): `mode` (`open`,
 `guardrails` or `enforced`), `newcomer_role` (default `artist`), `member_role` (default
@@ -555,6 +556,24 @@ clears the banner.
 allows everything (personal projects, solo work); `guardrails` checks roles, grants and the
 ownership rules in every local engine ("prevents mistakes, not a lock"); `enforced` opens
 local engines read-only, since the gateway or server is the only writer.
+
+**Plugin approval.** The `plugin_approval` studio settings section (definitions): one entry
+per approved plugin file, keyed by its sha256, `{file, scope}` (the path inside the plugin
+folder, `studio` or `project`). Outside access mode open a studio or project plugin file is
+imported only when its hash is there (`tik_manager5.plugins.folders`); the user's own folders
+and installed packages are theirs. Writing it needs `manage_integrations`.
+
+**Read-only publish files.** `publish.write_protect` (project and studio, default on): once a
+publish version's files are hashed, every file of its package (each file of a folder
+element, the manifest and the thumbnail) loses its write bits; on Windows that is the
+read-only attribute. Folders keep theirs. Purge and the LIVE/PROMOTED folders remove them
+anyway; `tik verify` notes packages whose files became writable again.
+
+**History.** Every change to a record is an annotation, so `Engine.history(record_id)`
+(sidecar `records.history`, the hub's History...) lists the record's creation and then its
+annotations in causal order: each actor's (`created_by@host`) own order, and a change after
+the ones it `supersedes`; never by wall clock across machines. Two changes of the same field
+neither of which superseded the other are marked concurrent.
 
 ## Streams, claims and pointers
 
@@ -575,9 +594,15 @@ Pointers:
   `promote_publish_version` to any publish version of the publish, forward or
   back. Consumers may resolve through it instead (`via="promoted"`).
 
-`latest` is a hint: it can always be recomputed from records. `live` is a hint too
-unless someone used Set Live; `promoted` is a choice someone made, so it is only ever set
-by a promote.
+`latest` is a hint: it can always be recomputed from records. So are `live` and `promoted`
+(TM5-125): Promote and Set Live first write a `promoted` or `live_set` annotation on the
+publish, `{publish_version_id, number, latest_number, reason}` (who, from which machine, why;
+latest change wins, conflicts shown), and only then move the pointer. A pointer a sync
+folder lost or reverted is rebuilt from them (`tik verify --repair-pointers`): `promoted`
+from the latest `promoted`; `live` from the latest `live_set`, moved on to a publish version
+numbered above its `latest_number` (published after it), as `publish.auto_live` would have.
+A pointer with no annotation behind it (an import, an older project) is left as it is.
+Promote and Set Live need `promote` (Supervisor and up).
 
 ### Claiming through a relay
 

@@ -12,7 +12,7 @@ versions without files. Purging the local cache of localized work comes with TM5
 
 from __future__ import annotations
 
-import shutil
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +20,7 @@ from typing import Any
 
 from tik_manager5.core.records import utc_now
 from tik_manager5.engine.deletion import deleted_info
+from tik_manager5.engine.protect import remove_tree, unprotect
 
 __all__ = ["PurgeFile", "PurgeItem", "PurgeResult", "plan", "purge"]
 
@@ -275,13 +276,15 @@ def _remove(engine, entry: PurgeFile) -> tuple[PurgeFile | None, int]:
         raise ValueError(f"refusing to purge {entry.path!r}: it is not inside the project")
     if target.is_dir() and not target.is_symlink():
         size = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
-        shutil.rmtree(target)
+        remove_tree(target)
         return PurgeFile(entry.path, size, entry.sha256, folder=True), size
     if not target.exists() and not target.is_symlink():
         return None, 0
     sha, size = entry.sha256, entry.size
     if target.is_file() and (sha is None or size is None):
         sha, size = hash_file(target)
+    if target.is_file() and not os.access(target, os.W_OK):
+        unprotect(target)  # a read-only published file (publish.write_protect)
     target.unlink()
     return PurgeFile(entry.path, size, sha), size or 0
 

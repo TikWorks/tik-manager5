@@ -74,6 +74,33 @@ def register(subparsers) -> None:
     recover.add_argument("--reason", required=True, help="why")
     recover.set_defaults(func=run_recover_owner)
 
+    check = sub.add_parser(
+        "check",
+        help="prove the studio folder is protected: run it as an artist",
+        description="Tries to write a probe file in the studio folder, its store, templates, "
+        "plugins and workflows. It says protected only when every write is refused, which "
+        "proves it only for the person running it: run it as an artist, not an admin. "
+        "Exit 0 protected, 1 an artist can write, 2 not proven (you are an admin).",
+    )
+    check.add_argument("folder", nargs="?", help="a studio folder (default: yours)")
+    check.set_defaults(func=run_check)
+
+    approve = sub.add_parser(
+        "approve-plugins",
+        help="approve the studio's and a project's plugin files so they may run",
+        description="Outside access mode open, a studio or project plugin is imported only "
+        "when the studio approved its sha256. Lists every plugin file; approves the ones "
+        "not approved yet (all of them, or the files named). Needs Admin.",
+    )
+    approve.add_argument("folder", nargs="?", help="a studio folder (default: yours)")
+    approve.add_argument("--project", metavar="ROOT", help="also a project's .tik/plugins")
+    approve.add_argument("--list", action="store_true", help="only list, approve nothing")
+    approve.add_argument(
+        "--file", action="append", default=[], help="approve only this file (repeatable)"
+    )
+    approve.add_argument("--revoke", metavar="SHA256", help="take one approval back")
+    approve.set_defaults(func=run_approve_plugins)
+
     rename = sub.add_parser("rename", help="rename the studio")
     rename.add_argument("folder", help="the studio folder")
     rename.add_argument("name", help="the new name")
@@ -188,4 +215,102 @@ def run_recover_owner(args: argparse.Namespace) -> int:
         raise CommandError(str(exc)) from None
     print(f"{person.name} is an owner of {studio.name} again (grant {grant.id}).")
     print("A banner shows until another owner runs: tik access acknowledge " + grant.id)
+    return 0
+
+
+#: The studio folder's parts an artist must not be able to change (docs/installing.md,
+#: "Hardened studio folder").
+PROTECTED_PARTS = (".", ".tik-studio", "templates", "plugins", "workflows")
+
+
+def _probe(folder: Path) -> bool:
+    """True when this person can create (and remove) a file in ``folder``."""
+    import uuid
+
+    probe = folder / f".tik-probe-{uuid.uuid4().hex}"
+    try:
+        probe.write_bytes(b"")
+    except OSError:
+        return False
+    try:
+        probe.unlink()
+    except OSError:
+        pass
+    return True
+
+
+def studio_check(folder: Path) -> dict:
+    """``{folders: [{path, state}], protected, writable}``; state is protected, writable
+    or missing."""
+    folders = []
+    for part in PROTECTED_PARTS:
+        path = folder if part == "." else folder / part
+        targets = [path]
+        if part == ".tik-studio" and path.is_dir():
+            targets += sorted(p for p in path.iterdir() if p.is_dir())
+        for target in targets:
+            if not target.is_dir():
+                if target == path and part != ".":
+                    folders.append({"path": str(target), "state": "missing"})
+                continue
+            state = "writable" if _probe(target) else "protected"
+            folders.append({"path": str(target), "state": state})
+    writable = [f["path"] for f in folders if f["state"] == "writable"]
+    return {"folders": folders, "writable": writable, "protected": not writable}
+
+
+def run_check(args: argparse.Namespace) -> int:
+    from tik_manager5.commands.access import _studio as resolved_studio
+
+    studio = resolved_studio(args.folder)
+    found = studio_check(studio.folder)
+    for entry in found["folders"]:
+        print(f"  {entry['state']:<10} {entry['path']}")
+    who = studio.principal.display_name
+    if found["protected"]:
+        print(f"Protected: {who} cannot write the studio folder.")
+        return 0
+    if studio.can("manage_settings") and studio.mode() != "open":
+        print(
+            f"Not proven: {who} may change the studio, so these writes prove nothing. "
+            "Run tik studio check as an artist."
+        )
+        return 2
+    print(
+        f"NOT protected: {who} is not an admin and can write {found['writable'][0]}. "
+        "tik access acl-plan prints the permissions to set."
+    )
+    return 1
+
+
+def run_approve_plugins(args: argparse.Namespace) -> int:
+    from tik_manager5.commands.access import _studio as resolved_studio
+    from tik_manager5.engine import plugin_approval
+
+    studio = resolved_studio(args.folder)
+    try:
+        if args.revoke:
+            plugin_approval.revoke(studio, args.revoke)
+            print(f"Revoked {args.revoke[:12]}: that file no longer runs.")
+            return 0
+        status = plugin_approval.plugin_status(studio, args.project)
+        if not status["required"]:
+            print(f"{studio.name} is in access mode open: every plugin runs without approval.")
+        pending = []
+        for entry in status["files"]:
+            if entry["approved"]:
+                mark = "approved"
+            else:
+                mark = "CHANGED" if entry["changed"] else "pending"
+                if not args.file or entry["file"] in args.file or entry["path"] in args.file:
+                    pending.append(entry)
+            print(f"  {mark:<9} {entry['scope']:<8} {entry['file']}  {entry['sha256'][:12]}")
+        if args.list or not pending:
+            if not pending:
+                print("Nothing to approve.")
+            return 0
+        done = plugin_approval.approve(studio, pending)
+    except (TikError, ValueError) as exc:
+        raise CommandError(str(exc)) from None
+    print(f"Approved {len(done)} plugin file(s).")
     return 0

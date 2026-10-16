@@ -173,6 +173,21 @@ def short_uid(uid: str | None) -> str:
     return (uid or "").replace("-", "")[-6:]
 
 
+def _capability_for_section(section: str) -> str:
+    """Who may change a studio section: people and roles need ``manage_access``, which
+    plugins may run ``manage_integrations``, everything else ``manage_settings``."""
+    if section in ("access", "roles"):
+        return "manage_access"
+    if section == "plugin_approval":
+        return "manage_integrations"
+    return "manage_settings"
+
+
+#: Writes made through any Studio in this process, per folder (see ``Studio._wrote``).
+_WRITES: dict[str, int] = {}
+_WRITES_LOCK = threading.Lock()
+
+
 class Studio:
     """The studio folder's store: one ``studio`` record holding the studio's settings.
 
@@ -200,7 +215,18 @@ class Studio:
         self.max_age = max_age
         self._engine: Engine | None = None
         self._read_at = 0.0
+        self._seen_writes = 0
         self._lock = threading.RLock()
+
+    def _folder_key(self) -> str:
+        return os.path.normcase(os.path.abspath(str(self.folder)))
+
+    def _wrote(self, _record: Record) -> None:
+        # Every Studio of this folder in this process reads again on its next read: a
+        # grant written through one is not missed by the engine checking with another.
+        with _WRITES_LOCK:
+            key = self._folder_key()
+            _WRITES[key] = _WRITES.get(key, 0) + 1
 
     @classmethod
     def init(
@@ -290,6 +316,7 @@ class Studio:
                     host=self.host,
                     studio=None,
                 )
+                self._engine.ctx.on_write = self._wrote
             return self._engine
 
     def _fresh(self, force: bool = False) -> Engine | None:
@@ -300,9 +327,11 @@ class Studio:
                 return None
             engine = self.engine()
             now = time.monotonic()
-            if force or now - self._read_at > self.max_age:
+            writes = _WRITES.get(self._folder_key(), 0)
+            if force or writes != self._seen_writes or now - self._read_at > self.max_age:
                 engine.refresh()
                 self._read_at = now
+                self._seen_writes = writes
             return engine
 
     def expire(self) -> None:
@@ -563,7 +592,7 @@ class Studio:
         """Write the studio's value (null unsets it): one annotation. Raises
         ``StudioNotFound`` when the folder holds no studio. Access and roles need
         ``manage_access``, other settings ``manage_settings`` (outside open mode)."""
-        self.authorize("manage_access" if section in ("access", "roles") else "manage_settings")
+        self.authorize(_capability_for_section(section))
         return self.annotate(STUDIO_RECORD_ID, st.field_for(section, key), value)
 
     def rename(self, name: str) -> Record:

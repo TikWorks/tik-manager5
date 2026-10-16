@@ -34,6 +34,7 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
         "metadata",
         "access",
         "roles",
+        "plugin_approval",
         "plugins",
     ]
 

@@ -270,6 +270,7 @@ def test_resolve_without_a_project(studio_dir):
         "metadata",
         "access",
         "roles",
+        "plugin_approval",
         "plugins",
     ]
 

@@ -117,7 +117,13 @@ def test_grants_preview_and_read_only_settings(rpc, login, tmp_path):
     handle = rpc.call("project.open", {"project_root": created["project_root"]})["handle"]
     listed = rpc.call("grants.list", {"handle": handle})
     assert listed["mode"] == "guardrails" and len(listed["owners"]) == 1
-    assert [r["name"] for r in listed["roles"]][:4] == ["observer", "artist", "lead", "admin"]
+    assert [r["name"] for r in listed["roles"]][:5] == [
+        "observer",
+        "artist",
+        "lead",
+        "supervisor",
+        "admin",
+    ]
     preview = rpc.call("access.preview", {"role": "artist", "capabilities": ["read_meta"]})
     assert preview["losses"] == [
         {"id": anil["id"], "name": "Anil", "lost": ["publish", "write_work_versions"]}
@@ -144,3 +150,35 @@ def test_grants_preview_and_read_only_settings(rpc, login, tmp_path):
     login["login"] = "arda"
     revoked = rpc.call("grants.revoke", {"handle": handle, "id": made["grant"]["id"]})
     assert made["grant"]["id"] not in [g["id"] for g in revoked["grants"]]
+
+
+def test_plugin_approval_and_history(rpc, login, tmp_path):
+    # TM5-125 over the sidecar: plugin files listed, blocked and approved; a record's
+    # history.
+    studio = tmp_path / "x_common"
+    (studio / "plugins").mkdir(parents=True)
+    rpc.call("studio.init", {"folder": str(studio), "name": "Studio X"})
+    (studio / "plugins" / "naming.py").write_text("x = 1\n")
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    created = rpc.call("project.create", {"parent_folder": str(jobs), "name": "Show"})
+    handle = rpc.call("project.open", {"project_root": created["project_root"]})["handle"]
+
+    found = rpc.call("studio.plugins", {"handle": handle})
+    assert found["required"] and [f["file"] for f in found["files"]] == ["naming.py"]
+    listed = rpc.call("plugins.list", {"handle": handle, "dcc": "maya", "entry_points": False})
+    assert [b["source"].endswith("naming.py") for b in listed["blocked"]] == [True]
+    approved = rpc.call("studio.approve_plugins", {"handle": handle, "files": found["files"]})
+    assert approved["files"][0]["approved"]
+    listed = rpc.call("plugins.list", {"handle": handle, "dcc": "maya", "entry_points": False})
+    assert listed["blocked"] == []
+
+    project_id = created["project"]["id"]
+    rpc.call(
+        "annotations.set",
+        {"handle": handle, "target_id": project_id, "field": "tag", "value": ["hero"]},
+    )
+    history = rpc.call("records.history", {"handle": handle, "record_id": project_id})
+    assert [h["change"] for h in history["history"]][:1] == ["created"]
+    tags = [h for h in history["history"] if h["field"] == "tag"]
+    assert tags and tags[0]["by_name"] == "arda" and tags[0]["host"]

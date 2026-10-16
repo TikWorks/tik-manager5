@@ -645,3 +645,104 @@ def _scope_paths(nodes: list[dict[str, Any]]) -> dict[str, str]:
         if node["kind"] in ("subproject", "task", "category"):
             out[node["id"]] = path(node)
     return out
+
+
+class PluginApprovalPage(_Page):
+    """Which studio and project plugin files may run (Settings > Studio > Plugin approval,
+    TM5-125). Outside open mode an unapproved one is never imported."""
+
+    def __init__(self, dialog, status: dict[str, Any]):
+        super().__init__(
+            "Plugin approval",
+            "A studio or project plugin runs inside every artist's DCC, so outside access "
+            "mode open only files an admin approved are loaded. A changed file needs "
+            "approving again.",
+            status.get("folder", ""),
+        )
+        self.dialog = dialog
+        self.status = status
+        self.api = dialog.api
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        self.found: dict[str, Any] = {"files": [], "required": False}
+        try:
+            self.found = self._call("studio.plugins")
+        except HubError as exc:
+            self.show_problem(exc.message)
+        if not self.found.get("required"):
+            note = QLabel("This studio is in access mode open: every plugin runs.")
+            set_role(note, "muted")
+            self.add(note)
+        self.table = _table(["File", "From", "State", "sha256"])
+        for entry in self.found.get("files", []):
+            state = "Approved" if entry["approved"] else "Not approved"
+            if entry.get("changed"):
+                state = "Changed since approved"
+            _row(
+                self.table,
+                [entry["file"], entry["scope"].title(), state, entry["sha256"][:12]],
+                entry,
+            )
+        self.add(self.table)
+        row, (self.approve_button, self.approve_all_button, self.revoke_button) = _buttons(
+            "Approve", "Approve all", "Revoke"
+        )
+        self.approve_button.clicked.connect(lambda: self.approve())
+        self.approve_all_button.clicked.connect(lambda: self.approve(everything=True))
+        self.revoke_button.clicked.connect(lambda: self.revoke())
+        self.add(row)
+        self.add(self.problem)
+        pending = [e for e in self.found.get("files", []) if not e["approved"]]
+        self.approve_all_button.setEnabled(bool(pending))
+        can = (dialog.resolved.get("can_write") or {}).get("studio", True)
+        if not can:
+            managed = ", ".join(((dialog.resolved.get("managed_by") or {}).get("studio") or [])[:3])
+            for button in (self.approve_button, self.approve_all_button, self.revoke_button):
+                button.setEnabled(False)
+                button.setToolTip(f"Needs Admin. Ask {managed or 'the studio admins'}.")
+        self.finish()
+
+    def _call(self, method: str, **params: Any) -> Any:
+        if self.api.is_open:
+            params["handle"] = self.api.handle
+        else:
+            params["folder"] = self.status.get("folder")
+        return self.api.raw(method, **params)
+
+    def show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+    def approve(self, entry: dict[str, Any] | None = None, *, everything: bool = False) -> bool:
+        files = self.found.get("files", [])
+        chosen = (
+            [e for e in files if not e["approved"]]
+            if everything
+            else [x for x in [entry or _selected(self.table)] if x is not None]
+        )
+        if not chosen:
+            return False
+        try:
+            self._call(
+                "studio.approve_plugins",
+                files=[{k: e[k] for k in ("sha256", "file", "scope")} for e in chosen],
+            )
+        except HubError as exc:
+            self.show_problem(exc.message)
+            return False
+        self.dialog.reload("studio/plugin-approval")
+        return True
+
+    def revoke(self, entry: dict[str, Any] | None = None) -> bool:
+        entry = entry or _selected(self.table)
+        if entry is None or not entry.get("approved"):
+            return False
+        try:
+            self._call("studio.approve_plugins", revoke=[entry["sha256"]])
+        except HubError as exc:
+            self.show_problem(exc.message)
+            return False
+        self.dialog.reload("studio/plugin-approval")
+        return True

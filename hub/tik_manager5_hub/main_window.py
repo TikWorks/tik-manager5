@@ -641,10 +641,24 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.studio_chip.load(self.api)
 
     def gate_menu(self, menu, record: dict[str, Any] | None) -> list[str]:
-        """Grey out what the person may not do on ``record`` (TM5-124)."""
+        """Grey out what the person may not do on ``record`` (TM5-124), and offer its
+        History (TM5-125)."""
         from tik_manager5_hub.views.access_gate import gate_menu
 
+        if record and record.get("id") and self.api.is_open:
+            menu.addSeparator()
+            menu.addAction("History...", lambda: self.show_history(record))
         return gate_menu(self.api, menu, (record or {}).get("id"))
+
+    def show_history(self, record: dict[str, Any]) -> None:
+        from tik_manager5_hub.views.history_dialog import HistoryDialog
+
+        try:
+            dialog = HistoryDialog(self.api, record, parent=self)
+        except HubError as exc:
+            self.fail(exc, "Could not read its history")
+            return
+        dialog.show()
 
     # -- loading -------------------------------------------------------------------------
 

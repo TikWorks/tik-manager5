@@ -625,6 +625,25 @@ Use the studio from Step 14 and the person from Step 15. A new studio starts in
    the subproject from step 2 New task works.
 5. As that account, Settings > Studio pages are read-only and say "Managed by Your Name".
 
+## Step 17: A protected studio folder, plugin approval and History (optional)
+
+Use the studio from Step 14 (in Guardrails).
+
+1. `tik access acl-plan`. Read the `icacls` line; on a test share run it as an administrator
+   with your own groups. Then, logged in as an artist, `tik studio check` says **Protected**.
+   As yourself (an owner) it says "Not proven": that is expected.
+2. Copy any TM4 validator into `<studio folder>\plugins\maya\validation`. Publish from
+   Maya (Step 8): the validator does not run, and the publish lists it as "not approved by
+   the studio".
+3. `tik studio approve-plugins` lists it as **pending** and approves it. Publish again: it
+   runs. Change one character in the file: it is blocked again until approved again.
+   The hub shows the same list in **Settings > Studio > Plugin approval**.
+4. In the hub's Publish tab, right-click a publish version > **Promote**, then **Set live**
+   on an older one. Right-click > **History...** on the work: each change says who, when
+   and on which computer.
+5. In Explorer, open the publish version's folder: its files are **Read-only**
+   (Properties). `tik verify <project>` says OK.
+
 ---
 
 ## If something goes wrong

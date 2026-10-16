@@ -364,6 +364,15 @@ _PUBLISH = _keys(
             ("always", "clean"),
         ),
         (
+            "write_protect",
+            "boolean",
+            True,
+            "Read-only publish files",
+            "Make every file of a publish version read-only once it is hashed (TM4's write"
+            " protect, for every file of a folder too), so no DCC or script saves over it by"
+            " mistake. tik verify lists packages that became writable again.",
+        ),
+        (
             "omitted_closes",
             "boolean",
             False,
@@ -561,6 +570,16 @@ SECTIONS: dict[str, Section] = {
             definitions=True,
         ),
         Section(
+            "plugin_approval",
+            "Plugin approval",
+            ("studio",),
+            "The studio and project plugin files that may run (TM5-125): each by its "
+            "sha256, with the file it was approved as. Outside access mode open no other "
+            "studio or project plugin is imported, so nobody can plant one that runs on "
+            "every machine. tik studio approve-plugins approves them in bulk.",
+            definitions=True,
+        ),
+        Section(
             "plugins",
             "Plugin Settings",
             ("project", "studio"),
@@ -627,11 +646,27 @@ def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
             return _check_plugin_settings(key, value)
         if section_name == "roles":
             return _check_role(key, value)
+        if section_name == "plugin_approval":
+            return _check_plugin_approval(key, value)
         return _check_metadata_definition(key, value)
     definition = sec.key(key)
     if definition is None:
         raise InvalidSetting(f"{sec.label} has no setting {key!r}")
     return definition.check(value)
+
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _check_plugin_approval(sha: str, value: Any) -> dict[str, Any]:
+    if not _SHA256.match(sha):
+        raise InvalidSetting(f"plugin approval: {sha[:20]!r} is not a sha256 (64 hex digits)")
+    if not isinstance(value, Mapping) or not isinstance(value.get("file"), str):
+        raise InvalidSetting("plugin approval: give {file, scope}")
+    unknown = sorted(set(value) - {"file", "scope", "note"})
+    if unknown:
+        raise InvalidSetting(f"plugin approval: unknown fields {', '.join(unknown)}")
+    return {k: str(value[k]) for k in ("file", "scope", "note") if k in value}
 
 
 def _check_category(name: str, value: Any) -> dict[str, Any]:
