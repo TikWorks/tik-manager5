@@ -37,6 +37,7 @@ from tik_manager5_hub.actions import DccActions, StructureActions, VersionAction
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.launching import LaunchActions
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
@@ -64,7 +65,7 @@ def _type_card(path_or_ext: str) -> str:
     return ext.upper()[:6]
 
 
-class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
+class MainWindow(StructureActions, VersionActions, DccActions, LaunchActions, QMainWindow):
     def __init__(
         self,
         api: HubApi,
@@ -262,6 +263,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             )
         )
         self.works_panel.blank_menu.connect(lambda pos: self.build_works_menu().exec(pos))
+        # Start a DCC for the selected task through a launch profile (TM5-174).
+        self.launch_button = self.works_panel.add_action(QPushButton("Launch \u25be"))
+        self.launch_button.setToolTip(
+            "Start a DCC for the selected task with the project's launch profile; it "
+            "attaches to this hub on its own"
+        )
+        self.launch_button.clicked.connect(self.show_launch_menu)
+        self.tree_panel.menu_extender = self.add_launch_menu
         self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
@@ -613,6 +622,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.project_label.setText(self._project_name if is_open else "")
         self.refresh_button.setEnabled(is_open)
         self.search.setEnabled(is_open)
+        self.launch_button.setEnabled(is_open)
         self.sync_button.setVisible(is_open and bool(self.tracker_links()))
         title = "Tik Manager 5"
         if self.api.dcc:

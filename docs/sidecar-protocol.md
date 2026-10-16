@@ -1663,7 +1663,18 @@ The DCC's Tik Manager button starts the sidecar inside the DCC
 (`tik_bridge.dcc_host.DccHost`) and opens the hub with `--runtime-dir` pointing at
 its discovery folder, so the hub attaches to it. `engine.hello` then carries `dcc`
 and these methods are served. Scene actions run on the DCC's main thread, under the
-project lock. Each action returns
+project lock.
+
+**A DCC the hub launched** (TM5-174) attaches the other way round: the hub makes a new
+folder, `<runtime dir>/launch/<dcc>-<id>`, and starts the DCC with it in
+`TIK_HUB_RUNTIME_DIR` (with `TIK_PROJECT_ROOT`, `TIK_TASK_ID` and `TIK_LAUNCH_PROFILE`).
+The bridge's start-up script serves the sidecar from that folder at once
+(`HubAttach.attach_on_start`, and takes the variable out of its environment so nothing the
+DCC starts answers too); the hub, watching the folder, reads the discovery file when it
+appears and works through that sidecar from then on. When the DCC exits the hub goes back
+to its own engine. A hub already attached to a DCC launches others without the variable.
+
+Each action returns
 `DccResult = {action, ok, message, details: string[], work_version_id?, work_id?,
 publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an RPC error.
 

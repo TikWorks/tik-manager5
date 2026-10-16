@@ -276,6 +276,11 @@ the built-in default.
   enum}` (TM4's types). `plugins` (Plugin Settings, project and studio, TM5-169) holds
   one definition per plugin name, `{setting: value}` with groups as nested objects; the
   project's entry goes on top of the studio's setting by setting, never replacing it whole.
+  `launch` (Launch Profiles, project and studio, TM5-174) holds one definition per profile
+  name, `{dcc, version?, env?: {NAME: text}, paths?: {NAME: [folders]}, args?: [text],
+  label?}`; the project's profile of a name replaces the studio's. The hub starts the DCC
+  with it, and its `version` is the constraint the pre-flight's `dcc_version` check uses
+  when the metadata pins none (`tik_manager5.engine.launch.version_constraint`).
   The user's own file holds `general` (`studio_folder`, `user_templates`) and `viewers`.
 - A publish resolves each plugin's settings in this order, nearest last: the plugin's
   default, the studio's `plugins` entry, the project's, the step's own (the category's

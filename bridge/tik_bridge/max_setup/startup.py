@@ -33,6 +33,10 @@ def run() -> None:
     from tik_bridge.max_setup import menu
 
     menu.install()
+    # Launched from the hub (TM5-174): serve it, so it attaches to this 3ds Max on its own.
+    from tik_bridge.max_setup import launch
+
+    launch.ATTACH.attach_on_start()
     rt.callbacks.removeScripts(id=rt.Name(CALLBACK_ID))
     for event in EVENTS:
         rt.callbacks.addScript(

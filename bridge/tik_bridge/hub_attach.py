@@ -22,7 +22,17 @@ from typing import Any, Callable, Optional
 from tik_bridge import session as _session
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
-__all__ = ["HubAttach", "main_window_handle"]
+__all__ = [
+    "LAUNCH_RUNTIME_ENV",
+    "HubAttach",
+    "launch_focus",
+    "launch_runtime_dir",
+    "main_window_handle",
+]
+
+#: Set by the hub that launched this DCC (``tik_manager5.engine.launch.RUNTIME_ENV``,
+#: TM5-174): the folder it watches for this DCC's sidecar.
+LAUNCH_RUNTIME_ENV = "TIK_HUB_RUNTIME_DIR"
 
 NOT_A_WORK_VERSION = (
     "This scene is not a Tik Manager work version yet. Use Save New Work in Tik Manager to "
@@ -42,6 +52,17 @@ def main_window_handle(handler) -> Optional[int]:
     except Exception as exc:  # the hub then opens as a free window
         print("Tik Manager: could not find the main window: %s" % exc)
         return None
+
+
+def launch_runtime_dir() -> Optional[str]:
+    """The folder the hub that launched this DCC watches, taken once: a DCC or farm job
+    this one starts must not answer the same hub. None when the artist started the DCC."""
+    return os.environ.pop(LAUNCH_RUNTIME_ENV, None) or None
+
+
+def launch_focus(scene: Optional[str]) -> Optional[str]:
+    """The task the hub launched this DCC for (``TIK_TASK_ID``), while no scene is open."""
+    return None if scene else (os.environ.get("TIK_TASK_ID") or None)
 
 
 class HubAttach:
@@ -82,12 +103,26 @@ class HubAttach:
         try:
             handler = self.handler_factory()
             self.started = DccHost(
-                handler, self.call_in_main, window_handle=main_window_handle(handler)
+                handler,
+                self.call_in_main,
+                runtime_dir=launch_runtime_dir(),
+                window_handle=main_window_handle(handler),
             ).start()
         except (ImportError, SyntaxError, EngineUnavailable) as exc:
             self.tell("Tik Manager needs %s (Python 3.9+): %s" % (self.needs, exc))
             return None
         return self.started
+
+    def attach_on_start(self):
+        """At the DCC's start: serve the hub that launched it (TM5-174), which attaches on
+        its own; nothing when the artist started the DCC. Never stops the DCC starting."""
+        if not os.environ.get(LAUNCH_RUNTIME_ENV):
+            return None
+        try:
+            return self.host()
+        except Exception as exc:  # the DCC starts; the hub stays on its own
+            print("Tik Manager: could not attach to the hub: %s" % exc)
+            return None
 
     def notify(self) -> None:
         """Tell an attached hub the scene changed (the scene callbacks call this)."""
@@ -114,7 +149,10 @@ class HubAttach:
             started.request_raise()
             return None
         result = _session.launch_hub(
-            self.project_root(), runtime_dir=started.runtime_dir, launcher=self._launch
+            self.project_root(),
+            focus_id=launch_focus(self.handler_factory().current_scene()),
+            runtime_dir=started.runtime_dir,
+            launcher=self._launch,
         )
         if result.ok:
             self.flash("Opening Tik Manager...")

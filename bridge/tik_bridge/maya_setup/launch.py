@@ -26,7 +26,7 @@ from tik_bridge.session import (
     open_engine,
 )
 
-__all__ = ["host", "show_hub", "show_panel", "run_action"]
+__all__ = ["attach_on_start", "host", "show_hub", "show_panel", "run_action"]
 
 _STATE = {"host": None, "hub": None, "callbacks": []}
 
@@ -57,12 +57,14 @@ def host():
     import maya.utils
 
     from tik_bridge.dcc_host import DccHost
+    from tik_bridge.hub_attach import launch_runtime_dir
 
     try:
         handler = MayaHandler()
         started = DccHost(
             handler,
             maya.utils.executeInMainThreadWithResult,
+            runtime_dir=launch_runtime_dir(),
             window_handle=_main_window_handle(handler),
         ).start()
     except (ImportError, SyntaxError, EngineUnavailable) as exc:
@@ -71,6 +73,20 @@ def host():
     _STATE["host"] = started
     _watch_scene(started)
     return started
+
+
+def attach_on_start():
+    """At Maya's start: serve the hub that launched this Maya (TM5-174); it attaches on
+    its own. Nothing when the artist started Maya."""
+    from tik_bridge.hub_attach import LAUNCH_RUNTIME_ENV
+
+    if not os.environ.get(LAUNCH_RUNTIME_ENV):
+        return None
+    try:
+        return host()
+    except Exception as exc:  # Maya starts; the hub stays on its own
+        print("Tik Manager: could not attach to the hub: %s" % exc)
+        return None
 
 
 def _main_window_handle(handler):
@@ -114,9 +130,13 @@ def show_hub():
     if _hub_running() or started.hub_attached():  # one hub per Maya
         started.request_raise()
         return None
+    from tik_bridge.hub_attach import launch_focus
+
     scene = MayaHandler().current_scene()
     root = os.environ.get("TIK_PROJECT_ROOT") or find_project_root(scene)
-    result = launch_hub(root, runtime_dir=started.runtime_dir, launcher=_launch)
+    result = launch_hub(
+        root, focus_id=launch_focus(scene), runtime_dir=started.runtime_dir, launcher=_launch
+    )
     if result.ok:
         _flash("Opening Tik Manager...")
     else:

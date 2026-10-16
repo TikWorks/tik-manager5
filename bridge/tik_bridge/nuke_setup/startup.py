@@ -58,3 +58,8 @@ def run() -> None:
     nuke.addOnScriptSave(on_script_event)
     nuke.addOnScriptClose(_on_close)
     _STATE["registered"] = True
+    if nuke.GUI:
+        # Launched from the hub (TM5-174): serve it, so it attaches to this Nuke on its own.
+        from tik_bridge.nuke_setup import launch
+
+        launch.ATTACH.attach_on_start()

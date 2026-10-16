@@ -672,13 +672,21 @@ class Engine:
         ``tik_manager5.engine.preflight.Finding``s. The project's ``checks`` settings say
         which warn, block or are off. A work (or work version) also says when it was
         last saved in a newer version of the DCC."""
+        from tik_manager5.engine import launch
         from tik_manager5.engine.preflight import preflight
 
         values = dict(self.metadata(record_id).values)
+        profile = None
         try:
-            policies = dict(self.settings().section("checks"))
+            resolved = self.settings()
+            policies = dict(resolved.section("checks"))
         except Exception:  # a broken settings read never stops a save
-            policies = {}
+            resolved, policies = None, {}
+        if resolved is not None and os.environ.get(launch.PROFILE_ENV):
+            # The launch profile this DCC was started with (TM5-174) constrains its version
+            # when the metadata pins none, as it did when the hub picked the executable.
+            profiles = launch.profiles_from(resolved.section("launch"))
+            profile = launch.find_profile(profiles, os.environ.get(launch.PROFILE_ENV))
         record = self.index.get(record_id)
         work = None
         if record.kind == "work":
@@ -690,7 +698,15 @@ class Engine:
             found = self.index.work_versions(work.id)
             if found:
                 saved = str(found[-1].body.get("dcc_version") or "")
-        return preflight(values, scene, policies=policies, work_dcc_version=saved, action=action)
+        dcc = str(scene.get("dcc") or "")
+        return preflight(
+            values,
+            scene,
+            policies=policies,
+            work_dcc_version=saved,
+            action=action,
+            profile_version=launch.version_constraint({}, dcc, profile) if profile else "",
+        )
 
     def set_metadata(self, record_id: str, key: str, value: Any) -> Record:
         """Set (override) ``key`` on a project, subproject or task: a ``metadata.<key>``

@@ -44,6 +44,8 @@ def start_plugin() -> None:
         if event is not None:
             dispatcher.connect(event, launch.notify)
             _STATE["events"].append(event)
+    # Launched from the hub (TM5-174): serve it, so it attaches to this Painter on its own.
+    launch.ATTACH.attach_on_start()
 
 
 def close_plugin() -> None:

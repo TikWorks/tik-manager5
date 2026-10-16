@@ -32,6 +32,7 @@ __all__ = [
     "display_name",
     "executable_key",
     "normalise_dcc",
+    "launch_dcc",
     "launch_env",
     "open_in_dcc",
     "open_with_viewer",
@@ -335,6 +336,38 @@ def open_in_dcc(
         [exe.path, *open_arguments(exe.dcc, scene)],
         env=env,
         cwd=folder if os.path.isdir(folder) else None,
+    )
+
+
+def launch_dcc(
+    exe: DccExecutable,
+    project_root: str,
+    *,
+    scene: str | None = None,
+    profile: Any = None,
+    task_id: str | None = None,
+    runtime_dir: str | None = None,
+    plugin_dirs: Sequence[str] = (),
+    popen: Callable[..., Any] | None = None,
+) -> Any:
+    """Start ``exe`` for a task (TM5-174), on ``scene`` or on no scene, with the launch
+    ``profile``'s environment, paths and arguments (``tik_manager5.engine.launch``) and
+    ``runtime_dir``, the folder the DCC serves the hub from so the hub attaches on its own."""
+    from tik_manager5.engine.launch import launch_environment
+
+    env = launch_environment(
+        profile,
+        project_root=project_root,
+        task_id=task_id,
+        runtime_dir=runtime_dir,
+        plugin_dirs=plugin_dirs,
+    )
+    args = [exe.path, *(getattr(profile, "args", ()) or ())]
+    if scene:
+        args += open_arguments(exe.dcc, scene)
+    folder = os.path.dirname(scene) if scene else project_root
+    return (popen or subprocess.Popen)(
+        args, env=env, cwd=folder if folder and os.path.isdir(folder) else None
     )
 
 

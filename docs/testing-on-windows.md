@@ -386,6 +386,14 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    "open by" your name.
 6. In the hub, select `v001` and click **Open in Maya**. Maya opens that file. If the hub
    can't find Maya, set its path in the hub's **Settings**.
+7. Launch Maya from the hub instead: close Maya, open **Settings > Project > Launch
+   Profiles**, type `maya` and click **Add**. Set **Version** to `2025` (your version),
+   click **Environment...**, add a line such as `MY_TEST=hello`, then **OK** and **Apply**.
+   Select the `model` task and click **Launch** (above the works) and pick the profile. Maya
+   starts with no scene; after a moment the hub shows the Maya bar and its title says Maya,
+   without clicking Tik Manager in Maya. In Maya's Script Editor,
+   `import os; print(os.environ["MY_TEST"], os.environ["TIK_TASK_ID"])` prints `hello` and
+   the task's id. Close Maya: the hub's Maya bar goes away and it keeps working on its own.
 
 ## Step 9: Try a Tik Manager 4 project (optional)
 

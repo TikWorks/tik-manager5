@@ -517,6 +517,16 @@ SECTIONS: dict[str, Section] = {
             "setting follows, and the artist's edit in the Publish window come after.",
             definitions=True,
         ),
+        Section(
+            "launch",
+            "Launch Profiles",
+            ("project", "studio"),
+            "How the hub starts each DCC for this project: the version it must be, the "
+            "environment, extra paths and arguments. The studio's profiles, then the "
+            "project's of the same name in their place. The profile named after a DCC "
+            "(maya) is the one Open uses.",
+            definitions=True,
+        ),
     )
 }
 
@@ -573,6 +583,8 @@ def check_value(section_name: str, key: str, value: Any, scope: str) -> Any:
             return _check_category(key, value)
         if section_name == "plugins":
             return _check_plugin_settings(key, value)
+        if section_name == "launch":
+            return _check_launch_profile(key, value)
         return _check_metadata_definition(key, value)
     definition = sec.key(key)
     if definition is None:
@@ -638,6 +650,16 @@ def _check_plugin_settings(name: str, value: Any) -> dict[str, Any]:
         return json.loads(json.dumps(dict(value)))
     except (TypeError, ValueError):
         raise InvalidSetting(f"plugin {name}: values must be JSON (text, numbers, lists)") from None
+
+
+def _check_launch_profile(name: str, value: Any) -> dict[str, Any]:
+    """One launch profile (TM5-174): ``{dcc, version, env, paths, args, label}``."""
+    from tik_manager5.engine.launch import check_profile
+
+    try:
+        return check_profile(name, value)
+    except ValueError as exc:
+        raise InvalidSetting(str(exc)) from None
 
 
 def _check_metadata_definition(key: str, value: Any) -> dict[str, Any]:
