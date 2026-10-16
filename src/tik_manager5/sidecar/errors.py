@@ -86,6 +86,7 @@ TRACKER_UNAVAILABLE = -32017  # the tracker could not be reached; retryable
 WORKFLOW_ERROR = -32018  # a publish workflow cannot be read or would not run; data.problems
 INBOX_ERROR = -32019  # a submission cannot be validated, accepted or rejected (state, files)
 SEAT_ERROR = -32021  # an external seat's gateway refused or could not be reached
+STUDIO_NOT_FOUND = -32022  # the folder holds no studio (decision 0013); data.folder, data.damaged
 
 
 class RpcError(Exception):
@@ -148,6 +149,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     WorkflowError: WORKFLOW_ERROR,
     SubmissionError: INBOX_ERROR,
     seats.SeatError: SEAT_ERROR,
+    engine_errors.StudioNotFound: STUDIO_NOT_FOUND,
     core.TikError: TIK_ERROR,
     # Engine validation (bad field name, bad annotation value) raises ValueError.
     ValueError: INVALID_PARAMS,
@@ -161,6 +163,7 @@ _EXTRA_ATTRS = (
     "existing",
     "existing_id",
     "expected",
+    "folder",
 )
 
 
@@ -184,6 +187,8 @@ def error_for(exc: BaseException) -> dict[str, Any] | None:
             data["problems"] = [p.to_dict() for p in exc.problems]
         if isinstance(exc, engine_errors.BatchRefused):
             data["problems"] = [{"record_id": i, "message": why} for i, why in exc.problems]
+        if isinstance(exc, engine_errors.StudioNotFound):
+            data["damaged"] = exc.damaged
         if isinstance(exc, core.PointerConflict):
             data["actual"] = exc.actual
         if isinstance(exc, (core.StoreBusy, trackers.TrackerUnavailable)):

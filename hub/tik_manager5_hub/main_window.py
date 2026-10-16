@@ -194,6 +194,11 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.search_results.itemClicked.connect(self._search_pick)
         self.search_results.hide()
 
+        from tik_manager5_hub.views.access_chips import StudioChip
+
+        self.studio_chip = StudioChip()
+        self.studio_chip.clicked.connect(lambda: self.open_settings("studio/studio"))
+        row.addWidget(self.studio_chip)
         self.sync_button = QPushButton("Sync")
         self.sync_button.setToolTip("Bring the linked tracker's changes into this project")
         self.sync_button.clicked.connect(lambda: self.sync_tracker())
@@ -335,6 +340,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             background=self.background,
         )
         dialog.exec()
+        self.studio_chip.load(self.api)
         if self.api.is_open:
             self.load_display_ratio()  # the project's display ratio may have changed
             if dialog.synced:
@@ -621,6 +627,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             title += f" - {self._project_name}"
         self.setWindowTitle(title)
         self.update_dcc_buttons()
+        self.studio_chip.load(self.api)
 
     # -- loading -------------------------------------------------------------------------
 

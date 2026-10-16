@@ -47,6 +47,10 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         widgets = qt.QtWidgets
 
         layout = widgets.QVBoxLayout(self)
+        self.chip_label = widgets.QLabel()
+        self.chip_label.setObjectName("tikChip")
+        self.chip_label.setToolTip("Who acts and which studio applies")
+        layout.addWidget(self.chip_label)
         self.context_label = widgets.QLabel()
         self.context_label.setObjectName("tikContext")
         font = self.context_label.font()
@@ -87,6 +91,7 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
     # -- behaviour -------------------------------------------------------------------
 
     def refresh(self) -> None:
+        self.chip_label.setText(self.session.chip_text())
         try:
             ctx = self.session.context()
         except Exception as exc:  # a broken project should still show the panel

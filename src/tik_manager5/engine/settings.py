@@ -34,9 +34,11 @@ from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
-from tik_manager5.core.errors import RecordExists
+from tik_manager5.core.errors import PermissionDenied, RecordExists, TikError
+from tik_manager5.core.ids import derived_id, new_id
 from tik_manager5.core.paths import RootMap, split_aliases
 from tik_manager5.core.records import Record
+from tik_manager5.engine.errors import StudioNotFound
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
@@ -45,7 +47,10 @@ if TYPE_CHECKING:
 __all__ = [
     "STUDIO_ENV",
     "STUDIO_METADATA_DIR",
+    "STUDIO_IDENTITY_ID",
     "STUDIO_RECORD_ID",
+    "StudioNotFound",
+    "short_uid",
     "USER_FILE_ENV",
     "ResolvedSettings",
     "SettingItem",
@@ -150,11 +155,24 @@ def studio_folder(user: UserSettings | None = None) -> Path | None:
 
 
 # Studio ------------------------------------------------------------------------------------
+#: Gives a studio made before studios had a uid its uid, once (decision 0013): every machine
+#: computes this id, so the store's exclusive create lets exactly one first writer win.
+STUDIO_IDENTITY_ID = derived_id(STUDIO_RECORD_ID, "identity")
+
+
+def short_uid(uid: str | None) -> str:
+    """The last six hex digits of a studio uid: what the hub shows. A UUIDv7 starts with its
+    time, so studios made the same day would share their first digits."""
+    return (uid or "").replace("-", "")[-6:]
+
+
 class Studio:
     """The studio folder's store: one ``studio`` record holding the studio's settings.
 
-    Opening one touches nothing; the store is read on the first ``values`` and written on
-    the first ``set`` (which makes the ``.tik-studio`` folder and the studio record).
+    A studio is created only on purpose (:meth:`create`, ``tik studio init``); opening one,
+    reading it and resolving settings from it never write anything, so the folder can be
+    read-only for everyone but its admins. Writing a setting to a folder with no studio
+    raises ``StudioNotFound``.
     ``max_age`` is how long a read is reused before the store's new events are read again:
     a studio folder is often on the same slow share as the projects.
     """
@@ -177,23 +195,43 @@ class Studio:
         self._read_at = 0.0
         self._lock = threading.RLock()
 
+    @classmethod
+    def init(
+        cls,
+        folder: str | os.PathLike[str],
+        name: str,
+        principal: Principal,
+        *,
+        host: str | None = None,
+    ) -> Studio:
+        """Make ``folder`` a studio named ``name`` (``tik studio init``), or give an existing
+        studio from before uids its uid. Two machines doing this at once make one studio."""
+        studio = cls(folder, principal, host=host, max_age=0)
+        studio.create(name)
+        return studio
+
     @property
     def metadata_root(self) -> Path:
         return self.folder / STUDIO_METADATA_DIR
 
     @property
     def exists(self) -> bool:
-        return self.metadata_root.is_dir()
+        """The folder has a studio store (it may still lack its record: see ``record``)."""
+        try:
+            return self.metadata_root.is_dir()
+        except OSError:
+            return False
 
     def engine(self) -> Engine:
         with self._lock:
             if self._engine is None:
                 from tik_manager5.engine import Engine
+                from tik_manager5.engine.auth import AllowAllPolicy
 
                 self._engine = Engine.open(
                     self.folder,
                     self.principal,
-                    self.policy,
+                    self.policy or AllowAllPolicy(),
                     metadata_root=self.metadata_root,
                     host=self.host,
                     studio=None,
@@ -217,6 +255,71 @@ class Studio:
         engine = self._fresh()
         return None if engine is None else engine.index.find(STUDIO_RECORD_ID)
 
+    @property
+    def uid(self) -> str | None:
+        """The studio's permanent identity: its record's ``uid``, or for a studio made
+        before uids, its ``studio_identity`` record's. None: no studio, or no uid yet."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is None:
+                return None
+            record = engine.index.find(STUDIO_RECORD_ID)
+            if record is None:
+                return None
+            uid = record.body.get("uid")
+            if not uid:
+                identity = engine.index.find(STUDIO_IDENTITY_ID)
+                uid = identity.body.get("uid") if identity is not None else None
+            return str(uid) if uid else None
+
+    @property
+    def name(self) -> str:
+        """The studio's name (a rename is a ``label`` annotation), else the folder's."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is not None and engine.index.find(STUDIO_RECORD_ID) is not None:
+                return engine.index.label(STUDIO_RECORD_ID) or self.folder.name
+            return self.folder.name
+
+    def status(self) -> dict[str, Any]:
+        """What the hub's studio chip shows: ``{folder, uid, short_uid, name, exists,
+        reachable, writable, damaged}``. ``exists``: a studio lives there; ``reachable``: the
+        folder can be read now; ``writable``: this person can write its store (or, with no
+        store, the folder). Reads only."""
+        try:
+            reachable = self.folder.is_dir()
+        except OSError:
+            reachable = False
+        record = None
+        if reachable:
+            try:
+                record = self.record()
+            except (OSError, TikError):
+                record = None
+        exists = record is not None
+        damaged = reachable and not exists and self._has_store()
+        target = self.metadata_root if self.exists else self.folder
+        writable = reachable and os.access(target, os.W_OK)
+        uid = self.uid if exists else None
+        return {
+            "folder": str(self.folder),
+            "uid": uid,
+            "short_uid": short_uid(uid),
+            "name": self.name if exists else "",
+            "exists": exists,
+            "reachable": reachable,
+            "writable": bool(writable),
+            "damaged": damaged,
+        }
+
+    def _has_store(self) -> bool:
+        try:
+            return (self.metadata_root / "events").is_dir() or (
+                self.metadata_root / "records"
+            ).is_dir()
+        except OSError:
+            return False
+
     def values(self, section: str) -> dict[str, Any]:
         """``{key: value}`` the studio sets in ``section`` (unset keys left out)."""
         with self._lock:
@@ -232,35 +335,127 @@ class Studio:
                 return False
             return bool(engine.index.conflicts(STUDIO_RECORD_ID, st.field_for(section, key)))
 
-    def ensure(self) -> Record:
-        """The studio record, written when the folder has none yet."""
+    def create(self, name: str) -> Record:
+        """Write the studio record with a new random uid and ``name`` (on purpose only).
+        On a studio that already exists nothing changes but a missing uid, which is minted
+        once. A folder whose store has no studio record is refused as damaged."""
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("give the studio a name")
         with self._lock:
-            engine = self.engine()
-            engine.refresh()
-            found = engine.index.find(STUDIO_RECORD_ID)
+            found = self._require(missing_ok=True)
             if found is not None:
+                self._ensure_uid(found)
                 return found
-            engine.authorize("configure", None)
+            if not self.folder.is_dir():
+                raise StudioNotFound(
+                    f"{self.folder} does not exist: make the folder first, so a mistyped "
+                    "path never becomes a studio.",
+                    str(self.folder),
+                )
+            if self._has_store():
+                # Another machine may be creating it right now: give its record a moment.
+                for _ in range(5):
+                    time.sleep(0.1)
+                    found = self._require(missing_ok=True)
+                    if found is not None:
+                        self._ensure_uid(found)
+                        return found
+                raise StudioNotFound(
+                    f"{self.metadata_root} holds a studio store without its studio record: "
+                    "it may still be syncing, or be damaged. Check it before making a "
+                    "studio here.",
+                    str(self.folder),
+                    damaged=True,
+                )
+            engine = self.engine()
             record = Record.new(
                 "studio",
                 None,
                 self.principal.id,
-                {"name": self.folder.name or "Studio"},
+                {"name": name, "uid": new_id()},
                 id=STUDIO_RECORD_ID,
             )
             try:
-                return engine.ctx.write(record)
+                written = self._write(engine, record)
             except RecordExists:
                 engine.refresh()
-                return engine.index.get(STUDIO_RECORD_ID)
+                written = engine.index.get(STUDIO_RECORD_ID)
+            self._read_at = 0.0
+            return written
+
+    def _require(self, *, missing_ok: bool = False) -> Record | None:
+        """The studio record; ``StudioNotFound`` when the folder holds no studio."""
+        engine = self._fresh(force=True)
+        found = None if engine is None else engine.index.find(STUDIO_RECORD_ID)
+        if found is None and not missing_ok:
+            if not self.folder.is_dir():
+                why = f"{self.folder} cannot be reached or does not exist"
+            else:
+                why = f"{self.folder} is not a studio yet"
+            raise StudioNotFound(
+                f"{why}. Make one on purpose with 'tik studio init' or Settings > Studio > "
+                "Create studio here.",
+                str(self.folder),
+            )
+        return found
+
+    def _ensure_uid(self, record: Record) -> str:
+        """A studio from before uids gets its uid once, through an exclusive create."""
+        if record.body.get("uid"):
+            return str(record.body["uid"])
+        engine = self.engine()
+        found = engine.index.find(STUDIO_IDENTITY_ID)
+        if found is None:
+            identity = Record.new(
+                "studio_identity",
+                STUDIO_RECORD_ID,
+                self.principal.id,
+                {"uid": new_id(), "name": engine.index.label(STUDIO_RECORD_ID)},
+                id=STUDIO_IDENTITY_ID,
+            )
+            try:
+                found = self._write(engine, identity)
+            except RecordExists:
+                engine.refresh()
+                found = engine.index.get(STUDIO_IDENTITY_ID)
+        return str(found.body["uid"])
+
+    def _write(self, engine: Engine, record: Record) -> Record:
+        try:
+            return engine.ctx.write(record)
+        except PermissionError as exc:
+            raise self._read_only(exc) from exc
+
+    def _read_only(self, exc: OSError) -> PermissionDenied:
+        return PermissionDenied(
+            f"{self.principal.display_name} cannot write the studio folder {self.folder} "
+            f"({exc.strerror or exc}): only the studio's admins can change it."
+        )
 
     def set(self, section: str, key: str, value: Any) -> Record:
-        """Write the studio's value (null unsets it): one annotation."""
+        """Write the studio's value (null unsets it): one annotation. Raises
+        ``StudioNotFound`` when the folder holds no studio."""
+        return self.annotate(STUDIO_RECORD_ID, st.field_for(section, key), value)
+
+    def rename(self, name: str) -> Record:
+        """Rename the studio (a ``label`` annotation; its uid never changes)."""
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("give the studio a name")
+        return self.annotate(STUDIO_RECORD_ID, "label", name)
+
+    def annotate(self, target_id: str, field_name: str, value: Any) -> Record:
         with self._lock:
-            self.ensure()
-            record = self.engine().annotate(STUDIO_RECORD_ID, st.field_for(section, key), value)
+            record = self._require()
+            assert record is not None
+            self._ensure_uid(record)
+            try:
+                written = self.engine().annotate(target_id, field_name, value)
+            except PermissionError as exc:
+                raise self._read_only(exc) from exc
             self._read_at = 0.0
-            return record
+            return written
 
 
 def _annotated(engine: Engine, target_id: str, section: str) -> dict[str, Any]:
@@ -318,7 +513,7 @@ class ResolvedSettings:
     """Every section's items, as one person sees them in one project (or none)."""
 
     items: tuple[SettingItem, ...]
-    #: ``{"user": path, "project": {id, name} | None, "studio": {folder, exists} | None}``
+    #: ``{"user": path, "project": {id, name} | None, "studio": Studio.status() | None}``
     where: dict[str, Any] = field(default_factory=dict)
 
     def item(self, section: str, key: str) -> SettingItem | None:
@@ -428,9 +623,7 @@ def resolve(
         where["project"] = {"id": project_id, "name": project.index.label(project_id)}
     else:
         where["project"] = None
-    where["studio"] = (
-        None if studio is None else {"folder": str(studio.folder), "exists": studio.exists}
-    )
+    where["studio"] = None if studio is None else studio.status()
     return ResolvedSettings(tuple(items), where)
 
 

@@ -88,6 +88,8 @@ def test_panel_smoke(session, project, handler):
     panel = TikPanel(session)
     assert set(panel.buttons) == {b[0] for b in BUTTONS}
     assert panel.context_label.text() == "Untitled scene"
+    assert panel.chip_label.text() == project["engine"].chip()
+    assert panel.chip_label.text().endswith("No studio")
     assert not panel.buttons["save"].isEnabled()
 
     # Save New Work, with the dialog answered.

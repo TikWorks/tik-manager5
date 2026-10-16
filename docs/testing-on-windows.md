@@ -564,6 +564,23 @@ python hub\run_hub.py C:\TikTest\InboxGateway\jane-sandbox
 8. Close the gateway's window (or press Ctrl+Z, then Enter, in it). Reopen Jane's sandbox:
    the banner says the gateway is unreachable and shows the states as last pulled.
 
+## Step 14: Make a studio (optional)
+
+A studio folder holds what every project of the studio shares: settings, templates and, later,
+people and roles (TM4's commons folder). Tik Manager 5 never turns a folder into a studio by
+itself, so a mistyped path cannot become a new, empty studio.
+
+1. Make an empty folder, `C:\TikTest\Studio`.
+2. In the hub, click **Settings**, then **User > General**. Set **Studio folder** to
+   `C:\TikTest\Studio` and click **Apply**. The left side now shows **Studio** with one page,
+   **Studio**: "Not a studio yet". No `.tik-studio` folder was made.
+3. Type `Studio X` next to **Create studio here** and click it. The page shows the name, a
+   six-character studio id and "Online", and the studio's settings pages appear under it.
+4. Close Settings. The top bar shows a chip **Studio X · <id>**; hover it for the folder and
+   the full id. Click it to come back to this page.
+5. In a Command Prompt: `tik studio show` prints the same studio. Close the hub, rename the folder in
+   Explorer and open the hub again: the chip says **Studio offline**. Rename it back.
+
 ---
 
 ## If something goes wrong

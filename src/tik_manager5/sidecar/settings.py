@@ -137,7 +137,7 @@ def _apply_one(api: SidecarApi, p: dict[str, Any], scope, section, key, value) -
             raise InvalidParams(
                 "there is no studio folder: pick one under General (studio_folder) first"
             )
-        studio.set(section, key, value)
+        studio.set(section, key, value)  # StudioNotFound when the folder holds no studio
 
 
 @method(

@@ -252,6 +252,13 @@ class Engine:
                     self._studio = Studio(folder, self.principal, host=self.ctx.host)
             return self._studio
 
+    def chip(self) -> str:
+        """Who acts and which studio applies, as every client's chip shows it
+        (``tik_manager5.engine.access.chip_text``)."""
+        from tik_manager5.engine.access import chip_text
+
+        return chip_text(self)
+
     def settings(self, user: UserSettings | None = None) -> ResolvedSettings:
         """Every setting as this person sees it in this project: user, project, studio,
         default (``tik_manager5.engine.settings.resolve``)."""

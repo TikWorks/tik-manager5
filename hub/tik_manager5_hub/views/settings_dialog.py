@@ -1032,6 +1032,8 @@ class SettingsDialog(QDialog):
         )
         for scope, label, detail, available in groups:
             short = os.path.basename(os.path.normpath(detail)) if scope == "studio" else detail
+            if scope == "studio" and available and studio.get("exists") and studio.get("name"):
+                short = studio["name"]
             group = self._group(label, short if available else "")
             if scope == "studio" and available:
                 group.setToolTip(0, detail)
@@ -1051,6 +1053,13 @@ class SettingsDialog(QDialog):
                 if scope == "project"
                 else f"Saved in {detail} for every project of the studio."
             )
+            if scope == "studio":
+                # The studio's identity first; its settings only once it is a studio (TM5-121).
+                from tik_manager5_hub.views.studio_page import StudioPage
+
+                self._add_page(group, "studio/studio", "Studio", StudioPage(self, studio))
+                if not studio.get("exists"):
+                    continue
             for name in ("preview", "checks", "publish", "categories", "metadata", "plugins"):
                 section = sections.get(name)
                 if section is None or scope not in section["scopes"]:

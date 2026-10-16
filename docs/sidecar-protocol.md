@@ -169,6 +169,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s |
 | -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
 | -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
+| -32022 | `StudioNotFound` | the folder holds no studio: studios are made only on purpose (`studio.init`); `data.folder`, and `data.damaged` when it has a studio store without its record |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
 `PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
@@ -1190,7 +1191,7 @@ nullable, and without it the project scope is left out.
 ResolvedSettings = {
   where: {user: string,                                  // the user settings file
           project: {id: Id, name: string} | null,
-          studio: {folder: string, exists: boolean} | null},   // exists: has a .tik-studio store yet
+          studio: StudioStatus | null},                 // see studio.show
   sections: {name: string, label: string, help: string,
              scopes: ("user" | "project" | "studio")[],   // where its settings are set
              definitions: boolean,                        // keys are names a studio adds (categories, metadata)
@@ -1231,6 +1232,33 @@ projects root that the `paths` settings list (user and studio, plus the open pro
 `handle`), rewritten under this machine's root (`local_root`: the first alias of this OS that
 exists). Unchanged when no alias matches. The hub uses it to reopen a recent project saved
 from another OS or an old mount.
+
+### studio (the studio's identity)
+
+A studio is made only on purpose and has a permanent random uid (decision 0013,
+docs/schema.md, People, access and studios). Writing a studio setting to a folder with no
+studio fails with `StudioNotFound` (-32022) and creates nothing; reading a studio never
+writes.
+
+```ts
+StudioStatus = {folder: string, uid: Id | null, short_uid: string,   // short_uid: last 6 hex digits
+                name: string, exists: boolean,     // a studio record lives there
+                reachable: boolean,                // the folder can be read now
+                writable: boolean,                 // this person can write its store
+                damaged: boolean}                  // a studio store without its record
+```
+
+#### `studio.show`
+`{folder?, handle?}` → `StudioStatus | null`. The given folder, else the open project's
+studio, else the user's studio folder; null when there is none.
+
+#### `studio.init`
+`{folder, name, use_as_default?}` → `StudioStatus`. Make `folder` (which must exist) a
+studio named `name`, with a new uid; on a studio from before uids, only its uid is added.
+`use_as_default` (default true) makes it the user's studio folder when they have none.
+
+#### `studio.rename`
+`{folder?, handle?, name}` → `StudioStatus`. A `label` annotation; the uid never changes.
 
 ### plugins (publish plugins)
 

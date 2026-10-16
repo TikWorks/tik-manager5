@@ -19,6 +19,7 @@ __all__ = [
     "StructureLocked",
     "Omitted",
     "BatchRefused",
+    "StudioNotFound",
 ]
 
 
@@ -110,3 +111,15 @@ class BatchRefused(TikError, ValueError):
             if count > 1
             else f"nothing was created: {lines}"
         )
+
+
+class StudioNotFound(TikError):
+    """A folder holds no studio (decision 0013): studios are made only on purpose, with
+    ``tik studio init``, the hub's Create studio here or the TM4 commons import, so writing
+    to a mistyped folder never creates one. ``damaged``: the folder has a studio store with
+    no studio record, which needs a look rather than a new studio."""
+
+    def __init__(self, message: str, folder: str = "", damaged: bool = False):
+        super().__init__(message)
+        self.folder = folder
+        self.damaged = damaged

@@ -517,6 +517,17 @@ class Session:
             for o in seen
         ]
 
+    def chip_text(self) -> str:
+        """Who acts and which studio applies: the same chip the hub shows, from the same
+        engine (decision 0013). Empty when the engine cannot say."""
+        chip = getattr(self.engine, "chip", None)
+        if chip is None:
+            return ""
+        try:
+            return str(chip())
+        except Exception:  # noqa: BLE001 - the chip never breaks the panel
+            return ""
+
     def context_label(self) -> str:
         ctx = self.context()
         if ctx is not None:

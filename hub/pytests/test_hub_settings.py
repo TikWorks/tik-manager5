@@ -101,7 +101,15 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     editor.changed.emit()
     assert dialog.apply()
     assert UserSettings.load().get("general", "studio_folder") == str(studio)
-    assert _nav(dialog)["Studio  ·  studio"] == [
+    # Picking a folder makes no studio (TM5-121): only Create studio here does.
+    assert _nav(dialog)["Studio  ·  studio"] == ["Studio"]
+    assert not (studio / ".tik-studio").exists()
+    page = dialog.pages["studio/studio"]
+    assert not page.create()  # no name
+    page.name_edit.setText("Studio X")
+    assert page.create()
+    assert _nav(dialog)["Studio  ·  Studio X"] == [
+        "Studio",
         "Preview",
         "Scene Checks",
         "Publishing",
