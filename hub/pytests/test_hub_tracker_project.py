@@ -26,7 +26,8 @@ def _fake_kitsu():
 
 @pytest.fixture
 def kitsu(tmp_path, monkeypatch):
-    from tik_manager5.trackers.credentials import env_names, save_credentials
+    from tik_manager5.trackers import sign_in
+    from tik_manager5.trackers.credentials import Credentials, env_names
 
     monkeypatch.setenv("TIK_TRACKERS_CONFIG", str(tmp_path / "trackers.json"))
     for name in env_names("kitsu").values():
@@ -34,7 +35,7 @@ def kitsu(tmp_path, monkeypatch):
     fake = _fake_kitsu()
     with fake.FakeKitsu() as server:
         server.project["has_avatar"] = True
-        save_credentials("kitsu", server.url, login=fake.LOGIN, password=fake.PASSWORD)
+        sign_in("kitsu", server.url, Credentials(fake.LOGIN, fake.PASSWORD))
         yield server
 
 

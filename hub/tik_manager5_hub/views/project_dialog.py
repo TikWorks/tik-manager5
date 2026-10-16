@@ -201,6 +201,17 @@ class ProjectDialog(QDialog):
             button.setFixedWidth(36)
             buttons.addWidget(button)
         buttons.addStretch(1)
+        # TM5-172: the studio's bookmarks show until the user changes the list.
+        self.bookmarks_source = QLabel("")
+        set_role(self.bookmarks_source, "muted")
+        buttons.addWidget(self.bookmarks_source)
+        self.studio_button = QPushButton("Use the studio's")
+        set_role(self.studio_button, "small")
+        self.studio_button.setToolTip(
+            "Drop your own bookmarks: the studio's apply again, with its later changes."
+        )
+        self.studio_button.clicked.connect(self.use_studio_bookmarks)
+        buttons.addWidget(self.studio_button)
         right_layout.addLayout(buttons)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 3)
@@ -229,7 +240,7 @@ class ProjectDialog(QDialog):
         self._selected: str | None = None
         self._update_selected()
         self.populate_bookmarks()
-        root = settings.projects_root or (
+        root = settings.effective_projects_root() or (
             os.path.dirname(os.path.normpath(current)) if current else ""
         )
         if not root and settings.recent_projects:
@@ -247,7 +258,9 @@ class ProjectDialog(QDialog):
         token = self._token
         if not root:
             return
-        self.settings.projects_root = root
+        if root != os.path.normpath(self.settings.effective_projects_root() or os.sep):
+            # A folder the user chose (the studio's stays inherited until then, TM5-172).
+            self.settings.projects_root = root
         self._show_message("Reading the folder...")
 
         def names():
@@ -329,11 +342,21 @@ class ProjectDialog(QDialog):
 
     def populate_bookmarks(self) -> None:
         self.bookmarks.clear()
-        for path in self.settings.bookmarks:
+        for path in self.settings.effective_bookmarks():
             item = QListWidgetItem(os.path.basename(os.path.normpath(path)) or path)
             item.setData(PATH_ROLE, path)
             item.setToolTip(path)
             self.bookmarks.addItem(item)
+        inherited = not self.settings.bookmarks_set and bool(self.settings.studio_bookmarks)
+        self.bookmarks_source.setText("From the studio" if inherited else "")
+        self.studio_button.setVisible(
+            self.settings.bookmarks_set and bool(self.settings.studio_bookmarks)
+        )
+
+    def use_studio_bookmarks(self) -> None:
+        self.settings.inherit_bookmarks()
+        self.settings.save()
+        self.populate_bookmarks()
 
     def add_bookmark(self, path: str) -> None:
         if path and self.settings.add_bookmark(path):

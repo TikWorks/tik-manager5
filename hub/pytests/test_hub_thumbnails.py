@@ -42,7 +42,8 @@ def test_replace_from_a_file_and_a_screen_region(window, project, monkeypatch, t
     window.settle()
     version = window.works_panel.selected_version()
     assert version["thumb"].endswith(".jpg") and "_thumbnail_" in version["thumb"]
-    assert QImage(version["thumb"]).width() == 320  # a real JPEG, converted from the BMP
+    # A real JPEG, converted from the BMP and fitted in the thumbnail resolution (TM5-165).
+    assert QImage(version["thumb"]).width() == 220
 
     region = QImage(40, 30, QImage.Format.Format_RGB32)
     region.fill(QColor("blue"))

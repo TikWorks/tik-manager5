@@ -50,6 +50,14 @@ class HubSettings:
     #: Set Project: the folder it lists projects from, and the user's bookmarked projects.
     projects_root: str = ""
     bookmarks: list[str] = field(default_factory=list)
+    #: Whether ``bookmarks`` is the user's own list (TM5-172). False: the user never set
+    #: one, so the studio's apply; an emptied list stays the user's (TM4 re-seeded it).
+    bookmarks_set: bool = False
+    #: The studio's defaults (Settings > Studio > Projects), read live from the studio on
+    #: each start and Settings change, never saved here: ``projects_root`` for this OS and
+    #: the bookmarked projects (``[{"path", "project_id"}]``).
+    studio_projects_root: str = field(default="", compare=False)
+    studio_bookmarks: list[dict[str, str]] = field(default_factory=list, compare=False)
     #: Per project root: what was selected when the hub last showed it
     #: (``{"node_id", "work_id", "version_id", "tab"}``), restored when it opens again.
     last_selection: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -80,6 +88,7 @@ class HubSettings:
             "theme",
             "projects_root",
             "bookmarks",
+            "bookmarks_set",
             "last_selection",
             "ingestors",
             "project_ids",
@@ -109,6 +118,8 @@ class HubSettings:
             bookmarks=[str(p) for p in bookmarks if isinstance(p, str)]
             if isinstance(bookmarks, list)
             else [],
+            # Files from before TM5-172: a non-empty list was the user's own.
+            bookmarks_set=bool(data.get("bookmarks_set", bool(bookmarks))),
             last_selection={str(k): dict(v) for k, v in selection.items() if isinstance(v, dict)}
             if isinstance(selection, dict)
             else {},
@@ -133,6 +144,7 @@ class HubSettings:
             "theme": self.theme,
             "projects_root": self.projects_root,
             "bookmarks": self.bookmarks,
+            "bookmarks_set": self.bookmarks_set,
             "last_selection": self.last_selection,
             "ingestors": self.ingestors,
             "project_ids": self.project_ids,
@@ -177,8 +189,48 @@ class HubSettings:
             p for p in self.recent_projects if os.path.normcase(os.path.normpath(p)) != norm
         ]
 
+    # -- studio defaults (TM5-172) ------------------------------------------------------
+
+    def effective_projects_root(self) -> str:
+        """The user's projects root, else the studio's for this OS, else ""."""
+        return self.projects_root or self.studio_projects_root
+
+    def projects_root_source(self) -> str:
+        """Where the projects root comes from: ``user``, ``studio`` or ``""``."""
+        if self.projects_root:
+            return "user"
+        return "studio" if self.studio_projects_root else ""
+
+    def effective_bookmarks(self) -> list[str]:
+        """The bookmarks Set Project shows: the user's own list once they set one (even
+        emptied), else the studio's, each found by its project id where this hub has
+        opened it before, else at its path."""
+        if self.bookmarks_set:
+            return list(self.bookmarks)
+        by_id = {}
+        for root, project_id in self.project_ids.items():
+            by_id.setdefault(project_id, root)
+        out: list[str] = []
+        for entry in self.studio_bookmarks:
+            path = by_id.get(entry.get("project_id") or "") or entry.get("path") or ""
+            if path and path not in out:
+                out.append(os.path.normpath(path))
+        return out
+
+    def _own_bookmarks(self) -> None:
+        """The first change to inherited bookmarks starts from the studio's list."""
+        if not self.bookmarks_set:
+            self.bookmarks = self.effective_bookmarks()
+            self.bookmarks_set = True
+
+    def inherit_bookmarks(self) -> None:
+        """Drop the user's list: the studio's bookmarks apply again."""
+        self.bookmarks = []
+        self.bookmarks_set = False
+
     def add_bookmark(self, root: str) -> bool:
         """Bookmark ``root`` (last in the list); False when it already is."""
+        self._own_bookmarks()
         norm = os.path.normcase(os.path.normpath(root))
         if any(os.path.normcase(os.path.normpath(p)) == norm for p in self.bookmarks):
             return False
@@ -186,6 +238,7 @@ class HubSettings:
         return True
 
     def remove_bookmark(self, root: str) -> None:
+        self._own_bookmarks()
         norm = os.path.normcase(os.path.normpath(root))
         self.bookmarks = [
             p for p in self.bookmarks if os.path.normcase(os.path.normpath(p)) != norm

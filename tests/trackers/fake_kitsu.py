@@ -64,6 +64,8 @@ class FakeKitsu:
     def __init__(self, fixture: Path | str = FIXTURE):
         self.data = json.loads(Path(fixture).read_text(encoding="utf-8"))
         self.tokens: dict[str, dict[str, Any]] = {}
+        #: Refresh tokens a login gave out (TM5-146); a test clears them to end every session.
+        self.refresh_tokens: dict[str, dict[str, Any]] = {}
         for person in self.data["persons"]:
             if person.get("_token"):
                 self.tokens[person["_token"]] = person
@@ -226,6 +228,8 @@ class FakeKitsu:
                 return self.failure, {"message": "The server is having a bad day"}
             if method == "POST" and path == "/api/auth/login":
                 return self._login(body)
+            if method == "GET" and path == "/api/auth/refresh-token":
+                return self._refresh_session(token)
             person = self.tokens.get(token or "")
             if person is None:
                 return 401, {"msg": "Missing or invalid Authorization Header"}
@@ -239,15 +243,27 @@ class FakeKitsu:
             ):
                 token = "jwt-" + secrets.token_hex(16)
                 self.tokens[token] = person
+                refresh = "refresh-" + secrets.token_hex(8)
+                self.refresh_tokens[refresh] = person
                 return 200, {
                     "user": _public(person),
                     "organisation": {"name": "Studio", "hours_by_day": 8},
                     "login": True,
                     "access_token": token,
-                    "refresh_token": "refresh-" + secrets.token_hex(8),
+                    "refresh_token": refresh,
                     "ldap": False,
                 }
         return 400, {"error": True, "login": False, "message": "Wrong password or email"}
+
+    def _refresh_session(self, token: str | None):
+        """Kitsu's ``GET auth/refresh-token``: the refresh token as the bearer, a new
+        access token back (TM5-146)."""
+        person = self.refresh_tokens.get(token or "")
+        if person is None:
+            return 401, {"msg": "Token has expired"}
+        access = "jwt-" + secrets.token_hex(16)
+        self.tokens[access] = person
+        return 200, {"access_token": access}
 
     def _route(self, method: str, path: str, query: dict[str, str], body: Any, person):
         data = self.data

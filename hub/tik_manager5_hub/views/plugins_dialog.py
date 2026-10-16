@@ -39,7 +39,7 @@ from tik_manager5_hub.theme import set_role
 __all__ = ["NewPluginDialog", "PluginsDialog", "scope_text"]
 
 COLUMNS = ["Kind", "Plugin", "Scope", "Version", "DCCs", "Notes"]
-KINDS = ("validator", "extractor", "ingestor", "hook")
+KINDS = ("validator", "extractor", "ingestor", "hook", "extension")
 SCOPES = {
     "builtin": "Tik Manager",
     "package": "Installed package",
@@ -74,6 +74,8 @@ def notes_text(plugin: dict[str, Any]) -> str:
         notes.append(", ".join(plugin.get("records") or []) or "every record")
         if plugin.get("stage"):
             notes.append(str(plugin["stage"]).replace("_", " "))
+    if plugin.get("kind") == "extension":
+        notes.append(f"Tools > {plugin['menu']}" if plugin.get("menu") else "Tools menu")
     if plugin.get("optional"):
         notes.append("optional")
     return "; ".join(notes)
@@ -309,7 +311,8 @@ class NewPluginDialog(QDialog):
         form = QFormLayout(self)
         self.kind = QComboBox()
         for kind in KINDS:
-            self.kind.addItem(kind.title(), kind)
+            if kind != "extension":  # no template yet: see docs/plugins.md
+                self.kind.addItem(kind.title(), kind)
         self.name = QLineEdit()
         self.name.setPlaceholderText("my_check")
         self.dcc = QComboBox()

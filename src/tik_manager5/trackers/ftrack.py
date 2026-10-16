@@ -219,6 +219,20 @@ class FtrackTracker:
             )
         return self._user
 
+    def session(self) -> dict[str, str]:
+        """What to remember: the API key (whose user is the login), never a password."""
+        return {"token": self.credentials.token} if self.credentials.token else {}
+
+    def entity_url(
+        self, project_id: str, entity: str, entity_id: str, parent_entity: str = ""
+    ) -> str:
+        """The entity in ftrack's web app, built from its link (TM5-146)."""
+        base = f"{self.url}/#itemId=projects&entityType=show&entityId={project_id}"
+        if entity in ("root", "project", "asset_type", "") or not entity_id:
+            return base
+        kind = "assetversion" if entity == "version" else "task"
+        return f"{base}&slideEntityType={kind}&slideEntityId={entity_id}"
+
     def projects(self) -> list[TrackerProject]:
         found = [
             _project(p)

@@ -1,4 +1,5 @@
-"""TM5 plugin API v1: validators, extractors, ingestors, hooks, their discovery and their runner.
+"""TM5 plugin API v1: validators, extractors, ingestors, hooks, extensions, their discovery
+and their runner.
 
 This package is engine side: standard library only, never imports Qt or a
 DCC module. DCC-specific plugins live in the bridge and subclass these bases.
@@ -10,6 +11,8 @@ from tik_manager5.plugins.api import (
     HOOK_STAGES,
     KINDS,
     PLUGIN_API_VERSION,
+    Extension,
+    ExtensionContext,
     ExtractedElement,
     Extractor,
     Hook,
@@ -81,6 +84,8 @@ __all__ = [
     "HookOutcome",
     "hook_pins",
     "load_hooks",
+    "Extension",
+    "ExtensionContext",
     "PluginContext",
     "ValidationState",
     "ValidationResult",

@@ -39,6 +39,7 @@ from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
 from tik_manager5_hub.plugin_actions import PluginActions
 from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.studio_defaults import load_studio_defaults
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel, issue_badge
@@ -53,6 +54,7 @@ from tik_manager5_hub.views.tracker_sync import (
 )
 from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
+from tik_manager5_hub.wheel_guard import install_wheel_guard
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
 
 __all__ = ["MainWindow"]
@@ -76,6 +78,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         tracker_sync: bool = True,
     ):
         super().__init__()
+        install_wheel_guard()  # TM5-165: the wheel never changes an unfocused field
+        #: Settings > Preview > Thumbnail resolution: a replaced thumbnail fits in it.
+        self.thumbnail_size: tuple[int, int] | None = None
         self.api = api
         self.settings = settings
         self.background = background or Background()
@@ -355,6 +360,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         for item in resolved.get("items", []):
             if item.get("section") == "preview" and item.get("key") == "thumbnail_display_ratio":
                 self.details.display_ratio = parse_ratio(item.get("value"))
+                # The versions list frames its thumbnails the same way (TM5-165).
+                self.works_panel.set_display_ratio(self.details.display_ratio)
+            if item.get("section") == "preview" and item.get("key") == "thumbnail_resolution":
+                value = item.get("value")
+                if isinstance(value, list) and len(value) == 2:
+                    self.thumbnail_size = (int(value[0]), int(value[1]))
 
     # -- projects ------------------------------------------------------------------------
 
@@ -394,8 +405,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
         """TM4's New Project: make the folder from a structure template, then open it."""
         from tik_manager5_hub.views.new_project import NewProjectDialog
 
+        load_studio_defaults(self.api, self.settings)  # TM5-172: the studio's projects root
         dialog = NewProjectDialog(
-            self.api, self.settings.projects_root, parent=self, background=self.background
+            self.api,
+            self.settings.effective_projects_root(),
+            parent=self,
+            background=self.background,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.created:
             root = dialog.created["project_root"]
@@ -434,6 +449,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
 
         def opener(root: str) -> str | None:
             return None if self.open_project(root) else self.last_problem
+
+        load_studio_defaults(self.api, self.settings)  # TM5-172: root and bookmarks
 
         dialog = ProjectDialog(
             self.settings, opener, self.background, self.api.project_root, parent=self
@@ -516,7 +533,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, PluginActions, QM
 
     def locate_project(self, missing: str) -> None:
         """ "Moved? Locate it": open the folder the user picks in place of ``missing``."""
-        start = self.settings.projects_root or os.path.dirname(os.path.normpath(missing))
+        start = self.settings.effective_projects_root() or os.path.dirname(
+            os.path.normpath(missing)
+        )
         chosen = QFileDialog.getExistingDirectory(
             self, f"Where is {os.path.basename(os.path.normpath(missing))} now?", start
         )

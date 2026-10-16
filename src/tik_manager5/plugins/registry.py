@@ -92,6 +92,8 @@ class PluginRegistry:
         self._plugins: dict[tuple[str, str, str], PluginInfo] = {}
         self.errors: list[PluginLoadError] = []
         self.shadowed: list[tuple[PluginInfo, PluginInfo]] = []
+        #: Files left out on purpose (a TM4 extension), with why: not errors.
+        self.skipped: list[PluginLoadError] = []
 
     # -- loading -------------------------------------------------------------
 

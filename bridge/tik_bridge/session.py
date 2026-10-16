@@ -1461,7 +1461,7 @@ class Session:
         hooks = getattr(self.engine, "hooks", None)
         if hooks is not None:  # save and publish hooks of this DCC's folders (TM5-170)
             hooks.use(registry)
-        if not registry.plugins(None, dcc):
+        if not [i for i in registry.plugins(None, dcc) if i.kind != "extension"]:
             return None
         if not registry.plugins("extractor", dcc):
             registry.register(SceneCopy, origin="builtin")

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.core import forms
 from tik_manager5.core import metadata as md
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.theme import set_role
@@ -49,6 +50,13 @@ _HINTS = {
 
 #: How wide a line of key buttons may get before it wraps (the dialog is 620 wide).
 PRESETS_WIDTH = 560
+
+
+def _rules(definition: dict[str, Any]) -> forms.Rules:
+    try:
+        return forms.rules_from({k: definition[k] for k in md.RULE_FIELDS if k in definition})
+    except forms.InvalidRules:
+        return forms.Rules()
 
 
 class _Row:
@@ -87,7 +95,13 @@ class _Row:
             self.input.currentTextChanged.connect(editor._changed)
         else:
             self.input = QLineEdit()
-            self.input.setPlaceholderText(_HINTS.get(self.type, ""))
+            rules = definition.rules if definition else None
+            hint = (rules.placeholder if rules else "") or _HINTS.get(self.type, "")
+            if rules and (rules.minimum is not None or rules.maximum is not None):
+                low = "" if rules.minimum is None else f"{rules.minimum:g}"
+                high = "" if rules.maximum is None else f"{rules.maximum:g}"
+                hint = f"{hint} ({low}..{high})".strip()
+            self.input.setPlaceholderText(hint)
             self.input.textChanged.connect(editor._changed)
         self.button = QPushButton()
         set_role(self.button, "small")
@@ -250,7 +264,12 @@ class MetadataEditor(QWidget):
         resolved = self.api.call("metadata.get", record_id=self.record_id)
         self.definitions = {
             d["key"]: md.MetadataDefinition(
-                d["key"], d["type"], d.get("default"), tuple(d.get("enum") or ())
+                d["key"],
+                d["type"],
+                d.get("default"),
+                tuple(d.get("enum") or ()),
+                # min, max... (TM5-165): the value is checked against them before Save.
+                _rules(d),
             )
             for d in resolved.get("definitions", [])
         }

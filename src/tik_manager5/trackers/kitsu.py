@@ -7,6 +7,7 @@ free, so this adapter calls the same routes gazu calls:
 route                                       used for
 ==========================================  ================================================
 ``POST /api/auth/login``                    log in with login (email) and password
+``GET  /api/auth/refresh-token``            a new access token from the refresh token
 ``GET  /api/auth/authenticated``            check a token, who am I
 ``GET  /api/data/projects``                 projects to link (with ``/data/project-status``)
 ``GET  /api/data/projects/<id>``            the linked project
@@ -26,8 +27,10 @@ route                                       used for
 ``PUT  /api/actions/preview-files/<id>/set-main-preview``  the entity's thumbnail
 ==========================================  ================================================
 
-Every request sends ``Authorization: Bearer <token>``. A login with a password is renewed
-once when a token expires mid-session.
+Every request sends ``Authorization: Bearer <token>``. A signed-in session (TM5-146) keeps
+the access and refresh tokens, never the password (``session()``); an expired access token
+is renewed once with the refresh token, and ``on_session`` hears the new one so it is
+remembered. A login with a password is renewed once the same way.
 """
 
 from __future__ import annotations
@@ -95,6 +98,9 @@ class KitsuTracker:
         self.timeout = timeout
         self._open = opener or urllib.request.urlopen
         self._token = credentials.token or ""
+        self._refresh = credentials.refresh_token or ""
+        #: Called with ``session()`` whenever the tokens change (sign-in, renewal).
+        self.on_session: Callable[[dict[str, str]], None] | None = None
         self._user: TrackerUser | None = None
         self._status_names: dict[str, str] | None = None
 
@@ -110,8 +116,10 @@ class KitsuTracker:
         retry: bool = True,
         upload: tuple[bytes, str] | None = None,
         timeout: float | None = None,
+        bearer: str | None = None,
     ) -> Any:
-        """``upload`` is a prepared ``(body, content type)``, sent instead of ``body``."""
+        """``upload`` is a prepared ``(body, content type)``, sent instead of ``body``;
+        ``bearer`` a token sent instead of the session's (the refresh token)."""
         url = f"{self.api}/{path.lstrip('/')}"
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -122,7 +130,9 @@ class KitsuTracker:
             headers["Content-Type"] = upload[1]
         elif data is not None:
             headers["Content-Type"] = "application/json"
-        if auth:
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        elif auth:
             if not self._token:
                 self._login()
             headers["Authorization"] = f"Bearer {self._token}"
@@ -132,9 +142,12 @@ class KitsuTracker:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             detail = _error_text(exc)
-            if exc.code in (401, 422) and auth:
-                if retry and self.credentials.password and not self.credentials.token:
-                    self._token = ""  # an expired session: log in again once
+            if exc.code in (401, 422) and auth and not bearer:
+                if retry and (self._refresh or self.credentials.password):
+                    # An expired access token: renew it once (refresh token, else login).
+                    self._token = ""
+                    if self._refresh:
+                        self._renew_or_log_in()
                     return self._request(
                         method,
                         path,
@@ -172,8 +185,47 @@ class KitsuTracker:
                 "address?"
             ) from None
 
+    def _renew(self) -> None:
+        """A new access token from the refresh token (Kitsu's ``auth/refresh-token``)."""
+        try:
+            answer = self._request("GET", "auth/refresh-token", bearer=self._refresh)
+        except (TrackerAuthError, TrackerNotFound, _Refused):
+            answer = None
+        if not isinstance(answer, dict) or not answer.get("access_token"):
+            self._refresh = ""
+            raise TrackerAuthError(
+                f"Your Kitsu session at {self.url} has ended. Sign in again (hub: Project "
+                "Settings > Production tracker, or `tik tracker login`)."
+            )
+        self._token = str(answer["access_token"])
+        if answer.get("refresh_token"):
+            self._refresh = str(answer["refresh_token"])
+        self._session_changed()
+
+    def _renew_or_log_in(self) -> None:
+        """Renew with the refresh token; when the session has ended and a password was
+        typed in (or set in the environment), the next request logs in with it."""
+        try:
+            self._renew()
+        except TrackerAuthError:
+            if not self.credentials.password:
+                raise
+
+    def session(self) -> dict[str, str]:
+        """What to remember instead of a password: the access and refresh tokens."""
+        out = {"token": self._token, "refresh_token": self._refresh}
+        return {k: v for k, v in out.items() if v}
+
+    def _session_changed(self) -> None:
+        if self.on_session is not None:
+            self.on_session(self.session())
+
     def _login(self) -> None:
         creds = self.credentials
+        if self._refresh and not self._token:
+            self._renew_or_log_in()
+            if self._token:
+                return
         if creds.token:
             self._token = creds.token
             return
@@ -203,9 +255,11 @@ class KitsuTracker:
                 f"Kitsu at {self.url} refused the login for {creds.login}: wrong login or password?"
             )
         self._token = str(answer["access_token"])
+        self._refresh = str(answer.get("refresh_token") or "")
         user = answer.get("user")
         if isinstance(user, dict):
             self._user = _user(user)
+        self._session_changed()
 
     def _get_list(self, path: str, **query: str) -> list[dict[str, Any]]:
         found = self._request("GET", path, query=query or None)
@@ -215,15 +269,32 @@ class KitsuTracker:
 
     # The port ---------------------------------------------------------------------------
     def connect(self) -> TrackerUser:
-        if self.credentials.token or not self._token:
+        resumed = bool(self.credentials.token or self.credentials.refresh_token)
+        if not self._token or (self.credentials.token and self._token == self.credentials.token):
             self._login()
-        if self._user is None or self.credentials.token:
+        if self._user is None or resumed:
             answer = self._request("GET", "auth/authenticated")
             user = answer.get("user") if isinstance(answer, dict) else None
             if not isinstance(answer, dict) or not answer.get("authenticated") or not user:
                 raise TrackerAuthError(f"Kitsu at {self.url} did not accept the token")
             self._user = _user(user)
         return self._user
+
+    def entity_url(
+        self, project_id: str, entity: str, entity_id: str, parent_entity: str = ""
+    ) -> str:
+        """The entity's page in Kitsu, built from its link (TM5-146): no sign-in, no call.
+        A task opens under its asset's or shot's list (``parent_entity``)."""
+        base = f"{self.url}/productions/{project_id}"
+        if entity in ("root", "project", "") or not entity_id:
+            return base
+        if entity == "task":
+            side = "shots" if parent_entity in ("shot", "sequence", "episode") else "assets"
+            return f"{base}/{side}/tasks/{entity_id}"
+        if entity == "asset_type":
+            return f"{base}/assets"
+        plural = {"asset": "assets", "shot": "shots", "sequence": "sequences"}
+        return f"{base}/{plural.get(entity, entity + 's')}/{entity_id}"
 
     def projects(self) -> list[TrackerProject]:
         statuses = {

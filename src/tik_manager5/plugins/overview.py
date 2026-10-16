@@ -133,6 +133,8 @@ def plugin_overview(
                 elif info.kind == "hook":
                     entry["records"] = list(getattr(cls, "records", ()) or ())
                     entry["stage"] = str(getattr(cls, "stage", ""))
+                elif info.kind == "extension":
+                    entry["menu"] = str(getattr(cls, "menu", ""))
             if dcc not in entry["dccs"]:
                 entry["dccs"].append(dcc)
             winner = winners.get(info.key)

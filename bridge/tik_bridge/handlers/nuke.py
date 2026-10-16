@@ -102,7 +102,16 @@ class NukeHandler(DccHandler):
 
     #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
     CAPABILITIES = frozenset(
-        {"save_selection", "thumbnail", "ingest", "fps", "ranges", "resolution", "project"}
+        {
+            "save_selection",
+            "thumbnail",
+            "ingest",
+            "fps",
+            "ranges",
+            "resolution",
+            "project",
+            "reload",
+        }
     )
 
     @property
@@ -346,6 +355,14 @@ class NukeHandler(DccHandler):
         if node.Class() not in FILE_READERS or node.knob("file") is None:
             return False
         node["file"].fromUserText(str(abs_path).replace("\\", "/"))
+        return True
+
+    def reload_input(self, node) -> bool:
+        """Press a Read, ReadGeo or Precomp's Reload: its file is read again."""
+        node = self._node(node)
+        if node.Class() not in FILE_READERS or node.knob("reload") is None:
+            return False
+        node["reload"].execute()
         return True
 
     # -- ingest (TM4's ingest/source.py and sequence.py) -----------------------------------------

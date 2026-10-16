@@ -810,6 +810,11 @@ def maya(runtime_dir: Path) -> None:
             with open(log, "a", encoding="utf-8") as handle:
                 handle.write(f"remove {node}\n")
 
+        def reload_input(self, node) -> bool:
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"reload {node}\n")
+            return True
+
     # The Animation category's publish (TM4's: forbidden_nodes and turtle, then source,
     # alembic and preview) as stand-in plugins, loaded the way TIK_PLUGIN_PATH loads them.
     plugins = runtime_dir / "plugins" / "maya"

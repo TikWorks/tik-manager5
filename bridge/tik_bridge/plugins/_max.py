@@ -70,7 +70,9 @@ def range_group(with_sub_steps: bool = False) -> Dict[str, Any]:
         ),
     }
     if with_sub_steps:
-        group["sub_steps"] = Setting(1, type="int", label="Sub Steps", help="Samples per frame.")
+        group["sub_steps"] = Setting(
+            1, type="int", label="Sub Steps", help="Samples per frame.", minimum=1
+        )
     return group
 
 

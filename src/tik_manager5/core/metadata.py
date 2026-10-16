@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from tik_manager5.core import forms
 from tik_manager5.core.errors import TikError
 
 __all__ = [
@@ -74,6 +75,8 @@ class MetadataDefinition:
     type: str
     default: Any = None
     enum: tuple[str, ...] = field(default=())
+    #: min, max, decimals, placeholder, required (``tik_manager5.core.forms``, TM5-165).
+    rules: forms.Rules = field(default=forms.Rules())
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -84,6 +87,7 @@ class MetadataDefinition:
         }
         if self.enum:
             out["enum"] = list(self.enum)
+        out.update(self.rules.to_dict())
         return out
 
 
@@ -97,8 +101,16 @@ def _definitions(raw: Mapping[str, Any]) -> dict[str, MetadataDefinition]:
         kind = data.get("type")
         if kind not in TYPES:
             kind = guess_type(default, enum)
-        out[key] = MetadataDefinition(key, kind, default, enum)
+        try:
+            rules = forms.rules_from({k: data[k] for k in RULE_FIELDS if k in data})
+        except forms.InvalidRules:
+            rules = forms.Rules()
+        out[key] = MetadataDefinition(key, kind, default, enum, rules)
     return out
+
+
+#: The form rules a definition may hold beside its type, default and enum.
+RULE_FIELDS = ("min", "max", "decimals", "placeholder", "required")
 
 
 #: TM4's ``defaults/metadata.json``, in its order.
@@ -106,19 +118,19 @@ DEFAULT_DEFINITIONS: dict[str, MetadataDefinition] = _definitions(
     {
         "mode": {"default": "global", "enum": ["global", "asset", "shot"], "type": "combo"},
         "colorspace": {"default": "linear", "type": "string"},
-        "resolution": {"default": [1920, 1080], "type": "vector2Int"},
-        "pixel_aspect": {"default": 1.0, "type": "float"},
-        "fps": {"default": 24.0, "type": "float"},
+        "resolution": {"default": [1920, 1080], "type": "vector2Int", "min": 1},
+        "pixel_aspect": {"default": 1.0, "type": "float", "min": 0.01, "decimals": 3},
+        "fps": {"default": 24.0, "type": "float", "min": 1, "max": 1000, "decimals": 3},
         "start_frame": {"default": 1001, "type": "integer"},
         "end_frame": {"default": 1100, "type": "integer"},
-        "pre_roll": {"default": 30, "type": "integer"},
-        "post_roll": {"default": 2, "type": "integer"},
-        "pre_handle": {"default": 0, "type": "integer"},
-        "post_handle": {"default": 0, "type": "integer"},
-        "lens": {"default": 50.0, "type": "float"},
+        "pre_roll": {"default": 30, "type": "integer", "min": 0},
+        "post_roll": {"default": 2, "type": "integer", "min": 0},
+        "pre_handle": {"default": 0, "type": "integer", "min": 0},
+        "post_handle": {"default": 0, "type": "integer", "min": 0},
+        "lens": {"default": 50.0, "type": "float", "min": 0.1},
         "camera": {"default": "generic", "type": "string"},
         "exposure": {"default": 0.0, "type": "float"},
-        "sub_steps": {"default": 1, "type": "integer"},
+        "sub_steps": {"default": 1, "type": "integer", "min": 1},
         "maya_version": {"default": "", "type": "string"},
         "houdini_version": {"default": "", "type": "string"},
         "nuke_version": {"default": "", "type": "string"},
@@ -239,6 +251,10 @@ def check_value(
     definition = (definitions or DEFAULT_DEFINITIONS).get(key)
     if definition is None:
         return value
+    return _check_rules(key, _check_type(key, value, definition), definition)
+
+
+def _check_type(key: str, value: Any, definition: MetadataDefinition) -> Any:
     kind = definition.type
     if kind in ("string", "combo"):
         if not isinstance(value, str):
@@ -272,6 +288,13 @@ def check_value(
         raise InvalidMetadata(f"{key} must be a list")
     if kind == "dict" and not isinstance(value, dict):
         raise InvalidMetadata(f"{key} must be an object")
+    return value
+
+
+def _check_rules(key: str, value: Any, definition: MetadataDefinition) -> Any:
+    problem = definition.rules.problem(value)
+    if problem:
+        raise InvalidMetadata(f"{key} {problem}")
     return value
 
 

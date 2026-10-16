@@ -120,7 +120,14 @@ pytest -q hub/pytests
 Without a project the hub reopens the last one, or shows its project picker. On its own it
 runs the engine in its own process; started from a DCC, it attaches to that DCC's sidecar
 (`--runtime-dir`, see `docs/sidecar-protocol.md`) and shows the DCC's Save, Increment and
-Publish buttons. `--smoke PROJECT_ROOT` opens the project and builds the window off screen,
+Publish buttons, and a Tools menu of the DCC's extensions (Apply Project Settings, Set FPS,
+Set Frame Range, Reload, and the studio's own `extension` plugins). Settings forms come
+from one schema (`tik_manager5.core.forms`): ranges, decimals, placeholders, list and object
+editors, and fields that only show when they apply; the mouse wheel never changes a field
+you have not clicked. The studio gives everyone its projects root, bookmarked projects and
+viewers (Settings > Studio > Projects and Viewers), read live under each person's own;
+`tik defaults set --studio PATH` (the installers' `/STUDIO=` and `--studio`) gives a new
+workstation its studio. `--smoke PROJECT_ROOT` opens the project and builds the window off screen,
 then exits 0 when that worked; `--version` prints the version. Settings (DCC executables,
 recent projects, projects root, bookmarks) live in `hub.json`: `%APPDATA%\Tik` on Windows,
 `~/Library/Application Support/Tik` on macOS, `~/.config/tik` elsewhere. DCCs not set there
