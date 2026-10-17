@@ -77,7 +77,6 @@ def test_scene_state_open_and_plain_save(hou, tmp_path):
     assert hou.calls[-1] == ("load", str(tmp_path / "b.hip"), False)
 
 
-
 def test_hython_tells_changes_without_has_unsaved_changes(hou, tmp_path):
     """hython keeps ``hasUnsavedChanges()`` true even right after a save; the handler
     compares the scene with what it saved or opened, so a headless publish saves no
