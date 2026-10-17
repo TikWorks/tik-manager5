@@ -64,7 +64,7 @@ import subprocess
 import sys
 import tempfile
 import weakref
-from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
     "ENGINE_MIN_PYTHON",
@@ -185,6 +185,32 @@ def find_hub_python(home: str) -> Optional[str]:
     return None
 
 
+#: What a DCC sets for its own Python and Qt that breaks another Python or another Qt:
+#: Houdini's PYTHONHOME makes the hub's Python load Houdini's standard library ("SRE
+#: module mismatch"), a DCC's Qt plugin path loads its Qt plugins into PySide6. The hub
+#: finds the engine and its own modules by itself (``hub/run_hub.py``).
+DCC_ONLY_ENV = (
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONEXECUTABLE",
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QML2_IMPORT_PATH",
+    "QML_IMPORT_PATH",
+)
+
+
+def hub_environment(env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """``env`` (default: this process's) without what the DCC set for its own Python and
+    Qt, for a Python that is not the DCC's: the hub, or a check of one."""
+    clean = dict(os.environ if env is None else env)
+    for name in DCC_ONLY_ENV:
+        clean.pop(name, None)
+    return clean
+
+
 _HUB_CHECK = (
     "import sys, importlib.util; "
     "sys.exit(0 if sys.version_info >= (3, 11) and importlib.util.find_spec('PySide6') else 1)"
@@ -199,6 +225,7 @@ def _python_runs_hub(python: str) -> bool:
         try:
             done = subprocess.run(
                 [python, "-c", _HUB_CHECK],
+                env=hub_environment(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -3400,7 +3427,7 @@ def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
         start = log.tell()
         process = subprocess.Popen(
             args,
-            env=env,
+            env=hub_environment(env),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,

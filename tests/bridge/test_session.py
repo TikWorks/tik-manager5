@@ -883,6 +883,42 @@ def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
     assert not result.ok and "did not start" in result.message
 
 
+def test_the_hub_does_not_inherit_the_dccs_python(tmp_path, monkeypatch):
+    """Houdini sets PYTHONHOME to its own Python: a hub started with it loads Houdini's
+    standard library and dies ("SRE module mismatch"). The hub, and the check of a Python
+    that might run it, get the environment without the DCC's Python and Qt settings."""
+    import os
+    import sys
+
+    from tik_bridge import session
+
+    monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+    dcc_env = dict(os.environ)
+    dcc_env.update(
+        PYTHONHOME=str(tmp_path / "houdini" / "python311"),  # breaks any other Python
+        PYTHONPATH=str(tmp_path / "houdini" / "lib"),
+        QT_PLUGIN_PATH=str(tmp_path / "houdini" / "qt"),
+        TIK_PROJECT_ROOT=str(tmp_path / "project"),
+    )
+    out = tmp_path / "env.txt"
+    script = (
+        "import os, sys; open(sys.argv[1], 'w').write(repr(sorted("
+        "k for k in ('PYTHONHOME', 'PYTHONPATH', 'QT_PLUGIN_PATH', 'TIK_PROJECT_ROOT') "
+        "if k in os.environ)))"
+    )
+    process = session.spawn_hub([sys.executable, "-c", script, str(out)], dcc_env)
+    process.wait(timeout=30)
+    assert out.read_text() == "['TIK_PROJECT_ROOT']"
+
+    monkeypatch.setenv("PYTHONHOME", str(tmp_path / "houdini" / "python311"))
+    seen = []
+    done = session.subprocess.CompletedProcess([], 0)
+    monkeypatch.setattr(session.subprocess, "run", lambda a, **kw: seen.append(kw["env"]) or done)
+    session._CHECKED.clear()
+    session._python_runs_hub("/opt/py311/python")
+    assert "PYTHONHOME" not in seen[0]
+
+
 def test_extracted_elements_name_their_extractor_and_keep_colliding_roles(tmp_path):
     from tik_manager5.plugins import ExtractedElement
 

@@ -24,7 +24,7 @@ import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from tik_bridge.session import HUB_ENV, find_hub_command
+from tik_bridge.session import HUB_ENV, find_hub_command, hub_environment
 
 __all__ = ["pick", "pick_arguments", "read_choice"]
 
@@ -80,7 +80,7 @@ def pick(
     if not command:
         print("tik: could not find the Tik Manager hub to pick a version with.")
         return None
-    env = dict(os.environ)
+    env = hub_environment()
     env.pop("TIK_FOCUS_ID", None)
     done = (runner or _run)(list(command) + pick_arguments(project_root, kind, extensions), env)
     if done.returncode != 0:
