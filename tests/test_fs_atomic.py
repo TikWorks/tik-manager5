@@ -278,3 +278,15 @@ def test_lock_default_timeout_outlasts_an_smb_lease_break(tmp_path):
     lock = lock_mod.FileLock(tmp_path / "p.lock")
     assert lock.timeout > 35.0
     assert lock.max_wait >= lock.timeout
+
+
+def test_a_long_wait_never_overflows_its_backoff(tmp_path, monkeypatch):
+    """A waiter that tries more than a thousand times (a crowded NAS, waits of minutes)
+    keeps backing off: 0.001 * 2**attempt once overflowed a float after ~1024 tries."""
+    from tik_manager5.store.fs import lock as lock_mod
+
+    held = tmp_path / "p.lock"
+    held.write_bytes(b'{"token": "someone else"}')
+    monkeypatch.setattr(lock_mod.time, "sleep", lambda _s: None)
+    lock = lock_mod.FileLock(held, stale_after=3600.0, timeout=1.5)
+    assert isinstance(_acquire_in_thread(lock, 30.0), StoreBusy)

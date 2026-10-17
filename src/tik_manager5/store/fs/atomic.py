@@ -112,7 +112,8 @@ def retry_busy(
         except OSError as exc:
             if not is_transient(exc):
                 raise
-            delay = min(cap, base * (2**attempt)) * (0.5 + rand() / 2)
+            # Capped exponent: a long budget must never overflow the float.
+            delay = min(cap, base * (2 ** min(attempt, 30))) * (0.5 + rand() / 2)
             if clock() + delay > deadline:
                 raise StoreBusy(f"{what} kept failing: {exc}") from exc
             sleep(delay)

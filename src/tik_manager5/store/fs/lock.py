@@ -114,7 +114,9 @@ class FileLock:
                 # watch it for another ``stale_after`` first.
                 seen, seen_since = None, now
                 continue
-            time.sleep(min(0.05, 0.001 * (2**attempt)) * (0.5 + random.random() / 2))
+            # The exponent is capped: a wait of minutes passes a thousand attempts, and
+            # 2**1024 no longer converts to a float.
+            time.sleep(min(0.05, 0.001 * (2 ** min(attempt, 16))) * (0.5 + random.random() / 2))
             attempt += 1
 
     def _break(self) -> None:
