@@ -426,3 +426,20 @@ def test_a_works_creator_shows_by_name():
     finally:
         set_author_names({})
     assert creator_text({"created_by": "leo"}) == "leo" and creator_text({}) == ""
+
+
+def test_only_a_real_fork_is_called_one():
+    """Every Increment records the version it came from: the details called each one "a
+    fork". Only a version saved from an older one than the one before it is."""
+    from tik_manager5_hub.views.details_panel import origin_text
+
+    numbers = {"a": 1, "b": 2, "c": 3}
+    assert origin_text({"derived_from": "b"}, 3, numbers) == ""  # a plain increment
+    assert origin_text({"derived_from": "a"}, 3, numbers) == "Saved from v001 (a fork)."
+    assert origin_text({"derived_from": "gone"}, 3, numbers) == (
+        "Saved from another version (a fork)."
+    )
+    assert origin_text({"from_publish_version": "p", "derived_from": "b"}, 3, numbers) == (
+        "Saved from a publish version (Work from Publish)."
+    )
+    assert origin_text({}, 1, numbers) == ""

@@ -148,6 +148,24 @@ def _label(text: str, role: str = "", wrap: bool = True) -> QLabel:
     return label
 
 
+def origin_text(body: dict[str, Any], number: int, numbers: dict[str, int]) -> str:
+    """Where a work version came from, when it is worth saying: a publish (Work from
+    Publish), or a version older than the one before it (a fork). ``numbers``: the work's
+    version numbers by id. Every Increment records its source, so a plain increment
+    says nothing."""
+    if body.get("from_publish_version"):
+        return "Saved from a publish version (Work from Publish)."
+    source = body.get("derived_from")
+    if not source:
+        return ""
+    source_number = numbers.get(str(source))
+    if source_number is None:
+        return "Saved from another version (a fork)."
+    if source_number == number - 1:
+        return ""
+    return f"Saved from v{source_number:03d} (a fork)."
+
+
 class DetailsPanel(QFrame):
     """Buttons emit what to do; the main window does it."""
 
@@ -476,12 +494,11 @@ class DetailsPanel(QFrame):
         self.body.addWidget(path)
         if scene and not version.get("scene_exists"):
             self.body.addWidget(_label("The scene file is missing on disk.", "danger"))
-        if body.get("from_publish_version"):
-            self.body.addWidget(
-                _label("Saved from a publish version (Work from Publish).", "muted")
-            )
-        elif body.get("derived_from"):
-            self.body.addWidget(_label("Saved from another version (a fork).", "muted"))
+        origin = origin_text(
+            body, int(body.get("number") or 0), getattr(self, "version_numbers", {}) or {}
+        )
+        if origin:
+            self.body.addWidget(_label(origin, "muted"))
         self._inputs(version)
         self.body.addStretch(1)
 

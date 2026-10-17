@@ -1195,6 +1195,12 @@ class MainWindow(
                 for p in self.presence.get(work["id"], [])
                 if p.get("work_version_id") in (None, version["id"])
             ]
+            self.details.version_numbers = {
+                str(v.get("id")): int(
+                    ((v.get("record") or {}).get("body") or {}).get("number") or 0
+                )
+                for v in self.works_panel._all_versions
+            }
             self.details.show_work_version(work, version, people)
         else:
             if "source_text" not in version and version.get("source_id"):
