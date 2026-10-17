@@ -116,6 +116,8 @@ def _nuke_new(populate):
         bars = nuke.createNode("ColorBars", inpanel=False)
         write = nuke.createNode("Write", inpanel=False)
         write.setInput(0, bars)
+        # Renders beside the script, inside the project (the Write Paths validator's rule).
+        write["file"].setValue("[file dirname [value root.name]]/render/smoke.####.exr")
 
 
 def _nuke_touch(x):
