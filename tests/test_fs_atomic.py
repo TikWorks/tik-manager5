@@ -231,3 +231,50 @@ def test_lock_times_out_on_a_lock_file_stuck_pending_deletion(tmp_path, monkeypa
     monkeypatch.setattr(lock_mod.atomic, "read_bytes_shared", unreadable)
     lock = lock_mod.FileLock(tmp_path / "p.lock", stale_after=0.1, timeout=0.5)
     assert isinstance(_acquire_in_thread(lock, 5.0), StoreBusy)
+
+
+def _rotating_holders(lock_mod, monkeypatch, free_after):
+    """The lock changes hands every few ms and is free for us after ``free_after`` s."""
+    import itertools
+    import time as time_mod
+
+    real_open = os.open
+    start = time_mod.monotonic()
+    holders = itertools.count()
+
+    def busy_until(path, flags, mode=0o777):
+        if time_mod.monotonic() - start < free_after:
+            raise FileExistsError(errno.EEXIST, "exists", str(path))
+        return real_open(path, flags, mode)
+
+    def next_holder(path):
+        return f"holder-{next(holders)}".encode()
+
+    monkeypatch.setattr(lock_mod.os, "open", busy_until)
+    monkeypatch.setattr(lock_mod.atomic, "read_bytes_shared", next_holder)
+
+
+def test_lock_waits_past_its_timeout_while_the_lock_changes_hands(tmp_path, monkeypatch):
+    """Under heavy contention (TM5-24, 50 artists on an SMB share) a waiter that sees
+    others getting through keeps waiting: ``timeout`` counts only time without progress."""
+    from tik_manager5.store.fs import lock as lock_mod
+
+    _rotating_holders(lock_mod, monkeypatch, free_after=1.0)
+    lock = lock_mod.FileLock(tmp_path / "p.lock", stale_after=5.0, timeout=0.3, max_wait=10.0)
+    assert _acquire_in_thread(lock, 5.0) == "acquired"
+
+
+def test_lock_wait_is_bounded_by_max_wait(tmp_path, monkeypatch):
+    from tik_manager5.store.fs import lock as lock_mod
+
+    _rotating_holders(lock_mod, monkeypatch, free_after=60.0)
+    lock = lock_mod.FileLock(tmp_path / "p.lock", stale_after=5.0, timeout=0.3, max_wait=0.8)
+    assert isinstance(_acquire_in_thread(lock, 5.0), StoreBusy)
+
+
+def test_lock_default_timeout_outlasts_an_smb_lease_break(tmp_path):
+    from tik_manager5.store.fs import lock as lock_mod
+
+    lock = lock_mod.FileLock(tmp_path / "p.lock")
+    assert lock.timeout > 35.0
+    assert lock.max_wait >= lock.timeout

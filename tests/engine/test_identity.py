@@ -5,7 +5,6 @@ person id from the hub's sidecar, ``tik`` and a DCC."""
 from __future__ import annotations
 
 import os
-import pwd
 
 import pytest
 
@@ -45,7 +44,10 @@ def _project(root, principal=ARDA, **kwargs):
     return engine
 
 
+@pytest.mark.skipif(os.name == "nt", reason="reads the POSIX account database")
 def test_the_login_comes_from_the_process_token_not_the_environment(monkeypatch):
+    import pwd
+
     for name in ("USERNAME", "USER", "LOGNAME", "TIK_USER"):
         monkeypatch.setenv(name, "mallory")
     real = pwd.getpwuid(os.geteuid()).pw_name.casefold()
