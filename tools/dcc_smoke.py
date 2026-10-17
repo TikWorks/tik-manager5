@@ -75,10 +75,10 @@ def _blender_new(populate):
         ball.keyframe_insert("location", frame=10)
 
 
-def _blender_touch():
+def _blender_touch(x):
     import bpy
 
-    bpy.data.objects["ball"].location.x = 3
+    bpy.data.objects["ball"].location.x = x
 
 
 def _houdini_new(populate):
@@ -99,10 +99,10 @@ def _houdini_new(populate):
             ty.setKeyframe(key)
 
 
-def _houdini_touch():
+def _houdini_touch(x):
     import hou
 
-    hou.node("/obj/ball").parm("tx").set(3)
+    hou.node("/obj/ball").parm("tx").set(x)
 
 
 def _nuke_new(populate):
@@ -118,10 +118,10 @@ def _nuke_new(populate):
         write.setInput(0, bars)
 
 
-def _nuke_touch():
+def _nuke_touch(x):
     import nuke
 
-    nuke.createNode("Blur", inpanel=False)
+    nuke.createNode("Blur", inpanel=False)["size"].setValue(x)
 
 
 def _max_new(populate):
@@ -136,7 +136,7 @@ def _max_new(populate):
         )
 
 
-def _max_touch():
+def _max_touch(x):
     from pymxs import runtime as rt
 
     rt.execute("$ball.pos.x = 40")
@@ -154,10 +154,10 @@ def _maya_new(populate):
         cmds.playbackOptions(minTime=1, maxTime=10, animationStartTime=1, animationEndTime=10)
 
 
-def _maya_touch():
+def _maya_touch(x):
     from maya import cmds
 
-    cmds.setAttr("ball.translateX", 3)
+    cmds.setAttr("ball.translateX", x)
 
 
 DCCS = (
@@ -211,7 +211,7 @@ def run():
         show("save new work", session.new_work(category.id, "main", notes="first"))
         first = session.context()
         say("scene:", handler.current_scene())
-        touch()
+        touch(3)
         show("increment version", session.increment_version("second"))
         say("scene:", handler.current_scene())
 
@@ -230,6 +230,18 @@ def run():
         published = result.publish_version
         if published is None:
             return
+        step(
+            "publish came from the saved v002",
+            "from work version v002." in result.message,
+            "no needless work versions" if "v003" not in result.message else result.message,
+        )
+        touch(4)
+        again = show("publish an unsaved change", session.publish("smoke publish 2"))
+        step(
+            "unsaved change saved first",
+            again.ok and "unsaved changes" in again.message,
+            again.message,
+        )
         elements = published.body.get("elements") or []
         for element in elements:
             path = os.path.join(root, element.get("path", ""))

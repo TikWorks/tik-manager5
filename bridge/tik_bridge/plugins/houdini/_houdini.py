@@ -232,12 +232,17 @@ def plural(count: int, word: str, many: str = "") -> str:
 
 #: References that are not files on disk.
 NOT_FILES = ("op:", "opdef:", "oplib:", "http:", "https:", "temp:")
+#: Parameters naming files Houdini makes for itself when needed, never inputs: every new
+#: scene's ``/stage`` render gallery database.
+HOUDINI_OWN_FILES = ("rendergallerysource",)
 
 
 def read_references() -> Iterator[Tuple[object, str, str]]:
     """``(parm, raw string, expanded path)`` for every file the scene reads."""
     for parm, raw in hou().fileReferences():
         if parm is None or not raw or raw.strip().lower().startswith(NOT_FILES):
+            continue
+        if parm.name() in HOUDINI_OWN_FILES:
             continue
         node = parm.node()
         if node.isInsideLockedHDA() or EXPORT_PREFIX in node.path():

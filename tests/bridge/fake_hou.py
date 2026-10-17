@@ -157,9 +157,15 @@ TYPE_PARMS = {
     "reference": ["filepath1"],
     "sublayer": ["filepath1"],
     "usdimport": ["filepath1"],
+    "lopnet": ["rendergallerysource"],
 }
 #: File parameters the scene reads, per type (what ``hou.fileReferences`` reports).
-READ_PARMS = {"alembic": "fileName", "file": "file", "reference": "filepath1"}
+READ_PARMS = {
+    "alembic": "fileName",
+    "file": "file",
+    "reference": "filepath1",
+    "lopnet": "rendergallerysource",  # /stage in every new scene
+}
 #: ROP type -> the parameter naming the file it writes.
 ROP_OUTPUTS = {"rop_alembic": "filename", "usdexport": "lopoutput", "rop_geometry": "sopoutput"}
 #: Types whose parameters spring up when first asked for.

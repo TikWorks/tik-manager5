@@ -190,7 +190,8 @@ def batch_command(
     if style == "nuke":
         argv = [python, "-t", script, *args]
     elif style == "blender":
-        argv = [python, "-b", "--python", script, "--", *args]
+        # Blender's Python ignores PYTHONPATH unless told to read the environment.
+        argv = [python, "-b", "--python-use-system-env", "--python", script, "--", *args]
     else:
         argv = [python, "-m", "tik_bridge.batch", *args]
     return BatchCommand(argv=argv, env=base, dcc=key, python=python)

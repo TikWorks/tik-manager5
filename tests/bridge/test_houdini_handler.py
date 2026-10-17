@@ -77,6 +77,36 @@ def test_scene_state_open_and_plain_save(hou, tmp_path):
     assert hou.calls[-1] == ("load", str(tmp_path / "b.hip"), False)
 
 
+
+def test_hython_tells_changes_without_has_unsaved_changes(hou, tmp_path):
+    """hython keeps ``hasUnsavedChanges()`` true even right after a save; the handler
+    compares the scene with what it saved or opened, so a headless publish saves no
+    needless work versions."""
+    hou.ui_available = False
+    handler = HoudiniHandler()
+    target = handler.save_as(str(tmp_path / "main_v001.hip"))
+    hou.hipFile.dirty = True  # what hython reports
+    assert not handler.is_modified()
+
+    hou.node("/obj").createNode("geo", "ball")
+    assert handler.is_modified()
+    handler.save(target)
+    assert not handler.is_modified()
+
+    hou.setFps(25)  # a validator's fix
+    assert handler.is_modified()
+    handler.open(target)
+    assert not handler.is_modified()
+
+    hou.hipFile.load(str(tmp_path / "other.hip"))  # opened without Tik Manager
+    hou.hipFile.dirty = True
+    assert handler.is_modified()
+
+    hou.ui_available = True  # Houdini's own answer in the UI
+    hou.hipFile.dirty = False
+    assert not handler.is_modified()
+
+
 def test_thumbnail_flipbooks_current_frame(hou, tmp_path):
     path = tmp_path / "thumbs" / "main_v001.jpg"
     assert HoudiniHandler().capture_thumbnail(str(path), 220, 124)
