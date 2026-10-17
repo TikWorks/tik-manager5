@@ -139,6 +139,26 @@ def test_dcc_paths_per_version_win_for_their_version():
     assert split_executable_key("houdini@20.5") == ("houdini", "20.5")
 
 
+def test_a_pinned_version_is_kept_for_a_dcc_found_on_path():
+    """Found on a Windows PC: the task pins Maya 2030, nothing has it, and the hub opened
+    the Maya 2026 on PATH. A DCC on PATH must fit the pin like any other."""
+    from tik_manager5_hub.dccs import DccResolver
+
+    maya26 = "/usr/autodesk/maya2026/bin"
+    resolver = DccResolver(
+        {},
+        platform="linux",
+        exists=lambda p: p.replace("\\", "/") == f"{maya26}/maya",
+        env=lambda k: maya26 if k == "PATH" else None,
+        drives=[],
+        globber=lambda p: [],
+    )
+    assert resolver.resolve("maya", None, pinned="2030") is None
+    found = resolver.resolve("maya", None, pinned="2026")
+    assert found.path.replace("\\", "/") == f"{maya26}/maya"
+    assert resolver.resolve("maya").path.replace("\\", "/") == f"{maya26}/maya"
+
+
 def test_a_pinned_version_decides_which_dcc_opens_a_scene():
     """TM5-153: the project pins Maya 2025, so a scene saved in 2027 opens in 2025."""
     from tik_manager5_hub.dccs import DccResolver

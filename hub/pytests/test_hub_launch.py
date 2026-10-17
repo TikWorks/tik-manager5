@@ -205,6 +205,10 @@ def test_profile_text_round_trips():
     assert paths_text({"P": ["/a", "/b"]}) == "P=/a\nP=/b"
     assert parse_args('-proj "my folder"') == ["-proj", "my folder"]
     assert parse_args(args_text(["-a", "b c"])) == ["-a", "b c"]
+    if sys.platform == "win32":  # a backslash is a folder separator there, not an escape
+        script = r"C:\My Tools\boot.mel"
+        assert parse_args(f'-script "{script}"') == ["-script", script]
+        assert parse_args(args_text(["-script", script])) == ["-script", script]
     with pytest.raises(ValueError):
         parse_env("no equals sign")
     assert profile_summary({"env": {"A": "1"}, "args": ["-a", "-b"]}) == "1 variable, 2 arguments"

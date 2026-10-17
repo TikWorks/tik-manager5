@@ -72,14 +72,24 @@ def paths_text(paths: dict[str, list[str]]) -> str:
 
 
 def parse_args(text: str) -> list[str]:
+    """The arguments a profile's text names; quotes group words on every OS. On Windows a
+    backslash separates folders and is never an escape, so a quoted Windows path stays whole
+    and loses only its quotes (Windows' own non-POSIX split kept them in the argument)."""
+    lexer = shlex.shlex(text, posix=True)
+    lexer.whitespace_split = True
+    if sys.platform.startswith("win"):
+        lexer.escape = ""
     try:
-        return shlex.split(text, posix=not sys.platform.startswith("win"))
+        return list(lexer)
     except ValueError as exc:
         raise ValueError(f"Arguments: {exc}") from None
 
 
 def args_text(args: list[str]) -> str:
-    return " ".join(shlex.quote(a) if sys.platform != "win32" else a for a in args or [])
+    """The text :func:`parse_args` reads back as ``args``."""
+    if not sys.platform.startswith("win"):
+        return " ".join(shlex.quote(a) for a in args or [])
+    return " ".join(f'"{a}"' if not a or any(c.isspace() for c in a) else a for a in args or [])
 
 
 def profile_summary(value: dict[str, Any]) -> str:

@@ -149,7 +149,9 @@ class DccResolver:
             return DccExecutable(dcc, picked, "install folder") if picked else None
         for name in _path_names(dcc):
             found = self._on_path(name)
-            if found:
+            # A DCC on PATH fits the pin like any other (TM5-174: a Maya 2026 on PATH must not
+            # open a task pinned to 2030).
+            if found and fits(found):
                 return DccExecutable(dcc, found, "PATH")
         return None
 
