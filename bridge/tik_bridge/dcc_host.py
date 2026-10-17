@@ -214,7 +214,12 @@ class DccHost:
         from tik_manager5.sidecar.server import SidecarServer
         from tik_manager5.support import logs
 
-        self.dcc_version()  # start() runs on the DCC's main thread: read it here
+        # start() runs on the DCC's main thread: read the version here, directly. Going
+        # through the main-thread call from the main thread itself hung Maya 2027.
+        try:
+            self._dcc_version = str(self.handler.get_dcc_version() or "") or None
+        except Exception:  # not the main thread after all: the sidecar's thread asks later
+            self._dcc_version = None
         try:  # folders of DCCs that crashed or were killed (TM5-44)
             prune_runtime_dirs(os.path.dirname(self.runtime_dir))
         except Exception:  # never stop the DCC from serving the hub
@@ -315,7 +320,9 @@ class DccHost:
 
     def dcc_version(self) -> str:
         """The DCC's version, read on its main thread: Maya answers ``cmds.about`` only
-        there, and the hub asks from the sidecar's thread. Read once and kept."""
+        there, and the hub asks from the sidecar's thread. Read once and kept. ``start()``
+        reads it directly, being on the main thread; this goes through the main-thread
+        call only when that found nothing."""
         if self._dcc_version is None:
             try:
                 version = self._call_in_main(self.handler.get_dcc_version)

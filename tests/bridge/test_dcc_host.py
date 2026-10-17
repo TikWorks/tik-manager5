@@ -323,3 +323,22 @@ def test_runtime_folders_of_dead_dccs_are_pruned(tmp_path, handler, monkeypatch)
         host.stop()
     assert not (base / f"maya-{os.getpid()}").exists()  # its own folder goes on stop
     assert dcc_host.prune_runtime_dirs(str(tmp_path / "missing")) == 0
+
+
+def test_starting_on_the_main_thread_never_waits_on_the_main_thread(tmp_path, handler):
+    """Found in Maya 2027: starting the host from a command port script hung Maya, because
+    start() read the version through executeInMainThreadWithResult on the main thread
+    itself. start() reads it directly; only the sidecar's thread goes through the call."""
+    main = threading.current_thread()
+
+    def in_main(fn):
+        if threading.current_thread() is main:
+            raise AssertionError("waited on the main thread from the main thread")
+        return fn()
+
+    handler.get_dcc_version = lambda: "2027"
+    started = DccHost(handler, in_main, runtime_dir=str(tmp_path / "rt")).start()
+    try:
+        assert _client(started).call("engine.hello")["dcc"]["version"] == "2027"
+    finally:
+        started.stop()
