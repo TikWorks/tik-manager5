@@ -268,6 +268,8 @@ def local_files(engine: Engine) -> list[dict[str, Any]]:
         record = engine.index.find(row.record_id)
         path = area.path(row.rel_path)
         state = engine.local.storage_state([row.record_id]).get(row.record_id, {})
+        work_id = _work_of(engine, record) if record else ""
+        work = engine.index.find(work_id) if work_id else None
         out.append(
             {
                 **row.to_dict(),
@@ -275,7 +277,10 @@ def local_files(engine: Engine) -> list[dict[str, Any]]:
                 "exists": path.exists(),
                 "number": int(record.body.get("number", 0)) if record else 0,
                 "kind": record.kind if record else "",
-                "work_id": _work_of(engine, record) if record else "",
+                "work_id": work_id,
+                # Named here: a dependency copied with a version may be in a category the
+                # hub is not showing.
+                "work_name": str(work.body.get("name") or "") if work is not None else "",
                 "where": state.get("where"),
                 "badge": state.get("badge"),
                 "unsent": bool(state.get("unsent")),

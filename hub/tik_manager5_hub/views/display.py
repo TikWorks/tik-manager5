@@ -19,6 +19,7 @@ __all__ = [
     "open_by_text",
     "resized",
     "set_author_names",
+    "author_name",
     "version_meta",
 ]
 
@@ -30,6 +31,11 @@ _AUTHOR_NAMES: dict[str, str] = {}
 def set_author_names(names: dict[str, str] | None) -> None:
     _AUTHOR_NAMES.clear()
     _AUTHOR_NAMES.update(names or {})
+
+
+def author_name(author: str) -> str:
+    """How to show an author: a studio person's name for their id, else the author as is."""
+    return _AUTHOR_NAMES.get(author, author)
 
 
 _BADGES = {"maya": "Ma", "houdini": "Hou", "nuke": "Nk", "blender": "Bl", "standalone": "File"}
@@ -127,7 +133,7 @@ def version_meta(record: dict[str, Any], dcc: str | None = None) -> str:
     """``anil · 21:49 · .ma 2025``."""
     body = record.get("body") or {}
     author = str(body.get("author") or record.get("created_by") or "")
-    parts = [_AUTHOR_NAMES.get(author, author)]
+    parts = [author_name(author)]
     parts.append(local_time(record.get("created_at")))
     fmt = str(body.get("file_format") or "")
     version = str(body.get("dcc_version") or "")

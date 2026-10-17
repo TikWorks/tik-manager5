@@ -69,6 +69,20 @@ def test_info_shows_every_field_and_copies_json(window, project, monkeypatch):
     assert "published from" in links
 
 
+def test_saved_by_shows_the_persons_name():
+    """In a studio project authors are person ids; Saved by names the person, as the
+    version cards do."""
+    from tik_manager5_hub.views.display import set_author_names
+
+    info = {"body": {"author": "01900000-0000-7e9e-8960-d11b09d8df84"}, "written": {}}
+    set_author_names({"01900000-0000-7e9e-8960-d11b09d8df84": "Mina Kaya"})
+    try:
+        assert dict(info_module._facts(info))["Saved by"] == "Mina Kaya"
+    finally:
+        set_author_names({})
+    assert dict(info_module._facts(info))["Saved by"] == "01900000-0000-7e9e-8960-d11b09d8df84"
+
+
 def test_continue_from_an_old_version(window, project, dialogs):
     root, info = project
     window.open_project(str(root))

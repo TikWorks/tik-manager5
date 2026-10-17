@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.display import author_name
 
 __all__ = ["InfoDialog", "clock_text", "info_json", "value_text"]
 
@@ -85,7 +86,7 @@ def _facts(info: dict[str, Any], dcc: str = "") -> list[tuple[str, str]]:
     written = info.get("written") or {}
     where = info.get("where") or {}
     rows = [
-        ("Saved by", str(body.get("author") or written.get("by") or "")),
+        ("Saved by", author_name(str(body.get("author") or written.get("by") or ""))),
         ("Workstation", str(written.get("host") or "")),
     ]
     dcc = str(body.get("dcc") or dcc or "")

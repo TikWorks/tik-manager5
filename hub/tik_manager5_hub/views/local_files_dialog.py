@@ -191,7 +191,7 @@ class LocalFilesDialog(QDialog):
             pass
 
     def _label(self, row: dict[str, Any]) -> str:
-        work = self.labels.get(str(row.get("work_id") or ""), "")
+        work = self.labels.get(str(row.get("work_id") or "")) or str(row.get("work_name") or "")
         number = int(row.get("number") or 0)
         what = "publish " if row.get("kind") == "publish_version" else ""
         role = f" {row['role']}" if row.get("role") else ""

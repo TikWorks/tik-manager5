@@ -11,6 +11,7 @@ of it works on rows already in memory: no file is looked at per row.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from PySide6.QtCore import QItemSelectionModel, QRect, QSize, Qt, Signal
@@ -655,7 +656,12 @@ class WorksPanel(QFrame):
 
 
 def dropped_paths(mime) -> list[str]:
-    """The local files and folders in a drop, in the order given."""
+    """The local files and folders in a drop, in the order given, written as this OS
+    writes paths (Qt gives forward slashes on Windows too)."""
     if mime is None or not mime.hasUrls():
         return []
-    return [url.toLocalFile() for url in mime.urls() if url.isLocalFile() and url.toLocalFile()]
+    return [
+        os.path.normpath(url.toLocalFile())
+        for url in mime.urls()
+        if url.isLocalFile() and url.toLocalFile()
+    ]

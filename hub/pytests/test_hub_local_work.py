@@ -210,6 +210,22 @@ def test_make_available_and_local_files(qtbot, local):
     assert "anil on ws-anil" in owners
 
 
+def test_local_files_name_works_outside_the_shown_category(qtbot, local):
+    """A dependency copied with a version sits in another category: its rows still name
+    their work (they read "publish v001 alembic" before)."""
+    from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+
+    window, info = local["window"], local["info"]
+    window.make_available([info["layout_work_id"]])
+    window.settle()
+    window.settle()
+    dialog = LocalFilesDialog(window.api, window.background, {}, parent=window)
+    qtbot.addWidget(dialog)
+    window.settle()
+    names = [dialog.files.topLevelItem(i).text(0) for i in range(dialog.files.topLevelItemCount())]
+    assert names and not [n for n in names if n.startswith(("v0", "publish "))]
+
+
 def test_the_status_bar_warns_and_shows_progress(local):
     window = local["window"]
     window.local_overview = {
