@@ -32,6 +32,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from tik_manager5.core.ids import is_id
 from tik_manager5.core.metadata import is_metadata_field
 from tik_manager5.core.settings import is_setting_field
 
@@ -51,6 +52,11 @@ __all__ = [
     "is_tracker_field",
     "tracker_of",
     "tracker_field",
+    "INPUT_FIELD_PREFIX",
+    "INPUT_STATES",
+    "input_field",
+    "input_of",
+    "is_input_field",
 ]
 
 #: The fields an annotation sets; ``metadata.<key>`` (one metadata value) is one too.
@@ -169,15 +175,47 @@ def tracker_field(name: str) -> str:
     return field
 
 
+#: ``input.<record id>`` on a work version records an ingest made through Tik Manager into
+#: its scene, or a removal of one (TM5-175, ``tik_manager5.engine.ingests``): its value is
+#: ``{state: "in" | "removed", route, mode?, role?}``, and the latest change wins per input.
+INPUT_FIELD_PREFIX = "input."
+
+#: The states of an ``input.<id>`` annotation: brought in, or taken out of the scene.
+INPUT_STATES = ("in", "removed")
+
+
+def input_of(field: object) -> str | None:
+    """The record id of an ``input.<id>`` field, else None."""
+    if isinstance(field, str) and field.startswith(INPUT_FIELD_PREFIX):
+        record_id = field[len(INPUT_FIELD_PREFIX) :]
+        if is_id(record_id):
+            return record_id
+    return None
+
+
+def is_input_field(field: object) -> bool:
+    return input_of(field) is not None
+
+
+def input_field(record_id: str) -> str:
+    """The annotation field of one input: ``input.<record id>``."""
+    field = INPUT_FIELD_PREFIX + str(record_id)
+    if input_of(field) is None:
+        raise ValueError(f"{record_id!r} is not a record id")
+    return field
+
+
 def is_annotation_field(field: object) -> bool:
     """One of ``ANNOTATION_FIELDS``, ``metadata.<key>`` (one metadata value; see
-    ``tik_manager5.core.metadata``), ``tracker.<name>`` (a production tracker link) or
-    ``setting.<section>.<key>`` (a project or studio setting; ``tik_manager5.core.settings``)."""
+    ``tik_manager5.core.metadata``), ``tracker.<name>`` (a production tracker link),
+    ``setting.<section>.<key>`` (a project or studio setting; ``tik_manager5.core.settings``)
+    or ``input.<record id>`` (an ingest into a work version, TM5-175)."""
     return (
         field in ANNOTATION_FIELDS
         or is_metadata_field(field)
         or is_tracker_field(field)
         or is_setting_field(field)
+        or is_input_field(field)
     )
 
 

@@ -693,7 +693,8 @@ class DetailsPanel(QFrame):
                 self.body.addWidget(text)
 
     def _inputs(self, version: dict[str, Any]) -> None:
-        """The publish versions this version used (its scene's input stamps)."""
+        """What this version used: every ingest through Tik Manager, its scene's stamps
+        and paths (TM5-175). One the DCC no longer found in the scene says so."""
         inputs = version.get("inputs") or []
         tree = QPushButton("Dependencies...")
         tree.setObjectName("dependencies")
@@ -705,7 +706,16 @@ class DetailsPanel(QFrame):
             for item in inputs:
                 text = item.get("label") or item.get("publish_label") or item.get("id", "")
                 number = item.get("number")
-                self.body.addWidget(_label(f"{text} v{number:03d}" if number else str(text)))
+                line = f"{text} v{number:03d}" if number else str(text)
+                if item.get("in_scene") is False:
+                    found = _label(f"{line}  (not found in scene)", "warning")
+                    found.setToolTip(
+                        "Recorded through Tik Manager, but the scene had no stamp of it at "
+                        "this save. It is kept; Scene Inventory > Remove drops it."
+                    )
+                    self.body.addWidget(found)
+                    continue
+                self.body.addWidget(_label(line))
         else:
             self.body.addWidget(_label("Nothing recorded.", "muted"))
 

@@ -408,6 +408,22 @@ buttons above its details):
 Every change shows in other open hubs (a second hub, or a colleague's) within a second or
 two, without clicking **Refresh**.
 
+### Every dependency of a version
+
+In the demo project, open **Sequences > SEQ010 > SH0020 > anim > Layout**, the
+**Publish** tab, and click **Dependencies...** in the details. **Uses** and **Used by** are the tree;
+**All dependencies** lists every version the layout reaches, each once, with its files
+under it (here the hero model v001, behind v002). **Copy file list** copies the full path
+of every file the layout and its dependencies need; paste it in Notepad to check. The same
+from the command line:
+
+```
+tik deps closure C:\TikTest\Demo PUBLISH_VERSION_ID --files
+```
+
+Anything brought in through Tik Manager is recorded this way, in any DCC or none; a file
+you bring into a scene by hand from outside the project is not.
+
 ## Step 7: Set the frame rate, frame range and resolution (metadata)
 
 As in Tik Manager 4, the project and every subproject and task carry **metadata**: `fps`,

@@ -232,13 +232,17 @@ class LocalWorkActions:
         dialog.finished.connect(lambda _r: self.reload())
         dialog.open()
 
-    def make_available(self: MainWindow, ids: list[str]) -> None:
-        """Make Available Locally, off the UI thread."""
+    def make_available(self: MainWindow, ids: list[str], with_dependencies: bool = False) -> None:
+        """Make Available Locally, off the UI thread; ``with_dependencies`` also copies
+        every version they depend on (TM5-175)."""
         api = self.api
         self.set_status("Copying to this machine...")
 
         def fetch():
-            return api.call("local.pull", record_ids=ids)["results"]
+            params = {"record_ids": ids}
+            if with_dependencies:
+                params["with_dependencies"] = True
+            return api.call("local.pull", **params)["results"]
 
         def show(results):
             failed = [r for r in results if not r.get("ok")]
@@ -530,6 +534,13 @@ class LocalWorkActions:
         choices = self._local_choices(version, state.get("where"), {}, state)
         if self._local_enabled() and state.get("where", "origin") == "origin":
             choices.append(("pull", "Make Available Locally", "Copy it from the studio, verified"))
+            choices.append(
+                (
+                    "pull_deps",
+                    "Make Available Locally with Dependencies",
+                    "Copy it and every version it depends on from the studio, verified",
+                )
+            )
         if choices:
             menu.addSeparator()
             for key, label, tip in choices:
@@ -562,6 +573,8 @@ class LocalWorkActions:
             self.mark_lost(version)
         elif key == "pull":
             self.make_available([version["id"]])
+        elif key == "pull_deps":
+            self.make_available([version["id"]], with_dependencies=True)
         elif key == "host_lost":
             self.mark_host_lost(str((version.get("storage") or {}).get("host") or ""))
 

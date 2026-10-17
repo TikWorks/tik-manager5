@@ -7,8 +7,13 @@ publish version use, then the works using theirs. A work on an older publish ver
 reads "behind" in the warning colour, and "Only behind" hides the rest, so a lead can
 see which shots still need an update before or after changing an asset.
 
+A third tab, "All dependencies" (TM5-175), is the closure: every version the inputs
+reach, transitively and each once, with cycles marked and missing, deleted or purged
+inputs said, and "Copy file list" puts every file this version and its dependencies need
+(absolute paths) on the clipboard, for an archive, a hand-over or a farm.
+
 Double-click a row to go to that work. Nothing here reads a file: the tree comes from
-the records' inputs (``publish_versions.dependencies``).
+the records' inputs (``publish_versions.dependencies`` and ``publish_versions.closure``).
 """
 
 from __future__ import annotations
@@ -17,7 +22,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -36,7 +41,7 @@ from tik_manager5_hub import theme
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
 
-__all__ = ["DependenciesDialog", "node_texts"]
+__all__ = ["DependenciesDialog", "closure_texts", "file_list", "node_texts"]
 
 COLUMNS = ["Work", "Where", "Version", "Live", "State"]
 NODE_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -65,6 +70,8 @@ def node_texts(node: dict[str, Any], direction: str) -> list[str]:
             )
         if node.get("deleted"):
             state += ", deleted"
+        if node.get("in_scene") is False:  # tracked, but its stamp was gone (TM5-175)
+            state += ", not found in scene"
     else:
         used = node.get("work_version") or node.get("publish_version") or {}
         version = _v(used.get("uses_number"))
@@ -84,6 +91,179 @@ def node_texts(node: dict[str, Any], direction: str) -> list[str]:
     if node.get("repeated"):
         state += ", shown above"
     return [name, where, version, live, state]
+
+
+CLOSURE_COLUMNS = ["Work", "Where", "Version", "Files", "State"]
+
+
+def closure_texts(node: dict[str, Any], files: int) -> list[str]:
+    """One row of the "All dependencies" tab: work, where, version, files, state."""
+    name = str(node.get("work_name") or node.get("id") or "")
+    if node.get("category"):
+        name += f" ({node['category']})"
+    version = _v(node.get("number"))
+    parts = []
+    if node.get("unsafe"):
+        version = f"work {version}"
+        parts.append("unprotected work version")
+    if node.get("out_of_date"):
+        parts.append(f"behind {_v(node.get('live_number'))}")
+    for flag in ("deleted", "purged"):
+        if node.get(flag):
+            parts.append(flag)
+    if node.get("cycle"):
+        parts.append("in a cycle")
+    via = len(node.get("via") or ())
+    if via > 1:
+        parts.append(f"used by {via} of these")
+    return [name, str(node.get("path") or ""), version, str(files), ", ".join(parts) or "ok"]
+
+
+def file_list(closure: dict[str, Any]) -> list[str]:
+    """Every file a version and its dependencies need, absolute, each once: the version's
+    own files first."""
+    entries = list((closure.get("root") or {}).get("files") or []) + list(
+        closure.get("files") or []
+    )
+    return list(dict.fromkeys(str(e.get("abs_path") or "") for e in entries if e.get("abs_path")))
+
+
+class _ClosureTab(QWidget):
+    """Every dependency, each once (``publish_versions.closure``)."""
+
+    direction = "all"
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 0)
+        top = QHBoxLayout()
+        self.summary = QLabel("Reading...")
+        set_role(self.summary, "muted")
+        self.summary.setWordWrap(True)
+        top.addWidget(self.summary, 1)
+        self.copy = QPushButton("Copy file list")
+        self.copy.setObjectName("copy_file_list")
+        self.copy.setToolTip(
+            "Copy the absolute path of every file this version and its dependencies need"
+        )
+        self.copy.setEnabled(False)
+        self.copy.clicked.connect(self.copy_files)
+        top.addWidget(self.copy)
+        layout.addLayout(top)
+        self.tree = QTreeWidget()
+        self.tree.setObjectName("dependencies:all")
+        self.tree.setColumnCount(len(CLOSURE_COLUMNS))
+        self.tree.setHeaderLabels(CLOSURE_COLUMNS)
+        self.tree.setUniformRowHeights(True)
+        header = self.tree.header()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # File rows put long paths under Where: keep it a fixed, elided width (the full
+        # absolute path is the tooltip) so State stays in view.
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        header.resizeSection(1, 340)
+        header.setStretchLastSection(True)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        layout.addWidget(self.tree, 1)
+        self.problems = QLabel("")
+        self.problems.setWordWrap(True)
+        set_role(self.problems, "warning")
+        self.problems.hide()
+        layout.addWidget(self.problems)
+        self.result: dict[str, Any] | None = None
+
+    def show_result(self, result: dict[str, Any]) -> None:
+        self.result = result
+        self.tree.clear()
+        palette = theme.current()
+        files: dict[str, list[dict[str, Any]]] = {}
+        for entry in result.get("files") or ():
+            files.setdefault(str(entry.get("record_id")), []).append(entry)
+        for node in result.get("records") or ():
+            mine = files.get(str(node.get("id")), [])
+            item = QTreeWidgetItem(closure_texts(node, len(mine)))
+            item.setData(0, NODE_ROLE, node)
+            item.setToolTip(1, str(node.get("path") or ""))
+            if node.get("deleted") or node.get("purged") or node.get("cycle"):
+                for column in range(len(CLOSURE_COLUMNS)):
+                    item.setForeground(column, QColor(palette.warning))
+            for entry in mine:
+                size = entry.get("size")
+                child = QTreeWidgetItem(
+                    [
+                        str(entry.get("role") or ""),
+                        str(entry.get("path") or ""),
+                        "",
+                        _size_text(size),
+                        f"sha256 {str(entry.get('sha256'))[:12]}" if entry.get("sha256") else "",
+                    ]
+                )
+                child.setToolTip(1, str(entry.get("abs_path") or ""))
+                for column in range(len(CLOSURE_COLUMNS)):
+                    child.setForeground(column, QColor(palette.muted))
+                item.addChild(child)
+            self.tree.addTopLevelItem(item)
+        self.summary.setText(self._summary(result))
+        lines = [_missing_text(m) for m in result.get("missing") or ()]
+        for cycle in result.get("cycles") or ():
+            lines.append("Cycle: " + " -> ".join(self._name(i) for i in cycle["path"]))
+        self.problems.setText("\n".join(lines))
+        self.problems.setVisible(bool(lines))
+        self.copy.setEnabled(bool(file_list(result)))
+
+    def _name(self, record_id: str) -> str:
+        result = self.result or {}
+        for node in [result.get("root") or {}, *(result.get("records") or ())]:
+            if node.get("id") == record_id:
+                return f"{node.get('work_name') or record_id} {_v(node.get('number'))}"
+        return record_id
+
+    def show_error(self, text: str) -> None:
+        self.tree.clear()
+        self.summary.setText(text)
+        set_role(self.summary, "danger")
+
+    @staticmethod
+    def _summary(result: dict[str, Any]) -> str:
+        totals = result.get("totals") or {}
+        count = int(totals.get("records") or 0)
+        if not count:
+            text = "Depends on nothing recorded."
+        else:
+            text = f"Depends on {count} version{'s' if count != 1 else ''}"
+            text += f" in all, {int(totals.get('files') or 0)} files"
+            size = int(totals.get("size") or 0)
+            text += f" ({_size_text(size)} with its own)." if size else "."
+        hidden = int(result.get("hidden") or 0)
+        if hidden:
+            text += f" {hidden} you cannot see {'is' if hidden == 1 else 'are'} left out."
+        return text
+
+    def copy_files(self) -> None:
+        paths = file_list(self.result or {})
+        QGuiApplication.clipboard().setText("\n".join(paths))
+        self.summary.setText(
+            f"Copied {len(paths)} file path{'s' if len(paths) != 1 else ''} to the clipboard."
+        )
+
+
+def _size_text(size: Any) -> str:
+    if not isinstance(size, int):
+        return "-"
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return "-"
+
+
+def _missing_text(item: dict[str, Any]) -> str:
+    reason = {
+        "unknown": "is not in this project (or not synced here yet)",
+        "deleted": "is deleted",
+        "purged": "was purged: its files are gone",
+    }.get(str(item.get("reason")), str(item.get("reason")))
+    return f"Input {item.get('id')} {reason}."
 
 
 class _TreeTab(QWidget):
@@ -151,10 +331,13 @@ class _TreeTab(QWidget):
         behind = int(result.get("out_of_date") or 0)
         if self.direction == "up":
             text = (
-                f"Uses {count} publish version{'s' if count != 1 else ''} directly"
+                f"Uses {count} version{'s' if count != 1 else ''} directly"
                 if count
-                else "Nothing recorded: the scene had no stamped inputs."
+                else "Nothing recorded: nothing was brought in through Tik Manager."
             )
+            unseen = sum(1 for c in root.get("children") or () if c.get("in_scene") is False)
+            if unseen:
+                text += f" {unseen} not found in the scene at its save (kept)."
             if behind:
                 text += f"; {behind} in the tree {'is' if behind == 1 else 'are'} behind live."
         else:
@@ -218,9 +401,11 @@ class DependenciesDialog(QDialog):
         self.tabs = QTabWidget()
         self.up = _TreeTab("up")
         self.down = _TreeTab("down")
+        self.all = _ClosureTab()
         self.tabs.addTab(self.up, "Uses")
         self.tabs.addTab(self.down, "Used by")
-        self.tabs.setCurrentWidget(self.down if start == "down" else self.up)
+        self.tabs.addTab(self.all, "All dependencies")
+        self.tabs.setCurrentWidget({"down": self.down, "all": self.all}.get(start, self.up))
         outer.addWidget(self.tabs, 1)
         footer = QHBoxLayout()
         hint = QLabel("Double-click a row to go to that work.")
@@ -230,14 +415,16 @@ class DependenciesDialog(QDialog):
         close.clicked.connect(self.accept)
         footer.addWidget(close)
         outer.addLayout(footer)
-        for tab in (self.up, self.down):
+        for tab in (self.up, self.down, self.all):
             tab.tree.itemDoubleClicked.connect(self._activated)
             self._load(tab)
 
-    def _load(self, tab: _TreeTab) -> None:
+    def _load(self, tab: _TreeTab | _ClosureTab) -> None:
         api, record_id = self.api, self.version["id"]
 
         def fetch():
+            if tab.direction == "all":
+                return api.call("publish_versions.closure", record_id=record_id)
             return api.call(
                 "publish_versions.dependencies", record_id=record_id, direction=tab.direction
             )

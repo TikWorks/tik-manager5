@@ -1,0 +1,119 @@
+"""The DCC session records every ingest through the engine (TM5-175): stamps are evidence,
+not the only record, so a merged node or a DCC that cannot stamp loses nothing."""
+
+from __future__ import annotations
+
+import pytest
+
+from .test_session_ingest import _publish_model_again, published  # noqa: F401 - fixture
+
+
+def _tracked(session, work_version_id):
+    return {i["id"]: i for i in session.engine.tracked_inputs(work_version_id)}
+
+
+def test_an_ingest_is_recorded_on_the_open_work_version(published, handler):  # noqa: F811
+    session, pv = published
+    open_wv = session.context().work_version_id
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    note = session.engine.index.value(open_wv, "input." + pv.id)
+    assert note == {"state": "in", "route": "dcc.reference", "mode": "reference", "role": "alembic"}
+    assert _tracked(session, open_wv)[pv.id]["sources"] == ["ingest"]
+
+
+def test_a_lost_stamp_keeps_the_input_until_it_is_removed(published, handler):  # noqa: F811
+    session, pv = published
+    assert session.ingest(pv.id, "import", element="alembic").ok
+    handler.stamps.clear()  # the artist merged the imported nodes: the stamp is gone
+    saved = session.increment_version("merged").work_version
+    assert saved.body["inputs"] == [pv.id] and saved.body["stamps"] is True
+    assert saved.body["input_sources"] == {pv.id: ["ingest"]}
+    assert _tracked(session, saved.id)[pv.id]["in_scene"] is False
+    (entry,) = session.inventory()
+    assert entry["in_scene"] is False and entry["nodes"] == [] and entry["tracked"]
+    assert entry["number"] == 1 and entry["known"]
+    removed = session.remove_input(pv.id)
+    assert removed.ok and "No longer tracked" in removed.message
+    assert session.inventory() == []
+    assert session.increment_version("clean").work_version.body["inputs"] == []
+
+
+def test_remove_in_the_inventory_is_recorded(published, handler):  # noqa: F811
+    session, pv = published
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    v2 = session.increment_version("with the model").work_version
+    assert v2.body["input_sources"] == {pv.id: ["ingest", "stamp"]}
+    assert session.remove_input(pv.id).ok
+    assert session.engine.index.value(v2.id, "input." + pv.id)["state"] == "removed"
+    assert session.increment_version("without").work_version.body["inputs"] == []
+
+
+def test_a_dcc_that_cannot_stamp_still_records_what_came_in(
+    published,  # noqa: F811
+    handler,
+    monkeypatch,
+):
+    session, pv = published
+    monkeypatch.setattr(type(handler), "stamps_inputs", False)
+    monkeypatch.setattr(handler, "write_input_stamp", lambda *args: None)
+    assert session.ingest(pv.id, "import", element="alembic").ok
+    assert handler.stamps == {} and handler.read_input_stamps() == []
+    saved = session.increment_version("no stamps here").work_version
+    assert saved.body["inputs"] == [pv.id] and "stamps" not in saved.body
+    (entry,) = session.inventory()
+    assert entry["in_scene"] is None and entry["tracked"]
+
+
+def test_an_untitled_scene_records_its_ingests_when_saved(published, handler, project):  # noqa: F811
+    session, pv = published
+    handler.scene = None  # File > New in the DCC: no work version is open
+    assert session.context() is None
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    handler.stamps.clear()
+    (entry,) = session.inventory()
+    assert entry["publish_version_id"] == pv.id and entry["in_scene"] is False
+    result = session.new_work(project["category"].id, "layout", "from scratch")
+    assert result.ok, result.message
+    assert result.work_version.body["input_sources"] == {pv.id: ["ingest"]}
+    assert session._unsaved_inputs == []
+
+
+def test_update_records_the_switch(published, handler):  # noqa: F811
+    session, pv = published
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    v2 = _publish_model_again(session)
+    assert session.update_input(pv.id).ok
+    open_wv = session.context().work_version_id
+    assert set(_tracked(session, open_wv)) == {v2.id}
+
+
+def test_a_plain_file_that_is_a_publish_element_is_recorded(published, handler, project):  # noqa: F811
+    session, pv = published
+    abc = next(e for e in pv.body["elements"] if e["role"] == "alembic")
+    imported = []
+    handler.import_scene = imported.append
+    result = session.ingest_file(str(project["engine"].ctx.abs_path(abc["path"])), "import")
+    assert result.ok and imported
+    assert pv.id in _tracked(session, session.context().work_version_id)
+    other = project["root"] / "outside.abc"
+    other.write_text("abc")
+    assert session.ingest_file(str(other), "import").ok  # the artist's own file: not tracked
+
+
+def test_a_work_version_brought_in_is_recorded(published, handler):  # noqa: F811
+    session, _pv = published
+    model_wv = session.model_work_version
+    assert session.ingest_work_version(model_wv.id, "reference", accept_unsafe=True).ok
+    tracked = _tracked(session, session.context().work_version_id)
+    assert tracked[model_wv.id]["kind"] == "work_version"
+
+
+@pytest.mark.parametrize("mode", ["import", "reference"])
+def test_plain_files_come_in_either_way(published, handler, project, mode):  # noqa: F811
+    session, pv = published
+    calls = []
+    monkey = {"import": "import_scene", "reference": "reference_scene"}[mode]
+    setattr(handler, monkey, calls.append)
+    abc = next(e for e in pv.body["elements"] if e["role"] == "alembic")
+    path = str(project["engine"].ctx.abs_path(abc["path"]))
+    assert session.ingest_file(path, mode).ok and calls == [path]

@@ -47,6 +47,7 @@ from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
 from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.ingests import add_source, tracked_inputs
 from tik_manager5.engine.protect import protect_tree
 from tik_manager5.engine.required_notes import check_notes
 from tik_manager5.engine.sequences import describe_folder
@@ -60,6 +61,7 @@ __all__ = [
     "Publishing",
     "hash_file",
     "inputs_from_paths",
+    "publish_inputs",
     "live_pointer",
     "promoted_pointer",
     "publish_id_for",
@@ -140,6 +142,28 @@ def inputs_from_paths(ctx: EngineContext, paths: Iterable[str]) -> list[str]:
         if owner is not None:
             found.append(owner)
     return list(dict.fromkeys(found))
+
+
+def publish_inputs(
+    index: Any, work_version: Record, given: Iterable[str] | None, elements: Any
+) -> dict[str, list[str]]:
+    """A publish version's ``{input id: sources}`` (TM5-175): ``given`` when the caller
+    names them (an external seat, a script), else what its work version stands for now
+    (recorded inputs, plus ingests since its save, minus removals), plus what any
+    extractor read through Tik Manager (an element's ``meta["inputs"]``)."""
+    sources: dict[str, list[str]] = {}
+    if given is not None:
+        for input_id in given:
+            add_source(sources, input_id, "given")
+    else:
+        for input_id, found in tracked_inputs(index, work_version).items():
+            add_source(sources, input_id, "ingest" if found == ["ingest"] else "work_version")
+    for element in elements or ():
+        meta = getattr(element, "meta", None)
+        read = meta.get("inputs") if isinstance(meta, Mapping) else None
+        for input_id in read if isinstance(read, (list, tuple)) else ():
+            add_source(sources, input_id, "extractor")
+    return sources
 
 
 def _piece_sequences(pieces: dict, entry: Mapping[str, Any]) -> dict:
@@ -471,13 +495,13 @@ class Publishing:
                     f"the scene file of work version v{number:03d} changed after it was "
                     "saved; save a new work version and publish from it"
                 )
+        elements = list(elements) if elements else elements
         entries, trees = self._hash_elements(ticket, elements)
         roles = [e["role"] for e in entries]
         if entry_role not in roles:
             raise PublishError(f"entry role {entry_role!r} is not one of the elements {roles}")
-        if inputs is None:
-            inputs = work_version.body.get("inputs", [])
-        inputs = list(dict.fromkeys(inputs))
+        sources = publish_inputs(self.ctx.index, work_version, inputs, elements)
+        inputs = list(sources)
 
         provenance = _submission_provenance(submission) if submission is not None else None
         publish_version_id = new_id()
@@ -492,6 +516,8 @@ class Publishing:
             "dcc": work.body.get("dcc", ""),
             "dcc_version": work_version.body.get("dcc_version", ""),
         }
+        if inputs:
+            body["input_sources"] = sources
         if scene_sha:
             body["work_version_sha256"] = scene_sha
         if snapshot is not None:
@@ -1065,7 +1091,7 @@ class Publishing:
         if record.kind not in ("work_version", "publish_version"):
             raise WrongKind(f"{record.kind} records have no inputs")
         out = []
-        for input_id in record.body.get("inputs", []):
+        for input_id in tracked_inputs(self.ctx.index, record):
             found = self.ctx.index.find(input_id)
             if found is not None and found.kind == "publish_version":
                 out.append(found)
@@ -1080,7 +1106,7 @@ class Publishing:
             if current is None or current.id != used.id:
                 stale.append(OutOfDate(input=used, current=current))
         # Work versions brought in unprotected (TM5-166): behind when their work moved on.
-        for input_id in self.ctx.get(record_id).body.get("inputs", []):
+        for input_id in tracked_inputs(self.ctx.index, self.ctx.get(record_id)):
             found = self.ctx.index.find(input_id)
             if found is None or found.kind != "work_version":
                 continue

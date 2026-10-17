@@ -492,6 +492,9 @@ class Session:
         self._publish_options: dict = {"skip": [], "settings": {}}
         #: The publish element open read-only (``open_read_only``), while it is open.
         self._read_only: Optional[dict] = None
+        #: Ingests into a scene that is not a work version yet, ``(scene key, input id)``:
+        #: recorded on the work version that scene becomes (TM5-175).
+        self._unsaved_inputs: List[Tuple[str, str]] = []
         _watch_exit(self)
         registry = getattr(runner, "registry", None)
         hooks = getattr(engine, "hooks", None)
@@ -836,9 +839,11 @@ class Session:
                 file_format=file_format or self._file_format(None),
                 from_publish_version=self._read_only_source(),
                 ingested_from=source,
+                ingested=self._held_inputs(),
             )
         except Exception as exc:
             return _failed("ingest_version", exc)
+        self._forget_held()
         self._track(record.parent_id, record.id)
         return self._quick_checks(
             ActionResult(
@@ -1015,9 +1020,11 @@ class Session:
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
                 from_publish_version=self._read_only_source(),
+                ingested=self._held_inputs(),
             )
         except Exception as exc:
             return _failed("new_work", exc)
+        self._forget_held()
         self._track(record.parent_id, record.id)
         return self._quick_checks(
             ActionResult(
@@ -1066,6 +1073,7 @@ class Session:
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
                 selection=True,
+                ingested=self._held_inputs(),
             )
         except Exception as exc:
             return _failed(action, exc)
@@ -2423,7 +2431,10 @@ class Session:
         registry = getattr(runner, "registry", None)
         loaded = self.ingestors() if registry is not None else []
         if not loaded:
-            return self._handler_ingest(abs_path, publish_version_id, number, mode, namespace)
+            result = self._handler_ingest(abs_path, publish_version_id, number, mode, namespace)
+            if result.ok:
+                self._record_ingest(result, publish_version_id, "dcc." + mode, mode, role)
+            return result
         from pathlib import Path
 
         from tik_manager5.plugins import (
@@ -2484,7 +2495,7 @@ class Session:
             if node not in before:
                 self._note_ingest(node, info)
         verb = "Referenced" if mode == "reference" else "Imported"
-        return ActionResult(
+        result = ActionResult(
             mode,
             True,
             "%s %s v%03d (%s) with %s."
@@ -2496,6 +2507,7 @@ class Session:
                 "piece": piece or None,
             },
         )
+        return self._record_ingest(result, publish_version_id, "dcc." + mode, mode, role)
 
     def _stable_element(self, record, entry, branch: str):
         """``(publish version the branch folder holds, the element's path in it)``."""
@@ -2549,10 +2561,31 @@ class Session:
             group["nodes"].append(node)
             if not group["info"]:
                 group["info"] = self.handler.ingest_info(node) or {}
+        stamps = bool(getattr(self.handler, "stamps_inputs", False))
+        tracked = self._tracked_ids()
+        for group in groups.values():
+            group["in_scene"] = True
+        # What Tik Manager recorded for this scene but the scene shows no stamp of (it was
+        # merged, flattened or renamed, or the DCC cannot stamp): kept, never dropped
+        # silently; Remove drops it (TM5-175).
+        for pv_id in tracked:
+            if pv_id not in groups:
+                groups[pv_id] = {
+                    "number": None,
+                    "nodes": [],
+                    "info": {},
+                    "in_scene": False if stamps else None,
+                }
         if not groups:
             return []
         self.engine.refresh()
-        return [self._inventory_entry(pv_id, group) for pv_id, group in groups.items()]
+        out = []
+        for pv_id, group in groups.items():
+            entry = self._inventory_entry(pv_id, group)
+            entry["in_scene"] = group["in_scene"]
+            entry["tracked"] = pv_id in tracked
+            out.append(entry)
+        return out
 
     def _node_label(self, node) -> str:
         label = getattr(self.handler, "node_label", None)
@@ -2584,6 +2617,8 @@ class Session:
         record = index.find(pv_id)
         if record is None:  # another project's, or not synced here yet
             return entry
+        if not entry["number"]:
+            entry["number"] = int(record.body.get("number", 0))
         if record.kind == "work_version":
             return self._work_version_entry(record, entry)
         ancestors = {r.kind: r for r in index.ancestors(record.id)}
@@ -2736,6 +2771,7 @@ class Session:
                 index.label(work.id),
                 number,
             )
+            self._record_ingest(result, record.id, "dcc.ingest_work_version", mode, "source")
         return result
 
     def update_input(self, publish_version_id: str, to: Optional[str] = None) -> ActionResult:
@@ -2803,9 +2839,11 @@ class Session:
                     % (number, again.message),
                     details=again.details,
                 )
-        return ActionResult(
+        result = ActionResult(
             "update", True, "%s is now v%03d." % (source["work_name"] or "The input", number)
         )
+        self._record_switch(result, publish_version_id, to, mode, role or "")
+        return result
 
     def _update_work_version_input(self, record, nodes, to: Optional[str]) -> ActionResult:
         """Move an unprotected work version input to ``to`` (default: its work's newest)."""
@@ -2844,11 +2882,13 @@ class Session:
                     "Removed the old version but could not bring v%03d in: %s"
                     % (number, again.message),
                 )
-        return ActionResult(
+        result = ActionResult(
             "update",
             True,
             "%s is now work version v%03d." % (index.label(record.parent_id), number),
         )
+        self._record_switch(result, record.id, to, mode, "source")
+        return result
 
     def _branch_target(self, record, branch: str) -> Optional[str]:
         """The publish version a branch folder of ``record``'s publish holds now."""
@@ -2869,16 +2909,124 @@ class Session:
         return ActionResult("select", True, "Selected %d node(s)." % len(nodes))
 
     def remove_input(self, publish_version_id: str) -> ActionResult:
-        """Take what ``publish_version_id`` brought in out of the scene."""
+        """Take what ``publish_version_id`` brought in out of the scene, and record the
+        removal, so the next work version no longer carries it (TM5-175). An input Tik
+        Manager tracks but the scene no longer shows (its stamp was lost) is only dropped
+        from the record."""
         nodes = self._stamped(publish_version_id)
         if not nodes:
-            return ActionResult("remove", False, "Nothing in the scene uses that version.")
+            if publish_version_id not in self._tracked_ids():
+                return ActionResult("remove", False, "Nothing in the scene uses that version.")
+            result = ActionResult(
+                "remove", True, "No longer tracked: the scene had nothing of it left."
+            )
+            return self._record_removal(result, publish_version_id)
         try:
             for node in nodes:
                 self.handler.remove_input(node)
         except Exception as exc:
             return ActionResult("remove", False, str(exc) or type(exc).__name__, error=exc)
-        return ActionResult("remove", True, "Removed %d node(s)." % len(nodes))
+        result = ActionResult("remove", True, "Removed %d node(s)." % len(nodes))
+        return self._record_removal(result, publish_version_id)
+
+    # -- ingest records (TM5-175) ---------------------------------------------------------
+
+    def _scene_key(self) -> str:
+        try:
+            scene = self.handler.get_scene_file()
+        except Exception:  # an untitled scene, or a handler that cannot say
+            scene = None
+        return os.path.normcase(os.path.abspath(scene)) if scene else ""
+
+    def _held_inputs(self) -> List[str]:
+        """What was brought into the open scene while it was not a work version."""
+        key = self._scene_key()
+        return list(dict.fromkeys(i for k, i in self._unsaved_inputs if k == key))
+
+    def _forget_held(self) -> None:
+        self._unsaved_inputs = []
+
+    def _tracked_ids(self) -> List[str]:
+        """The inputs Tik Manager records for the open scene: its work version's tracked
+        inputs, or what is held for an unsaved scene. Never raises."""
+        ctx = None
+        try:
+            ctx = self.context()
+            if ctx is None:
+                return self._held_inputs()
+            return [i["id"] for i in self.engine.tracked_inputs(ctx.work_version_id)]
+        except Exception as exc:  # the inventory still shows the stamps
+            LOG.debug("could not read the tracked inputs: %s", exc)
+            return []
+
+    def _record_ingest(
+        self, result: ActionResult, input_id: str, route: str, mode: str = "", role: str = ""
+    ) -> ActionResult:
+        """Record what was just brought in (``Engine.record_ingest``): on the open work
+        version, or held for the work version an unsaved scene becomes. The ingest itself
+        is done either way; a failure to record it is said in ``details``."""
+        try:
+            ctx = self.context()
+            if ctx is None:
+                self._unsaved_inputs.append((self._scene_key(), input_id))
+            else:
+                self.engine.record_ingest(
+                    ctx.work_version_id, input_id, route=route, mode=mode, role=role
+                )
+        except Exception as exc:
+            LOG.warning("could not record the ingest of %s: %s", input_id, exc)
+            result.details = list(result.details) + [
+                "Tik Manager could not record this ingest: %s" % exc
+            ]
+        return result
+
+    def _record_removal(self, result: ActionResult, input_id: str) -> ActionResult:
+        """Record that ``input_id`` left the open scene (Scene Inventory > Remove)."""
+        try:
+            ctx = self.context()
+            if ctx is None:
+                self._unsaved_inputs = [(k, i) for k, i in self._unsaved_inputs if i != input_id]
+            else:
+                self.engine.record_removal(ctx.work_version_id, input_id)
+        except Exception as exc:
+            LOG.warning("could not record the removal of %s: %s", input_id, exc)
+            result.details = list(result.details) + [
+                "Tik Manager could not record this removal: %s" % exc
+            ]
+        return result
+
+    def _record_switch(
+        self, result: ActionResult, old: str, new: Optional[str], mode: str, role: str
+    ) -> None:
+        """An update or switch: the old version left the scene, the new one came in."""
+        if new and new != old:
+            self._record_removal(result, old)
+            self._record_ingest(result, new, "dcc.update_input", mode, role)
+
+    def ingest_file(self, abs_path: str, mode: str = "import") -> ActionResult:
+        """Import or reference a plain file through the DCC handler. When the file is a
+        publish version's element, the ingest is recorded like any other (TM5-175); any
+        other file is the artist's own responsibility."""
+        try:
+            if mode == "reference":
+                self.handler.reference_scene(abs_path)
+            else:
+                self.handler.import_scene(abs_path)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
+        verb = "Referenced" if mode == "reference" else "Imported"
+        result = ActionResult(mode, True, "%s %s" % (verb, os.path.basename(abs_path or "")))
+        try:
+            from tik_manager5.engine.publishing import inputs_from_paths
+
+            self.engine.refresh()
+            found = inputs_from_paths(self.engine.ctx, [abs_path])
+        except Exception as exc:  # provenance never fails the ingest
+            LOG.debug("could not match %s to a publish version: %s", abs_path, exc)
+            found = []
+        for input_id in found:
+            self._record_ingest(result, input_id, "dcc." + mode, mode)
+        return result
 
     def _element(self, publish_version_id: str, element: Optional[str]):
         """``(record, element, abs_path, source)`` of a publish version's element:

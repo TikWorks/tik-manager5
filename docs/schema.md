@@ -46,9 +46,9 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `task` | subproject or project | `name` |
 | `category` | task | `name` (`Model`, `Rig`, `Animation`, ...; `create_task` makes the first ones, `create_category` adds more) |
 | `work` | category | `name` (TM4's constructed name `<task>_<category>_<name>`, or `<task>_<category>` when the typed name is empty), `dcc` |
-| `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids), `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
+| `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids, and work version ids brought in unprotected), `input_sources` (`{input id: [source, ...]}`: where each input came from, see Dependencies), `stamps: true` when the DCC stamps what it brings in, `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
-| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
+| `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `input_sources` (see Dependencies), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
 | `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `parent` (subprojects and tasks: where it was moved, TM5-171), `category_order` (tasks: a list of category ids, TM5-171), `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `hooks` (`{action, ran: [{hook, label, version, sha256, scope, phase, state, message}]}` on a work or publish version: what the post-save or post-publish hooks did with it, written by the engine, TM5-170), `checks` (`{scene_sha256, results: [{plugin, label, state, message, items, fixable, selectable}], issues}` on a work version: what the fast validators found right after a save, advisory, TM5-108), `storage` and `sync_request` (work and publish versions; see Local work), `metadata.<key>`, `tracker.<name>`, `setting.<section>.<key>` (project and studio only), `studio` (project only: its studio binding), `released` (a `studio_project`), `login`, `email`, `initials`, `aliases`, `restricted` (studio people), `acknowledged` (a recovery grant), `promoted`, `live_set` (a publish: the publish version promoted or set live), `tm4_commons` (the studio record: `{commons_id, commons_name, folder}` of the TM4 commons it was imported from)), `value`, `supersedes` |
 | `principal` | project, or the studio record (a studio person, decision 0013) | `name`, `principal_type` (`user`, `service`, `external`), `email`, `initials` (studio people). The id is a UUIDv7 that is never reused; `label` renames, `deleted` deactivates (see People, access and studios) |
 | `grant` | project, or the studio record | `principal_id`, `scope_id`, `capabilities` (see Capabilities below) and/or `role` (a role name, studio grants); a studio grant also holds `project_id` when its scope is inside a project, and `recovery` (`{os_login, host, reason}`) when `tik studio recover-owner` wrote it |
@@ -135,6 +135,55 @@ permissions follow the move. Paths never do: folders come from the names and the
 under a record, moved away or not, for folder name collisions. A task's categories are
 listed by id until a `category_order` annotation (a list of its category ids) orders them;
 ones it leaves out follow by id.
+
+### Dependencies
+
+Every ingest made through Tik Manager is recorded by the engine at the moment it happens
+(TM5-175), in any DCC or none, so a version's dependencies never rest on a DCC's stamps
+alone (stamps vanish when nodes are merged, flattened or renamed, and some applications
+cannot stamp).
+
+- **The ingest record.** `input.<record id>` is an annotation on the work version whose
+  scene the ingest went into (the one open): `{state: "in" | "removed", route, mode?,
+  role?}`. `route` says how (`dcc.import`, `dcc.reference`, `dcc.ingest_work_version`,
+  `dcc.update_input`, `scene_inventory`, `sidecar`, `cli`). Bringing something in writes
+  `in`; Scene Inventory > Remove writes `removed`; the latest change wins per input, by
+  the annotation rule above (never by wall clock). Only `Engine.record_ingest` and
+  `Engine.record_removal` (`tik_manager5.engine.ingests`) write it, with
+  `write_work_versions` on the work version (action `annotate.input`) and read access to
+  the input. An ingest into a scene that is no work version yet (untitled, or a file
+  from outside) is held by the DCC session and recorded on the work version that scene
+  becomes (`new_work_version(ingested=...)`).
+- **At save.** A new work version's `inputs` are, in order: what the work version it
+  derives from stands for (its `inputs`, minus removals recorded on it: `carried`); the
+  ingests recorded on that work version since it was saved, and those held for an
+  unsaved scene (`ingest`); the DCC's stamps (`stamp`) and the publish versions whose
+  elements its files are (`path`). Work from Publish carries the publish version's
+  inputs and records the publish version itself as `ingest`. New Work from File records
+  the publish version whose element the copied file is. A work version saved with no
+  `derived_from` carries nothing. `input_sources` keeps every source that named each
+  input. Records saved before TM5-175 read as source `recorded`.
+- **Not found in scene.** A work version saved from a DCC that stamps carries
+  `stamps: true`. An input it carried or recorded but found neither by stamp nor by path
+  is *not found in scene*: it is kept, never dropped silently, and shown so in the
+  details, the dependency tree and the Scene Inventory, whose Remove is the way to drop
+  it. A DCC that cannot stamp says nothing either way.
+- **What a version stands for now.** A work version's tracked inputs are its `inputs`,
+  plus the ingests recorded on it after its save, minus the removals (a plain Save over
+  it writes no new record). A publish version takes these from its work version
+  (`work_version`, or `ingest` for one recorded after the save), plus what an extractor
+  read through Tik Manager (an `ExtractedElement`'s `meta["inputs"]`: `extractor`);
+  inputs a caller names (an external seat, a script) are `given`. `inputs_of`,
+  `out_of_date`, the dependency tree and the closure all read the tracked inputs.
+- **The closure.** `Engine.dependency_closure(id)` (sidecar `publish_versions.closure`,
+  `tik deps closure`) follows tracked inputs transitively and returns every reachable
+  record once, with its files (project-relative and absolute path, sha256, size from the
+  records), cycles marked, unknown, deleted and purged inputs reported, unreadable ones
+  counted. Index lookups only, unless asked to verify the files.
+
+Out of scope: files a person brings into a scene outside Tik Manager (a texture dragged
+in, a reference made by hand to a file that is no publish element) are their own
+responsibility. A file that is a publish element is still found by its path.
 
 ### Conflicts
 

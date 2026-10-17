@@ -4,7 +4,7 @@
 
 Every command, subcommand and argument of the `tik` command line, from its argument parsers. `tik COMMAND --help` prints the same on any machine. See the user guide (`docs/guide/user-guide.md`) for what to do with them.
 
-Commands: `access`, `conflicts`, `create`, `dcc`, `defaults`, `rename`, `delete`, `restore`, `purge`, `omit`, `revive`, `import-tm4`, `inbox`, `info`, `init`, `local`, `metadata`, `move`, `duplicate`, `path`, `people`, `plugins`, `publish`, `relay`, `seat`, `sidecar`, `snapshot`, `studio`, `templates`, `tracker`, `verify`, `workflow`.
+Commands: `access`, `conflicts`, `create`, `dcc`, `defaults`, `deps`, `rename`, `delete`, `restore`, `purge`, `omit`, `revive`, `import-tm4`, `inbox`, `info`, `init`, `local`, `metadata`, `move`, `duplicate`, `path`, `people`, `plugins`, `publish`, `relay`, `seat`, `sidecar`, `snapshot`, `studio`, `templates`, `tracker`, `verify`, `workflow`.
 
 ## `tik access`
 
@@ -237,6 +237,77 @@ set the install defaults
 Options:
 
 - `--studio STUDIO`: the studio folder a new workstation uses ("" removes)
+
+## `tik deps`
+
+Reach every dependency of a work version or publish version: whatever was ingested into it through Tik Manager, in any DCC or none.
+
+Subcommands: `closure`, `inputs`, `ingest`, `remove`.
+
+### `tik deps closure`
+
+every dependency of a version, each once
+
+Arguments:
+
+- `project_root`: the project folder
+- `record_id`: a work version or publish version id
+
+Options:
+
+- `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
+- `--user USER`: who is acting (default: TIK_USER or your login)
+- `--json`: print JSON instead of text
+- `--files`: list their files too
+- `--verify`: check every file on disk (reads and hashes them)
+
+### `tik deps inputs`
+
+what a version stands for now, and from where
+
+Arguments:
+
+- `project_root`: the project folder
+- `record_id`: a work version or publish version id
+
+Options:
+
+- `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
+- `--user USER`: who is acting (default: TIK_USER or your login)
+- `--json`: print JSON instead of text
+
+### `tik deps ingest`
+
+record an ingest into a work version's scene
+
+Arguments:
+
+- `project_root`: the project folder
+- `work_version_id`: the work version the scene is
+- `input_id`: the publish version (or work version) brought in
+
+Options:
+
+- `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
+- `--user USER`: who is acting (default: TIK_USER or your login)
+- `--json`: print JSON instead of text
+- `--mode MODE`: import or reference
+
+### `tik deps remove`
+
+record an input taken out of a work version's scene
+
+Arguments:
+
+- `project_root`: the project folder
+- `work_version_id`: the work version the scene is
+- `input_id`: the input taken out
+
+Options:
+
+- `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
+- `--user USER`: who is acting (default: TIK_USER or your login)
+- `--json`: print JSON instead of text
 
 ## `tik rename`
 
@@ -522,6 +593,7 @@ Options:
 - `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
 - `--user USER`: who is acting (default: TIK_USER or your login)
 - `--json`: print JSON instead of text
+- `--with-dependencies`: also every version they depend on (their dependency closure)
 
 ### `tik local clean`
 

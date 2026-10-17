@@ -5,7 +5,8 @@
   Local Cache Folder with its problems.
 - ``tik local send ROOT [ID...] [--all]``: Send to Studio; ``tik local sync ROOT`` sends
   everything of yours saved here (TM4's Sync).
-- ``tik local pull ROOT ID...``: Make Available Locally (a version, work, task...).
+- ``tik local pull ROOT ID... [--with-dependencies]``: Make Available Locally (a version,
+  work, task...; with every version they depend on).
 - ``tik local clean ROOT [--apply] [--limit-gb N] [--include-deleted-unsent]``: Free
   Local Space; lists first, removes only with ``--apply``.
 - ``tik local verify ROOT``, ``tik local relink ROOT``: re-hash local copies; find them
@@ -78,6 +79,11 @@ def _register_files(sub) -> None:
     pull = sub.add_parser("pull", help="Make Available Locally: copy from the studio")
     _common(pull)
     pull.add_argument("record_ids", nargs="+", help="versions, works, tasks... to copy here")
+    pull.add_argument(
+        "--with-dependencies",
+        action="store_true",
+        help="also every version they depend on (their dependency closure)",
+    )
     pull.set_defaults(func=run_pull)
     clean = sub.add_parser("clean", help="Free Local Space: list, then remove with --apply")
     _common(clean)
@@ -122,7 +128,9 @@ def _print(args: argparse.Namespace, doc: Any, lines: list[str]) -> None:
 
 
 def run_pull(args: argparse.Namespace) -> int:
-    results = open_engine(args).make_available(args.record_ids)
+    results = open_engine(args).make_available(
+        args.record_ids, with_dependencies=bool(getattr(args, "with_dependencies", False))
+    )
     _print(
         args,
         [r.to_dict() for r in results],

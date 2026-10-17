@@ -162,6 +162,16 @@ git. `tik publish --workflow NAME` runs one headless.
 - **Python.** `tik_manager5.headless.publish_headless(engine, work_version_id)` publishes
   without a DCC; `tik_manager5.workflows.farm.SubprocessHost` runs a workflow's package
   steps in another process.
+- **Dependencies (TM5-175).** A tool that brings a publish version into a scene without a
+  Tik Manager integration records it: `Engine.record_ingest(work_version_id, input_id,
+  route="my_tool")` (sidecar `work_versions.record_ingest`, `tik deps ingest`), and
+  `record_removal` when it takes it out. An extractor that reads a publish version names
+  it in its element's meta, `self.element(path, role="cache", inputs=[pv_id])`, so the
+  publish lists it. `Engine.dependency_closure(id, files=True, verify=False)` (sidecar
+  `publish_versions.closure`, `tik deps closure`) returns every version an id reaches
+  and every file they are, for an archive, a hand-over or a farm; `publish_headless` and
+  `tik publish` check it first and warn about what is missing. The record shape and the
+  rules are in [schema.md](../schema.md#dependencies).
 
 ## Keeping the docs true
 

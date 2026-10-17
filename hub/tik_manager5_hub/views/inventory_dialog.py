@@ -5,6 +5,10 @@ version stamped in the scene is one row, with how it came in, the version it is 
 the live one, and Update, Switch, Reload (where the DCC can), Select and Remove. A
 reference or cache moves to the new version in place, so the artist's edits on it stay; an
 import is removed and brought in again the way it first came in.
+
+Tik Manager also records every ingest itself (TM5-175). An input it tracks for the scene
+but whose stamp is gone (merged, flattened, renamed) is listed as "Not found in scene":
+kept, never dropped silently, and Remove is the way to drop it from the record.
 """
 
 from __future__ import annotations
@@ -37,6 +41,8 @@ COLUMNS = ["Publish", "How", "Version", "Live", "", "Switch to", ""]
 
 def how_text(entry: dict[str, Any]) -> str:
     """``"Reference, alembic"``: how an input came in, as far as the scene says."""
+    if entry.get("in_scene") is False:
+        return "Not found in scene (tracked)"
     mode = str(entry.get("mode") or "").title() or "Brought in"
     if entry.get("unsafe"):  # a work version, not a publish (TM5-166)
         return f"{mode}, work version (unprotected)"
@@ -118,9 +124,17 @@ class InventoryDialog(QDialog):
 
         self.background.run(lambda: self.api.call(method, **params), finished, failed)
 
+    def _stale(self) -> list[str]:
+        """Out-of-date inputs the scene has (an input not found in it cannot move)."""
+        return [
+            e["publish_version_id"]
+            for e in self.inputs
+            if e["out_of_date"] and e.get("in_scene") is not False
+        ]
+
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.update_all.setEnabled(not busy and any(e["out_of_date"] for e in self.inputs))
+        self.update_all.setEnabled(not busy and bool(self._stale()))
         for widget in self.table.findChildren(QPushButton) + self.table.findChildren(QComboBox):
             widget.setEnabled(not busy and widget.property("usable") is not False)
 
@@ -135,13 +149,16 @@ class InventoryDialog(QDialog):
         self.inputs = list(result.get("inputs") or [])
         self.loaded = True
         updates = int(result.get("updates") or 0)
+        unseen = sum(1 for e in self.inputs if e.get("in_scene") is False)
         if not self.inputs:
             self.header.setText("This scene uses no publish versions")
         else:
-            count = len(self.inputs)
+            count = len(self.inputs) - unseen
             text = f"This scene uses {count} publish version{'s' if count != 1 else ''}"
             if updates:
                 text += f", {updates} out of date"
+            if unseen:
+                text += f"; {unseen} tracked but not found in it"
             self.header.setText(text)
         self.table.setRowCount(0)
         for entry in self.inputs:
@@ -153,8 +170,17 @@ class InventoryDialog(QDialog):
         self.table.insertRow(row)
         pv = entry["publish_version_id"]
         label = entry["label"] if entry.get("known") else "Not in this project"
+        missing = entry.get("in_scene") is False
         item = QTableWidgetItem(label)
-        item.setToolTip("\n".join(entry.get("nodes") or []))
+        item.setToolTip(
+            "\n".join(entry.get("nodes") or [])
+            or (
+                "Tik Manager recorded this ingest, but the scene shows no stamp of it "
+                "(merged, flattened or renamed). Remove drops it from the record."
+                if missing
+                else ""
+            )
+        )
         self.table.setItem(row, 0, item)
         self.table.setItem(row, 1, QTableWidgetItem(how_text(entry)))
         version = QLabel(version_text(entry))
@@ -166,7 +192,7 @@ class InventoryDialog(QDialog):
 
         update = QPushButton("Update" if entry["out_of_date"] else "Up to date")
         set_role(update, "small")
-        update.setProperty("usable", bool(entry["out_of_date"]))
+        update.setProperty("usable", bool(entry["out_of_date"]) and not missing)
         update.setObjectName(f"update:{pv}")
         update.setToolTip(f"Move it to the live version {live_text}")
         update.clicked.connect(lambda _=False, p=pv: self.update_input(p))
@@ -179,7 +205,7 @@ class InventoryDialog(QDialog):
             if v["id"] != pv:
                 marker = "  (live)" if v["id"] == entry.get("live_id") else ""
                 switch.addItem(f"v{v['number']:03d}{marker}", v["id"])
-        switch.setProperty("usable", switch.count() > 1)
+        switch.setProperty("usable", switch.count() > 1 and not missing)
         switch.activated.connect(
             lambda index, p=pv, box=switch: (
                 box.itemData(index) and self.update_input(p, box.itemData(index))
@@ -197,6 +223,8 @@ class InventoryDialog(QDialog):
             button = QPushButton(text)
             set_role(button, "small")
             button.setObjectName(f"{text.lower()}:{pv}")
+            if missing and text != "Remove":
+                button.setProperty("usable", False)  # nothing in the scene to act on
             button.clicked.connect(lambda _=False, m=method, p=pv: self.act(m, p))
             layout.addWidget(button)
         self.table.setCellWidget(row, 6, actions)
@@ -210,7 +238,7 @@ class InventoryDialog(QDialog):
         self._call("dcc.update_input", self._acted, **params)
 
     def update_everything(self) -> None:
-        stale = [e["publish_version_id"] for e in self.inputs if e["out_of_date"]]
+        stale = self._stale()
         if not stale:
             return
         messages: list[str] = []

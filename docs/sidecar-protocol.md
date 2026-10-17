@@ -741,6 +741,70 @@ DependencyNode = {
 }
 ```
 
+Up nodes also carry `sources` (where the input came from, see `publish_versions.tracked_inputs`)
+and, for a publish version input of a work version, `in_scene`. A work version's inputs are
+the ones it stands for now: recorded at its save, plus ingests recorded since, minus
+removals (TM5-175).
+
+#### `publish_versions.closure`
+`{handle, record_id, files?: boolean = true, verify?: boolean = false}` →
+`{root, records: ClosureRecord[], files: ClosureFile[], missing, cycles, hidden, totals}`:
+every dependency of a work version or publish version, each once (TM5-175). It follows the
+inputs transitively with no depth limit and reaches every publish version and every work
+version brought in unprotected; a record reached twice is listed once, with every version
+that listed it in `via`. An input that leads back to a version on the way is a cycle:
+`{from, to, path}` in `cycles`, its members marked `cycle: true`, not followed again.
+Inputs that cannot be followed are reported in `missing` as `{id, reason, via}` (`unknown`:
+not in this project or not synced here; `deleted`; `purged`: its files were removed from
+disk), never skipped silently; deleted and purged ones stay in `records` too. `hidden`
+counts inputs the user cannot read (left out, not followed). Index lookups only; with
+`verify` every file is checked on disk and hashed.
+
+```ts
+ClosureRecord = {
+  id: Id, kind: "publish_version" | "work_version", number: number, depth: number,
+  via: Id[], work_id, work_name, category, category_id, path,
+  deleted: boolean, purged: boolean, cycle: boolean,
+  unsafe: boolean,                   // a work version brought in unprotected
+  out_of_date: boolean, live_number: number | null, publish_id?: Id
+}
+ClosureFile = {
+  record_id: Id, role: string,       // the element role, or "scene"
+  path: string, abs_path: string,    // project-relative, and absolute at the studio
+  sha256: string | null, size: number | null, folder: boolean, files?: number,
+  storage: "studio" | "local",       // "local": saved on a machine, maybe not sent yet
+  exists?: boolean, ok?: boolean, problem?: string | null   // with verify
+}
+root = ClosureRecord & {files: ClosureFile[]}   // the version itself and its own files
+totals = {records, files, size, with_root, problems?}
+```
+
+#### `publish_versions.tracked_inputs`
+`{handle, record_id}` → `{inputs: TrackedInput[]}`: what a work version or publish
+version stands for now (TM5-175). `TrackedInput` is `{id, kind, number, known, deleted,
+sources, in_scene}`. `sources` lists where it came from, in order: `carried` (the work
+version it derives from had it), `ingest` (brought in through Tik Manager), `stamp` (the
+DCC's input stamp), `path` (a file the scene reads is its element); for a publish version
+`work_version`, `extractor`, `given`; `recorded` for a version saved before TM5-175.
+`in_scene` is false when the DCC stamps what it brings in and found no stamp of it at the
+save (kept, shown "not found in scene"), null when there is nothing to say.
+
+#### `work_versions.record_ingest`
+`{handle, work_version_id, input_id, mode?, role?, route?: string = "sidecar"}` → the
+`input.<input_id>` annotation `Record`, or null when it was already recorded so. Records
+that a publish version (or a work version, unprotected) was brought into the work
+version's scene through Tik Manager, for a tool with no Tik Manager integration of its
+own. The DCC bridge records its own ingests (Import, Reference, Ingest Work Version,
+Update and Switch in the inventory) the same way. Needs `write_work_versions` on the work
+version and read access to the input; `WrongKind` for an input that is no publish version
+or work version of the project.
+
+#### `work_versions.record_removal`
+`{handle, work_version_id, input_id, route?: string = "sidecar"}` → the annotation
+`Record`, or null when the work version does not have that input. Records that the input
+was taken out of the scene (the inventory's Remove does this): the next work version no
+longer carries it.
+
 #### `publish_versions.verify`
 `{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
 every file. Can be slow for large packages; use a longer HTTP timeout.
@@ -755,7 +819,9 @@ category's workflow (or `workflow`) with the same validators, extracts, gates an
 as the DCC's Publish button. `ignore` is `{plugin: reason}` for failed checks that may be
 ignored; `skip` names optional extracts. A failed check, extract or hook veto comes back
 as `ok: false` with the message the DCC shows (`returncode` 1); no batch interpreter is
-`-32602`. Needs the `publish` permission. Runs for as long as the publish does: use a
+`-32602`. Before the run the work version's dependency closure is checked: inputs that
+are unknown, deleted or purged and dependency files not on disk come first in `details`
+as `Warning: ...` lines (they do not stop the publish). Needs the `publish` permission. Runs for as long as the publish does: use a
 long HTTP timeout.
 
 ### annotations
@@ -1134,9 +1200,9 @@ WorkVersionDetail = {
                                   // (with check_files: false, whenever one was recorded)
   status: string | null, deleted: boolean,
   published: boolean,             // a publish version was made from it (it is frozen)
-  inputs: Input[],                // publish versions its scene used: {id, number,
-                                  // publish_id, publish_label}, from input stamps and,
-                                  // for unstamped files, their paths
+  inputs: Input[],                // what it stands for now (TM5-175): {id, number,
+                                  // publish_id, publish_label, sources, in_scene}; see
+                                  // publish_versions.tracked_inputs
   out_of_date: integer,           // how many inputs are behind (publish_versions.out_of_date)
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
@@ -1182,7 +1248,8 @@ PublishVersionDetail = {
              pieces_from: string            // "engine" when the engine made the pieces
             }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
-           publish_label: string | null}[],     // null fields: input record unknown here
+           publish_label: string | null,        // null fields: input record unknown here
+           sources: string[], in_scene: null}[],  // as in WorkVersionDetail
   out_of_date: integer,                  // inputs that are behind, as in WorkVersionDetail
   thumbnail_path: string | null,         // the thumbnail kept in the package (TM5-167)
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
@@ -2410,7 +2477,8 @@ publish version's source scene (its `source` element, else the entry or any elem
 one of the DCC's scene formats) and saves it at once as the next work version of
 `work_id`, else of work `name` in `category_id` (made when missing), else of the
 publishing work. The work version records `from_publish_version`, lists the publish
-version first among its `inputs` and derives from the work version it was published from.
+version first among its `inputs` (source `ingest`), then the publish version's own inputs
+(`carried`), and derives from the work version it was published from.
 Opening and saving are one call on the DCC's main thread; when the save fails the scene
 that was open before is opened again. Without `force`, unsaved changes refuse it.
 
@@ -2422,8 +2490,10 @@ ingestor plugin: `element` is the element's role or project-relative path (defau
 the entry element) and `ingestor` the plugin's name (default: the best match, by role,
 then extension, then one that takes anything). The ingestor gets the publishing work's
 category as `category`, the receiving task's metadata as `metadata` and the publishing
-work's as `source_metadata`, and must stamp what it brought in, so the next work
-version lists the publish version among its inputs. `ingested` says
+work's as `source_metadata`, and must stamp what it brought in. The engine records the
+ingest on the open work version (`work_versions.record_ingest`; held for the work version
+an unsaved scene becomes), so the next work version lists the publish version among its
+inputs even where the stamp is later lost (TM5-175). `ingested` says
 `{ingestor, role, path, piece}`. `piece` names one piece of a bundle element (its
 `pieces`): only that piece comes in, its ingestor matched by the piece's extension and
 the request's `sequential` set from it; without it a bundle comes in as its folder. `follow` brings the element in from the
@@ -2431,7 +2501,7 @@ publish's LIVE or PROMOTED folder (`publish.stable_paths`), so the scene's path 
 the same while the branch moves; it fails when that folder does not exist. With
 no ingestor plugins loaded, the DCC handler brings the
 element in. Without `publish_version_id`, `path` is imported or referenced as a plain
-file.
+file; when that file is a publish version's element the ingest is recorded too.
 
 #### `dcc.inventory`
 `{handle}` → `{inputs: Input[], updates: integer}`: what the open scene uses, read from
@@ -2442,7 +2512,10 @@ say how it came in (empty for stamps written before TM5 noted them); `follows` i
 `"live"` or `"promoted"` for an input brought in with `follow`, else `"pinned"`; `known` is false for a publish version
 this project does not have. `kind` is `"work_version"` with `unsafe: true` for a work
 version brought in with `dcc.ingest_work_version` (its `live_*`, `latest_number` and
-`versions` are its work's work versions), else `"publish_version"`.
+`versions` are its work's work versions), else `"publish_version"`. Inputs Tik Manager
+tracks for the scene but finds no stamp of are listed too, with no `nodes` and
+`in_scene: false` (null when the DCC cannot stamp); `in_scene` is true for stamped ones and
+`tracked` says the engine records it (TM5-175). `updates` counts only inputs in the scene.
 
 #### `dcc.open_read_only`
 `{handle, publish_version_id, element?: string | null, force?: boolean = false}` →
@@ -2473,7 +2546,10 @@ mode and ingestor.
 
 #### `dcc.select_input`, `dcc.remove_input`
 `{handle, publish_version_id}` → `DccResult`. Select, or take out of the scene, what
-`publish_version_id` brought in.
+`publish_version_id` brought in. Remove records the removal (`work_versions.record_removal`),
+so the next work version no longer carries it; on an input that is tracked but not found
+in the scene it only drops it from the record. `dcc.update_input` records the old version
+removed and the new one ingested.
 
 #### `dcc.reload_input`
 `{handle, publish_version_id}` → `DccResult`. Reads what `publish_version_id` brought in
@@ -2596,7 +2672,10 @@ version this machine can open, and the newer ones it cannot (each `Location` wit
 `number`). Open and Increment start from it; the hub selects it and names the newer ones.
 
 #### `local.pull`
-`{handle, record_ids: Id[]}` → `{results: PullResult[]}`. Make Available Locally (TM5-136):
+`{handle, record_ids: Id[], with_dependencies?: boolean = false}` → `{results: PullResult[]}`.
+Make Available Locally (TM5-136); `with_dependencies` also brings every version the named
+work versions and publish versions depend on (their `publish_versions.closure`, deleted
+and purged ones left out):
 copy versions from the studio into this machine's Local Cache Folder. A work version or
 publish version brings its own files; a work its newest work version and its live publish
 version; a category, task, subproject or the project every work below it. Each copy goes

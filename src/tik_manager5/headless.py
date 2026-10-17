@@ -33,6 +33,7 @@ __all__ = [
     "HeadlessResult",
     "batch_command",
     "batch_python",
+    "dependency_problems",
     "parse_result",
     "publish_args",
     "publish_headless",
@@ -75,6 +76,8 @@ class HeadlessResult:
     returncode: int
     result: dict[str, Any] = field(default_factory=dict)
     output: str = ""
+    #: What the dependency check found before the run (``dependency_problems``).
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -248,6 +251,23 @@ def publish_args(
     return args
 
 
+def dependency_problems(engine: Any, record_id: str) -> list[str]:
+    """What a headless or farm run of ``record_id`` may lack, from its dependency closure
+    (TM5-175): inputs that are unknown here, deleted or purged, and dependency files not
+    on this machine's disk (a stat each; nothing is read). Never raises."""
+    try:
+        closure = engine.dependency_closure(record_id, files=True)
+    except Exception as exc:  # noqa: BLE001 - a check never stops the publish
+        return [f"could not read the dependencies: {exc}"]
+    out = [f"input {m['id']} is {m['reason']}" for m in closure["missing"]]
+    for entry in closure["files"]:
+        if not os.path.exists(entry["abs_path"]):
+            out.append(f"dependency file missing: {entry['abs_path']}")
+    if closure["hidden"]:
+        out.append(f"{closure['hidden']} input(s) cannot be read as {engine.principal.id}")
+    return out
+
+
 def publish_headless(
     engine: Any,
     work_version_id: str,
@@ -262,6 +282,8 @@ def publish_headless(
 ) -> HeadlessResult:
     """Publish ``work_version_id`` of ``engine``'s project headless, as ``engine``'s
     principal: the programmatic publish (a farm job, the studio inbox, a sidecar call).
+    Its dependency closure is checked first: what may be missing is echoed as a warning
+    and kept in ``warnings`` (``dependency_problems``, TM5-175).
     ``ignore`` maps a failed check that may be ignored to the reason recorded. Raises
     :class:`HeadlessError` when it cannot start."""
     record = engine.get(work_version_id)
@@ -280,4 +302,10 @@ def publish_headless(
         ignore=ignore,
         skip=skip,
     )
-    return run_batch(batch_command(dcc, args, interpreter), echo=echo, timeout=timeout)
+    warnings = dependency_problems(engine, record.id)
+    for line in warnings:
+        if echo is not None:
+            echo(f"warning: {line}")
+    done = run_batch(batch_command(dcc, args, interpreter), echo=echo, timeout=timeout)
+    done.warnings = warnings
+    return done

@@ -39,6 +39,7 @@ from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.grants import AccessPolicy
 from tik_manager5.engine.index import IndexPort, ProjectIndex
+from tik_manager5.engine.ingests import Ingests
 from tik_manager5.engine.metadata import Metadata, MetadataItem, ResolvedMetadata
 from tik_manager5.engine.numbering import RELAY_FIELD, Numbering, RelayStatus
 from tik_manager5.engine.presence import (
@@ -190,6 +191,7 @@ class Engine:
         self.publishing = Publishing(self.ctx, self.projects)
         self.publishing.local = self.local
         self.works = Works(self.ctx, self.projects, self.work_versions)
+        self.ingests = Ingests(self.ctx, self.projects)
         self._metadata = Metadata(self.ctx, self.projects)
         self._conflicts = Conflicts(self.ctx, self.projects)
         self.heartbeat_interval = float(heartbeat_interval)
@@ -989,12 +991,14 @@ class Engine:
         from_publish_version: str | None = None,
         selection: bool = False,
         ingested_from: Mapping[str, Any] | None = None,
+        ingested: Iterable[str] = (),
     ) -> Record:
         """Save the open scene as the next work version (TM4's Increment Version).
         ``from_publish_version``: the scene is that publish version's source (TM5-115).
         ``selection``: save only what is selected (Export Selection as Work, TM5-150).
         ``ingested_from``: ``{path, sha256, host}`` of the scene Ingest Version took in
-        (TM5-155).
+        (TM5-155). ``ingested``: what was brought in through Tik Manager while the scene
+        was not a work version yet (TM5-175); the inputs carry ``derived_from``'s too.
 
         Pre hooks (TM5-170) run before the number is claimed and may veto it (``Veto``);
         post hooks get the record."""
@@ -1009,6 +1013,7 @@ class Engine:
             from_publish_version=from_publish_version,
             selection=selection,
             ingested_from=ingested_from,
+            ingested=ingested,
         )
         self._post_hooks(record, "new_work_version")
         self._auto_send(record)
@@ -1160,12 +1165,31 @@ class Engine:
         return bool(found.enabled and found.pull_on_open and found.cache_works)
 
     # Local files (decision 0014): Make Available Locally, Free Local Space ----------
-    def make_available(self, ids: Iterable[str], progress=None) -> list[Any]:
+    def make_available(
+        self, ids: Iterable[str], progress=None, *, with_dependencies: bool = False
+    ) -> list[Any]:
         """Make Available Locally: copy versions (or every work under a task...) from the
-        studio into this machine's Local Cache Folder, verified by sha256."""
+        studio into this machine's Local Cache Folder, verified by sha256.
+        ``with_dependencies`` adds every version each work version or publish version named
+        depends on (``dependency_closure``; deleted and purged ones are left out)."""
         from tik_manager5.localization.files import pull
 
-        return pull(self, list(ids), progress)
+        ids = list(ids)
+        if with_dependencies:
+            ids += self.dependency_ids(ids)
+        return pull(self, list(dict.fromkeys(ids)), progress)
+
+    def dependency_ids(self, ids: Iterable[str]) -> list[str]:
+        """The versions the work versions and publish versions among ``ids`` depend on,
+        each once (their dependency closures, deleted and purged ones left out)."""
+        out: list[str] = []
+        for record_id in ids:
+            record = self.index.find(record_id)
+            if record is None or record.kind not in ("work_version", "publish_version"):
+                continue
+            closure = self.dependency_closure(record_id, files=False)
+            out += [n["id"] for n in closure["records"] if not (n["deleted"] or n["purged"])]
+        return list(dict.fromkeys(out))
 
     def free_local_space(
         self,
@@ -1505,6 +1529,64 @@ class Engine:
         from tik_manager5.engine.dependencies import dependency_tree
 
         return dependency_tree(self, record_id, direction, depth)
+
+    def dependency_closure(
+        self, record_id: str, *, files: bool = True, verify: bool = False
+    ) -> dict[str, Any]:
+        """Every record a work version or publish version reaches through its inputs, and
+        their files (TM5-175, ``tik_manager5.engine.dependencies.dependency_closure``):
+        deduplicated, cycles marked, missing and deleted inputs reported, records you
+        cannot read counted. Index lookups only; ``verify`` hashes the files too."""
+        from tik_manager5.engine.dependencies import dependency_closure
+
+        return dependency_closure(self, record_id, files=files, verify=verify)
+
+    # Ingests (TM5-175) ---------------------------------------------------------------
+    def record_ingest(
+        self, into_id: str, input_id: str, *, route: str, mode: str = "", role: str = ""
+    ) -> Record | None:
+        """Record that ``input_id`` (a publish version, or a work version brought in
+        unprotected) was brought into the scene of the work version ``into_id`` through
+        Tik Manager: the one entry point every ingest route calls
+        (``tik_manager5.engine.ingests``). Returns the annotation, or None when it was
+        already recorded so."""
+        return self.ingests.record(
+            self.principal, into_id, input_id, route=route, mode=mode, role=role
+        )
+
+    def record_removal(
+        self, into_id: str, input_id: str, *, route: str = "scene_inventory"
+    ) -> Record | None:
+        """Record that ``input_id`` was taken out of the scene of ``into_id`` (Scene
+        Inventory > Remove): its next work version no longer carries it. None when the
+        work version does not have it."""
+        return self.ingests.record(self.principal, into_id, input_id, route=route, removed=True)
+
+    def tracked_inputs(self, record_id: str) -> list[dict[str, Any]]:
+        """The inputs a work version or publish version stands for now, one dict each:
+        ``{id, kind, number, known, deleted, sources, in_scene}`` (``in_scene`` False: the
+        DCC stamps and did not find it at the save; None: nothing to say)."""
+        from tik_manager5.engine.ingests import in_scene, tracked_inputs
+
+        self.authorize("read", record_id)
+        record = self.get(record_id)
+        if record.kind not in ("work_version", "publish_version"):
+            raise WrongKind(f"{record.kind} records have no inputs")
+        out = []
+        for input_id, sources in tracked_inputs(self.index, record).items():
+            found = self.index.find(input_id)
+            out.append(
+                {
+                    "id": input_id,
+                    "kind": found.kind if found is not None else "unknown",
+                    "number": int(found.body.get("number", 0)) if found is not None else None,
+                    "known": found is not None,
+                    "deleted": found is not None and self.index.is_deleted(found.id),
+                    "sources": list(sources),
+                    "in_scene": in_scene(record, input_id),
+                }
+            )
+        return out
 
     # Local work (decision 0014) -------------------------------------------------
     def localization(self, *, fresh: bool = False):

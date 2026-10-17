@@ -161,7 +161,9 @@ class ExtractedElement:
     """One file or directory an extractor wrote, and the role it plays in the publish version.
 
     ``path`` is absolute; the engine makes it project-relative when it commits.
-    ``meta`` carries optional extractor facts (for example a bundle's contents).
+    ``meta`` carries optional extractor facts (for example a bundle's contents, or
+    ``inputs``: the publish versions it read through Tik Manager, which the publish
+    version then lists among its own, TM5-175).
     """
 
     role: str

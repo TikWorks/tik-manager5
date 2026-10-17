@@ -139,6 +139,8 @@ ACTIONS: dict[str, str] = {
     "annotate.tracker_publish": "publish",
     # A submission's state in the inbox: validating, accepting or rejecting it.
     "annotate.ingest": "publish",
+    # An ingest into a work version, or its removal (TM5-175): whoever saves its next one.
+    "annotate.input": "write_work_versions",
     # A save over a work version records its new scene hash (TM5-106).
     "annotate.scene_sha256": "write_work_versions",
     # What the save and publish hooks did (TM5-170), written by whoever saved or published.

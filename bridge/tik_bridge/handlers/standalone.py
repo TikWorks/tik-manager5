@@ -34,6 +34,9 @@ def open_with_default_app(path: str) -> None:
 
 class StandaloneHandler(DccHandler):
     name = "standalone"
+    #: Its stamps live only while the session runs, so a save cannot tell what the file
+    #: still holds: the engine's ingest records carry its inputs (TM5-175).
+    stamps_inputs = False
 
     def __init__(
         self,

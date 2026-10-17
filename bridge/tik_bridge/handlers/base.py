@@ -481,6 +481,13 @@ class DccHandler:
 
     # -- input stamps (ingest) -------------------------------------------------------
 
+    @property
+    def stamps_inputs(self) -> bool:
+        """Whether this DCC stamps what it brings in (it implements ``write_input_stamp``).
+        A work version saved from it says so, and an input it does not find stamped is
+        then "not found in scene" (kept, never dropped; TM5-175)."""
+        return type(self).write_input_stamp is not DccHandler.write_input_stamp
+
     def iter_input_stamps(self):
         """Yield ``(publish_version_id, number, node)`` for every stamp in the open scene."""
         return iter(())

@@ -42,6 +42,7 @@ from tik_manager5.engine.publishing import (
     current_scene_sha256,
     hash_file,
     hash_tree,
+    inputs_from_paths,
     recorded_scene_sha256,
 )
 
@@ -220,8 +221,20 @@ class Works:
             file_format = None
         else:
             handler, file_format = FileCopy(source, dcc), source.suffix
+        # A file copied in from a publish version's package is an ingest through Tik
+        # Manager (TM5-175): the new work version lists that publish version.
+        try:
+            ingested = inputs_from_paths(self.ctx, [str(source)])
+        except Exception:  # noqa: BLE001 - provenance never blocks the copy
+            ingested = []
         work_version = self.work_versions.new_work_version(
-            work.id, principal, handler, notes, file_format=file_format, delivery=delivery
+            work.id,
+            principal,
+            handler,
+            notes,
+            file_format=file_format,
+            delivery=delivery,
+            ingested=ingested,
         )
         return work, work_version, created
 

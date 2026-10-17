@@ -464,7 +464,6 @@ class DccHost:
     ) -> Dict[str, Any]:
         """Import or reference a publish version's element through an ingestor plugin
         (``Session.ingest``), or, with no publish version, a plain file."""
-        handler = self.handler
         session = self.session(handle)
 
         def act() -> ActionResult:
@@ -472,15 +471,7 @@ class DccHost:
                 return session.ingest(
                     publish_version_id, mode, element, ingestor, namespace, piece, follow
                 )
-            try:
-                if mode == "reference":
-                    handler.reference_scene(path)
-                else:
-                    handler.import_scene(path)
-            except Exception as exc:  # the DCC's own error, shown in the hub
-                return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
-            verb = "Referenced" if mode == "reference" else "Imported"
-            return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(path or "")))
+            return session.ingest_file(path or "", mode)
 
         with self.api.project(handle).lock:
             result = self._call_in_main(act)
@@ -492,7 +483,8 @@ class DccHost:
         session = self.session(handle)
         with self.api.project(handle).lock:
             entries = self._call_in_main(session.inventory)
-        return {"inputs": entries, "updates": sum(1 for e in entries if e["out_of_date"])}
+        updates = sum(1 for e in entries if e["out_of_date"] and e.get("in_scene") is not False)
+        return {"inputs": entries, "updates": updates}
 
     def extensions(self, handle: str, refresh: bool = False) -> Dict[str, Any]:
         """The Tools menu for this DCC and project (``tik_bridge.extensions``, TM5-154)."""

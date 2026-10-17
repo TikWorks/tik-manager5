@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import socket
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -32,6 +32,7 @@ from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import DccMismatch
+from tik_manager5.engine.ingests import INPUT_KINDS, save_inputs
 from tik_manager5.engine.publishing import (
     current_scene_sha256,
     hash_file,
@@ -112,6 +113,7 @@ class WorkVersions:
         delivery: Mapping[str, Any] | None = None,
         selection: bool = False,
         ingested_from: Mapping[str, Any] | None = None,
+        ingested: Iterable[str] = (),
     ) -> Record:
         """Save the open scene as the next work version of ``work_id`` and return its record.
 
@@ -129,7 +131,12 @@ class WorkVersions:
         record says ``scope: selection``, and ``derived_from`` is the scene it came from.
 
         ``ingested_from`` (Ingest Version, TM5-155): ``{path, sha256, host}`` of the scene
-        that was open, kept on the record as write-once provenance."""
+        that was open, kept on the record as write-once provenance.
+
+        ``inputs`` combine what ``derived_from`` stands for, the ingests recorded on it,
+        ``ingested`` (what a session brought into a scene that was not a work version
+        yet), the handler's stamps and the publish versions its file paths are
+        (``tik_manager5.engine.ingests``, TM5-175); ``input_sources`` says which named each."""
         self.ctx.authorize(principal, "new_work_version", work_id)
         work = self.ctx.get(work_id, "work")
         if isinstance(derived_from, OpenContext):
@@ -193,19 +200,35 @@ class WorkVersions:
         scene_sha, scene_files = _scene_hashes(scene_file, handler)
 
         thumbnail = self._thumbnail(handler, names, number)
-        inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
-        if source is not None:
-            inputs = list(dict.fromkeys([source.id, *inputs]))
+        try:
+            stamps = list(handler.read_input_stamps() or ())
+        except Exception as exc:  # inputs are provenance; they never block a save
+            LOG.warning("could not read the scene's input stamps: %s", exc)
+            stamps = []
         # Files the scene reads with no stamp (referenced by hand) still count, found by
         # their path among the publish versions' elements.
         read_paths = getattr(handler, "read_input_paths", None)
+        found: list[str] = []
         if read_paths is not None:
             try:
                 found = inputs_from_paths(self.ctx, read_paths() or ())
             except Exception as exc:  # inputs are provenance; they never block a save
                 LOG.warning("could not read the scene's input files: %s", exc)
-                found = []
-            inputs = list(dict.fromkeys(inputs + found))
+        # What the scene stands for (TM5-175): carried from the work version it derives
+        # from, plus ingests recorded through Tik Manager, with stamps and paths as more
+        # evidence. Nothing carried is dropped because a stamp went missing.
+        carried_from = self.ctx.index.find(derived_from) if derived_from else None
+        known = [self.ctx.index.find(i) for i in ingested if isinstance(i, str)]
+        ingested = [r.id for r in known if r is not None and r.kind in INPUT_KINDS]
+        sources = save_inputs(
+            self.ctx.index,
+            carried_from=carried_from,
+            source=source,
+            ingested=ingested,
+            stamps=stamps,
+            paths=found,
+        )
+        inputs = list(sources)
 
         body = {
             "number": number,
@@ -219,6 +242,10 @@ class WorkVersions:
             "inputs": inputs,
             "workstation": socket.gethostname(),
         }
+        if inputs:
+            body["input_sources"] = sources
+        if getattr(handler, "stamps_inputs", False):
+            body["stamps"] = True  # the DCC stamps what it brings in: unstamped is "not found"
         if scene_sha:
             body["scene_sha256"] = scene_sha  # what this work version is (TM5-106)
         if folder:

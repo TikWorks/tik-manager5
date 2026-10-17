@@ -510,12 +510,13 @@ Result: `{counts: {[id]: integer}, mine_here: Id[], summary: UnsentSummary, jobs
 
 ### `local.pull`
 
-Make Available Locally: copy versions from the studio into this machine's Local Cache Folder, verified by sha256. A work brings its newest work version and its live publish version; a category, task, subproject or the project every work below it. Never over a copy that is the only one or was changed since its send.
+Make Available Locally: copy versions from the studio into this machine's Local Cache Folder, verified by sha256. A work brings its newest work version and its live publish version; a category, task, subproject or the project every work below it. Never over a copy that is the only one or was changed since its send. with_dependencies also brings every version they depend on (the dependency closure of each work version and publish version, TM5-175).
 
 Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `record_ids` (array, required)
+- `with_dependencies` (boolean, optional, default `false`)
 
 Result: `{results: PullResult[]}`
 
@@ -1009,6 +1010,19 @@ Result: `{nodes: TreeNode[]}`
 
 ## publish_versions
 
+### `publish_versions.closure`
+
+Every dependency of a work version or publish version, each once: every record its inputs reach, transitively, and their files (project-relative and absolute path, sha256, size). Cycles are marked, missing, deleted and purged inputs reported, records you cannot read counted in hidden. Index lookups only; verify hashes the files on disk too.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `record_id` (id, required)
+- `files` (boolean, optional, default `true`)
+- `verify` (boolean, optional, default `false`)
+
+Result: `{root, records: ClosureRecord[], files: ClosureFile[], missing, cycles, hidden: integer, totals}`
+
 ### `publish_versions.consumers_of`
 
 Work versions and publish versions whose inputs include this publish version.
@@ -1179,6 +1193,17 @@ Params:
 - `notes` (string, required)
 
 Result: `{publish_version: Record, validations: object[] | null}`
+
+### `publish_versions.tracked_inputs`
+
+The inputs a work version or publish version stands for now: recorded at its save, plus ingests recorded since, minus removals; each with its sources (carried, ingest, stamp, path, ...) and in_scene.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `record_id` (id, required)
+
+Result: `{inputs: TrackedInput[]}`
 
 ### `publish_versions.verify`
 
@@ -2110,6 +2135,34 @@ Params:
 - `file_format` (string, optional, default `null`, may be null)
 
 Result: `{ok, problem, work_name, folder, file_name, path, abs_folder, abs_path, number, existing_work_id?}`
+
+### `work_versions.record_ingest`
+
+Record that a publish version (or a work version, unprotected) was brought into the scene of a work version through Tik Manager, for a tool or application with no Tik Manager integration of its own. Its next work version and publish carry it.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `work_version_id` (id, required)
+- `input_id` (id, required)
+- `mode` (string, optional, default `""`)
+- `role` (string, optional, default `""`)
+- `route` (string, optional, default `"sidecar"`)
+
+Result: `Record | null (the input annotation; null when already recorded)`
+
+### `work_versions.record_removal`
+
+Record that an input was taken out of a work version's scene: its next work version no longer carries it.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `work_version_id` (id, required)
+- `input_id` (id, required)
+- `route` (string, optional, default `"sidecar"`)
+
+Result: `Record | null (null when the work version does not have it)`
 
 ### `work_versions.restore`
 

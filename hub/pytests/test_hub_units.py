@@ -304,3 +304,77 @@ def test_ingest_provenance_and_the_latest_version_read_plainly():
     ctx = {"number": 3, "work_name": "anim_main", "latest_text": "latest is v005 by anil"}
     assert scene_text({"context": ctx})[0] == "anim_main v003, latest is v005 by anil"
     assert scene_text({"context": dict(ctx, latest_text="")})[0] == "anim_main v003"
+
+
+def test_tracked_inputs_not_in_the_scene_read_as_such():
+    """TM5-175: an input recorded through Tik Manager whose stamp is gone is kept and said."""
+    from tik_manager5_hub.views.dependencies_dialog import closure_texts, file_list, node_texts
+    from tik_manager5_hub.views.inventory_dialog import how_text
+
+    assert how_text({"mode": "import", "in_scene": False}) == "Not found in scene (tracked)"
+    assert how_text({"mode": "import", "in_scene": None}) == "Import"
+    node = {"kind": "publish_version", "number": 2, "live_number": 2, "in_scene": False}
+    node.update(work_name="model_Model_main", category="Model")
+    assert node_texts(node, "up")[4] == "live, not found in scene"
+    record = {"work_name": "rig_Rig_main", "category": "Rig", "number": 1, "path": "Hero"}
+    record.update(out_of_date=True, live_number=3, deleted=True, cycle=True, via=["a", "b"])
+    assert closure_texts(record, 2) == [
+        "rig_Rig_main (Rig)",
+        "Hero",
+        "v001",
+        "2",
+        "behind v003, deleted, in a cycle, used by 2 of these",
+    ]
+    unsafe = {"work_name": "w", "number": 4, "unsafe": True}
+    assert closure_texts(unsafe, 1)[2:] == ["work v004", "1", "unprotected work version"]
+    closure = {
+        "root": {"files": [{"abs_path": "/p/a.ma"}]},
+        "files": [{"abs_path": "/p/b.abc"}, {"abs_path": "/p/a.ma"}, {"abs_path": ""}],
+    }
+    assert file_list(closure) == ["/p/a.ma", "/p/b.abc"]
+
+
+def test_the_inventory_keeps_a_tracked_input_the_scene_lost(qtbot):
+    """An input with no stamp left is listed; only Remove acts on it, Update All skips it."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QPushButton
+
+    from tik_manager5_hub.views.inventory_dialog import InventoryDialog
+
+    calls = []
+
+    class Background:
+        def run(self, fetch, done, failed):
+            done(fetch())
+
+    def call(method, **params):
+        calls.append((method, params))
+        return {"ok": True, "message": "No longer tracked.", "inputs": []}
+
+    dialog = InventoryDialog(SimpleNamespace(call=call, dcc={}), Background())
+    qtbot.addWidget(dialog)
+    lost = {
+        "publish_version_id": "pv-lost",
+        "label": "model_Model_main (Model)",
+        "known": True,
+        "number": 1,
+        "nodes": [],
+        "out_of_date": True,
+        "live_number": 2,
+        "in_scene": False,
+        "versions": [{"id": "pv-lost", "number": 1}, {"id": "pv-new", "number": 2}],
+    }
+    dialog.show_inventory({"inputs": [lost], "updates": 0})
+    assert dialog.header.text() == (
+        "This scene uses 0 publish versions; 1 tracked but not found in it"
+    )
+    assert dialog.table.item(0, 1).text() == "Not found in scene (tracked)"
+    assert "no stamp" in dialog.table.item(0, 0).toolTip()
+    assert not dialog.update_all.isEnabled()
+    assert not dialog.findChild(QPushButton, "update:pv-lost").isEnabled()
+    assert not dialog.findChild(QPushButton, "select:pv-lost").isEnabled()
+    remove = dialog.findChild(QPushButton, "remove:pv-lost")
+    assert remove.isEnabled()
+    remove.click()
+    assert calls[0] == ("dcc.remove_input", {"publish_version_id": "pv-lost"})

@@ -12,7 +12,13 @@ from typing import Any
 
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
-from tik_manager5.core.annotations import INGEST_STATES, RESERVED_ANNOTATION_FIELDS, tracker_of
+from tik_manager5.core.annotations import (
+    INGEST_STATES,
+    INPUT_STATES,
+    RESERVED_ANNOTATION_FIELDS,
+    input_of,
+    tracker_of,
+)
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
@@ -433,7 +439,7 @@ class Projects:
         by their own module (``tik_manager5.inbox``), which passes ``reserved=True``.
         ``action`` replaces the one the field needs (omitting your own work, ``omit``).
         """
-        if field in RESERVED_ANNOTATION_FIELDS and not reserved:
+        if (field in RESERVED_ANNOTATION_FIELDS or input_of(field)) and not reserved:
             raise ValueError(f"{field} is written by its own commands, not as an annotation")
         if not is_annotation_field(field):
             raise ValueError(
@@ -450,6 +456,9 @@ class Projects:
         elif setting is not None:
             # Who may change what is access, not a setting.
             action = "annotate.access" if setting[0] in ACCESS_SECTIONS else "annotate.setting"
+        elif input_of(field) is not None:
+            # An ingest into a work version (TM5-175): whoever may save its next version.
+            action = "annotate.input"
         elif tracker is not None:
             # Linking structure configures the project; recording what a publish posted to
             # the tracker is part of publishing.
@@ -474,6 +483,12 @@ class Projects:
                 )
         if tracker is not None:
             value = _check_tracker_value(field, value)
+        elif input_of(field) is not None:
+            if target.kind != "work_version":
+                raise WrongKind(
+                    f"an ingest goes into a work version; {target_id} is a {target.kind}"
+                )
+            value = _check_input_value(value)
         elif setting is not None:
             if target.kind not in ("project", "studio"):
                 raise WrongKind(
@@ -1075,6 +1090,21 @@ def _validate_value(field: str, value: Any) -> Any:
     if value is not None and not isinstance(value, str):
         raise ValueError(f"{field} must be a string")
     return value
+
+
+def _check_input_value(value: Any) -> dict[str, Any]:
+    """An ``input.<id>`` value (TM5-175): ``{state, route, mode?, role?}``, short strings."""
+    if not isinstance(value, Mapping) or value.get("state") not in INPUT_STATES:
+        raise ValueError(f"an input's state is one of {INPUT_STATES}")
+    out = {"state": value["state"]}
+    for key in ("route", "mode", "role"):
+        text = value.get(key)
+        if text in (None, ""):
+            continue
+        if not isinstance(text, str) or len(text) > 200:
+            raise ValueError(f"an input's {key} is a short string")
+        out[key] = text
+    return out
 
 
 def _check_binding(value: Any) -> dict[str, Any] | None:

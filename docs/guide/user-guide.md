@@ -61,6 +61,17 @@ old work version as the next one), **Info...** (every field, its history and lin
   it into the attached DCC, or **Work from Publish...** to start a work from it.
 - **Scene Inventory** (on the DCC bar) lists what the scene uses, with **Update** when a
   newer live publish version exists and **Update All**. The hub says "2 inputs behind" on a version whose inputs moved on.
+- Tik Manager records everything you bring in through it, in any application or none:
+  Import, Reference, Work from Publish, a work version brought in, a file copied in from a
+  publish. The next work version and its publish list it even if the scene loses track
+  of it (nodes merged, flattened or renamed). Such an input reads **not found in scene**
+  in the details and the Scene Inventory; it is kept until you **Remove** it there.
+- **Dependencies...** in the details shows what a version uses, who uses it and, under
+  **All dependencies**, every version it reaches with their files; **Copy file list**
+  copies every file path it needs. `tik deps closure PROJECT ID --files` prints the same.
+  **Make Available Locally with Dependencies** copies a version and all it depends on.
+- Files you bring into a scene outside Tik Manager (a texture dragged in, a reference
+  made by hand to a file that is no publish) are yours to track.
 
 ### Work on your own disk (local work)
 

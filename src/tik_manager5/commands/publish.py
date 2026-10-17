@@ -32,6 +32,7 @@ from tik_manager5.headless import (
     HeadlessError,
     batch_command,
     batch_python,
+    dependency_problems,
     publish_args,
     run_batch,
 )
@@ -140,6 +141,8 @@ def run(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(" ".join(shlex.quote(a) for a in command.argv))
         return 0
+    for line in dependency_problems(engine, work_version_id):  # TM5-175
+        print(f"warning: {line}", file=sys.stderr)
     print(f"Publishing in {Path(python).name} ({dcc})...", file=sys.stderr)
     done = run_batch(command, echo=lambda line: print(line, file=sys.stderr))
     if args.json:

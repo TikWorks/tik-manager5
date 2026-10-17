@@ -269,8 +269,14 @@ def _local_latest_reachable(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any
     "Make Available Locally: copy versions from the studio into this machine's Local Cache "
     "Folder, verified by sha256. A work brings its newest work version and its live "
     "publish version; a category, task, subproject or the project every work below it. "
-    "Never over a copy that is the only one or was changed since its send.",
-    (HANDLE, Param("record_ids", "array")),
+    "Never over a copy that is the only one or was changed since its send. "
+    "with_dependencies also brings every version they depend on (the dependency closure "
+    "of each work version and publish version, TM5-175).",
+    (
+        HANDLE,
+        Param("record_ids", "array"),
+        Param("with_dependencies", "boolean", required=False, default=False),
+    ),
     result="{results: PullResult[]}",
 )
 def _local_pull(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
@@ -280,7 +286,8 @@ def _local_pull(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         raise InvalidParams("name what to make available")
     with project.lock:
         engine.refresh()
-        return {"results": [r.to_dict() for r in engine.make_available(ids)]}
+        results = engine.make_available(ids, with_dependencies=bool(p["with_dependencies"]))
+        return {"results": [r.to_dict() for r in results]}
 
 
 @method(

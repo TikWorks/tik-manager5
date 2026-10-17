@@ -42,6 +42,7 @@ from tik_manager5.engine.deletion import deleted_info
 from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.identity import host_name
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.engine.ingests import in_scene, tracked_inputs
 from tik_manager5.engine.omit import OMIT_KINDS, omitted_info
 from tik_manager5.engine.presence import OpenBy
 from tik_manager5.engine.previews import previews_of
@@ -992,6 +993,94 @@ def _publish_versions_dependencies(api: SidecarApi, p: dict[str, Any]) -> dict[s
 
 
 @method(
+    "publish_versions.closure",
+    "Every dependency of a work version or publish version, each once: every record its "
+    "inputs reach, transitively, and their files (project-relative and absolute path, "
+    "sha256, size). Cycles are marked, missing, deleted and purged inputs reported, "
+    "records you cannot read counted in hidden. Index lookups only; verify hashes the "
+    "files on disk too.",
+    (
+        HANDLE,
+        Param("record_id", "id"),
+        Param("files", "boolean", required=False, default=True),
+        Param("verify", "boolean", required=False, default=False),
+    ),
+    result="{root, records: ClosureRecord[], files: ClosureFile[], missing, cycles, "
+    "hidden: integer, totals}",
+)
+def _publish_versions_closure(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return engine.dependency_closure(p["record_id"], files=p["files"], verify=p["verify"])
+
+
+@method(
+    "publish_versions.tracked_inputs",
+    "The inputs a work version or publish version stands for now: recorded at its save, "
+    "plus ingests recorded since, minus removals; each with its sources (carried, ingest, "
+    "stamp, path, ...) and in_scene.",
+    (HANDLE, Param("record_id", "id")),
+    result="{inputs: TrackedInput[]}",
+)
+def _publish_versions_tracked_inputs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        engine.refresh()
+        return {"inputs": engine.tracked_inputs(p["record_id"])}
+
+
+@method(
+    "work_versions.record_ingest",
+    "Record that a publish version (or a work version, unprotected) was brought into the "
+    "scene of a work version through Tik Manager, for a tool or application with no "
+    "Tik Manager integration of its own. Its next work version and publish carry it.",
+    (
+        HANDLE,
+        Param("work_version_id", "id"),
+        Param("input_id", "id"),
+        Param("mode", "string", required=False, default=""),
+        Param("role", "string", required=False, default=""),
+        Param("route", "string", required=False, default="sidecar"),
+    ),
+    result="Record | null (the input annotation; null when already recorded)",
+)
+def _work_versions_record_ingest(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(
+            engine.record_ingest(
+                p["work_version_id"],
+                p["input_id"],
+                route=p["route"] or "sidecar",
+                mode=p["mode"] or "",
+                role=p["role"] or "",
+            )
+        )
+
+
+@method(
+    "work_versions.record_removal",
+    "Record that an input was taken out of a work version's scene: its next work version "
+    "no longer carries it.",
+    (
+        HANDLE,
+        Param("work_version_id", "id"),
+        Param("input_id", "id"),
+        Param("route", "string", required=False, default="sidecar"),
+    ),
+    result="Record | null (null when the work version does not have it)",
+)
+def _work_versions_record_removal(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return record_dict(
+            engine.record_removal(
+                p["work_version_id"], p["input_id"], route=p["route"] or "sidecar"
+            )
+        )
+
+
+@method(
     "publish_versions.verify",
     "Re-hash a publish version package against its record and manifest.",
     (HANDLE, Param("publish_version_id", "id")),
@@ -1049,7 +1138,8 @@ def _publish_versions_headless(api: SidecarApi, p: dict[str, Any]) -> dict[str, 
     return {
         "ok": done.ok,
         "message": done.message,
-        "details": list(done.result.get("details") or []),
+        "details": [f"Warning: {w}" for w in done.warnings]
+        + list(done.result.get("details") or []),
         "publish_version_id": done.result.get("publish_version_id"),
         "number": done.result.get("number"),
         "steps": list(done.result.get("steps") or []),
@@ -2170,9 +2260,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "deleted": index.is_deleted(work_version.id),
                     "deleted_info": deleted_info(index, work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
-                    "inputs": [
-                        _input_dict(index, i) for i in work_version.body.get("inputs") or []
-                    ],
+                    "inputs": _inputs_of(index, work_version),
                     "out_of_date": _out_of_date_count(engine, work_version),
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
@@ -2214,12 +2302,22 @@ def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str,
 def _out_of_date_count(engine: Engine, record: Record) -> int:
     """How many of ``record``'s inputs are behind (``Engine.out_of_date``; TM5-173): the
     lists badge it. Read from the index, no file is touched."""
-    if not record.body.get("inputs"):
+    if not tracked_inputs(engine.index, record):
         return 0
     try:
         return len(engine.out_of_date(record.id))
     except Exception:  # a broken input never hides the version
         return 0
+
+
+def _inputs_of(index, record: Record) -> list[dict[str, Any]]:
+    """What a version stands for now (TM5-175: recorded inputs, plus ingests since its
+    save, minus removals), each with its ``sources`` and ``in_scene`` (False: the DCC
+    stamps and did not find it at the save)."""
+    return [
+        {**_input_dict(index, i), "sources": sources, "in_scene": in_scene(record, i)}
+        for i, sources in tracked_inputs(index, record).items()
+    ]
 
 
 def _input_dict(index, input_id: Any) -> dict[str, Any]:
@@ -2330,7 +2428,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "deleted": index.is_deleted(pv.id),
                     "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
-                    "inputs": [_input_dict(index, i) for i in body.get("inputs") or []],
+                    "inputs": _inputs_of(index, pv),
                     "out_of_date": _out_of_date_count(engine, pv),
                     "thumbnail_path": _existing(engine, current_thumbnail(index, pv), check),
                     "notes": engine.current_notes(pv),

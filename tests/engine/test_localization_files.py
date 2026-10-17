@@ -68,6 +68,22 @@ def test_make_available_copies_a_task_verified(world):
     assert [r.outcome for r in again] == ["already"]
 
 
+def test_make_available_with_dependencies_brings_what_it_uses(world):
+    """TM5-175: a work version that used the publish brings the publish's files too."""
+    arda, anil, published = world["arda"], world["anil"], world["published"]
+    arda.record_ingest(world["v2"].id, published.id, route="dcc.import")
+    anil.refresh()
+    plain = anil.make_available([world["v2"].id])
+    assert {r.record_id for r in plain} == {world["v2"].id}
+    results = anil.make_available([world["v2"].id], with_dependencies=True)
+    assert {(r.record_id, r.outcome) for r in results} == {
+        (world["v2"].id, "already"),
+        (published.id, "pulled"),
+    }
+    element = anil.local_area().path(published.body["elements"][0]["path"])
+    assert element.read_bytes() == b"abc"
+
+
 def test_a_copy_the_studio_replaced_is_no_longer_read(world):
     anil, arda, v2 = world["anil"], world["arda"], world["v2"]
     anil.make_available([v2.id])
