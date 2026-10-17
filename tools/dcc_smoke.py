@@ -141,7 +141,7 @@ def _max_new(populate):
 def _max_touch(x):
     from pymxs import runtime as rt
 
-    rt.execute("$ball.pos.x = 40")
+    rt.execute("$ball.pos.x = %d" % (x * 100))
 
 
 def _maya_new(populate):
