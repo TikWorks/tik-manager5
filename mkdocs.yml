@@ -1,0 +1,21 @@
+# The documentation as a site: `pip install mkdocs`, then `mkdocs serve` or `mkdocs build`.
+# Optional and for reading only: Tik Manager itself never needs mkdocs.
+site_name: Tik Manager 5
+repo_url: https://github.com/TikWorks/tik-manager5
+docs_dir: docs
+nav:
+  - Home: index.md
+  - Guides:
+      - User guide: guide/user-guide.md
+      - Developer guide: guide/developer-guide.md
+      - Migrating from TM4: guide/migrating-from-tm4.md
+      - Security model: guide/security-model.md
+  - Setting up:
+      - Installing: installing.md
+      - Testing on Windows: testing-on-windows.md
+  - Reference:
+      - Command line: reference/cli.md
+      - Sidecar methods: reference/sidecar-methods.md
+      - Sidecar protocol: sidecar-protocol.md
+      - Writing plugins: plugins.md
+      - Record schema: schema.md

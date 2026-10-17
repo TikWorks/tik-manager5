@@ -733,3 +733,9 @@ The version comes from one place, `__version__` in `src/tik_manager5/__init__.py
 the installers' names and their version info all read it.
 
 To work from a source checkout instead, see the README ("Develop").
+
+The documentation starts at `docs/index.md` and reads as it is on GitHub, where the hub's
+Help > Documentation opens it. `mkdocs.yml` builds the same pages as a site
+(`pip install mkdocs`, then `mkdocs serve`); it is optional and nothing installs it.
+`docs/reference/cli.md` and `docs/reference/sidecar-methods.md` are generated from the code
+by `python tools/gen_reference.py`; a test fails when they are out of date.

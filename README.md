@@ -40,6 +40,12 @@ Studios working with freelancers can run a gateway: each freelancer sees only th
 assigned to them, and their publishes wait in the studio's inbox until accepted
 (`docs/installing.md`, "Running a gateway").
 
+## Documentation
+
+Start at `docs/index.md`: the user guide (artist, lead, admin), the developer guide (plugin
+API v1, the TM4 adapter, extensions, workflows), migrating from Tik Manager 4, the security
+model, and the command line and sidecar references generated from the code.
+
 ## Layout
 
 | Path | What it is | License |

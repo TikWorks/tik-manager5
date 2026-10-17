@@ -4,6 +4,9 @@ Tik Manager's publish is made of plugins: **validators** check the scene, **extr
 write the files of a publish version, **ingestors** bring a published element into a
 scene, and **hooks** run before and after a save or a publish. This page is for the TD who
 writes them. Each kind has a worked example below that you can copy as it is.
+Runnable examples of all five kinds, extensions included, that work in any DCC and that the
+test suite runs, are in `docs/examples/plugins/` (see the developer guide,
+`docs/guide/developer-guide.md`).
 
 Plugins are Python files. They run inside the DCC (Maya 2023 runs Python 3.9), so write
 Python 3.9: no `match`, no `X | Y` types outside annotations.
@@ -248,6 +251,18 @@ class FarmNotify(Hook):
 `phase` (`pre`, `step`, `post`), `record` (after), `info` (`work`, `category`, `number`,
 `work_version_id`), `principal`, `dcc` and, for a publish step, `context` with the scene
 and the elements written so far.
+
+## An extension
+
+A tool in the hub's Tools menu, run inside the DCC with no Qt there (TM4's extensions).
+`menu` and `order` place it, `needs_work` disables it until the scene is a work version,
+`needs_capabilities` hides it in a DCC that cannot do it, `confirm` asks first, and
+`preview` makes the hub show what it would change before `run`. `run` returns the sentence
+the artist reads. Put studio extensions in `<studio folder>/plugins/<dcc>/extension/`.
+
+Worked examples: `docs/examples/plugins/scene_report.py` (runs in any DCC, with a
+preview) and Tik Manager's own Set FPS, Set Frame Range and Apply Project Settings in
+`bridge/tik_bridge/extensions.py`.
 
 ## Approval
 
