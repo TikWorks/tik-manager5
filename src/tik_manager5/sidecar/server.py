@@ -25,6 +25,7 @@ import ipaddress
 import json
 import logging
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -38,6 +39,10 @@ LOG = logging.getLogger(__name__)
 
 DEFAULT_MAX_BODY = 1024 * 1024
 RPC_PATH = "/rpc"
+#: How long a refused request's unread body is waited for, per read, and how far past
+#: the largest body allowed it is read before the connection closes anyway.
+_DRAIN_SECONDS = 0.5
+_DRAIN_MARGIN = 64 * 1024
 
 
 def new_token() -> str:
@@ -100,6 +105,27 @@ class _Handler(BaseHTTPRequestHandler):
         # The body (if any) was not read, so the connection cannot be reused.
         self.close_connection = True
         self._send(status, json.dumps({"error": message}).encode("utf-8"), headers)
+        self._drain()
+
+    def _drain(self) -> None:
+        """Read and drop what the client still sends, then let the connection close.
+
+        Windows resets a connection closed with unread bytes in it, and the client then
+        loses the response just sent. So the reply is flushed, the sending side shut, and
+        the rest read for a moment, never more than the largest body allowed plus a
+        margin, nor longer than ``_DRAIN_SECONDS`` per read."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(_DRAIN_SECONDS)
+            budget = self.server.sidecar.max_body + _DRAIN_MARGIN
+            while budget > 0:
+                chunk = self.connection.recv(min(65536, budget))
+                if not chunk:
+                    break
+                budget -= len(chunk)
+        except OSError:
+            pass  # the client is gone or slow: nothing more to do
 
     # Gate ----------------------------------------------------------------
     def _gate(self) -> bool:

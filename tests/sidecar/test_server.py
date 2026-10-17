@@ -134,6 +134,17 @@ def test_other_transport_errors(server):
     assert raw(server, b"", headers=chunked)[0] == 411
 
 
+def test_a_refused_body_still_gets_its_answer(server):
+    """A request refused before its body is read still gets the refusal. Windows resets a
+    connection closed with unread bytes in it, which used to lose the response."""
+    body = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "engine.ping", "params": {"x": "a" * 4000}}
+    ).encode()
+    for _ in range(60):
+        assert raw(server, body, headers={"Content-Type": "text/plain"})[0] == 415
+        assert raw(server, body, headers={"Authorization": "Bearer wrong"})[0] == 401
+
+
 def test_notification_gets_204(server):
     note = json.dumps({"jsonrpc": "2.0", "method": "engine.ping"}).encode()
     assert raw(server, note) == (204, None)
@@ -306,9 +317,12 @@ def test_parent_stdin_closed_exits(tmp_path):
     runtime = tmp_path / "run"
     src = Path(__file__).parents[2] / "src"
     env = {**os.environ, "PYTHONPATH": str(src)}
+    # A Windows venv's python.exe is a launcher that runs the real interpreter as a
+    # child, which would report another pid; the engine needs only the standard library.
+    python = getattr(sys, "_base_executable", None) or sys.executable
     proc = subprocess.Popen(
         [
-            sys.executable,
+            python,
             "-m",
             "tik_manager5.sidecar",
             "--runtime-dir",
