@@ -62,10 +62,14 @@ model, and the command line and sidecar references generated from the code.
 ## Develop
 
 ```
-python -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest
-.venv/bin/ruff check . && .venv/bin/ruff format --check .
+make setup        # .venv with the engine, dev tools, PySide6 and pytest-qt
+make check        # ruff and every test
+make hub          # the hub from this checkout
+make installer    # the installer for this computer, into build/installers
 ```
+
+`make.bat` on Windows, `make` elsewhere; `make help` lists every job
+(`docs/guide/packaging.md`). Beta testers start at `docs/guide/beta-testers.md`.
 
 ## Try it on Windows
 

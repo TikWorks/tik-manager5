@@ -7,6 +7,8 @@ publish version.
 
 ## Guides
 
+- [Beta testers: start here](guide/beta-testers.md): install, the hub, every DCC and
+  how to report a problem, on one page.
 - [User guide](guide/user-guide.md): what artists, leads and admins do, in the hub and
   with `tik`.
 - [Developer guide](guide/developer-guide.md): plugin API v1 with a worked example of each
@@ -20,6 +22,8 @@ publish version.
 
 - [Installing](installing.md): the installers, the DCCs, a studio, a relay, a gateway,
   trackers.
+- [Building the packages](guide/packaging.md): `make installer`, `make check` and the
+  other `make.bat` / `make` jobs.
 - [Testing on Windows](testing-on-windows.md): a click-by-click walk-through from a clean
   machine.
 
