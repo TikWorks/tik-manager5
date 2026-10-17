@@ -1165,3 +1165,30 @@ def test_publishes_from_local_work(session, project, handler, monkeypatch, tmp_p
     assert any("wait until it is sent" in d for d in cached.details)
     element = cached.publish_version.body["elements"][0]["path"]
     assert not (project["root"] / element).exists()
+
+
+def test_a_publish_notices_its_preview_has_no_movie():
+    """Create Preview says why there is no movie; a publish's preview extract did not."""
+    from types import SimpleNamespace
+
+    from tik_bridge.session import _preview_without_movie
+
+    def step(*roles, state="ok"):
+        elements = [SimpleNamespace(role=r) for r in roles]
+        return SimpleNamespace(kind="extractor", state=state, elements=elements)
+
+    assert _preview_without_movie([step("source"), step("preview")])
+    assert not _preview_without_movie([step("preview", "review")])
+    assert not _preview_without_movie([step("source"), step("preview", state="failed")])
+    assert not _preview_without_movie([step("source", "alembic")])
+
+
+def test_the_no_movie_note_names_the_fix(session, project, monkeypatch):
+    from tik_manager5 import media
+
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: None)
+    assert "ffmpeg was not found" in session.no_movie_note()
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: "C:/ffmpeg.exe")
+    assert "could not convert" in session.no_movie_note()
+    project["engine"].set_setting("preview", "format", "image")
+    assert session.no_movie_note() == ""

@@ -1294,6 +1294,19 @@ class Session:
             LOG.debug("could not read the plugin settings: %s", exc)
             return []
 
+    def no_movie_note(self) -> str:
+        """Why a publish's preview, which the project wants as a video, has only its
+        images; "" when the project wants images. Create Preview says it from the
+        preview's own warnings."""
+        preview = self.preview_settings()
+        if preview.get("format", "video") == "image" or not preview.get("post_conversion", True):
+            return ""
+        from tik_manager5 import media
+
+        if media.find_ffmpeg(str(preview.get("ffmpeg_path") or "") or None) is None:
+            return "No movie: " + media.FFMPEG_MISSING
+        return "No movie: ffmpeg could not convert the images; the log says why."
+
     def preview_settings(self) -> dict:
         """The project's preview settings (resolution, HUDs, ffmpeg...). Empty when they
         cannot be read: previews then use their own defaults."""
@@ -1857,6 +1870,10 @@ class Session:
                     out.append("%s: %s" % (step.plugin, step.message))
             elif step.kind == "extractor" and step.state not in ("ok", "blocked"):
                 out.append("%s %s: %s" % (step.plugin, step.state, step.message))
+        if _preview_without_movie(result.steps):
+            note = self.no_movie_note()
+            if note:
+                out.append("preview: " + note)
         if not tickets:
             if result.blocking:
                 return ActionResult("publish", False, "Validation failed; nothing was published.")
@@ -3447,6 +3464,18 @@ def _warnings_of(name: str):
         yield handler.lines
     finally:
         logger.removeHandler(handler)
+
+
+def _preview_without_movie(steps) -> bool:
+    """Whether a publish's preview extract made its images (role ``preview``) but no
+    video (role ``review``)."""
+    for step in steps:
+        if getattr(step, "kind", "") != "extractor" or getattr(step, "state", "") != "ok":
+            continue
+        roles = {getattr(e, "role", "") for e in getattr(step, "elements", None) or ()}
+        if "preview" in roles and "review" not in roles:
+            return True
+    return False
 
 
 def _remove_empty(folder) -> None:
