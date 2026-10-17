@@ -156,6 +156,35 @@ def engine_path_for_dccs() -> str:
     return str(folder)
 
 
+#: Beside the user's settings file; the bridge reads it (``tik_bridge.session``).
+HUB_PYTHON_FILE = "hub_python.txt"
+
+
+def record_hub_python(python: str | None = None) -> str | None:
+    """Remember ``python`` (default: this one) as the Python that runs the hub, for DCCs
+    that bring no PySide6 of their own (Houdini, Nuke). Only a Python 3.11+ with PySide6
+    is recorded; returns its path, or None when it could not run the hub."""
+    import importlib.util
+
+    from tik_manager5.engine.settings import user_settings_path
+
+    python = python or sys.executable
+    if python == sys.executable:
+        try:
+            runs = sys.version_info >= (3, 11) and importlib.util.find_spec("PySide6")
+        except (ImportError, ValueError):
+            runs = False
+        if not runs or not python:
+            return None
+    path = user_settings_path().parent / HUB_PYTHON_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(python) + "\n", encoding="utf-8")
+    except OSError:
+        return None
+    return str(python)
+
+
 def _setup_module(bridge: Path, dcc: str) -> ModuleType:
     if str(bridge) not in sys.path:
         sys.path.insert(0, str(bridge))

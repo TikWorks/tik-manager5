@@ -1228,3 +1228,46 @@ def test_the_no_movie_note_names_the_fix(session, project, monkeypatch):
     assert "could not convert" in session.no_movie_note()
     project["engine"].set_setting("preview", "format", "image")
     assert session.no_movie_note() == ""
+
+
+def test_houdini_and_nuke_find_the_python_tik_dcc_install_recorded(tmp_path, monkeypatch):
+    """Houdini and Nuke bring no PySide6: the hub runs with the Python ``tik dcc install``
+    recorded, else a source checkout's .venv, once it proves it can run the hub."""
+    import os
+
+    from tik_bridge import session
+    from tik_manager5.integrations.install import record_hub_python
+
+    monkeypatch.setattr(session, "_can_run_hub", lambda: False)
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
+    monkeypatch.setattr(session.shutil, "which", lambda name: None)
+    runs = {}
+    monkeypatch.setattr(session, "_python_runs_hub", lambda python: runs.get(python, False))
+    assert session.find_hub_python(str(tmp_path)) is None
+
+    venv = tmp_path / ".venv" / "bin" / "python"
+    venv.parent.mkdir(parents=True)
+    venv.write_text("")
+    assert session.find_hub_python(str(tmp_path)) is None  # no PySide6 in it
+    runs[str(venv)] = True
+    assert session.find_hub_python(str(tmp_path)) == os.path.normpath(str(venv))
+
+    recorded = tmp_path / "py311" / "python.exe"
+    recorded.parent.mkdir()
+    recorded.write_text("")
+    assert record_hub_python(str(recorded)) == str(recorded)
+    assert session.recorded_hub_python() == str(recorded)
+    runs[str(recorded)] = True
+    assert session.find_hub_python(str(tmp_path)) == os.path.normpath(str(recorded))
+
+
+def test_a_path_import_the_dcc_cannot_do_says_so(project):
+    from tik_bridge.session import Session
+
+    class NoPathImport:
+        name = "3dsmax"
+
+    session = Session(project["engine"], NoPathImport(), launcher=lambda a, e: None)
+    result = session.ingest_file("/tmp/x.max", "import")
+    assert not result.ok
+    assert result.message.startswith("3dsmax cannot import a file by its path")

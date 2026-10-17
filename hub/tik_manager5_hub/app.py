@@ -175,7 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow(api, settings)
     window.show()
     window.attach_dcc()
-    window.own_by_dcc()
+    if window.own_by_dcc():
+        # Opened from a DCC's menu: come up in front of it, not behind (3ds Max).
+        window.bring_to_front()
     root = project or (settings.recent_projects[0] if settings.recent_projects else None)
     if root:
         # A failed open shows why on the start page and keeps the project in the recent

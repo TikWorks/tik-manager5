@@ -18,6 +18,9 @@ from PySide6.QtWidgets import QWidget
 __all__ = ["set_owner"]
 
 _GWLP_HWNDPARENT = -8
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOACTIVATE = 0x0010
 
 
 def set_owner(widget: QWidget, owner: int | None) -> bool:
@@ -60,4 +63,14 @@ def _set_owner_windows(hwnd: int, owner: int) -> bool:
         setter.restype = ctypes.c_long
     ctypes.set_last_error(0)
     previous = setter(hwnd, _GWLP_HWNDPARENT, owner)
-    return previous != 0 or ctypes.get_last_error() == 0
+    if previous == 0 and ctypes.get_last_error() != 0:
+        return False
+    # A window that was already showing keeps its place in the z-order until something
+    # moves it: 3ds Max, in front when the hub appears, would keep the hub hidden behind
+    # it. Putting the hub on top makes Windows order it above its new owner from now on.
+    user32.SetWindowPos.argtypes = (
+        [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+    )
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE)
+    return True

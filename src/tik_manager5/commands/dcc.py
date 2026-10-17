@@ -24,6 +24,7 @@ from tik_manager5.integrations.install import (
     find_bridge,
     install,
     is_installed,
+    record_hub_python,
     uninstall,
 )
 
@@ -116,6 +117,9 @@ def run_install(args: argparse.Namespace, host: Host | None = None) -> int:
             raise CommandError(str(exc)) from exc
         dccs = names or [d for d in DCCS if any(i.dcc == d for i in found)]
         actions = install(host, dccs, found, bridge, engine_path_for_dccs())
+        if any(a.status == "installed" for a in actions):
+            # Houdini and Nuke have no PySide6: their hub runs with this Python.
+            record_hub_python()
     if args.json:
         print(json.dumps({"actions": [a.to_json() for a in actions]}, indent=2))
     elif not actions:

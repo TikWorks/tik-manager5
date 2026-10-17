@@ -175,6 +175,15 @@ def find_hub_python(home: str) -> Optional[str]:
     for candidate in candidates:
         if candidate and os.path.isfile(candidate):
             return os.path.normpath(candidate)
+    # Then the Python ``tik dcc install`` ran with, when it could run the hub, and a source
+    # checkout's own virtual environment. Houdini and Nuke bring no PySide6 of their own.
+    for candidate in (
+        recorded_hub_python(),
+        os.path.join(home, ".venv", "Scripts", "python.exe"),
+        os.path.join(home, ".venv", "bin", "python"),
+    ):
+        if candidate and os.path.isfile(candidate) and _python_runs_hub(candidate):
+            return os.path.normpath(candidate)
     for name in ("python3", "python"):
         found = shutil.which(name)
         # Windows' "python3" may be the Microsoft Store alias, which only prints how to
@@ -183,6 +192,23 @@ def find_hub_python(home: str) -> Optional[str]:
         if found and "windowsapps" not in found.lower() and _python_runs_hub(found):
             return found
     return None
+
+
+#: Beside the user's settings file: the Python ``tik dcc install`` ran with, when it can
+#: run the hub (one line, its path).
+HUB_PYTHON_FILE = "hub_python.txt"
+
+
+def recorded_hub_python() -> str:
+    """The Python ``tik dcc install`` recorded for the hub, or ""."""
+    try:
+        from tik_manager5.engine.settings import user_settings_path
+
+        path = user_settings_path().parent / HUB_PYTHON_FILE
+        with open(str(path), encoding="utf-8") as stream:
+            return stream.read().strip()
+    except (ImportError, OSError, ValueError):
+        return ""
 
 
 #: What a DCC sets for its own Python and Qt that breaks another Python or another Qt:
@@ -2606,10 +2632,16 @@ class Session:
         publish's live publish version)."""
         groups = {}  # type: dict
         for pv_id, number, node in self.handler.iter_input_stamps():
-            group = groups.setdefault(pv_id, {"number": number, "nodes": [], "info": {}})
+            group = groups.setdefault(
+                pv_id, {"number": number, "nodes": [], "info": {}, "ways": []}
+            )
             group["nodes"].append(node)
+            info = self.handler.ingest_info(node) or {}
             if not group["info"]:
-                group["info"] = self.handler.ingest_info(node) or {}
+                group["info"] = info
+            way = (str(info.get("mode") or ""), str(info.get("role") or ""))
+            if any(way) and way not in group["ways"]:
+                group["ways"].append(way)
         stamps = bool(getattr(self.handler, "stamps_inputs", False))
         tracked = self._tracked_ids()
         for group in groups.values():
@@ -2647,8 +2679,11 @@ class Session:
             "publish_version_id": pv_id,
             "number": int(group["number"] or 0),
             "nodes": [self._node_label(n) for n in group["nodes"]],
-            "mode": str(info.get("mode") or ""),
-            "role": str(info.get("role") or ""),
+            # One publish version imported and referenced: both ways, in the order found.
+            "mode": _joined([m for m, _r in group.get("ways") or ()])
+            or str(info.get("mode") or ""),
+            "role": _joined([r for _m, r in group.get("ways") or ()])
+            or str(info.get("role") or ""),
             "ingestor": str(info.get("ingestor") or ""),
             "follows": str(info.get("follows") or "pinned"),
             "kind": "publish_version",
@@ -2842,7 +2877,23 @@ class Session:
             return ActionResult("update", False, "There is no live version to update to.")
         if to == publish_version_id:
             return ActionResult("update", True, "Already up to date.")
-        info = self.handler.ingest_info(nodes[0]) or {}
+        # Each way it came in (imported and also referenced) is moved its own way.
+        ways = {}  # type: dict
+        for node in nodes:
+            info = self.handler.ingest_info(node) or {}
+            key = tuple(
+                str(info.get(k) or "") for k in ("mode", "role", "piece", "ingestor", "follows")
+            )
+            ways.setdefault(key, (info, []))[1].append(node)
+        result = None
+        for info, way_nodes in ways.values():
+            result = self._update_way(record, publish_version_id, way_nodes, info, to)
+            if not result.ok:
+                return result
+        return result
+
+    def _update_way(self, record, publish_version_id, nodes, info, to) -> ActionResult:
+        """``update_input`` for the nodes that came in one way (same mode, role, piece)."""
         role, mode = info.get("role") or None, info.get("mode") or "import"
         piece = info.get("piece") or None
         try:
@@ -3056,6 +3107,14 @@ class Session:
         """Import or reference a plain file through the DCC handler. When the file is a
         publish version's element, the ingest is recorded like any other (TM5-175); any
         other file is the artist's own responsibility."""
+        method = "reference_scene" if mode == "reference" else "import_scene"
+        if not hasattr(self.handler, method):
+            return ActionResult(
+                mode,
+                False,
+                "%s cannot %s a file by its path; %s a publish version instead, which picks "
+                "the ingest that fits its element." % (self.handler.name, mode, mode),
+            )
         try:
             if mode == "reference":
                 self.handler.reference_scene(abs_path)
@@ -3396,6 +3455,15 @@ def _as_workflow_runner(runner):
     return None
 
 
+def _joined(values) -> str:
+    """``"import + reference"``: the distinct non-empty values, in order."""
+    out = []
+    for value in values:
+        if value and value not in out:
+            out.append(value)
+    return " + ".join(out)
+
+
 def _clock(when) -> str:
     """``HH:MM`` in this machine's time zone for an aware datetime, or ""."""
     if when is None:
@@ -3434,6 +3502,8 @@ def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
             close_fds=True,
             **kwargs,
         )
+    if sys.platform.startswith("win"):
+        _let_come_to_front(getattr(process, "pid", 0))
     # A hub that cannot start (no PySide6, a broken install) exits at once. Say why here,
     # where the artist clicked, instead of failing silently.
     try:
@@ -3445,6 +3515,17 @@ def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
     raise RuntimeError(
         "The hub did not start (exit code %s). %s" % (code, _log_tail(log_path, start))
     )
+
+
+def _let_come_to_front(pid: int) -> None:
+    """Windows: the DCC, in front while its menu is used, lets the new hub take the
+    foreground; otherwise Windows opens the hub behind the DCC."""
+    try:
+        import ctypes
+
+        ctypes.windll.user32.AllowSetForegroundWindow(int(pid))
+    except Exception:
+        pass
 
 
 #: How long ``spawn_hub`` watches a new hub for an immediate failure.
