@@ -1557,7 +1557,9 @@ class DccActions:
             if woke["raise"]:
                 self.bring_to_front()
             if woke["changed"]:
-                self.refresh_dcc_state()
+                # Off the window's thread: a DCC changes while it is busy (a publish saves
+                # its scene), and the window must keep answering it meanwhile.
+                self.refresh_dcc_state_later()
 
         if self.live_updates:
             self._dcc_poller = Poller(self.background, step, deliver).start()
@@ -1600,6 +1602,41 @@ class DccActions:
         except HubError as exc:
             self.fail(exc, f"{display_name(self.api.dcc.get('name'))} stopped answering")
             return
+        self._apply_dcc_state(state)
+
+    def refresh_dcc_state_later(self: MainWindow) -> None:
+        """refresh_dcc_state with the read off the window's thread (TM5-44). dcc.state waits
+        for the DCC's main thread; when that is busy (a publish saving its scene) and the
+        DCC owns this window, a read on the window's thread hung both until the hub was
+        killed. Wake-ups during a read are folded into one more read."""
+        if not self.api.dcc:
+            return
+        if getattr(self, "_dcc_reading", False):
+            self._dcc_read_again = True
+            return
+        self._dcc_reading = True
+        api, handle = self.api, self.api.handle
+
+        def done(state):
+            self._dcc_reading = False
+            if self.api is api and api.dcc:
+                self._apply_dcc_state(state)
+            if getattr(self, "_dcc_read_again", False):
+                self._dcc_read_again = False
+                self.refresh_dcc_state_later()
+
+        def failed(exc):
+            self._dcc_reading = False
+            self._dcc_read_again = False
+            if self.api is api and api.dcc:
+                self.fail(exc, f"{display_name(api.dcc.get('name'))} stopped answering")
+
+        try:
+            self.background.run(lambda: api.raw("dcc.state", handle=handle), done, failed)
+        except RuntimeError:  # the hub is closing
+            self._dcc_reading = False
+
+    def _apply_dcc_state(self: MainWindow, state: dict[str, Any]) -> None:
         self._dcc_state = state
         self.dcc_bar.set_state(state)
         self.dcc_bar.tools.setVisible(self.api.is_open)

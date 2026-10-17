@@ -28,9 +28,25 @@ REPO = HERE.parent.parent
 SAMPLE = HERE / "sample_project.py"
 
 
+#: User settings for a sample build that runs before the autouse fixture below (the
+#: session's sample template): never the machine's own, which may name a real studio.
+_PRIVATE = Path(tempfile.mkdtemp(prefix="tik-hub-test-user-"))
+
+
 def _env() -> dict[str, str]:
     paths = [str(REPO / "src"), str(REPO / "bridge")]
-    return {**os.environ, "PYTHONPATH": os.pathsep.join(paths + [os.environ.get("PYTHONPATH", "")])}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths + [os.environ.get("PYTHONPATH", "")])}
+    # Found on a PC whose real studio had people and roles: the sample build asked it,
+    # and was refused "Create projects needs Admin". Isolated here as well.
+    env["TIK_USER_SETTINGS"] = os.environ.get("TIK_USER_SETTINGS") or str(
+        _PRIVATE / "settings.json"
+    )
+    env["TIK_INSTALL_DEFAULTS"] = os.environ.get("TIK_INSTALL_DEFAULTS") or str(
+        _PRIVATE / "defaults.json"
+    )
+    env["TIK_LOCAL_FILES"] = os.environ.get("TIK_LOCAL_FILES") or str(_PRIVATE / "local-files")
+    env.pop("TIK_STUDIO", None)
+    return env
 
 
 def sample(*args: str) -> dict:

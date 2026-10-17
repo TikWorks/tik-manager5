@@ -725,3 +725,35 @@ def test_dcc_gone_needs_the_process_to_be_gone():
     assert not dcc_gone(Api, 10)  # alive: only busy
     Api.dcc_pid = 0
     assert not dcc_gone(Api, 2) and dcc_gone(Api, 3)  # pid unknown: three misses
+
+
+def test_a_scene_change_refreshes_without_blocking_the_window(maya_window, qtbot):
+    """Found publishing in Maya 2027: a save during the Source extract woke the poller,
+    which read dcc.state on the window's thread; that waits for Maya's main thread, busy
+    saving, while Maya waited on the hub's window it owns: both hung until the hub was
+    killed. The poller's refresh runs off the window's thread."""
+    import threading
+    import time
+
+    window, _info, _runtime = maya_window
+    real_raw = window.api.raw
+    release = threading.Event()
+
+    def raw(method, **params):
+        if method == "dcc.state":
+            release.wait(10)  # Maya's main thread is busy saving
+            return {**real_raw(method, **params), "scene": "after-save.ma"}
+        return real_raw(method, **params)
+
+    window.api.raw = raw
+    began = time.monotonic()
+    window.refresh_dcc_state_later()
+    assert time.monotonic() - began < 1.0  # the window's thread did not wait
+    ticks = []
+    timer_id = window.startTimer(10)
+    window.timerEvent = lambda _e: ticks.append(1)
+    qtbot.waitUntil(lambda: len(ticks) > 5, timeout=3000)  # it keeps processing events
+    window.killTimer(timer_id)
+    release.set()
+    qtbot.waitUntil(lambda: (window.dcc_state or {}).get("scene") == "after-save.ma", timeout=5000)
+    window.api.raw = real_raw
