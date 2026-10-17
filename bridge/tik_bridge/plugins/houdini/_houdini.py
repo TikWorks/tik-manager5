@@ -49,10 +49,12 @@ def handler(context: Optional[PluginContext] = None):
 
 def get_ranges() -> List[float]:
     """``[animation start, min, max, animation end]`` of the playbar."""
+    from tik_bridge.handlers.houdini import pair
+
     playbar = hou().playbar
-    start, end = playbar.frameRange()[:2]
-    low, high = playbar.playbackRange()[:2]
-    return [float(start), float(low), float(high), float(end)]
+    start, end = pair(playbar.frameRange())
+    low, high = pair(playbar.playbackRange())
+    return [start, low, high, end]
 
 
 def fill_frame_defaults(values: Dict[str, Any]) -> Dict[str, Any]:

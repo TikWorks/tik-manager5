@@ -468,10 +468,11 @@ class MaxHandler(DccHandler):
 
     # -- export (the extractors call these) ---------------------------------------------------
 
-    def _export(self, abs_path: str, nodes, using) -> None:
+    def _export(self, abs_path: str, nodes, using, selected_only: bool = True) -> None:
         rt = _rt()
+        flags = {"selectedOnly": True} if selected_only else {}
         with selected(nodes):
-            done = rt.exportFile(str(abs_path), rt.Name("noPrompt"), selectedOnly=True, using=using)
+            done = rt.exportFile(str(abs_path), rt.Name("noPrompt"), using=using, **flags)
         if not done:
             raise RuntimeError("3ds Max could not export %s" % os.path.basename(str(abs_path)))
 
@@ -575,7 +576,9 @@ class MaxHandler(DccHandler):
             raise RuntimeError("3ds Max could not export %s" % os.path.basename(str(abs_path)))
 
     def export_stl(self, abs_path: str, node) -> None:
-        self._export(abs_path, [node], _rt().STL_Export)
+        # The STL exporter refuses selectedOnly (it returns false and writes nothing) and
+        # writes the selection on its own.
+        self._export(abs_path, [node], _rt().STL_Export, selected_only=False)
 
 
 def _source_of(base) -> str:

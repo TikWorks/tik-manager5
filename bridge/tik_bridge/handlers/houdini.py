@@ -27,7 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
@@ -148,12 +148,17 @@ def job_relative(path: str) -> str:
     return path
 
 
+def pair(vector) -> Tuple[float, float]:
+    """The two values of a ``hou.Vector2`` (the playbar's ranges), which takes no slice."""
+    return float(vector[0]), float(vector[1])
+
+
 def _batch_state(hou) -> str:
     """What hython can tell a change by (its ``hasUnsavedChanges`` is always true): the
     frame range and fps, and every node outside locked assets with its type, inputs and
     the raw values (or keys) of its parameters."""
     parts = []  # type: List[Any]
-    for read in (lambda: tuple(hou.playbar.frameRange()), hou.fps):
+    for read in (lambda: pair(hou.playbar.frameRange()), hou.fps):
         try:
             parts.append(read())
         except Exception:
@@ -354,9 +359,9 @@ class HoudiniHandler(DccHandler):
 
     def get_ranges(self) -> Optional[FrameRanges]:
         playbar = _hou().playbar
-        start, end = playbar.frameRange()[:2]
-        lo, hi = playbar.playbackRange()[:2]
-        return FrameRanges(float(start), float(lo), float(hi), float(end))
+        start, end = pair(playbar.frameRange())
+        lo, hi = pair(playbar.playbackRange())
+        return FrameRanges(start, lo, hi, end)
 
     def set_ranges(self, ranges) -> None:
         if not isinstance(ranges, FrameRanges):

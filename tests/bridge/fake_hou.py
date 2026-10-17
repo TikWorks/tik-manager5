@@ -470,16 +470,25 @@ class HipFile:
             callback(getattr(self.hou.hipFileEventType, event))
 
 
+class Vector2(tuple):
+    """``hou.Vector2``: indexes by int only; a slice raises as Houdini's does."""
+
+    def __getitem__(self, index):
+        if not isinstance(index, int):
+            raise TypeError("in method 'Vector2___getitem__', argument 2 of type 'int'")
+        return tuple.__getitem__(self, index)
+
+
 class Playbar:
     def __init__(self):
         self.frame_range = (1.0, 120.0)
         self.playback_range = (1001.0, 1100.0)
 
     def frameRange(self):  # noqa: N802
-        return self.frame_range
+        return Vector2(self.frame_range)
 
     def playbackRange(self):  # noqa: N802
-        return self.playback_range
+        return Vector2(self.playback_range)
 
     def setFrameRange(self, start, end):  # noqa: N802
         self.frame_range = (start, end)

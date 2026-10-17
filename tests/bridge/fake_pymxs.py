@@ -299,6 +299,8 @@ def make_pymxs(year=2025):
 
     def exportFile(path, prompt, selectedOnly=False, using=None):  # noqa: N802,N803
         rt.calls.append(("exportFile", path, selectedOnly, using))
+        if selectedOnly and using == rt.STL_Export:
+            return False  # 3ds Max's STL exporter refuses it (it writes the selection)
         return write_selected(path, using)
 
     def importFile(path, prompt, using=None):  # noqa: N802
