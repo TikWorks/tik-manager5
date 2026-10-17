@@ -30,8 +30,8 @@ integration and the hub. You do not need to install Python or Qt first.
      Tik Manager Affinity launcher for Affinity;
    - **Open Tik Manager Hub** starts the hub.
 
-Start Maya (or another DCC), choose **Tik Manager > Panel** and click **Save New Work**:
-that is your first save. Start the hub later from the Start menu: **Tik Manager Hub**.
+Start Maya (or another DCC), choose **Tik Manager > Tik Manager** to open the hub attached
+to it and click **Save New Work**: that is your first save. Start the hub later from the Start menu: **Tik Manager Hub**.
 
 Good to know:
 
@@ -732,7 +732,9 @@ Signing runs only when the repository has the secrets: `WINDOWS_CERT_PFX` and
 The version comes from one place, `__version__` in `src/tik_manager5/__init__.py`: the wheel,
 the installers' names and their version info all read it.
 
-To work from a source checkout instead, see the README ("Develop").
+To build the packages on your own computer, `make installer` (`make.bat` on Windows) runs
+the same steps; see [Building the packages](guide/packaging.md). To work from a source
+checkout instead, see the README ("Develop").
 
 The documentation starts at `docs/index.md` and reads as it is on GitHub, where the hub's
 Help > Documentation opens it. `mkdocs.yml` builds the same pages as a site
