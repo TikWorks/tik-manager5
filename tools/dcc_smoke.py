@@ -245,7 +245,12 @@ def run():
         elements = published.body.get("elements") or []
         for element in elements:
             path = os.path.join(root, element.get("path", ""))
-            size = os.path.getsize(path) if os.path.exists(path) else None
+            if os.path.isdir(path):  # a bundle: one file per piece
+                size = sum(
+                    os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs
+                )
+            else:
+                size = os.path.getsize(path) if os.path.exists(path) else None
             step(
                 "element %s on disk" % element.get("role"),
                 bool(size),

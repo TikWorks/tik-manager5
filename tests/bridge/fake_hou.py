@@ -78,7 +78,7 @@ class Parm:
         self.expression = expression
 
     def pressButton(self):  # noqa: N802
-        self._node.render()
+        self._node.cook_rop()
 
 
 class _Template:
@@ -168,6 +168,8 @@ READ_PARMS = {
 }
 #: ROP type -> the parameter naming the file it writes.
 ROP_OUTPUTS = {"rop_alembic": "filename", "usdexport": "lopoutput", "rop_geometry": "sopoutput"}
+#: ROP types that are SOPs (``hou.SopNode``): they run through their Execute button.
+SOP_ROPS = ("usdexport",)
 #: Types whose parameters spring up when first asked for.
 OPEN_PARMS = (
     "object_merge",
@@ -325,7 +327,16 @@ class Node:
         self.spare = list(group.templates)
 
     # -- cooking -------------------------------------------------------------------
+    def __getattribute__(self, name):
+        # A SOP-level ROP (usdexport) is a hou.SopNode: no render(), only its Execute button.
+        if name == "render" and object.__getattribute__(self, "type_name") in SOP_ROPS:
+            raise AttributeError("'SopNode' object has no attribute 'render'")
+        return object.__getattribute__(self, name)
+
     def render(self):
+        self.cook_rop()
+
+    def cook_rop(self):
         self.rendered += 1
         self.hou.calls.append(("render", self._path, self.type_name))
         if self.hou.fail_render:

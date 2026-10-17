@@ -167,9 +167,14 @@ def set_frames(rop, frames: Optional[Mapping[str, float]]) -> None:
 
 
 def render(rop, label: str) -> None:
-    """Run ``rop``; a Houdini error becomes a :class:`PluginFailure`."""
+    """Run ``rop``; a Houdini error becomes a :class:`PluginFailure`. A ROP that lives in
+    SOPs (``usdexport``) is a ``hou.SopNode`` with no ``render()``: its Execute button
+    runs it."""
     try:
-        rop.render()
+        if hasattr(rop, "render"):
+            rop.render()
+        else:
+            rop.parm("execute").pressButton()
     except Exception as exc:  # hou.OperationFailed and friends
         text = str(exc).strip() or type(exc).__name__
         raise PluginFailure("%s export failed: %s" % (label, text.splitlines()[0]), text) from exc
