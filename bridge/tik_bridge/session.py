@@ -53,6 +53,7 @@ Python 3.9 syntax. ``tik`` is imported lazily so this module imports in any DCC.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import dataclasses
 import logging
 import os
@@ -1228,7 +1229,8 @@ class Session:
             values.update({k: v for k, v in given.items() if v is not None})
             modified = bool(self.handler.is_modified())
             folder = self.engine.new_preview_folder(ctx.work_version_id)
-            outcome = extract_with(plugin, folder, context.with_settings(values))
+            with _warnings_of("tik_bridge.plugins._preview") as warned:
+                outcome = extract_with(plugin, folder, context.with_settings(values))
             if outcome.state != "ok" or not outcome.elements:
                 _remove_empty(folder)
                 message = outcome.message or "The preview wrote nothing."
@@ -1253,6 +1255,9 @@ class Session:
             int(ctx.number),
             made,
         )
+        if not movies and warned:
+            # The video was asked for but not made: say why instead of only logging it.
+            message += " " + " ".join(warned)
         if modified:
             message += " The scene has unsaved changes: the preview shows them."
         return ActionResult(action, True, message)
@@ -3418,6 +3423,30 @@ def _spawn(args: List[str], env: dict) -> None:
 
 
 _VIDEO = (".mp4", ".mov", ".avi", ".mkv", ".webm")
+
+
+class _Collect(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.lines: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.lines.append(record.getMessage())
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def _warnings_of(name: str):
+    """The warnings logger ``name`` writes inside the block, as a list of lines."""
+    logger = logging.getLogger(name)
+    handler = _Collect()
+    logger.addHandler(handler)
+    try:
+        yield handler.lines
+    finally:
+        logger.removeHandler(handler)
 
 
 def _remove_empty(folder) -> None:

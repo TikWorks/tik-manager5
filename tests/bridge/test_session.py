@@ -982,6 +982,32 @@ def test_create_a_preview_of_the_open_work_version(project, handler):
     assert preview["settings"]["cameras"] == ["shotCam"]
 
 
+def test_a_preview_without_its_movie_says_why(project, handler):
+    import logging
+
+    from tik_manager5 import plugins
+
+    seen = []
+    registry = _preview_registry(seen)
+    extractor = type(registry.get("extractor", "preview", "maya").plugin())
+    original = extractor.extract
+
+    def images_only(self, output_dir, context):
+        elements = original(self, output_dir, context)
+        logging.getLogger("tik_bridge.plugins._preview").warning("No video preview: no ffmpeg.")
+        (Path(output_dir) / "main_review.mp4").unlink()
+        return elements[:1]
+
+    extractor.extract = images_only
+    runner = plugins.PublishRunner(registry, "maya", dcc_handler=handler)
+    session = Session(project["engine"], handler, runner=runner)
+    start(session, project)
+    result = session.create_preview()
+    assert result.ok, (result.message, result.details)
+    assert "(the images)" in result.message
+    assert result.message.endswith("No video preview: no ffmpeg.")
+
+
 def test_a_failed_preview_records_nothing(project, handler):
     from tik_manager5 import plugins
 

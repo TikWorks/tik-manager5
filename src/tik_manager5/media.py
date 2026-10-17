@@ -73,7 +73,8 @@ class MediaError(RuntimeError):
 
 
 def find_ffmpeg(configured: str | None = None) -> str | None:
-    """The ffmpeg to use: ``configured`` (a file or a folder holding it), then the
+    """The ffmpeg to use: ``configured`` (a file, or a folder holding it or a ``bin``
+    folder with it; quotes around it are ignored), then the
     ``TIK_FFMPEG`` environment variable, then a bundled one (an ``ffmpeg`` folder beside
     the running Python, or beside its ``bin`` folder), then ``PATH``. None when there is
     none."""
@@ -83,13 +84,15 @@ def find_ffmpeg(configured: str | None = None) -> str | None:
     # (``/usr/bin``) is the system's, found through PATH like any other.
     bundled = [str(f) for f in (here / "ffmpeg", here.parent / "ffmpeg") if f.is_dir()]
     for candidate in (configured, os.environ.get("TIK_FFMPEG"), *bundled):
-        if not candidate:
+        # Windows' Copy as path wraps the path in quotes.
+        text = str(candidate or "").strip().strip('"').strip("'").strip()
+        if not text:
             continue
-        path = Path(os.path.expandvars(os.path.expanduser(str(candidate))))
-        if path.is_dir():
-            path = path / name
-        if path.is_file():
-            return str(path)
+        path = Path(os.path.expandvars(os.path.expanduser(text)))
+        # A folder may hold ffmpeg itself, or be an ffmpeg download with it under bin.
+        for found in (path / name, path / "bin" / name) if path.is_dir() else (path,):
+            if found.is_file():
+                return str(found)
     return shutil.which("ffmpeg")
 
 

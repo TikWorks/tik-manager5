@@ -25,6 +25,19 @@ def test_find_ffmpeg_prefers_the_setting_then_the_environment(tmp_path, monkeypa
     assert media.find_ffmpeg() is None
 
 
+def test_find_ffmpeg_takes_a_quoted_path_and_a_download_folder(tmp_path, monkeypatch):
+    name = "ffmpeg.exe" if media.sys.platform == "win32" else "ffmpeg"
+    download = tmp_path / "ffmpeg-7.1-full_build"
+    (download / "bin").mkdir(parents=True)
+    (download / "bin" / name).write_text("")
+    monkeypatch.delenv("TIK_FFMPEG", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    found = str(download / "bin" / name)
+    assert media.find_ffmpeg(str(download)) == found  # the folder ffmpeg unzips to
+    assert media.find_ffmpeg(f'"{found}"') == found  # Windows' Copy as path
+    assert media.find_ffmpeg(f'  "{download}"  ') == found
+
+
 def test_without_ffmpeg_the_conversion_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: None)
     with pytest.raises(media.MediaError, match="ffmpeg was not found"):
