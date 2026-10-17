@@ -54,7 +54,13 @@ class FakeCmds:
         self._log("dirmap", (), kwargs)
 
     def add_node(self, name, node_type="transform", referenced=False):
-        self.nodes[name] = {"type": node_type, "referenced": referenced, "attrs": {}}
+        # As Maya: a reference node is created locked.
+        self.nodes[name] = {
+            "type": node_type,
+            "referenced": referenced,
+            "attrs": {},
+            "locked": node_type == "reference",
+        }
 
     # -- file --------------------------------------------------------------
     def file(self, *args, **kwargs):
@@ -149,7 +155,14 @@ class FakeCmds:
 
     def addAttr(self, node, longName, dataType):  # noqa: N802, N803
         assert dataType == "string"
+        if self.nodes[node].get("locked"):
+            raise RuntimeError(f"'{node}' is locked so attributes may not be added to it.")
         self.nodes[node]["attrs"][longName] = [None, False]
+
+    def lockNode(self, node, query=False, lock=None):  # noqa: N802
+        if query:
+            return [self.nodes[node].get("locked", False)]
+        self.nodes[node]["locked"] = lock
 
     def attributeQuery(self, attr, node, exists):  # noqa: N802
         return attr in self.nodes[node]["attrs"]
@@ -312,6 +325,8 @@ def test_stamps_round_trip(maya, tmp_path):
 
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionId"] == ["pub-rig", True]
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["4", True]
+    # Maya's reference node is locked; the stamp goes on and the node is locked again.
+    assert cmds.nodes["rigRN"]["locked"] is True
     assert handler.read_input_stamps() == ["pub-rig", "pub-set"]
     assert sorted(handler.iter_input_stamps()) == [
         ("pub-rig", 4, "rigRN"),

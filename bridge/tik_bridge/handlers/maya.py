@@ -242,11 +242,20 @@ class MayaHandler(DccHandler):
     def _set_locked_string(self, node: str, attr: str, value: str) -> None:
         cmds = _cmds()
         plug = "%s.%s" % (node, attr)
-        if not cmds.attributeQuery(attr, node=node, exists=True):
-            cmds.addAttr(node, longName=attr, dataType="string")
-        cmds.setAttr(plug, lock=False)
-        cmds.setAttr(plug, value, type="string")
-        cmds.setAttr(plug, lock=True)
+        # Maya creates a reference node locked: no attribute can be added to it until it
+        # is unlocked. Unlock it for the stamp and lock it again as it was.
+        node_locked = bool((cmds.lockNode(node, query=True, lock=True) or [False])[0])
+        if node_locked:
+            cmds.lockNode(node, lock=False)
+        try:
+            if not cmds.attributeQuery(attr, node=node, exists=True):
+                cmds.addAttr(node, longName=attr, dataType="string")
+            cmds.setAttr(plug, lock=False)
+            cmds.setAttr(plug, value, type="string")
+            cmds.setAttr(plug, lock=True)
+        finally:
+            if node_locked:
+                cmds.lockNode(node, lock=True)
 
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         self._set_locked_string(node, STAMP_ID_ATTR, str(publish_version_id))
