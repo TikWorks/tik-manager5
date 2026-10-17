@@ -130,6 +130,36 @@ def test_oversized_and_unknown_requests(relay, project_secret):
     assert (status, doc["error"]) == (400, "bad_request")
 
 
+def test_a_refused_body_still_gets_its_answer(relay, project_secret):
+    """Refused before its body was read, a request still gets the refusal: Windows resets a
+    connection closed with unread bytes in it, which lost the answer now and then."""
+    project_id, secret = project_secret
+    raw = b"x" * (protocol.MAX_BODY + 1)
+    headers = {
+        protocol.PROJECT_HEADER: project_id,
+        protocol.SIGNATURE_HEADER: protocol.sign(secret, raw),
+    }
+    for _ in range(40):
+        assert _raw_post(relay.url, "/v1/claim", raw, headers)[0] == 413
+        assert _raw_post(relay.url, "/v1/nothing", b"{}" * 2000, headers)[0] == 404
+
+
+def test_a_refused_body_is_not_read_as_the_next_request(relay, project_secret):
+    """A 404 before the body was read closes the connection: the body must never be taken
+    for the next request on a kept-alive connection."""
+    project_id, secret = project_secret
+    parts = urlsplit(relay.url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    try:
+        conn.request("POST", "/v1/nothing", body=b"GET /v1/health HTTP/1.1\r\n\r\n")
+        response = conn.getresponse()
+        response.read()
+        assert response.status == 404
+        assert response.getheader("Connection", "").lower() == "close"
+    finally:
+        conn.close()
+
+
 def test_abandon(client):
     stream = new_id()
     number = client.claim(stream, "tok")
