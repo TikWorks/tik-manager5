@@ -201,18 +201,22 @@ def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)
 
     claims_dir = root / "claims"
     if claims_dir.is_dir():
-        for name in sorted(os.listdir(claims_dir)):
-            if name.startswith(".") or not (claims_dir / name).is_dir():
-                continue
-            stream_id = decode_component(name)
-            inv.claims[stream_id] = store.list_claims(stream_id)
+        stream_ids = [
+            decode_component(name)
+            for name in sorted(os.listdir(claims_dir))
+            if not name.startswith(".") and (claims_dir / name).is_dir()
+        ]
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="tik-inventory") as pool:
+            inv.claims.update(zip_equal(stream_ids, pool.map(store.list_claims, stream_ids)))
 
     recorded = inv.recorded_numbers()
     for stream_id, claims in sorted(inv.claims.items()):
         numbers = recorded.get(stream_id, set())
         found = {
             (c.number, c.conflicted): c
-            for c in streams.abandoned_claims(store, stream_id, numbers, stale_after=stale_after)
+            for c in streams.abandoned_claims(
+                store, stream_id, numbers, stale_after=stale_after, claims=claims
+            )
         }
         for claim in claims:  # the store already judged these abandoned (older than a day)
             if claim.state == ClaimState.ABANDONED and claim.number not in numbers:

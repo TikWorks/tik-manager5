@@ -99,8 +99,12 @@ def abandoned_claims(
     *,
     stale_after: timedelta = timedelta(hours=1),
     now: datetime | None = None,
+    claims: list[Claim] | None = None,
 ) -> list[Claim]:
     """Claims that will never become a record, marked ``ClaimState.ABANDONED``.
+
+    ``claims``: the stream's claims when the caller already listed them, so they
+    are not read again.
 
     A claim is abandoned when its owner said so (``abandon_claim``), or when it
     is still ``claiming`` with no record of its number and either a higher
@@ -111,7 +115,7 @@ def abandoned_claims(
     now = now or datetime.now(timezone.utc)
     highest_recorded = max(recorded_numbers, default=0)
     out = []
-    for claim in store.list_claims(stream_id):
+    for claim in store.list_claims(stream_id) if claims is None else claims:
         if claim.state == ClaimState.RECORDED or claim.number in recorded_numbers:
             continue
         if claim.state == ClaimState.ABANDONED:

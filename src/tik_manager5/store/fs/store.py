@@ -28,6 +28,7 @@ import time
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ from tik_manager5.core.errors import (
     StoreBusy,
 )
 from tik_manager5.core.ids import id_timestamp_ms, is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record, utc_now
 from tik_manager5.store.fs import atomic
 from tik_manager5.store.fs.conflicts import claim_filename, parse_claim_filename
@@ -257,9 +259,11 @@ class FileStore:
         return docs
 
     def _write_pack(self, folder: Path, docs: list[dict[str, Any]]) -> None:
-        lines = [canonical.dumps(d) for d in docs if is_id(str(d.get("id", "")))]
+        lines = [
+            canonical.dumps(d).rstrip(b"\n") + b"\n" for d in docs if is_id(str(d.get("id", "")))
+        ]
         try:
-            self._replace(folder / _PACK, b"\n".join(lines) + b"\n")
+            self._replace(folder / _PACK, b"".join(lines))
         except (OSError, StoreBusy):
             pass  # a read-only share, or busy: the next scan tries again
 
@@ -340,11 +344,16 @@ class FileStore:
     def list_claims(self, stream_id: str) -> list[Claim]:
         folder = self._claims_dir(stream_id)
         found: list[tuple[int, bool, str, Claim]] = []
-        for name in _listdir(folder):
-            parsed = parse_claim_filename(name)
-            if parsed is None:
-                continue
-            doc = self._read_claim(folder / name, attempts=4)
+        named = [(n, p) for n in _listdir(folder) for p in [parse_claim_filename(n)] if p]
+        # One read per claim: on a share each waits on the network, so a long stream's
+        # claims are read side by side (TM5-25).
+        read = partial(self._read_claim, attempts=4)
+        if len(named) > 1:
+            with ThreadPoolExecutor(max_workers=_READERS, thread_name_prefix="tik-read") as pool:
+                docs = list(pool.map(read, [folder / n for n, _ in named]))
+        else:
+            docs = [read(folder / n) for n, _ in named]
+        for (name, parsed), doc in zip_equal(named, docs):
             if doc is _MISSING:
                 continue
             if not isinstance(doc, dict):
@@ -635,7 +644,7 @@ _READERS = 16
 #: A record folder's pack file, and how many of its records a scan may read one by one
 #: before it rewrites the pack.
 _PACK = ".pack.jsonl"
-_PACK_AFTER = 8
+_PACK_AFTER = 2
 
 
 def _read_pack(path: Path) -> dict[str, dict[str, Any]]:

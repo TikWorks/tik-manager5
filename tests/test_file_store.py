@@ -395,3 +395,31 @@ def test_a_folder_it_cannot_pack_still_reads(root, packing, monkeypatch):
     monkeypatch.setattr(store, "_replace", refuse)
     assert [r.id for r in store.iter_records()] == [rec.id]
     assert not (store.record_path(rec.id).parent / ".pack.jsonl").exists()
+
+
+def test_a_pack_has_one_record_per_line(root):
+    store = FileStore(root, "a")
+    recs = [Record.new("task", None, "arda") for _ in range(40)]
+    for rec in recs:
+        store.put_record(rec)
+    list(store.iter_records())
+    packs = list(root.glob("records/*/*/.pack.jsonl"))
+    assert packs
+    for pack in packs:
+        lines = pack.read_bytes().split(b"\n")
+        assert lines[-1] == b"" and all(lines[:-1])
+
+
+def test_abandoned_claims_use_the_claims_already_listed(root, monkeypatch):
+    from tik_manager5.engine import streams
+
+    store = FileStore(root, "a")
+    store.claim("s", 1, "tok", {"user": "arda"})
+    claims = store.list_claims("s")
+
+    def no_reread(stream_id):
+        raise AssertionError("claims were read again")
+
+    monkeypatch.setattr(store, "list_claims", no_reread)
+    found = streams.abandoned_claims(store, "s", {2}, claims=claims)
+    assert [c.number for c in found] == [1]
