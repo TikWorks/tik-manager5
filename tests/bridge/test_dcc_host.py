@@ -58,6 +58,31 @@ def test_hello_carries_the_dcc_window_for_the_hub_to_sit_on(tmp_path, handler):
         started.stop()
 
 
+def test_hello_says_the_dcc_version_read_on_the_main_thread(tmp_path, handler):
+    """Maya answers cmds.about only on its main thread: the hub got an empty version
+    from the sidecar thread (seen in Maya 2027). The host reads it on the main thread."""
+    main = {"inside": False}
+
+    def in_main(fn):
+        main["inside"] = True
+        try:
+            return fn()
+        finally:
+            main["inside"] = False
+
+    def version():
+        if not main["inside"]:
+            raise RuntimeError("not on the main thread")
+        return "2027"
+
+    handler.get_dcc_version = version
+    started = DccHost(handler, in_main, runtime_dir=str(tmp_path / "rt")).start()
+    try:
+        assert _client(started).call("engine.hello")["dcc"]["version"] == "2027"
+    finally:
+        started.stop()
+
+
 def test_save_increment_publish_load_from_the_hub(host, project, handler):
     client = _client(host)
     handle = client.call("project.open", project_root=str(project["root"]))["handle"]

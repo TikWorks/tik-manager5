@@ -186,6 +186,8 @@ class DccHost:
         self.api = None
         self.server = None
         self.discovery = None
+        #: The DCC's version, read once on its main thread (``dcc_version``).
+        self._dcc_version = None  # type: Optional[str]
 
     # -- life ----------------------------------------------------------------------------
 
@@ -212,6 +214,7 @@ class DccHost:
         from tik_manager5.sidecar.server import SidecarServer
         from tik_manager5.support import logs
 
+        self.dcc_version()  # start() runs on the DCC's main thread: read it here
         try:  # folders of DCCs that crashed or were killed (TM5-44)
             prune_runtime_dirs(os.path.dirname(self.runtime_dir))
         except Exception:  # never stop the DCC from serving the hub
@@ -310,12 +313,20 @@ class DccHost:
             session = self._sessions[handle] = self._session_factory(project.engine, self.handler)
         return session
 
+    def dcc_version(self) -> str:
+        """The DCC's version, read on its main thread: Maya answers ``cmds.about`` only
+        there, and the hub asks from the sidecar's thread. Read once and kept."""
+        if self._dcc_version is None:
+            try:
+                version = self._call_in_main(self.handler.get_dcc_version)
+            except Exception:  # the DCC cannot say; the name is enough
+                version = ""
+            self._dcc_version = str(version or "")
+        return self._dcc_version
+
     def info(self) -> Dict[str, Any]:
         handler = self.handler
-        try:
-            version = handler.get_dcc_version()
-        except Exception:  # the DCC may not answer from this thread; the name is enough
-            version = ""
+        version = self.dcc_version()
         declared = getattr(handler, "capabilities", None)
         try:
             caps = set(declared()) if callable(declared) else set()
