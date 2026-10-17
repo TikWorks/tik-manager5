@@ -9,6 +9,7 @@ so nothing changes.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from PySide6.QtWidgets import QMenu
@@ -28,7 +29,6 @@ MENU_ACTIONS = {
     "Restore": "restore",
     "Rename...": "rename",
     "Promote": "promote_publish_version",
-    "Set live": "set_live_publish_version",
     "Edit notes...": "note",
     "Publish Snapshot...": "publish",
     # Moving, duplicating and ordering structure (TM5-171): Lead and up, not configure.
@@ -44,10 +44,27 @@ MENU_ACTIONS = {
 }
 
 
+def live_action_text(version: dict[str, Any]) -> str:
+    """What moving live to ``version`` is called: a rollback when it is older than the live
+    publish version, else making it live (every publish still moves live to itself)."""
+    number = int(version.get("number") or 0)
+    text = version.get("number_text") or f"v{number:03d}"
+    live = version.get("live_number")
+    if live and number < int(live):
+        return f"Roll back to {text}"
+    return f"Make {text} live"
+
+
+def live_action_text_matches(text: str) -> bool:
+    return bool(re.fullmatch(r"Roll back to v\d+|Make v\d+ live", text))
+
+
 def action_for(text: str) -> str | None:
     text = text.replace("&", "")
     if text.startswith("New task"):
         return "create_task"
+    if live_action_text_matches(text):
+        return "set_live_publish_version"
     return MENU_ACTIONS.get(text)
 
 

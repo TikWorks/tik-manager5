@@ -812,7 +812,7 @@ Use the studio from Step 14 (in Guardrails).
 3. `tik studio approve-plugins` lists it as **pending** and approves it. Publish again: it
    runs. Change one character in the file: it is blocked again until approved again.
    The hub shows the same list in **Settings > Studio > Plugin approval**.
-4. In the hub's Publish tab, right-click a publish version > **Promote**, then **Set live**
+4. In the hub's Publish tab, right-click a publish version > **Promote**, then **Roll back to vNNN**
    on an older one. Right-click > **History...** on the work: each change says who, when
    and on which computer.
 5. In Explorer, open the publish version's folder: its files are **Read-only**

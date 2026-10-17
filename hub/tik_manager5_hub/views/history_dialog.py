@@ -36,7 +36,7 @@ FIELD_TEXT = {
     "status": "Status",
     "tag": "Tags",
     "promoted": "Promoted",
-    "live_set": "Set live",
+    "live_set": "Moved live",
     "thumbnail": "Thumbnail",
     "subproject_type": "Type",
 }

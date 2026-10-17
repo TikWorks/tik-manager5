@@ -2424,6 +2424,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                 {
                     "record": pv.to_dict(),
                     "is_live": live is not None and live.id == pv.id,
+                    "live_number": int(live.body.get("number") or 0) if live is not None else None,
                     "is_promoted": promoted is not None and promoted.id == pv.id,
                     "deleted": index.is_deleted(pv.id),
                     "deleted_info": deleted_info(index, pv.id),

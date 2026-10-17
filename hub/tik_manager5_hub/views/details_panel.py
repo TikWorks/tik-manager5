@@ -29,6 +29,7 @@ from tik_manager5.media import VIDEO_EXTENSIONS
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.dccs import display_name, has_scene_for, normalise_dcc
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.access_gate import live_action_text
 from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
 from tik_manager5_hub.views.thumbnail_tools import is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
@@ -528,8 +529,11 @@ class DetailsPanel(QFrame):
                 if not reference:
                     set_role(button, "primary")
                 buttons.addWidget(button, 1)
-        live = QPushButton("Set live")
-        live.setToolTip("Consumers that follow the live publish get this version.")
+        live = QPushButton(live_action_text(version))
+        live.setToolTip(
+            "Everything that follows the live publish gets this version until the next "
+            "publish moves live forward again."
+        )
         live.setEnabled(not version.get("is_live") and not version.get("deleted"))
         live.clicked.connect(lambda: self.set_live_requested.emit(version))
         buttons.addWidget(live, 1)

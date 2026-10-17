@@ -465,3 +465,14 @@ def test_publish_snapshot_from_the_details(window, project, dialogs):
         published["record"]["body"]["snapshot"]["source"] == version["record"]["body"]["scene_path"]
     )
     assert window.status_text.text().endswith(f"as a snapshot of v{version['number']:03d}.")
+
+
+def test_moving_live_back_is_called_a_rollback():
+    from tik_manager5_hub.views.access_gate import action_for, live_action_text
+
+    older = {"number": 3, "number_text": "v003", "live_number": 5}
+    newer = {"number": 6, "number_text": "v006", "live_number": 5}
+    assert live_action_text(older) == "Roll back to v003"
+    assert live_action_text(newer) == "Make v006 live"
+    assert action_for("Roll back to v003") == "set_live_publish_version"
+    assert action_for("Make v006 live") == "set_live_publish_version"

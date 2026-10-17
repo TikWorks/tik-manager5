@@ -42,6 +42,7 @@ from tik_manager5_hub.dccs import (
 )
 from tik_manager5_hub.owner import set_owner
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.access_gate import live_action_text
 from tik_manager5_hub.views.bundle_dialog import BundleDialog
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm, name_problem
@@ -1194,7 +1195,7 @@ class VersionActions:
                 menu.addAction("Work from Publish...", lambda: self.work_from_publish(version))
                 menu.addAction("Open Read-only", lambda: self.open_read_only(version))
                 menu.addSeparator()
-            live = menu.addAction("Set live", lambda: self.set_live(version))
+            live = menu.addAction(live_action_text(version), lambda: self.set_live(version))
             live.setEnabled(not version.get("is_live") and not deleted)
             promote = menu.addAction("Promote", lambda: self.promote(version))
             promote.setEnabled(not version.get("is_promoted") and not deleted)
