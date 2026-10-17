@@ -1495,6 +1495,15 @@ def work_name_for(path: str) -> str:
     return name or "file"
 
 
+def dcc_gone(api: Any, failures: int) -> bool:
+    """Whether the DCC behind ``api`` is gone: its process has exited, or (process not
+    known) it has not answered three times in a row."""
+    from tik_manager5.sidecar.discovery import pid_alive
+
+    pid = int(getattr(api, "dcc_pid", 0) or 0)
+    return not pid_alive(pid) if pid else failures >= 3
+
+
 class DccActions:
     def attach_dcc(self: MainWindow) -> None:
         """Show the DCC bar, stay in front of the DCC, and follow its scene."""
@@ -1520,8 +1529,19 @@ class DccActions:
         api = self.api
         seq = {"value": int((self.dcc_state or {}).get("seq") or 0)}
 
+        failures = {"count": 0}
+
         def step():
-            woke = api.raw("dcc.wait", since=seq["value"], timeout_ms=POLL_MS)
+            try:
+                woke = api.raw("dcc.wait", since=seq["value"], timeout_ms=POLL_MS)
+            except HubError as exc:
+                if exc.type != "DccUnreachable":
+                    raise
+                failures["count"] += 1
+                if dcc_gone(api, failures["count"]):
+                    return {"gone": True}
+                raise
+            failures["count"] = 0
             changed = woke.get("seq", seq["value"]) != seq["value"]
             seq["value"] = woke.get("seq", seq["value"])
             if changed or woke.get("raise"):
@@ -1529,6 +1549,10 @@ class DccActions:
             return None
 
         def deliver(woke):
+            if woke.get("gone"):
+                if self.api is api:  # not after it already detached
+                    self.dcc_gone()
+                return
             if woke["raise"]:
                 self.bring_to_front()
             if woke["changed"]:
@@ -1536,6 +1560,15 @@ class DccActions:
 
         if self.live_updates:
             self._dcc_poller = Poller(self.background, step, deliver).start()
+
+    def dcc_gone(self: MainWindow) -> None:
+        """The DCC this hub follows has exited (or crashed). A hub the DCC opened closes
+        with it; a hub that launched the DCC works on its own again (TM5-44)."""
+        self.stop_dcc()
+        if getattr(self, "_own_api", None) is not None:
+            self.detach_launched_dcc()
+            return
+        self.close()
 
     def own_by_dcc(self: MainWindow) -> bool:
         """Make the DCC's main window this window's owner (call once the window exists)."""

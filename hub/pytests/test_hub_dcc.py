@@ -665,3 +665,52 @@ def test_works_menus_follow_the_tab_and_the_dcc(maya_window):
     window.settle()
     texts = [a.text() for a in window.build_work_menu(work).actions()]
     assert not any(t.startswith("Ingest Version") for t in texts)
+
+
+def test_a_hub_the_dcc_opened_closes_when_the_dcc_dies(qtbot, settings, tmp_path):
+    """A Maya that crashes or is killed takes its hub with it (TM5-44): the hub notices
+    the process is gone instead of showing "Maya" as connected forever."""
+    import subprocess
+    import sys
+
+    from conftest import SAMPLE, _env
+    from tik_manager5_hub.api import connect_dcc
+    from tik_manager5_hub.main_window import MainWindow
+
+    runtime = tmp_path / "maya-runtime"
+    runtime.mkdir()
+    process = subprocess.Popen(
+        [sys.executable, str(SAMPLE), "maya", str(runtime)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=_env(),
+    )
+    assert process.stdout.readline()
+    api = connect_dcc(str(runtime))
+    assert api.dcc_pid == process.pid
+    win = MainWindow(api, settings)
+    qtbot.addWidget(win)
+    win.show()
+    win.attach_dcc()
+    try:
+        process.kill()  # no clean exit: its discovery file stays behind
+        process.wait(timeout=20)
+        qtbot.waitUntil(lambda: not win.isVisible(), timeout=30000)
+        assert win._dcc_poller is None
+    finally:
+        win.stop_dcc()
+        win.background.shutdown()
+
+
+def test_dcc_gone_needs_the_process_to_be_gone():
+    import os
+
+    from tik_manager5_hub.actions import dcc_gone
+
+    class Api:
+        dcc_pid = os.getpid()
+
+    assert not dcc_gone(Api, 10)  # alive: only busy
+    Api.dcc_pid = 0
+    assert not dcc_gone(Api, 2) and dcc_gone(Api, 3)  # pid unknown: three misses

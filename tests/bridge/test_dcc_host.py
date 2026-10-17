@@ -265,3 +265,36 @@ def test_a_dcc_the_hub_launched_serves_it_from_the_launch_folder(tmp_path, handl
     monkeypatch.setenv("TIK_TASK_ID", "task-1")
     assert launch_focus("") == "task-1"  # the hub opened from it shows the task
     assert launch_focus("/shots/a.ma") is None  # a scene says where it is itself
+
+
+def test_runtime_folders_of_dead_dccs_are_pruned(tmp_path, handler, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    from tik_bridge import dcc_host
+    from tik_manager5.sidecar.discovery import pid_alive
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    assert not pid_alive(gone.pid) and pid_alive(os.getpid())
+    base = tmp_path / "dcc"
+    dead = base / f"maya-{gone.pid}"
+    dead.mkdir(parents=True)
+    (dead / "sidecar.json").write_text("{}")
+    (base / f"nuke-{gone.pid}").mkdir()  # an empty one a clean exit left
+    alive = base / f"houdini-{os.getpid()}"
+    alive.mkdir()
+    kept = base / f"blender-{gone.pid}"
+    kept.mkdir()
+    (kept / "notes.txt").write_text("not ours")  # something we did not write: left alone
+    (base / "odd").mkdir()
+
+    host = DccHost(handler, runtime_dir=str(base / f"maya-{os.getpid()}")).start()
+    try:
+        names = sorted(p.name for p in base.iterdir())
+        assert names == sorted([alive.name, kept.name, "odd", f"maya-{os.getpid()}"])
+    finally:
+        host.stop()
+    assert not (base / f"maya-{os.getpid()}").exists()  # its own folder goes on stop
+    assert dcc_host.prune_runtime_dirs(str(tmp_path / "missing")) == 0

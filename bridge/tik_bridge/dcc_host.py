@@ -29,7 +29,7 @@ from tik_bridge.session import ActionResult, Session
 
 LOG = logging.getLogger(__name__)
 
-__all__ = ["DccHost", "DCC_METHODS", "result_dict", "runtime_dir_for"]
+__all__ = ["DccHost", "DCC_METHODS", "prune_runtime_dirs", "result_dict", "runtime_dir_for"]
 
 #: The ``dcc.*`` method names, in the order ``engine.describe`` lists them.
 DCC_METHODS = (
@@ -96,6 +96,38 @@ def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
 
     base = os.path.dirname(str(discovery_path()))
     return os.path.join(base, "dcc", "%s-%d" % (dcc or "dcc", pid or os.getpid()))
+
+
+def prune_runtime_dirs(base: Optional[str] = None) -> int:
+    """Remove the runtime folders of DCCs that are no longer running (a DCC that crashed or
+    was killed never removes its own). A folder is removed only when its name ends in a
+    process id that is gone and it holds nothing but discovery files. Returns how many."""
+    import re
+
+    from tik_manager5.sidecar.discovery import DISCOVERY_NAME, discovery_path, pid_alive
+
+    root = base or os.path.join(os.path.dirname(str(discovery_path())), "dcc")
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    removed = 0
+    for name in names:
+        match = re.match(r"^.+-(\d+)$", name)
+        if not match or int(match.group(1)) == os.getpid() or pid_alive(int(match.group(1))):
+            continue
+        folder = os.path.join(root, name)
+        try:
+            entries = os.listdir(folder)
+            if any(e != DISCOVERY_NAME and not e.endswith(".tmp") for e in entries):
+                continue
+            for entry in entries:
+                os.unlink(os.path.join(folder, entry))
+            os.rmdir(folder)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def result_dict(result: ActionResult) -> Dict[str, Any]:
@@ -180,6 +212,10 @@ class DccHost:
         from tik_manager5.sidecar.server import SidecarServer
         from tik_manager5.support import logs
 
+        try:  # folders of DCCs that crashed or were killed (TM5-44)
+            prune_runtime_dirs(os.path.dirname(self.runtime_dir))
+        except Exception:  # never stop the DCC from serving the hub
+            LOG.debug("could not prune old runtime folders", exc_info=True)
         # Each DCC writes its own log file (maya.jsonl, houdini.jsonl...), never one the
         # hub or another DCC writes (TM5-162). The DCC's own logging is left alone.
         logs.setup(self.handler.name, logs.user_level())
@@ -216,6 +252,10 @@ class DccHost:
         server.close()
         if self.discovery:
             remove_discovery(Path(self.discovery), server.token)
+            try:  # this process's own folder goes with it
+                os.rmdir(os.path.dirname(self.discovery))
+            except OSError:
+                pass
         for session in self._sessions.values():
             session.close()
         self._sessions.clear()

@@ -27,6 +27,7 @@ __all__ = [
     "default_runtime_dir",
     "discovery_path",
     "ensure_private_dir",
+    "pid_alive",
     "write_discovery",
     "read_discovery",
     "remove_discovery",
@@ -111,5 +112,35 @@ def remove_discovery(path: Path, token: str) -> bool:
     try:
         os.unlink(path)
     except FileNotFoundError:
+        return False
+    return True
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether process ``pid`` still runs on this machine. Unknown (a permission error)
+    counts as alive: only a process known to be gone is treated as gone."""
+    if pid <= 0:
+        return False
+    if _IS_WINDOWS:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return kernel32.GetLastError() == 5  # ERROR_ACCESS_DENIED: it exists
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
         return False
     return True

@@ -43,6 +43,8 @@ class HubApi:
         self.handle: str | None = None
         self.project: dict[str, Any] | None = None
         self.dcc: dict[str, Any] | None = None
+        #: The process id of the DCC serving this API (0: not a DCC, or not known).
+        self.dcc_pid = 0
         self._lock = threading.Lock()
 
     # -- calls ---------------------------------------------------------------------------
@@ -120,8 +122,13 @@ def local_api(principal=None, cache_dir=None) -> HubApi:
 def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
     """The sidecar a DCC serves, found through the discovery file in ``runtime_dir``."""
     from tik_manager5.sidecar.client import SidecarClient, SidecarRpcError, SidecarTransportError
+    from tik_manager5.sidecar.discovery import read_discovery
 
     client = SidecarClient.from_discovery(runtime_dir, timeout=timeout)
+    try:
+        pid = int(read_discovery(runtime_dir).get("pid") or 0)
+    except (OSError, ValueError, TypeError):
+        pid = 0
 
     def transport(method: str, params: dict[str, Any]) -> Any:
         try:
@@ -132,5 +139,6 @@ def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
             raise HubError(f"The DCC stopped answering ({exc.message}).", "DccUnreachable") from exc
 
     api = HubApi(transport, remote=True)
+    api.dcc_pid = pid  # to tell a DCC that is gone from one that is busy (TM5-44)
     api.hello()
     return api
