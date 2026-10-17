@@ -40,9 +40,9 @@ from tik_manager5.core.errors import (
     RecordExists,
     RecordNotFound,
     RecordNotReady,
+    StoreBusy,
 )
 from tik_manager5.core.ids import id_timestamp_ms, is_id
-from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record, utc_now
 from tik_manager5.store.fs import atomic
 from tik_manager5.store.fs.conflicts import claim_filename, parse_claim_filename
@@ -213,8 +213,9 @@ class FileStore:
         return Record.from_dict(data)
 
     def iter_records(self, kind: str | None = None) -> Iterator[Record]:
-        # One file per record: on a share each read waits on the network, so reads run
-        # side by side in batches. Order is still listing order.
+        # One file per record: on a share each read waits on the network, so folders are
+        # read side by side, and a folder's pack (see ``_scan_folder``) saves reading its
+        # files one by one. Order is still listing order.
         base = self._root / "records"
         folders = [
             base / month / shard for month in _listdir(base) for shard in _listdir(base / month)
@@ -222,22 +223,45 @@ class FileStore:
         if not folders:
             return
         with ThreadPoolExecutor(max_workers=_READERS, thread_name_prefix="tik-read") as pool:
-            paths = [
-                folder / name
-                for folder, names in zip_equal(folders, pool.map(_listdir, folders))
-                for name in names
-                if name.endswith(".json")
-            ]
-            for start in range(0, len(paths), _READ_BATCH):
-                batch = paths[start : start + _READ_BATCH]
-                for raw in pool.map(_read_or_none, batch):
-                    if raw is None:
-                        continue
-                    data = _load_json(raw)
-                    if not isinstance(data, dict):
-                        continue  # still being written; the next scan will see it
+            for docs in pool.map(self._scan_folder, folders):
+                for data in docs:
                     if kind is None or data.get("kind") == kind:
                         yield Record.from_dict(data)
+
+    def _scan_folder(self, folder: Path) -> list[dict[str, Any]]:
+        """Every readable record in one shard folder, in listing order.
+
+        Records are write-once, so a copy of a folder's records in one file (its pack,
+        ``.pack.jsonl``) stays true for good. Opening a big project from a share then
+        costs one read per folder instead of one per record (TM5-25). The record files
+        stay the truth: a pack entry is used only for a file the listing shows, under
+        the id the file is named by, and a record missing from the pack is read from
+        its file. A scan that had to read ``_PACK_AFTER`` or more files rewrites the
+        pack; two scans doing that at once both write a true pack, and either one wins.
+        """
+        names = [n for n in _listdir(folder) if n.endswith(".json")]
+        packed = _read_pack(folder / _PACK)
+        docs: list[dict[str, Any]] = []
+        unpacked = 0
+        for name in names:
+            data = packed.get(name[: -len(".json")])
+            if data is None:
+                raw = _read_or_none(folder / name)
+                data = _load_json(raw) if raw is not None else None
+                if not isinstance(data, dict):
+                    continue  # still being written; the next scan will see it
+                unpacked += 1
+            docs.append(data)
+        if unpacked >= _PACK_AFTER:
+            self._write_pack(folder, docs)
+        return docs
+
+    def _write_pack(self, folder: Path, docs: list[dict[str, Any]]) -> None:
+        lines = [canonical.dumps(d) for d in docs if is_id(str(d.get("id", "")))]
+        try:
+            self._replace(folder / _PACK, b"\n".join(lines) + b"\n")
+        except (OSError, StoreBusy):
+            pass  # a read-only share, or busy: the next scan tries again
 
     # Claims ----------------------------------------------------------------
     def _claims_dir(self, stream_id: str) -> Path:
@@ -606,9 +630,26 @@ class FileStore:
         return out
 
 
-#: Reads in flight at once when scanning every record (``iter_records``).
+#: Folders read at once when scanning every record (``iter_records``).
 _READERS = 16
-_READ_BATCH = 512
+#: A record folder's pack file, and how many of its records a scan may read one by one
+#: before it rewrites the pack.
+_PACK = ".pack.jsonl"
+_PACK_AFTER = 8
+
+
+def _read_pack(path: Path) -> dict[str, dict[str, Any]]:
+    """A folder's packed records by id; empty when there is no pack or it is unreadable."""
+    try:
+        raw = atomic.read_bytes_shared(path)
+    except OSError:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for line in raw.splitlines():
+        data = _load_json(line)
+        if isinstance(data, dict) and isinstance(data.get("id"), str):
+            out[data["id"]] = data
+    return out
 
 
 def _read_or_none(path: Path) -> bytes | None:

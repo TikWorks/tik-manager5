@@ -11,12 +11,14 @@ import argparse
 import os
 from collections import defaultdict
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
 from tik_manager5.core.errors import RecordNotReady, SchemaTooNew, TikError
 from tik_manager5.core.ids import is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import METADATA_DIR, Principal, actor_for, streams
 from tik_manager5.store.fs import FileStore
@@ -161,34 +163,41 @@ def _walk_files(base: Path) -> Iterable[Path]:
                 yield Path(dirpath) / name
 
 
+def _read_record(store: FileStore, path: Path) -> Record | tuple[str, str]:
+    """The record a file holds, or ``(key, reason)`` for one that cannot be read."""
+    rid = path.stem
+    if not is_id(rid):
+        return ("", "not a record file name")
+    try:
+        record = store.get_record(rid)
+    except RecordNotReady:
+        return (rid, "empty or half-written")
+    except SchemaTooNew as exc:
+        return (rid, str(exc))
+    except (TikError, ValueError, KeyError, TypeError) as exc:
+        return (rid, f"invalid record: {exc}")
+    if record.id != rid:
+        return (rid, f"file holds record {record.id}")
+    return record
+
+
 def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)) -> Inventory:
     inv = Inventory()
     root = store.root
     # Events first: a record written during the walk is then found by the walk.
     inv.events = store.read_events()
 
-    for path in _walk_files(root / "records"):
-        if path.suffix != ".json":
-            continue
-        rid = path.stem
-        if not is_id(rid):
-            inv.unreadable[str(path.relative_to(root))] = "not a record file name"
-            continue
-        try:
-            record = store.get_record(rid)
-        except RecordNotReady:
-            inv.unreadable[rid] = "empty or half-written"
-            continue
-        except SchemaTooNew as exc:
-            inv.unreadable[rid] = str(exc)
-            continue
-        except (TikError, ValueError, KeyError, TypeError) as exc:
-            inv.unreadable[rid] = f"invalid record: {exc}"
-            continue
-        if record.id != rid:
-            inv.unreadable[rid] = f"file holds record {record.id}"
-            continue
-        inv.records[rid] = record
+    # One read per record file: on a share each waits on the network, so they run
+    # side by side (TM5-25). Results keep the walk's order.
+    paths = [p for p in _walk_files(root / "records") if p.suffix == ".json"]
+    with ThreadPoolExecutor(max_workers=16, thread_name_prefix="tik-inventory") as pool:
+        for path, found in zip_equal(paths, pool.map(lambda p: _read_record(store, p), paths)):
+            if isinstance(found, Record):
+                inv.records[path.stem] = found
+            elif path.stem == found[0]:
+                inv.unreadable[found[0]] = found[1]
+            else:
+                inv.unreadable[str(path.relative_to(root))] = found[1]
 
     claims_dir = root / "claims"
     if claims_dir.is_dir():

@@ -303,3 +303,95 @@ def test_actor_case_is_kept_apart(root):
 def test_empty_actor_is_rejected(root):
     with pytest.raises(ValueError):
         FileStore(root, "")
+
+
+# Record packs (TM5-25) -----------------------------------------------------
+@pytest.fixture
+def packing(monkeypatch):
+    from tik_manager5.store.fs import store as store_mod
+
+    monkeypatch.setattr(store_mod, "_PACK_AFTER", 1)
+    return store_mod
+
+
+def _counting_reads(monkeypatch, store_mod):
+    reads = []
+    real = store_mod._read_or_none
+
+    def counted(path):
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(store_mod, "_read_or_none", counted)
+    return reads
+
+
+def test_a_scan_packs_each_folder_and_the_next_scan_reads_the_pack(root, packing, monkeypatch):
+    store = FileStore(root, "a")
+    recs = [Record.new("task", None, "arda") for _ in range(20)]
+    for rec in recs:
+        store.put_record(rec)
+    expected = sorted(r.id for r in recs)
+    assert sorted(r.id for r in store.iter_records()) == expected
+    for rec in recs:
+        assert (store.record_path(rec.id).parent / ".pack.jsonl").is_file()
+
+    reads = _counting_reads(monkeypatch, packing)
+    again = list(FileStore(root, "b").iter_records())
+    assert sorted(r.id for r in again) == expected and reads == []
+    assert {r.id: r.to_dict() for r in again} == {r.id: r.to_dict() for r in recs}
+
+
+def test_a_record_written_after_the_pack_is_read_from_its_file(root, packing, monkeypatch):
+    store = FileStore(root, "a")
+    first = Record.new("task", None, "arda")
+    store.put_record(first)
+    list(store.iter_records())
+    later = Record.new("task", None, "arda")
+    store.put_record(later)
+    reads = _counting_reads(monkeypatch, packing)
+    assert {r.id for r in store.iter_records()} == {first.id, later.id}
+    assert reads == [store.record_path(later.id)]
+
+
+def test_a_pack_never_brings_back_a_record_whose_file_is_gone(root, packing):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+    list(store.iter_records())
+    store.record_path(rec.id).unlink()
+    assert list(store.iter_records()) == []
+
+
+def test_a_pack_entry_counts_only_under_its_own_file_name(root, packing):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+    folder = store.record_path(rec.id).parent
+    impostor = Record.new("task", None, "mallory").to_dict()
+    (folder / ".pack.jsonl").write_bytes(b"not json\n" + canonical.dumps(impostor) + b"\n")
+    assert [r.id for r in store.iter_records()] == [rec.id]
+
+
+def test_a_half_written_record_stays_out_of_the_pack(root, packing):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+    half = store.record_path(rec.id).with_name(f"{new_id()}.json")
+    half.write_bytes(b'{"kind":"task","id":"')
+    assert [r.id for r in store.iter_records()] == [rec.id]
+    pack = (half.parent / ".pack.jsonl").read_bytes()
+    assert half.stem.encode() not in pack
+
+
+def test_a_folder_it_cannot_pack_still_reads(root, packing, monkeypatch):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+
+    def refuse(path, data):
+        raise PermissionError(13, "read-only share")
+
+    monkeypatch.setattr(store, "_replace", refuse)
+    assert [r.id for r in store.iter_records()] == [rec.id]
+    assert not (store.record_path(rec.id).parent / ".pack.jsonl").exists()
