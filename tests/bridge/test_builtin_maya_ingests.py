@@ -475,7 +475,8 @@ def test_alembic_reference_makes_a_gpu_cache(registry, maya, handler, tmp_path):
     _ingest(registry, "alembic", _request(path, "alembic", mode="reference"), handler)
     types_made = [c[1][0] for c in maya._calls("createNode")]
     assert types_made == ["transform", "gpuCache"]
-    assert maya.nodes["crowd:crowdCacheShape"]["attrs"]["cacheFileName"][0] == str(path)
+    # Maya takes forward slashes on every platform.
+    assert maya.nodes["crowd:crowdCacheShape"]["attrs"]["cacheFileName"][0] == path.as_posix()
     assert maya.nodes["crowd:crowdCacheShape"]["parent"] == "crowd:crowd"
     assert handler.stamps == {"|crowd:crowd": ("pv-1", 3)}
     assert "AbcImport" not in maya.loaded and "gpuCache" in maya.loaded

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tik_manager5.engine.errors import BatchRefused
@@ -162,7 +164,7 @@ def test_publish_versions_details(api, opened, tmp_path):
         }
     ]
     # The work version's thumbnail is kept in the package (TM5-167).
-    assert first["thumbnail_path"].endswith("v001/thumbnail.jpg")
+    assert Path(first["thumbnail_path"]).as_posix().endswith("v001/thumbnail.jpg")
     assert result["stable"] == {}
     # Its input is no longer the live publish version: the lists badge it (TM5-173).
     assert (first["out_of_date"], second["out_of_date"]) == (0, 1)

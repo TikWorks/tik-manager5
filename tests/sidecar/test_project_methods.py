@@ -411,6 +411,7 @@ def test_a_drive_root_or_the_home_folder_never_becomes_a_project(tmp_path, monke
 
     assert check_adopt_folder(Path(tmp_path.anchor), "Root").code == "drive_root"
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # where Windows looks for "~"
     assert check_adopt_folder(tmp_path, "Home").code == "home_folder"
     assert check_adopt_folder(tmp_path / "missing", "X").code == "folder_missing"
 

@@ -10,6 +10,7 @@ from tik_manager5.core.errors import (
     PointerConflict,
     StoreBusy,
 )
+from tik_manager5.core.paths import current_system
 from tik_manager5.engine import Principal, streams
 from tik_manager5.engine.errors import DccMismatch
 from tik_manager5.engine.work_versions import latest_pointer
@@ -347,8 +348,13 @@ def test_context_for_path_through_path_roots(engine, shot, tmp_path):
     elsewhere = f"/mnt/elsewhere/{tmp_path.name}/{scene}"
     on_windows = f"P:\\Projects\\{tmp_path.name}\\{scene}".replace("/", "\\")
     assert engine.context_for_path(elsewhere) is None
-    engine.set_setting("paths", "linux", f"{tmp_path.parent};/mnt/elsewhere")
-    engine.set_setting("paths", "windows", "P:/Projects")
+    # This machine's OS holds the real folder; the other OS holds the foreign mount.
+    if current_system() == "windows":
+        engine.set_setting("paths", "windows", f"{tmp_path.parent};P:/Projects")
+        engine.set_setting("paths", "linux", "/mnt/elsewhere")
+    else:
+        engine.set_setting("paths", "linux", f"{tmp_path.parent};/mnt/elsewhere")
+        engine.set_setting("paths", "windows", "P:/Projects")
     assert engine.root_map().local == str(tmp_path.parent).replace("\\", "/")
     assert engine.context_for_path(elsewhere).work_version_id == v1.id
     assert engine.context_for_path(on_windows).work_version_id == v1.id

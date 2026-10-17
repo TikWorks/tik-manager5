@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from tik_manager5.cli import main
+from tik_manager5.engine.protect import unprotect
 
 
 def _run(capsys, *argv):
@@ -55,6 +56,9 @@ def test_deps_records_ingests_and_lists_the_closure(tmp_path, capsys):
     assert "1 dependencies" in out and str(root / pv.body["elements"][0]["path"]) in out
     code, out, _ = _run(capsys, "deps", "closure", root, anim_wv.id, "--verify")
     assert code == 0 and "ok " in out
+    unprotect(
+        root / pv.body["elements"][0]["path"]
+    )  # read-only (TM5-125); Windows will not delete it otherwise
     (root / pv.body["elements"][0]["path"]).unlink()
     code, out, _ = _run(capsys, "deps", "closure", root, anim_wv.id, "--verify")
     assert code == 1 and "PROBLEM missing on disk" in out

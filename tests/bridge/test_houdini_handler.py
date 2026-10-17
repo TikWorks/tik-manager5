@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -282,7 +283,8 @@ def test_export_selection_builds_a_hip_through_hython(hou, tmp_path, monkeypatch
     assert handler.save_selection(str(target)) == str(target)
     assert saved[0][:2] == ("/obj/geo1", ["/obj/geo1/scatter1", "/obj/geo1/null1"])
     hython, script, spec = runs[0]
-    assert hython == "/opt/hfs20.5/bin/hython" and "loadItemsFromFile" in script
+    exe = "hython.exe" if sys.platform == "win32" else "hython"
+    assert hython == os.path.join("/opt/hfs20.5", "bin", exe) and "loadItemsFromFile" in script
     assert spec["chain"] == [["/obj/geo1", "geo"]] and spec["parent"] == "/obj/geo1"
     assert spec["fps"] == 24.0 and spec["target"] == str(target).replace("\\", "/")
     assert not Path(saved[0][2]).exists()  # the temporary items file is gone

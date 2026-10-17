@@ -277,7 +277,10 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     env = dccs.launch_env("/proj", base={"ZBRUSH_PLUGIN_PATH": "/studio"}, dcc="zbrush")
     folders = env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)
-    assert folders[0].endswith(os.path.join("tik", "zbrush")) and folders[1] == "/studio"
+    # Windows keeps it under %LOCALAPPDATA%\Tik; its paths ignore case.
+    plugin_folder = os.path.normcase(folders[0])
+    assert plugin_folder.endswith(os.path.normcase(os.path.join("tik", "zbrush")))
+    assert folders[1] == "/studio"
     again = dccs.launch_env("/proj", base=env, dcc="zbrush")
     assert again["ZBRUSH_PLUGIN_PATH"] == env["ZBRUSH_PLUGIN_PATH"]
     assert "ZBRUSH_PLUGIN_PATH" not in dccs.launch_env("/proj", base={}, dcc="maya")

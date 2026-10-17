@@ -156,6 +156,7 @@ def test_verify_detects_tampered_and_missing_package_files(project, capsys):
     unprotect(tampered)  # published files are read-only (TM5-125); someone forces it
     tampered.write_bytes(b"tampered")
     package2 = root / geo2.body["elements"][0]["path"].rsplit("/", 1)[0]
+    unprotect(package2 / MANIFEST_NAME)  # read-only (TM5-125); Windows will not delete it otherwise
     (package2 / MANIFEST_NAME).unlink()
     code, out, _ = _run(capsys, "verify", root)
     assert code == 1

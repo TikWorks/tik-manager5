@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import stat
+import sys
 
 import pytest
 
@@ -92,11 +93,14 @@ def test_published_files_are_read_only(engine, versions, tmp_path):
     for path in files:
         assert not path.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
     assert writable_files(package) == []
-    # Unprotect gives back only the owner's write bit, never 0o777.
+    # Unprotect gives back only the owner's write bit, never 0o777. Windows has one
+    # read-only attribute for everyone, so there a writable file always reads 0o666.
     unprotect(files[0])
-    assert stat.S_IMODE(files[0].stat().st_mode) & 0o777 == (
-        stat.S_IMODE(files[0].stat().st_mode) & 0o755
-    )
+    mode = stat.S_IMODE(files[0].stat().st_mode)
+    if sys.platform == "win32":
+        assert mode & stat.S_IWUSR
+    else:
+        assert mode & 0o777 == mode & 0o755
     assert writable_files(package) == [files[0]]
     assert protect_tree(package) == [] and writable_files(package) == []
 

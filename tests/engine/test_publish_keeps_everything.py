@@ -70,6 +70,9 @@ def test_the_manifest_keeps_each_folders_hash_tree(engine, shot):
     ]
     unprotect(package / "textures" / "hero" / "albedo.png")  # read-only (TM5-125)
     (package / "textures" / "hero" / "albedo.png").write_text("changed")
+    unprotect(
+        package / "textures" / "flicker.0002.png"
+    )  # read-only (TM5-125); Windows will not delete it otherwise
     (package / "textures" / "flicker.0002.png").unlink()
     problems = engine.verify_publish_version(pv.id)
     assert "textures: flicker.0002.png is missing" in problems

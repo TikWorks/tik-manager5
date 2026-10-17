@@ -15,6 +15,7 @@ import pytest
 from tik_manager5.core.annotations import input_field
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.plugins.api import ExtractedElement
 
 from .conftest import ANIL, FakeSceneHandler
@@ -283,6 +284,9 @@ def test_the_closure_reaches_every_dependency_once_with_its_files(engine, shot, 
 
     checked = engine.dependency_closure(anim.id, verify=True)
     assert all(f["ok"] for f in checked["files"]) and checked["totals"]["problems"] == 0
+    unprotect(
+        tmp_path / model_file["path"]
+    )  # read-only (TM5-125); Windows will not delete it otherwise
     (tmp_path / model_file["path"]).unlink()
     broken = engine.dependency_closure(anim.id, verify=True)
     (bad,) = [f for f in broken["files"] if not f["ok"]]
@@ -368,6 +372,9 @@ def test_dependency_problems_for_a_headless_run(engine, shot, assets, tmp_path):
     anim, rig = assets["anim"], assets["rig_v1"]
     engine.record_ingest(anim.id, rig.id, route="dcc.import")
     assert dependency_problems(engine, anim.id) == []
+    unprotect(
+        tmp_path / rig.body["elements"][0]["path"]
+    )  # read-only (TM5-125); Windows will not delete it otherwise
     (tmp_path / rig.body["elements"][0]["path"]).unlink()
     (problem,) = dependency_problems(engine, anim.id)
     assert problem.startswith("dependency file missing: ")
