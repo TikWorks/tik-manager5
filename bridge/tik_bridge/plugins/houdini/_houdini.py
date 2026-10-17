@@ -49,10 +49,12 @@ def handler(context: Optional[PluginContext] = None):
 
 def get_ranges() -> List[float]:
     """``[animation start, min, max, animation end]`` of the playbar."""
+    from tik_bridge.handlers.houdini import pair
+
     playbar = hou().playbar
-    start, end = playbar.frameRange()[:2]
-    low, high = playbar.playbackRange()[:2]
-    return [float(start), float(low), float(high), float(end)]
+    start, end = pair(playbar.frameRange())
+    low, high = pair(playbar.playbackRange())
+    return [start, low, high, end]
 
 
 def fill_frame_defaults(values: Dict[str, Any]) -> Dict[str, Any]:
@@ -165,9 +167,14 @@ def set_frames(rop, frames: Optional[Mapping[str, float]]) -> None:
 
 
 def render(rop, label: str) -> None:
-    """Run ``rop``; a Houdini error becomes a :class:`PluginFailure`."""
+    """Run ``rop``; a Houdini error becomes a :class:`PluginFailure`. A ROP that lives in
+    SOPs (``usdexport``) is a ``hou.SopNode`` with no ``render()``: its Execute button
+    runs it."""
     try:
-        rop.render()
+        if hasattr(rop, "render"):
+            rop.render()
+        else:
+            rop.parm("execute").pressButton()
     except Exception as exc:  # hou.OperationFailed and friends
         text = str(exc).strip() or type(exc).__name__
         raise PluginFailure("%s export failed: %s" % (label, text.splitlines()[0]), text) from exc
@@ -232,12 +239,17 @@ def plural(count: int, word: str, many: str = "") -> str:
 
 #: References that are not files on disk.
 NOT_FILES = ("op:", "opdef:", "oplib:", "http:", "https:", "temp:")
+#: Parameters naming files Houdini makes for itself when needed, never inputs: every new
+#: scene's ``/stage`` render gallery database.
+HOUDINI_OWN_FILES = ("rendergallerysource",)
 
 
 def read_references() -> Iterator[Tuple[object, str, str]]:
     """``(parm, raw string, expanded path)`` for every file the scene reads."""
     for parm, raw in hou().fileReferences():
         if parm is None or not raw or raw.strip().lower().startswith(NOT_FILES):
+            continue
+        if parm.name() in HOUDINI_OWN_FILES:
             continue
         node = parm.node()
         if node.isInsideLockedHDA() or EXPORT_PREFIX in node.path():

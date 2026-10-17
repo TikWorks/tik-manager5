@@ -6,7 +6,8 @@ Where it looks, in order (duplicates of one executable are reported once):
 1. ``TIK_<DCC>_EXE`` (the same variables the hub reads);
 2. the usual install folders:
 
-   - Windows: ``Program Files\\Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
+   - Windows, in ``Program Files`` on every local drive (``D:\\Program Files`` too):
+     ``Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
      ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
      ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
      ``Mari*``, ``Katana*``, ``gaffer-*``, ``Maxon Cinema 4D *``, ``Maxon ZBrush *``
@@ -157,6 +158,9 @@ class Host:
                     program_files.append(Path(value))
             if not program_files:
                 program_files.append(Path("C:/Program Files"))
+            for folder in drive_program_files(Path(f"{d}:/") for d in _windows_fixed_drives()):
+                if folder not in program_files:
+                    program_files.append(folder)
             return cls(
                 system="windows",
                 home=home,
@@ -652,6 +656,35 @@ def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows onl
                 if location:
                     folders.append(Path(location))
     return folders
+
+
+def drive_program_files(drives: Iterable[Path]) -> list[Path]:
+    """The ``Program Files`` folders on ``drives``: DCCs installed on a second drive
+    (``D:\\Program Files\\gaffer-1.5.15.0-windows``) with no registry entry are found."""
+    out: list[Path] = []
+    for drive in drives:
+        for name in ("Program Files", "Program Files (x86)"):
+            if (drive / name).is_dir():
+                out.append(drive / name)
+    return out
+
+
+def _windows_fixed_drives() -> list[str]:  # pragma: no cover - Windows only
+    """This computer's local fixed drive letters. Network, removable and optical drives
+    are left out: looking at a disconnected one can stall for seconds."""
+    try:
+        import ctypes
+
+        kernel = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        mask = int(kernel.GetLogicalDrives())
+    except Exception:
+        return []
+    fixed = 3  # DRIVE_FIXED
+    return [
+        letter
+        for i, letter in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        if mask >> i & 1 and kernel.GetDriveTypeW(f"{letter}:\\") == fixed
+    ]
 
 
 def _windows_documents() -> Path | None:  # pragma: no cover - Windows only

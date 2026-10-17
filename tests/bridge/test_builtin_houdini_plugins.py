@@ -281,6 +281,8 @@ def test_missing_files_lists_reading_nodes_only(registry, hou, tmp_path):
     locked.locked_hda = True
     inner = Node(hou, "/obj/asset/file1", "file")
     inner.parms["file"].set("/nowhere/x.bgeo")
+    stage = Node(hou, "/stage", "lopnet")  # Houdini makes its gallery when it needs one
+    stage.parms["rendergallerysource"].set("$HIP/galleries/untitled.stage/rendergallery.db")
     assert geo.path() == "/obj/set"
     _plugin, _context, result = run_check(registry, "missing_files", tmp_path)
     assert not result.passed

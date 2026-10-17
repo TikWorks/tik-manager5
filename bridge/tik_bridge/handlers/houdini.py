@@ -27,7 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
@@ -148,6 +148,54 @@ def job_relative(path: str) -> str:
     return path
 
 
+def pair(vector) -> Tuple[float, float]:
+    """The two values of a ``hou.Vector2`` (the playbar's ranges), which takes no slice."""
+    return float(vector[0]), float(vector[1])
+
+
+def _batch_state(hou) -> str:
+    """What hython can tell a change by (its ``hasUnsavedChanges`` is always true): the
+    frame range and fps, and every node outside locked assets with its type, inputs and
+    the raw values (or keys) of its parameters."""
+    parts = []  # type: List[Any]
+    for read in (lambda: pair(hou.playbar.frameRange()), hou.fps):
+        try:
+            parts.append(read())
+        except Exception:
+            parts.append(None)
+    for node in hou.node("/").allSubChildren(recurse_in_locked_nodes=False):
+        item = [node.path(), node.type().name()]
+        inputs, parms = getattr(node, "inputs", None), getattr(node, "parms", None)
+        if callable(inputs):
+            item.append(tuple(n.path() if n is not None else None for n in inputs()))
+        for parm in parms() if callable(parms) else ():
+            keys = parm.keyframes() if hasattr(parm, "keyframes") else ()
+            if keys:
+                value = tuple((k.frame(), _key_value(k)) for k in keys)  # type: Any
+            else:
+                value = parm.unexpandedString() if _is_string(parm) else parm.eval()
+            item.append((parm.name(), value))
+        parts.append(tuple(item))
+    return repr(parts)
+
+
+def _is_string(parm) -> bool:
+    try:
+        parm.unexpandedString()
+        return True
+    except Exception:  # hou.OperationFailed: not a string parameter
+        return False
+
+
+def _key_value(key) -> Any:
+    for read in ("value", "expression"):
+        try:
+            return getattr(key, read)()
+        except Exception:
+            continue
+    return None
+
+
 class HoudiniHandler(DccHandler):
     name = "houdini"
     thumbnails_enabled = True
@@ -174,13 +222,23 @@ class HoudiniHandler(DccHandler):
         allowed = license_formats()
         return abs_path if ext.lower() in allowed else stem + allowed[0]
 
+    #: hython only: (file, state) when this handler last saved or opened the scene.
+    _saved_state = None  # type: Optional[tuple]
+
+    def _mark_saved(self) -> None:
+        hou = _hou()
+        if not hou.isUIAvailable():
+            self._saved_state = (hou.hipFile.path(), _batch_state(hou))
+
     def _save_as(self, abs_path: str) -> str:
         target = self.licensed_path(abs_path)
         _hou().hipFile.save(file_name=target)
+        self._mark_saved()
         return target
 
     def _save(self, abs_path: str) -> None:
         _hou().hipFile.save()
+        self._mark_saved()
 
     def selection_count(self) -> int:
         return len(_hou().selectedItems())
@@ -255,9 +313,19 @@ class HoudiniHandler(DccHandler):
 
     def open(self, abs_path: str, force: bool = True) -> None:
         _hou().hipFile.load(str(abs_path), suppress_save_prompt=force, ignore_load_warnings=False)
+        self._mark_saved()
 
     def is_modified(self) -> bool:
-        return bool(_hou().hipFile.hasUnsavedChanges())
+        """``hipFile.hasUnsavedChanges()``, except in hython (headless publish), where it
+        is true even right after a save: there the scene is compared with what it was when
+        this handler last saved or opened it. A scene it did not open counts as changed."""
+        hou = _hou()
+        if hou.isUIAvailable():
+            return bool(hou.hipFile.hasUnsavedChanges())
+        saved = self._saved_state
+        if saved is None or saved[0] != hou.hipFile.path():
+            return True
+        return _batch_state(hou) != saved[1]
 
     def current_scene(self) -> Optional[str]:
         hip = _hou().hipFile
@@ -291,9 +359,9 @@ class HoudiniHandler(DccHandler):
 
     def get_ranges(self) -> Optional[FrameRanges]:
         playbar = _hou().playbar
-        start, end = playbar.frameRange()[:2]
-        lo, hi = playbar.playbackRange()[:2]
-        return FrameRanges(float(start), float(lo), float(hi), float(end))
+        start, end = pair(playbar.frameRange())
+        lo, hi = pair(playbar.playbackRange())
+        return FrameRanges(start, lo, hi, end)
 
     def set_ranges(self, ranges) -> None:
         if not isinstance(ranges, FrameRanges):

@@ -134,7 +134,7 @@ def test_ingest_stamps_and_inventory(rt, tmp_path):
     assert "FBXIMP" in [c[2] for c in rt.calls if c[0] == "importFile"]
     assert ("Mode", "create") in rt.fbx_import
     assert rt.AlembicImport.values["FitTimeRange"] is False
-    assert rt.calls[-1][2] == {"Materials": True, "TimeMode": "current"}
+    assert rt.calls[-1][2] == {"Materials": True}  # TimeMode is an exporter value
     stamps = [(pv, number) for pv, number, _node in handler.iter_input_stamps()]
     assert stamps == [
         ("pv-1", 1),
@@ -553,3 +553,30 @@ def test_export_selection_saves_the_selected_nodes(rt, tmp_path):
     rt.saveNodes = lambda nodes, path, quiet=False: False
     with pytest.raises(RuntimeError, match="could not save the selection"):
         handler.save_selection(str(target))
+
+
+def test_batch_max_tells_changes_without_save_required(rt, tmp_path):
+    """3dsmaxbatch keeps getSaveRequired() false whatever changes; the handler compares
+    the scene with what it saved or opened, so a headless publish never copies a stale
+    file as its source."""
+    rt.quiet = True
+    handler = MaxHandler()
+    target = handler.save_as(str(tmp_path / "main_v001.max"))
+    assert not handler.is_modified()
+
+    crate = rt.add("crate")
+    assert handler.is_modified() and not rt.getSaveRequired()
+    handler.save(target)
+    assert not handler.is_modified()
+
+    crate.name = "crate_renamed"
+    assert handler.is_modified()
+    handler.open(target)
+    assert not handler.is_modified()
+
+    rt.maxFilePath, rt.maxFileName = str(tmp_path) + "/", "elsewhere.max"  # not opened by Tik
+    assert handler.is_modified()
+
+    rt.quiet = False  # the GUI trusts getSaveRequired()
+    rt.dirty = False
+    assert not handler.is_modified()

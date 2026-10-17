@@ -65,6 +65,57 @@ def _frame(value) -> float:
     return float(getattr(value, "frame", value))
 
 
+def _batch_mode() -> bool:
+    """True in 3dsmaxbatch and other quiet runs, where ``getSaveRequired()`` never turns
+    true."""
+    try:
+        return bool(_rt().GetQuietMode())
+    except Exception:
+        return False
+
+
+def _batch_state() -> str:
+    """What a batch run can tell a change by: the animation range, frame rate, render
+    size, and every node with its class, parent, transform, layer and keys."""
+    rt = _rt()
+    parts = []  # type: List[Any]
+    for read in (
+        lambda: (str(rt.animationRange.start), str(rt.animationRange.end)),
+        lambda: rt.frameRate,
+        lambda: (rt.renderWidth, rt.renderHeight),
+    ):
+        try:
+            parts.append(read())
+        except Exception:
+            parts.append(None)
+    for node in list(rt.objects):
+        item = [str(node.name)]
+        for read in _NODE_STATE:
+            try:
+                item.append(read(rt, node))
+            except Exception:
+                item.append(None)
+        parts.append(tuple(item))
+    return repr(parts)
+
+
+_NODE_STATE = (
+    lambda rt, node: str(rt.classOf(node)),
+    lambda rt, node: str(node.parent.name) if node.parent is not None else None,
+    lambda rt, node: str(node.transform),
+    lambda rt, node: str(node.layer.name),
+    lambda rt, node: str(rt.getPolygonCount(node)),
+    lambda rt, node: _transform_at_end(rt, node),  # animation edits
+)
+
+
+def _transform_at_end(rt, node) -> str:
+    import pymxs  # type: ignore[import-not-found]
+
+    with pymxs.attime(rt.animationRange.end):
+        return str(node.transform)
+
+
 def set_options(target, values: Mapping[str, Any]) -> List[str]:
     """Set ``values`` on an exporter or importer (``AlembicExport``, a USD options
     object), skipping the ones this 3ds Max does not have. Returns the skipped names."""
@@ -130,9 +181,17 @@ class MaxHandler(DccHandler):
 
     # -- save / open -----------------------------------------------------------------
 
+    #: 3dsmaxbatch only: (file, state) when this handler last saved or opened the scene.
+    _saved_state = None  # type: Optional[tuple]
+
+    def _mark_saved(self) -> None:
+        if _batch_mode():
+            self._saved_state = (self.current_scene(), _batch_state())
+
     def _save_as(self, abs_path: str) -> str:
         if not _rt().saveMaxFile(str(abs_path), quiet=True):
             raise RuntimeError("3ds Max could not save %s" % abs_path)
+        self._mark_saved()
         return abs_path
 
     def _save(self, abs_path: str) -> None:
@@ -153,9 +212,19 @@ class MaxHandler(DccHandler):
             raise RuntimeError("the open scene has unsaved changes")
         if not _rt().loadMaxFile(str(abs_path), useFileUnits=True, quiet=True):
             raise RuntimeError("3ds Max could not open %s" % abs_path)
+        self._mark_saved()
 
     def is_modified(self) -> bool:
-        return bool(_rt().getSaveRequired())
+        """``getSaveRequired()``, except in 3dsmaxbatch (headless publish), where it stays
+        false whatever changes: there the scene is compared with what it was when this
+        handler last saved or opened it, so a publish never copies a stale file as its
+        source. A scene it did not open counts as changed."""
+        if not _batch_mode():
+            return bool(_rt().getSaveRequired())
+        saved = self._saved_state
+        if saved is None or saved[0] != self.current_scene():
+            return True
+        return _batch_state() != saved[1]
 
     def current_scene(self) -> Optional[str]:
         rt = _rt()
@@ -430,7 +499,9 @@ class MaxHandler(DccHandler):
     def import_usd(self, abs_path: str) -> list:
         rt = _rt()
         options = rt.USDImporter.createOptions()
-        set_options(options, {"Materials": True, "TimeMode": "#current"})
+        # The importer's TimeMode stays AllRange: #current is an exporter value, and the
+        # importer logs it as a MAXScript error (3dsmaxbatch then exits with errors).
+        set_options(options, {"Materials": True})
         return self._new_nodes(
             lambda: rt.USDImporter.ImportFile(str(abs_path), importOptions=options)
         )
@@ -468,10 +539,11 @@ class MaxHandler(DccHandler):
 
     # -- export (the extractors call these) ---------------------------------------------------
 
-    def _export(self, abs_path: str, nodes, using) -> None:
+    def _export(self, abs_path: str, nodes, using, selected_only: bool = True) -> None:
         rt = _rt()
+        flags = {"selectedOnly": True} if selected_only else {}
         with selected(nodes):
-            done = rt.exportFile(str(abs_path), rt.Name("noPrompt"), selectedOnly=True, using=using)
+            done = rt.exportFile(str(abs_path), rt.Name("noPrompt"), using=using, **flags)
         if not done:
             raise RuntimeError("3ds Max could not export %s" % os.path.basename(str(abs_path)))
 
@@ -575,7 +647,9 @@ class MaxHandler(DccHandler):
             raise RuntimeError("3ds Max could not export %s" % os.path.basename(str(abs_path)))
 
     def export_stl(self, abs_path: str, node) -> None:
-        self._export(abs_path, [node], _rt().STL_Export)
+        # The STL exporter refuses selectedOnly (it returns false and writes nothing) and
+        # writes the selection on its own.
+        self._export(abs_path, [node], _rt().STL_Export, selected_only=False)
 
 
 def _source_of(base) -> str:

@@ -50,3 +50,4 @@ select = ["E", "F", "W", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 # The DCC bridge must stay Python 3.9 syntax; do not let pyupgrade modernize it.
 "bridge/**" = ["UP"]
+"tools/dcc_smoke.py" = ["UP"]  # runs inside DCCs too

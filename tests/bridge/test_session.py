@@ -883,6 +883,42 @@ def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
     assert not result.ok and "did not start" in result.message
 
 
+def test_the_hub_does_not_inherit_the_dccs_python(tmp_path, monkeypatch):
+    """Houdini sets PYTHONHOME to its own Python: a hub started with it loads Houdini's
+    standard library and dies ("SRE module mismatch"). The hub, and the check of a Python
+    that might run it, get the environment without the DCC's Python and Qt settings."""
+    import os
+    import sys
+
+    from tik_bridge import session
+
+    monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+    dcc_env = dict(os.environ)
+    dcc_env.update(
+        PYTHONHOME=str(tmp_path / "houdini" / "python311"),  # breaks any other Python
+        PYTHONPATH=str(tmp_path / "houdini" / "lib"),
+        QT_PLUGIN_PATH=str(tmp_path / "houdini" / "qt"),
+        TIK_PROJECT_ROOT=str(tmp_path / "project"),
+    )
+    out = tmp_path / "env.txt"
+    script = (
+        "import os, sys; open(sys.argv[1], 'w').write(repr(sorted("
+        "k for k in ('PYTHONHOME', 'PYTHONPATH', 'QT_PLUGIN_PATH', 'TIK_PROJECT_ROOT') "
+        "if k in os.environ)))"
+    )
+    process = session.spawn_hub([sys.executable, "-c", script, str(out)], dcc_env)
+    process.wait(timeout=30)
+    assert out.read_text() == "['TIK_PROJECT_ROOT']"
+
+    monkeypatch.setenv("PYTHONHOME", str(tmp_path / "houdini" / "python311"))
+    seen = []
+    done = session.subprocess.CompletedProcess([], 0)
+    monkeypatch.setattr(session.subprocess, "run", lambda a, **kw: seen.append(kw["env"]) or done)
+    session._CHECKED.clear()
+    session._python_runs_hub("/opt/py311/python")
+    assert "PYTHONHOME" not in seen[0]
+
+
 def test_extracted_elements_name_their_extractor_and_keep_colliding_roles(tmp_path):
     from tik_manager5.plugins import ExtractedElement
 
@@ -1192,3 +1228,46 @@ def test_the_no_movie_note_names_the_fix(session, project, monkeypatch):
     assert "could not convert" in session.no_movie_note()
     project["engine"].set_setting("preview", "format", "image")
     assert session.no_movie_note() == ""
+
+
+def test_houdini_and_nuke_find_the_python_tik_dcc_install_recorded(tmp_path, monkeypatch):
+    """Houdini and Nuke bring no PySide6: the hub runs with the Python ``tik dcc install``
+    recorded, else a source checkout's .venv, once it proves it can run the hub."""
+    import os
+
+    from tik_bridge import session
+    from tik_manager5.integrations.install import record_hub_python
+
+    monkeypatch.setattr(session, "_can_run_hub", lambda: False)
+    monkeypatch.delenv("TIK_HUB_PYTHON", raising=False)
+    monkeypatch.setattr(session.shutil, "which", lambda name: None)
+    runs = {}
+    monkeypatch.setattr(session, "_python_runs_hub", lambda python: runs.get(python, False))
+    assert session.find_hub_python(str(tmp_path)) is None
+
+    venv = tmp_path / ".venv" / "bin" / "python"
+    venv.parent.mkdir(parents=True)
+    venv.write_text("")
+    assert session.find_hub_python(str(tmp_path)) is None  # no PySide6 in it
+    runs[str(venv)] = True
+    assert session.find_hub_python(str(tmp_path)) == os.path.normpath(str(venv))
+
+    recorded = tmp_path / "py311" / "python.exe"
+    recorded.parent.mkdir()
+    recorded.write_text("")
+    assert record_hub_python(str(recorded)) == str(recorded)
+    assert session.recorded_hub_python() == str(recorded)
+    runs[str(recorded)] = True
+    assert session.find_hub_python(str(tmp_path)) == os.path.normpath(str(recorded))
+
+
+def test_a_path_import_the_dcc_cannot_do_says_so(project):
+    from tik_bridge.session import Session
+
+    class NoPathImport:
+        name = "3dsmax"
+
+    session = Session(project["engine"], NoPathImport(), launcher=lambda a, e: None)
+    result = session.ingest_file("/tmp/x.max", "import")
+    assert not result.ok
+    assert result.message.startswith("3dsmax cannot import a file by its path")

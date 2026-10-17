@@ -53,6 +53,24 @@ def windows_host(tmp_path: Path, registry: dict[str, list[Path]] | None = None) 
     )
 
 
+def test_program_files_on_a_second_drive(tmp_path):
+    """Gaffer unzipped to D:\\Program Files, with no registry entry, is found."""
+    from tik_manager5.integrations.detect import drive_program_files
+
+    c, d, e = tmp_path / "C", tmp_path / "D", tmp_path / "E"
+    (c / "Program Files").mkdir(parents=True)
+    gaffer = d / "Program Files" / "gaffer-1.5.15.0-windows"
+    touch(gaffer / "bin" / "gaffer.cmd")
+    touch(gaffer / "bin" / "python310.dll")
+    e.mkdir()  # a drive with no Program Files
+    folders = drive_program_files([c, d, e])
+    assert folders == [c / "Program Files", d / "Program Files"]
+
+    host = Host(system="windows", home=tmp_path / "home", program_files=tuple(folders))
+    (found,) = detect(host, ["gaffer"])
+    assert (found.version, found.python, found.source) == ("1.5.15.0", "3.10", "install folder")
+
+
 def macos_host(tmp_path: Path) -> Host:
     root = tmp_path / "mac"
     apps = root / "Applications"

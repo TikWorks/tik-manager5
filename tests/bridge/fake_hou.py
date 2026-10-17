@@ -78,7 +78,7 @@ class Parm:
         self.expression = expression
 
     def pressButton(self):  # noqa: N802
-        self._node.render()
+        self._node.cook_rop()
 
 
 class _Template:
@@ -157,11 +157,19 @@ TYPE_PARMS = {
     "reference": ["filepath1"],
     "sublayer": ["filepath1"],
     "usdimport": ["filepath1"],
+    "lopnet": ["rendergallerysource"],
 }
 #: File parameters the scene reads, per type (what ``hou.fileReferences`` reports).
-READ_PARMS = {"alembic": "fileName", "file": "file", "reference": "filepath1"}
+READ_PARMS = {
+    "alembic": "fileName",
+    "file": "file",
+    "reference": "filepath1",
+    "lopnet": "rendergallerysource",  # /stage in every new scene
+}
 #: ROP type -> the parameter naming the file it writes.
 ROP_OUTPUTS = {"rop_alembic": "filename", "usdexport": "lopoutput", "rop_geometry": "sopoutput"}
+#: ROP types that are SOPs (``hou.SopNode``): they run through their Execute button.
+SOP_ROPS = ("usdexport",)
 #: Types whose parameters spring up when first asked for.
 OPEN_PARMS = (
     "object_merge",
@@ -319,7 +327,16 @@ class Node:
         self.spare = list(group.templates)
 
     # -- cooking -------------------------------------------------------------------
+    def __getattribute__(self, name):
+        # A SOP-level ROP (usdexport) is a hou.SopNode: no render(), only its Execute button.
+        if name == "render" and object.__getattribute__(self, "type_name") in SOP_ROPS:
+            raise AttributeError("'SopNode' object has no attribute 'render'")
+        return object.__getattribute__(self, name)
+
     def render(self):
+        self.cook_rop()
+
+    def cook_rop(self):
         self.rendered += 1
         self.hou.calls.append(("render", self._path, self.type_name))
         if self.hou.fail_render:
@@ -464,16 +481,25 @@ class HipFile:
             callback(getattr(self.hou.hipFileEventType, event))
 
 
+class Vector2(tuple):
+    """``hou.Vector2``: indexes by int only; a slice raises as Houdini's does."""
+
+    def __getitem__(self, index):
+        if not isinstance(index, int):
+            raise TypeError("in method 'Vector2___getitem__', argument 2 of type 'int'")
+        return tuple.__getitem__(self, index)
+
+
 class Playbar:
     def __init__(self):
         self.frame_range = (1.0, 120.0)
         self.playback_range = (1001.0, 1100.0)
 
     def frameRange(self):  # noqa: N802
-        return self.frame_range
+        return Vector2(self.frame_range)
 
     def playbackRange(self):  # noqa: N802
-        return self.playback_range
+        return Vector2(self.playback_range)
 
     def setFrameRange(self, start, end):  # noqa: N802
         self.frame_range = (start, end)

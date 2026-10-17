@@ -180,7 +180,7 @@ def test_each_dcc_runs_the_batch_module_its_own_way():
     nuke = batch_command("nuke", ["publish"], "/n/Nuke15.1", env={})
     assert nuke.argv[:2] == ["/n/Nuke15.1", "-t"] and nuke.argv[2].endswith("batch.py")
     blender = batch_command("blender", ["publish"], "/b/blender", env={})
-    assert blender.argv[:3] == ["/b/blender", "-b", "--python"]
+    assert blender.argv[:4] == ["/b/blender", "-b", "--python-use-system-env", "--python"]
     assert blender.argv[-2:] == ["--", "publish"]
 
 

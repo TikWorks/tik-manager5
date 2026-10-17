@@ -58,6 +58,35 @@ def test_save_open_and_state(bpy, tmp_path):
     )
 
 
+def test_background_blender_tells_changes_without_is_dirty(bpy, tmp_path):
+    """blender -b keeps ``is_dirty`` true even right after a save; the handler compares the
+    scene with what it saved or opened instead, so a headless publish saves no needless
+    work versions."""
+    bpy.app.background = True
+    handler = BlenderHandler()
+    target = tmp_path / "main_v001.blend"
+    handler.save_as(str(target))
+    bpy.data.is_dirty = True  # what background Blender reports
+    assert not handler.is_modified()
+
+    bpy.context.scene.render.fps = 25  # a validator's fix
+    assert handler.is_modified()
+    handler.save(str(target))
+    assert not handler.is_modified()
+
+    bpy.context.scene.frame_end = 100
+    assert handler.is_modified()
+    handler.open(str(target))
+    assert not handler.is_modified()
+
+    bpy.data.filepath = str(tmp_path / "opened_elsewhere.blend")  # not opened by Tik
+    assert handler.is_modified()
+
+    bpy.app.background = False  # the GUI trusts is_dirty
+    bpy.data.is_dirty = False
+    assert not handler.is_modified()
+
+
 def test_thumbnail_renders_viewport_and_restores_settings(bpy, tmp_path):
     path = tmp_path / "thumbs" / "main_v001.jpg"
     assert BlenderHandler().capture_thumbnail(str(path), 220, 124)

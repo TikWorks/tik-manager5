@@ -155,6 +155,48 @@ def _kept(owner, *names):
             setattr(owner, name, value)
 
 
+def _background_state(bpy) -> str:
+    """What background Blender can tell a change by (it has no working ``is_dirty``): the
+    scene's frame range, fps and resolution, how many of each kind of data there is, and
+    each object's transform, data and keys. Edits inside a mesh with the same counts go
+    unseen; validators' fixes and scripts that add, remove or move things do not."""
+    parts = []  # type: List[Any]
+    scene = bpy.context.scene
+    render = getattr(scene, "render", None)
+    for owner, attrs in (
+        (scene, ("name", "frame_start", "frame_end", "frame_current", "camera")),
+        (render, ("fps", "fps_base", "resolution_x", "resolution_y", "resolution_percentage")),
+    ):
+        for attr in attrs:
+            value = getattr(owner, attr, None)
+            parts.append(getattr(value, "name", value))
+    data = bpy.data
+    for kind in (
+        "objects", "meshes", "materials", "collections", "libraries", "images", "cameras",
+        "lights", "actions", "node_groups", "scenes", "cache_files", "worlds", "texts",
+    ):  # fmt: skip
+        found = getattr(data, kind, None)
+        parts.append((kind, len(found) if found is not None else None))
+    for obj in getattr(data, "objects", ()):
+        item = [getattr(obj, "name", None), getattr(obj, "type", None)]
+        for attr in ("location", "rotation_euler", "scale"):
+            item.append(tuple(round(float(v), 6) for v in getattr(obj, attr, ()) or ()))
+        own = getattr(obj, "data", None)
+        item.append(getattr(own, "name", None))
+        for count in ("vertices", "polygons"):
+            item.append(len(getattr(own, count, ()) or ()))
+        animation = getattr(obj, "animation_data", None)
+        action = getattr(animation, "action", None)
+        for curve in getattr(action, "fcurves", ()) or ():
+            item.append(
+                tuple((round(k.co[0], 4), round(k.co[1], 6)) for k in curve.keyframe_points)
+            )
+        parts.append(tuple(item))
+    for library in getattr(data, "libraries", ()):
+        parts.append(getattr(library, "filepath", None))
+    return repr(parts)
+
+
 class BlenderHandler(DccHandler):
     name = "blender"
     formats = [".blend"]
@@ -179,12 +221,22 @@ class BlenderHandler(DccHandler):
 
     # -- save / open -----------------------------------------------------------------
 
+    #: Background Blender only: (file, state) when this handler last saved or opened it.
+    _saved_state = None  # type: Optional[tuple]
+
+    def _mark_saved(self) -> None:
+        bpy = _bpy()
+        if getattr(bpy.app, "background", False):
+            self._saved_state = (bpy.data.filepath, _background_state(bpy))
+
     def _save_as(self, abs_path: str) -> str:
         _bpy().ops.wm.save_as_mainfile(filepath=abs_path)
+        self._mark_saved()
         return abs_path
 
     def _save(self, abs_path: str) -> None:
         _bpy().ops.wm.save_mainfile()
+        self._mark_saved()
 
     def selection_count(self) -> int:
         return len(_selected_objects())
@@ -215,9 +267,20 @@ class BlenderHandler(DccHandler):
         if not force and self.is_modified():
             raise RuntimeError("the open file has unsaved changes")
         _bpy().ops.wm.open_mainfile(filepath=str(abs_path), display_file_selector=False)
+        self._mark_saved()
 
     def is_modified(self) -> bool:
-        return bool(_bpy().data.is_dirty)
+        """``bpy.data.is_dirty``, except in background Blender (``blender -b``, headless
+        publish), where it is always true: there the scene is compared with what it was
+        when this handler last saved or opened it, so a headless publish does not save two
+        needless work versions. A file this handler did not open counts as changed."""
+        bpy = _bpy()
+        if not getattr(bpy.app, "background", False):
+            return bool(bpy.data.is_dirty)
+        saved = self._saved_state
+        if saved is None or saved[0] != bpy.data.filepath:
+            return True
+        return _background_state(bpy) != saved[1]
 
     def current_scene(self) -> Optional[str]:
         path = _bpy().data.filepath

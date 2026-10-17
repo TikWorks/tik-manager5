@@ -479,3 +479,23 @@ def test_an_unsafe_input_updates_to_its_newest_work_version(published, handler):
     assert result.ok, result.message
     assert "work version v" in result.message
     assert not session.inventory()[0]["out_of_date"]
+
+
+def test_one_version_imported_and_referenced_keeps_both_ways(published, handler):
+    """Imported and also referenced: the inventory says both, and an update moves each
+    the way it came in (the reference in place, the import brought in again)."""
+    session, pv = published
+    assert session.ingest(pv.id, "import", element="alembic").ok
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    (entry,) = session.inventory()
+    assert (entry["mode"], entry["role"]) == ("import + reference", "alembic")
+    assert sorted(entry["nodes"]) == ["heroRN", "hero_abc"]
+
+    v2 = _publish_model_again(session)
+    SEEN.clear()
+    result = session.update_input(pv.id, to=v2.id)
+    assert result.ok, result.message
+    assert handler.repathed == [("heroRN", "hero.abc")]
+    assert handler.removed == ["hero_abc"]
+    assert [s[:2] for s in SEEN if s[0] == "alembic"] == [("alembic", "import")]
+    assert handler.stamps["heroRN"] == (v2.id, 2) and handler.stamps["hero_abc"] == (v2.id, 2)
