@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import socket
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -18,6 +20,7 @@ from tik_manager5.core.errors import ClaimCollision, PointerConflict, StoreBusy,
 from tik_manager5.store.port import Claim, ClaimState, StorePort
 
 __all__ = [
+    "CLAIM_BUDGET",
     "MAX_CLAIM_ATTEMPTS",
     "MAX_POINTER_ATTEMPTS",
     "claim_next",
@@ -28,6 +31,9 @@ __all__ = [
 LOG = logging.getLogger(__name__)
 
 MAX_CLAIM_ATTEMPTS = 64
+# A busy stream (many artists saving one work at once) keeps a save trying
+# this long before it refuses. Attempts alone ran out in seconds on a NAS.
+CLAIM_BUDGET = 120.0
 MAX_POINTER_ATTEMPTS = 16
 
 
@@ -40,21 +46,35 @@ def claim_next(
     extra: dict | None = None,
     host: str | None = None,
 ) -> Claim:
-    """Claim the next free number in ``stream_id``. Loops on ``ClaimCollision``, bounded."""
+    """Claim the next free number in ``stream_id``.
+
+    Loops on ``ClaimCollision`` until at least ``MAX_CLAIM_ATTEMPTS`` tries and
+    ``CLAIM_BUDGET`` seconds are both spent, then raises ``StoreBusy``.
+    """
     info = {
         "user": user,
         "host": host or socket.gethostname(),
         "pid": os.getpid(),
         **(extra or {}),
     }
+    start = time.monotonic()
     number = store.highest_claimed(stream_id) + 1
-    for _ in range(MAX_CLAIM_ATTEMPTS):
+    attempt = 0
+    while True:
         try:
             return store.claim(stream_id, number, owner_token, info)
         except ClaimCollision:
-            # Someone else got it; jump past whatever is claimed now.
-            number = max(number + 1, store.highest_claimed(stream_id) + 1)
-    raise StoreBusy(f"could not claim a number in {stream_id} after {MAX_CLAIM_ATTEMPTS} attempts")
+            attempt += 1
+        if attempt >= MAX_CLAIM_ATTEMPTS and time.monotonic() - start >= CLAIM_BUDGET:
+            raise StoreBusy(
+                f"could not claim a number in {stream_id} after {attempt} attempts"
+                f" over {CLAIM_BUDGET:.0f} s"
+            )
+        if attempt >= 8:
+            # Past the first few rivals, back off with jitter so the crowd spreads out.
+            time.sleep(random.uniform(0.0, min(2.0, 0.05 * 2 ** min(attempt - 8, 6))))
+        # Someone else got it; jump past whatever is claimed now.
+        number = max(number + 1, store.highest_claimed(stream_id) + 1)
 
 
 def advance_pointer(

@@ -1,6 +1,7 @@
 import threading
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -359,3 +360,40 @@ def test_context_for_path_through_path_roots(engine, shot, tmp_path):
     assert engine.context_for_path(elsewhere).work_version_id == v1.id
     assert engine.context_for_path(on_windows).work_version_id == v1.id
     assert engine.context_for_path("/mnt/elsewhere/other/a.ma") is None
+
+
+class _AlwaysTaken:
+    """A store whose every number is already claimed by someone else."""
+
+    def __init__(self, free_after=None):
+        self.calls = 0
+        self.free_after = free_after
+
+    def highest_claimed(self, stream_id):
+        return self.calls
+
+    def claim(self, stream_id, number, owner_token, info):
+        from tik_manager5.core.errors import ClaimCollision
+
+        self.calls += 1
+        if self.free_after is not None and self.calls > self.free_after:
+            return number
+        raise ClaimCollision(stream_id, number)
+
+
+def test_claim_next_keeps_trying_past_the_attempt_count_while_budget_lasts(monkeypatch):
+    monkeypatch.setattr(
+        streams, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda s: None)
+    )
+    store = _AlwaysTaken(free_after=streams.MAX_CLAIM_ATTEMPTS + 10)
+    assert streams.claim_next(store, "s", "tok", "arda", host="h") == store.calls
+
+
+def test_claim_next_refuses_once_attempts_and_budget_are_spent(monkeypatch):
+    clock = iter(range(0, 10_000, 5))
+    fake = SimpleNamespace(monotonic=lambda: float(next(clock)), sleep=lambda s: None)
+    monkeypatch.setattr(streams, "time", fake)
+    store = _AlwaysTaken()
+    with pytest.raises(StoreBusy):
+        streams.claim_next(store, "s", "tok", "arda", host="h")
+    assert store.calls >= streams.MAX_CLAIM_ATTEMPTS
