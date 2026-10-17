@@ -54,6 +54,7 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.version_info import VersionInfoActions
 from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel, issue_badge
+from tik_manager5_hub.views.display import author_name
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
 from tik_manager5_hub.views.thumbs import is_image
@@ -1052,7 +1053,7 @@ class MainWindow(
 
     def _open_by_names(self, work: dict[str, Any], version: dict[str, Any]) -> list[str]:
         return [
-            p.get("name") or p.get("user") or ""
+            author_name(str(p.get("name") or p.get("user") or ""))
             for p in self.presence.get(work["id"], [])
             if p.get("work_version_id") == version["id"]
         ]

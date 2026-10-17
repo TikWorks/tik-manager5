@@ -38,6 +38,7 @@ from tik_manager5_hub.browse import SORTS, filter_versions, filter_works
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import (
+    author_name,
     dcc_badge,
     deleted_text,
     omitted_text,
@@ -112,7 +113,7 @@ class _WorkDelegate(_RowDelegate):
         painter.setFont(small)
         count = int(work.get("version_count") or 0)
         count_text = f"{count} version{'s' if count != 1 else ''}" if count else ""
-        creator = str(work.get("created_by") or "")
+        creator = creator_text(work)
         side = max(
             painter.fontMetrics().horizontalAdvance(count_text),
             painter.fontMetrics().horizontalAdvance(creator),
@@ -653,6 +654,11 @@ class WorksPanel(QFrame):
         else:  # keep a multiple selection for a batch action
             view.setCurrentItem(item, QItemSelectionModel.SelectionFlag.NoUpdate)
         signal.emit(item.data(ITEM_ROLE), view.viewport().mapToGlobal(pos))
+
+
+def creator_text(work: dict[str, Any]) -> str:
+    """Who made a work, by name: in a studio project ``created_by`` is the person's id."""
+    return author_name(str(work.get("created_by") or ""))
 
 
 def dropped_paths(mime) -> list[str]:

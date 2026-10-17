@@ -124,7 +124,7 @@ def open_by_text(people: list[dict[str, Any]]) -> str:
     """``Open by Anil Demir +1`` for a work's presence notes, or ""."""
     if not people:
         return ""
-    first = people[0].get("name") or people[0].get("user") or "someone"
+    first = author_name(str(people[0].get("name") or people[0].get("user") or "")) or "someone"
     more = len(people) - 1
     return f"Open by {first}" + (f" +{more}" if more else "")
 

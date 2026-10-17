@@ -398,3 +398,31 @@ def test_the_inventory_keeps_a_tracked_input_the_scene_lost(qtbot):
     assert remove.isEnabled()
     remove.click()
     assert calls[0] == ("dcc.remove_input", {"publish_version_id": "pv-lost"})
+
+
+def test_open_by_names_the_person_not_their_id():
+    """In a studio project presence notes carry the person's id: the works list and the
+    version badges show their name (they showed the id)."""
+    from tik_manager5_hub.views.display import open_by_text, set_author_names
+
+    person = "01900000-0000-7e9e-8960-d11b09d8df84"
+    set_author_names({person: "Mina Kaya"})
+    try:
+        assert open_by_text([{"name": person}, {"name": "leo"}]) == "Open by Mina Kaya +1"
+    finally:
+        set_author_names({})
+    assert open_by_text([{"user": "leo"}]) == "Open by leo"
+
+
+def test_a_works_creator_shows_by_name():
+    """The works list showed a studio project's person id under the version count."""
+    from tik_manager5_hub.views.display import set_author_names
+    from tik_manager5_hub.views.works_panel import creator_text
+
+    person = "01900000-0000-7e9e-8960-d11b09d8df84"
+    set_author_names({person: "Mina Kaya"})
+    try:
+        assert creator_text({"created_by": person}) == "Mina Kaya"
+    finally:
+        set_author_names({})
+    assert creator_text({"created_by": "leo"}) == "leo" and creator_text({}) == ""
