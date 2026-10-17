@@ -29,6 +29,8 @@ from tik_bridge.session import ActionResult, Session
 
 LOG = logging.getLogger(__name__)
 
+_EMPTY_STATE = {"scene": "", "modified": False, "context": None, "updates": 0, "read_only": None}
+
 __all__ = ["DccHost", "DCC_METHODS", "prune_runtime_dirs", "result_dict", "runtime_dir_for"]
 
 #: The ``dcc.*`` method names, in the order ``engine.describe`` lists them.
@@ -176,6 +178,8 @@ class DccHost:
         self._sessions: Dict[str, Session] = {}
         #: The publish job per project handle (``dcc.publish_start``).
         self._jobs: Dict[str, Dict[str, Any]] = {}
+        #: The last ``dcc.state`` read per project handle, answered while a publish runs.
+        self._states: Dict[str, Dict[str, Any]] = {}
         self._job_seq = 0
         self._changed = threading.Condition()
         self._seq = 0
@@ -392,9 +396,24 @@ class DccHost:
                 "read_only": read_only,
             }
 
-        out = self._call_in_main(read)
+        key = handle or ""
+        if self.publishing(handle):
+            # The publish holds the main thread. Waiting for it here froze the hub, and on
+            # Windows the hub is an owned window of the DCC's: the DCC then hung too, until
+            # the hub was killed. The hub gets the last state; the publish's end wakes it.
+            out = dict(self._states.get(key) or _EMPTY_STATE)
+            out["publishing"] = True
+        else:
+            out = self._call_in_main(read)
+            self._states[key] = dict(out)
+            out["publishing"] = False
         out.update({"dcc": self.info(), "seq": self._seq})
         return out
+
+    def publishing(self, handle: Optional[str] = None) -> bool:
+        """A publish job is running (for ``handle``, or for any project)."""
+        jobs = [self._jobs.get(handle)] if handle else list(self._jobs.values())
+        return any(job and job.get("running") for job in jobs)
 
     # -- actions -------------------------------------------------------------------------
 

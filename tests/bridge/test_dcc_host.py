@@ -342,3 +342,44 @@ def test_starting_on_the_main_thread_never_waits_on_the_main_thread(tmp_path, ha
         assert _client(started).call("engine.hello")["dcc"]["version"] == "2027"
     finally:
         started.stop()
+
+
+def test_the_state_never_waits_for_a_running_publish(host, project):
+    """A publish's scene save woke the hub, whose dcc.state then waited for the main thread
+    the publish held: the hub froze, and Maya (the hub's owner window) hung with it until
+    the hub was killed. While a publish runs, the state is the last one read."""
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )["ok"]
+    before = client.call("dcc.state", handle=handle)
+    assert before["publishing"] is False and before["context"]
+
+    release = threading.Event()
+    entered = threading.Event()
+    main_lock = threading.Lock()  # the DCC's one main thread
+
+    def in_main(fn):
+        with main_lock:
+            return fn()
+
+    def held(session):
+        entered.set()
+        release.wait(10)
+        return session.publish("held")
+
+    host._call_in_main = in_main
+    host.start_publish(handle, held)
+    assert entered.wait(5)
+    try:
+        during = _client(host).call("dcc.state", handle=handle)
+        assert during["publishing"] is True
+        assert during["context"] == before["context"]
+    finally:
+        release.set()
+    for _ in range(200):
+        if not host.publishing(handle):
+            break
+        threading.Event().wait(0.05)
+    assert client.call("dcc.state", handle=handle)["publishing"] is False
