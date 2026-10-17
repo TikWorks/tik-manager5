@@ -67,6 +67,9 @@ def test_server_errors_are_unavailable(fake):
 def test_not_a_kitsu_server():
     class Html(http.server.BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
+            # Read the request first: Windows resets a connection closed with unread
+            # bytes in it, and the client would see that instead of this page.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             body = b"<html>hello</html>"
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
