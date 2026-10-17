@@ -2,21 +2,26 @@
 
 `make.bat` (Windows) and `Makefile` (macOS, Linux) at the top of the repository run the
 same jobs, all in `packaging/make.py`. On Windows type `make <job> [platform]` in a Command
-Prompt at the checkout (`.\make` in PowerShell); elsewhere `make <job> [TARGET=platform]`.
+Prompt at the checkout (`.\make` in PowerShell, or `make.bat` wherever `make` is not found); elsewhere `make <job> [TARGET=platform]`.
 `make help` lists them.
 
 ## Once per computer
 
 You need Python 3.11 or newer (from python.org on Windows; the `py` launcher is found) and,
-for the Windows installer, Inno Setup 6:
+for the Windows installer, Inno Setup 6 (6.2 or newer):
 
 ```
 winget install JRSoftware.InnoSetup
-make setup
+make dev
 ```
 
-`make setup` makes `.venv` in the checkout with the engine, ruff, pytest, PySide6 and
-pytest-qt. Every later job uses that `.venv` on its own.
+`make dev` makes `.venv` in the checkout with the engine, ruff, pytest, PySide6 and
+pytest-qt; run again, it reuses `.venv` and installs only what is missing or out of date.
+Every later job uses that `.venv` on its own, so there is nothing to activate. To use it by
+hand, `make shell` opens a new shell with it active (`exit` leaves it), or activate it
+yourself: `.venv\Scripts\activate.bat` (cmd), `.venv\Scripts\Activate.ps1` (PowerShell),
+`source .venv/bin/activate` (bash, zsh). `make dev` cannot activate it in the shell you typed
+it in: a command only changes its own environment, never the shell that started it.
 
 ## Build an installer
 
@@ -65,11 +70,12 @@ ad hoc; notarizing stays in the CI workflow. Code signing is tracked as TM5-53.
 
 | Job | What it does |
 |---|---|
-| `setup` | `.venv` with the engine (editable), dev tools, PySide6 and pytest-qt |
-| `check` | `lint` then `test` |
+| `dev` | `.venv` with the engine (editable), dev tools, PySide6 and pytest-qt |
+| `shell` | a new shell with `.venv` active |
+| `check` | `lint` then `tests` |
 | `lint` | `ruff check .` and `ruff format --check .` |
 | `format` | `ruff format .` and `ruff check --fix .` |
-| `test` | `pytest -q` (engine, bridge, hub) |
+| `tests` | every test; `make tests --unit`, `--integration` or `--hub` (any mix) runs only those suites, and other arguments go to pytest (`make tests --unit -k publish`). The Makefile spells them `make tests-unit`, `make tests-integration`, `make tests-hub` (GNU make takes `--unit` as its own option), with pytest arguments in `ARGS=`; make.bat accepts both spellings |
 | `hub` | the hub from this checkout (`make hub C:\Projects\MyShow`, `make hub PROJECT=...`) |
 | `dcc-list` | the DCCs found here and whether Tik Manager is in them |
 | `dcc-install` | this checkout's Tik Manager into every DCC found (`make dcc-install maya` on Windows for one) |

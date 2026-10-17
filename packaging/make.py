@@ -2,13 +2,21 @@
 
     python packaging/make.py help
 
-Development (a ``.venv`` at the repository root, made by ``setup``):
+Development (a ``.venv`` at the repository root, made by ``dev``):
 
-    setup            make .venv and install the engine, the dev tools, PySide6 and pytest-qt
+    dev              make .venv (or reuse it) and install what is missing: the engine, the
+                     dev tools, PySide6 and pytest-qt; every job below then uses it
+    shell            open a new shell with .venv active (exit to leave)
     check            lint, format check and every test: what to run before a commit
     lint             ruff check and ruff format --check
     format           ruff format and ruff check --fix
-    test             pytest -q (engine, bridge, hub)
+    tests            every test (engine, bridge, hub); narrow it with one or more of:
+                       --unit         the fast tests of the engine, bridge and services
+                       --integration  real projects on disk, many processes, package builds,
+                                      Maya (skipped without mayapy) and the slow scale tests
+                       --hub          the hub's tests (PySide6, off screen)
+                     anything else goes to pytest (make tests --unit -k publish)
+    tests-unit       the same as tests --unit (also tests-integration, tests-hub)
     hub [PROJECT]    run the hub from this checkout
     dcc-list         the DCCs found on this computer and whether Tik Manager is in them
     dcc-install      put this checkout's Tik Manager into every DCC found
@@ -60,7 +68,7 @@ def host_target() -> str:
 
 
 def dev_python() -> str:
-    """The checkout's .venv Python when ``setup`` made one, else the Python running this."""
+    """The checkout's .venv Python when ``dev`` made one, else the Python running this."""
     venv = REPO / ".venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
     return str(venv) if venv.is_file() else sys.executable
 
@@ -83,15 +91,46 @@ def tik(*args: str) -> None:
 # Development --------------------------------------------------------------------------
 
 
-def setup() -> None:
-    if sys.version_info < (3, 11):
-        print("note: the hub needs Python 3.11+; the engine and tests run on 3.9+")
-    venv = REPO / ".venv"
-    if not venv.exists():
-        run(sys.executable, "-m", "venv", str(venv))
-    run(dev_python(), "-m", "pip", "install", "--upgrade", "pip")
+VENV = REPO / ".venv"
+VENV_BIN = VENV / ("Scripts" if WINDOWS else "bin")
+
+ACTIVATE = """
+To use it by hand (make jobs use it on their own):
+  cmd:         .venv\\Scripts\\activate.bat
+  PowerShell:  .venv\\Scripts\\Activate.ps1
+  bash, zsh:   source .venv/bin/activate
+or "make shell" opens a new shell with it active."""
+
+
+def dev() -> None:
+    """Make .venv, or reuse it, and install whatever is missing or out of date."""
+    if VENV.exists() and not Path(dev_python()).is_file():
+        print(f"{VENV} has no Python (it was moved or its Python removed); making it again")
+        shutil.rmtree(VENV)
+    if not VENV.exists():
+        if sys.version_info < (3, 11):
+            print("note: the hub needs Python 3.11+; the engine and tests run on 3.9+")
+        run(sys.executable, "-m", "venv", str(VENV))
+    else:
+        print(f"using {VENV}")
+    run(dev_python(), "-m", "pip", "install", "--quiet", "--upgrade", "pip")
     run(dev_python(), "-m", "pip", "install", "-e", ".[dev]", "PySide6", "pytest-qt")
-    print(f"ready: {dev_python()}")
+    print(f"\nready: {dev_python()}" + ACTIVATE)
+
+
+def shell() -> None:
+    """A new shell with .venv active; ``exit`` returns to the one you were in."""
+    if not VENV_BIN.is_dir():
+        raise SystemExit("no .venv yet: run make dev first")
+    env = dict(os.environ, VIRTUAL_ENV=str(VENV))
+    env["PATH"] = os.pathsep.join([str(VENV_BIN), env.get("PATH", "")])
+    env.pop("PYTHONHOME", None)
+    if WINDOWS:
+        command = [env.get("COMSPEC", "cmd.exe"), "/k", "prompt (.venv) $P$G"]
+    else:
+        command = [env.get("SHELL", "/bin/sh")]
+    print(f"{VENV} is active in this shell; type exit to leave it")
+    raise SystemExit(subprocess.call(command, cwd=REPO, env=env))
 
 
 def lint() -> None:
@@ -104,8 +143,28 @@ def format_code() -> None:
     run(dev_python(), "-m", "ruff", "check", "--fix", ".")
 
 
-def test(*args: str) -> None:
-    run(dev_python(), "-m", "pytest", "-q", *args)
+#: Tests that need more than one process and the code under test: real projects on disk,
+#: concurrency, package builds and Maya. The tests marked ``slow`` count as integration too.
+INTEGRATION = ("tests/integration", "tests/mayapy", "tests/packaging")
+SUITES = ("--unit", "--integration", "--hub")
+
+
+def tests(*args: str) -> None:
+    """``pytest -q``, or only the suites named (``--unit``, ``--integration``, ``--hub``);
+    every other argument goes to pytest."""
+    suites = [a for a in args if a in SUITES]
+    extra = [a for a in args if a not in SUITES]
+    pytest = [dev_python(), "-m", "pytest", "-q", *extra]
+    ignore = [f"--ignore={path}" for path in INTEGRATION]
+    if not suites:
+        run(*pytest)
+    if "--unit" in suites:
+        run(*pytest, "tests", *ignore, "-m", "not slow")
+    if "--integration" in suites:
+        run(*pytest, *INTEGRATION)
+        run(*pytest, "tests", *ignore, "-m", "slow")
+    if "--hub" in suites:
+        run(*pytest, "hub/pytests")
 
 
 def hub(*args: str) -> None:
@@ -249,11 +308,15 @@ def clean() -> None:
 # Command line -------------------------------------------------------------------------
 
 JOBS = {
-    "setup": lambda *a: setup(),
-    "check": lambda *a: (lint(), test()),
+    "dev": lambda *a: dev(),
+    "shell": lambda *a: shell(),
+    "check": lambda *a: (lint(), tests()),
     "lint": lambda *a: lint(),
     "format": lambda *a: format_code(),
-    "test": lambda *a: test(*a),
+    "tests": lambda *a: tests(*a),
+    "tests-unit": lambda *a: tests("--unit", *a),
+    "tests-integration": lambda *a: tests("--integration", *a),
+    "tests-hub": lambda *a: tests("--hub", *a),
     "hub": lambda *a: hub(*a),
     "dcc-list": lambda *a: tik("dcc", "list", *a),
     "dcc-install": lambda *a: tik("dcc", "install", *(a or ("--all",))),
@@ -272,7 +335,7 @@ JOBS = {
 def release() -> None:
     target = host_target()
     lint()
-    test()
+    tests()
     installer(target)
     server(target)
     smoke(target)

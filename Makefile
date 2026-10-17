@@ -1,4 +1,4 @@
-# Tik Manager 5 jobs on macOS and Linux: make help, make setup, make check, make installer...
+# Tik Manager 5 jobs on macOS and Linux: make help, make dev, make check, make installer...
 # Every target runs packaging/make.py, which make.bat runs too (see docs/guide/packaging.md).
 # A target that takes a platform reads TARGET (win-x64, osx-arm64, osx-x64, linux-x64);
 # without it, the computer you run it on.
@@ -20,9 +20,13 @@ help: ## Show available commands
 # Development
 # --------------------------------------------------
 
-.PHONY: setup
-setup: ## Make .venv with the engine, dev tools, PySide6 and pytest-qt
-	$(MAKE_PY) setup
+.PHONY: dev
+dev: ## Make .venv (or reuse it) and install what is missing
+	$(MAKE_PY) dev
+
+.PHONY: shell
+shell: ## Open a new shell with .venv active (exit to leave)
+	@$(MAKE_PY) shell
 
 .PHONY: check
 check: ## Lint, format check and every test (run before a commit)
@@ -36,9 +40,23 @@ lint: ## ruff check and ruff format --check
 format: ## ruff format and ruff check --fix
 	$(MAKE_PY) format
 
-.PHONY: test
-test: ## pytest -q (engine, bridge, hub)
-	$(MAKE_PY) test
+# make.bat takes "make tests --unit"; GNU make reads --unit as its own option, so here
+# the suites are targets of their own. ARGS go to pytest (make tests-unit ARGS="-k publish").
+.PHONY: tests
+tests: ## Every test (engine, bridge, hub)
+	$(MAKE_PY) tests $(ARGS)
+
+.PHONY: tests-unit
+tests-unit: ## The fast tests of the engine, bridge and services
+	$(MAKE_PY) tests --unit $(ARGS)
+
+.PHONY: tests-integration
+tests-integration: ## Real projects on disk, many processes, builds, Maya, slow tests
+	$(MAKE_PY) tests --integration $(ARGS)
+
+.PHONY: tests-hub
+tests-hub: ## The hub's tests (PySide6, off screen)
+	$(MAKE_PY) tests --hub $(ARGS)
 
 .PHONY: hub
 hub: ## Run the hub from this checkout (PROJECT=... opens a project)

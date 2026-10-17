@@ -46,8 +46,14 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
+; x64compatible needs Inno Setup 6.3; older 6.x compilers know only x64.
+#if Ver < EncodeVer(6, 3, 0)
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 OutputDir={#OutputDir}
 OutputBaseFilename=TikManager5-{#AppVersion}-win-x64-setup
