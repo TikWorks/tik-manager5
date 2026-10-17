@@ -21,6 +21,7 @@ from typing import Any
 
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
+from tik_manager5.engine.auth import is_me
 
 __all__ = [
     "IMAGE_EXTENSIONS",
@@ -97,10 +98,10 @@ def thumbnail_files(index, record: Record) -> list[dict[str, Any]]:
     return out
 
 
-def thumbnail_action(record: Record, principal_id: str) -> str:
+def thumbnail_action(record: Record, principal_id) -> str:
     """``thumbnail_own`` for the version's author, ``annotate.thumbnail`` (review) else."""
     author = record.body.get("author") or record.created_by
-    return "thumbnail_own" if author == principal_id else f"annotate.{THUMBNAIL}"
+    return "thumbnail_own" if is_me(principal_id, author) else f"annotate.{THUMBNAIL}"
 
 
 def _folder(engine, record: Record) -> Path:
@@ -136,7 +137,7 @@ def replace_thumbnail(engine, version_id: str, source_path: str | os.PathLike[st
     record = engine.ctx.get(version_id)
     if record.kind not in VERSION_KINDS:
         raise ValueError(f"only work versions and publish versions take a thumbnail: {record.kind}")
-    action = thumbnail_action(record, engine.principal.id)
+    action = thumbnail_action(record, engine.principal)
     engine.authorize(action, version_id)
     if isinstance(engine.index.value(version_id, "purged"), dict):
         raise ValueError("its files were purged from disk; it takes no new thumbnail")

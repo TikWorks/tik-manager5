@@ -21,6 +21,7 @@ from typing import Any
 
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
+from tik_manager5.engine.auth import is_me
 from tik_manager5.media import VIDEO_EXTENSIONS
 
 __all__ = [
@@ -36,10 +37,10 @@ PREVIEW = "preview"
 VERSION_KINDS = ("work_version", "publish_version")
 
 
-def preview_action(record: Record, principal_id: str) -> str:
+def preview_action(record: Record, principal_id) -> str:
     """``preview_own`` for the version's author, ``annotate.preview`` (review) else."""
     author = record.body.get("author") or record.created_by
-    return "preview_own" if author == principal_id else f"annotate.{PREVIEW}"
+    return "preview_own" if is_me(principal_id, author) else f"annotate.{PREVIEW}"
 
 
 def new_preview_folder(engine, version_id: str) -> Path:
@@ -50,7 +51,7 @@ def new_preview_folder(engine, version_id: str) -> Path:
     record = engine.ctx.get(version_id)
     if record.kind not in VERSION_KINDS:
         raise ValueError(f"only work versions and publish versions have previews: {record.kind}")
-    engine.authorize(preview_action(record, engine.principal.id), version_id)
+    engine.authorize(preview_action(record, engine.principal), version_id)
     if record.kind == "work_version":
         work = engine.ctx.get(record.parent_id or "", "work")
         number = int(record.body["number"])
@@ -81,7 +82,7 @@ def record_preview(
     from tik_manager5.engine.publishing import hash_file
 
     record = engine.ctx.get(version_id)
-    action = preview_action(record, engine.principal.id)
+    action = preview_action(record, engine.principal)
     engine.authorize(action, version_id)
     root = Path(folder)
     files = []

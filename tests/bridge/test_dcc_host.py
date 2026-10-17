@@ -58,6 +58,31 @@ def test_hello_carries_the_dcc_window_for_the_hub_to_sit_on(tmp_path, handler):
         started.stop()
 
 
+def test_hello_says_the_dcc_version_read_on_the_main_thread(tmp_path, handler):
+    """Maya answers cmds.about only on its main thread: the hub got an empty version
+    from the sidecar thread (seen in Maya 2027). The host reads it on the main thread."""
+    main = {"inside": False}
+
+    def in_main(fn):
+        main["inside"] = True
+        try:
+            return fn()
+        finally:
+            main["inside"] = False
+
+    def version():
+        if not main["inside"]:
+            raise RuntimeError("not on the main thread")
+        return "2027"
+
+    handler.get_dcc_version = version
+    started = DccHost(handler, in_main, runtime_dir=str(tmp_path / "rt")).start()
+    try:
+        assert _client(started).call("engine.hello")["dcc"]["version"] == "2027"
+    finally:
+        started.stop()
+
+
 def test_save_increment_publish_load_from_the_hub(host, project, handler):
     client = _client(host)
     handle = client.call("project.open", project_root=str(project["root"]))["handle"]
@@ -230,3 +255,131 @@ def test_one_hub_per_dcc(host, monkeypatch):
     monkeypatch.setattr(dcc_host, "HUB_GONE_AFTER_S", 0.0)
     assert not host.hub_attached()  # it stopped polling: gone
     assert "capabilities" in client.call("engine.hello")["dcc"]
+
+
+def test_a_dcc_the_hub_launched_serves_it_from_the_launch_folder(tmp_path, handler, monkeypatch):
+    """TM5-174: started with TIK_HUB_RUNTIME_DIR, the DCC serves from that folder at start
+    (the hub watching it attaches on its own), and takes the variable once."""
+    import os
+
+    from tik_bridge.hub_attach import LAUNCH_RUNTIME_ENV, HubAttach, launch_focus
+    from tik_manager5.engine.launch import RUNTIME_ENV
+
+    assert LAUNCH_RUNTIME_ENV == RUNTIME_ENV
+    attach = HubAttach(
+        lambda: handler,
+        "Maya 2023 or newer",
+        call_in_main=lambda fn: fn(),
+        tell=print,
+        flash=print,
+        ask_notes=lambda title, button: "",
+    )
+    monkeypatch.delenv(RUNTIME_ENV, raising=False)
+    assert attach.attach_on_start() is None  # started by hand: nothing to serve
+    assert attach.started is None
+    folder = tmp_path / "launch" / "maya-1"
+    monkeypatch.setenv(RUNTIME_ENV, str(folder))
+    host = attach.attach_on_start()
+    try:
+        assert host is not None and host.runtime_dir == str(folder)
+        assert RUNTIME_ENV not in os.environ  # a DCC this one starts does not answer
+        client = SidecarClient.from_discovery(str(folder), timeout=10)
+        assert client.call("engine.hello")["dcc"]["name"] == handler.name
+    finally:
+        host.stop()
+    monkeypatch.setenv("TIK_TASK_ID", "task-1")
+    assert launch_focus("") == "task-1"  # the hub opened from it shows the task
+    assert launch_focus("/shots/a.ma") is None  # a scene says where it is itself
+
+
+def test_runtime_folders_of_dead_dccs_are_pruned(tmp_path, handler, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    from tik_bridge import dcc_host
+    from tik_manager5.sidecar.discovery import pid_alive
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    assert not pid_alive(gone.pid) and pid_alive(os.getpid())
+    base = tmp_path / "dcc"
+    dead = base / f"maya-{gone.pid}"
+    dead.mkdir(parents=True)
+    (dead / "sidecar.json").write_text("{}")
+    (base / f"nuke-{gone.pid}").mkdir()  # an empty one a clean exit left
+    alive = base / f"houdini-{os.getpid()}"
+    alive.mkdir()
+    kept = base / f"blender-{gone.pid}"
+    kept.mkdir()
+    (kept / "notes.txt").write_text("not ours")  # something we did not write: left alone
+    (base / "odd").mkdir()
+
+    host = DccHost(handler, runtime_dir=str(base / f"maya-{os.getpid()}")).start()
+    try:
+        names = sorted(p.name for p in base.iterdir())
+        assert names == sorted([alive.name, kept.name, "odd", f"maya-{os.getpid()}"])
+    finally:
+        host.stop()
+    assert not (base / f"maya-{os.getpid()}").exists()  # its own folder goes on stop
+    assert dcc_host.prune_runtime_dirs(str(tmp_path / "missing")) == 0
+
+
+def test_starting_on_the_main_thread_never_waits_on_the_main_thread(tmp_path, handler):
+    """Found in Maya 2027: starting the host from a command port script hung Maya, because
+    start() read the version through executeInMainThreadWithResult on the main thread
+    itself. start() reads it directly; only the sidecar's thread goes through the call."""
+    main = threading.current_thread()
+
+    def in_main(fn):
+        if threading.current_thread() is main:
+            raise AssertionError("waited on the main thread from the main thread")
+        return fn()
+
+    handler.get_dcc_version = lambda: "2027"
+    started = DccHost(handler, in_main, runtime_dir=str(tmp_path / "rt")).start()
+    try:
+        assert _client(started).call("engine.hello")["dcc"]["version"] == "2027"
+    finally:
+        started.stop()
+
+
+def test_the_state_never_waits_for_a_running_publish(host, project):
+    """A publish's scene save woke the hub, whose dcc.state then waited for the main thread
+    the publish held: the hub froze, and Maya (the hub's owner window) hung with it until
+    the hub was killed. While a publish runs, the state is the last one read."""
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    assert client.call(
+        "dcc.save_new_work", handle=handle, category_id=project["category"].id, name="main"
+    )["ok"]
+    before = client.call("dcc.state", handle=handle)
+    assert before["publishing"] is False and before["context"]
+
+    release = threading.Event()
+    entered = threading.Event()
+    main_lock = threading.Lock()  # the DCC's one main thread
+
+    def in_main(fn):
+        with main_lock:
+            return fn()
+
+    def held(session):
+        entered.set()
+        release.wait(10)
+        return session.publish("held")
+
+    host._call_in_main = in_main
+    host.start_publish(handle, held)
+    assert entered.wait(5)
+    try:
+        during = _client(host).call("dcc.state", handle=handle)
+        assert during["publishing"] is True
+        assert during["context"] == before["context"]
+    finally:
+        release.set()
+    for _ in range(200):
+        if not host.publishing(handle):
+            break
+        threading.Event().wait(0.05)
+    assert client.call("dcc.state", handle=handle)["publishing"] is False

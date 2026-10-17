@@ -28,9 +28,10 @@ from .conftest import ANIL, ARDA
 
 @pytest.fixture
 def studio_dir(tmp_path_factory):
-    """A studio folder the user picked in their settings."""
+    """A studio folder the user picked in their settings (a studio made on purpose)."""
     folder = tmp_path_factory.mktemp("studio")
     UserSettings.load().set("general", "studio_folder", str(folder))
+    Studio.init(folder, "Studio X", ARDA, host="ws1")
     return folder
 
 
@@ -163,20 +164,24 @@ def test_thumbnails_follow_the_preview_setting(engine, shot):
 
 
 # Studio ------------------------------------------------------------------------------------
-def test_the_studio_is_a_store_of_its_own_with_one_record(studio_dir):
-    first = Studio(studio_dir, ARDA, host="ws1")
-    second = Studio(studio_dir, ANIL, host="ws2")
+def test_the_studio_is_a_store_of_its_own_with_one_record(tmp_path):
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    first = Studio(folder, ARDA, host="ws1")
+    second = Studio(folder, ANIL, host="ws2")
     assert first.values("preview") == {} and not first.exists
-    a = first.ensure()
-    b = second.ensure()
+    a = first.create("Studio X")
+    b = second.create("Studio Y")  # already a studio: nothing changes
     assert a.id == b.id == STUDIO_RECORD_ID and a.kind == "studio"
-    assert (studio_dir / ".tik-studio").is_dir()
-    assert not (studio_dir / ".tik").exists()  # not a project
+    assert second.name == "Studio X" and first.uid == second.uid
+    assert (folder / ".tik-studio").is_dir()
+    assert not (folder / ".tik").exists()  # not a project
     second.set("preview", "codec", "h264")
     first.max_age = 0
     assert first.values("preview") == {"codec": "h264"}
     with pytest.raises(st.InvalidSetting):
-        first.set("viewers", "usd_viewer", "usdview")
+        first.set("general", "user_templates", "/mine")  # the user's own only
+    first.set("viewers", "usd_viewer", "usdview")  # everyone's default viewer (TM5-172)
 
 
 def test_a_project_inherits_the_studio_and_overrides_it(studio_dir, engine, shot):
@@ -194,7 +199,9 @@ def test_a_project_inherits_the_studio_and_overrides_it(studio_dir, engine, shot
     assert codec.inherited_for("project") == ("h264", "studio")
     crf = resolved.item("preview", "crf_value")
     assert (crf.value, crf.source) == (18, "studio")
-    assert resolved.where["studio"] == {"folder": str(studio_dir), "exists": True}
+    where = resolved.where["studio"]
+    assert (where["folder"], where["exists"], where["name"]) == (str(studio_dir), True, "Studio X")
+    assert where["reachable"] and where["writable"] and where["uid"] == studio.uid
     assert resolved.where["project"]["name"] == "Demo"
     assert engine.ctx.shared_setting("preview", "crf_value") == 18
 
@@ -256,13 +263,22 @@ def test_resolve_without_a_project(studio_dir):
     assert names == [
         "general",
         "viewers",
+        "projects",
         "paths",
         "preview",
         "checks",
         "publish",
         "categories",
         "metadata",
+        "access",
+        "roles",
+        "plugin_approval",
         "plugins",
+        "launch",
+        "local_cache",
+        "localization",
+        "updates",
+        "help",
     ]
 
 

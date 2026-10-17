@@ -29,9 +29,22 @@ Each package carries its own Python with PySide6, makes no network calls and wor
 
 Teams sharing a project through Dropbox or another sync folder can run a small relay so two
 machines never save the same version number (`docs/installing.md`, "Running a relay").
+A studio folder holds what every project shares, people included: each OS login is bound to
+one person, so the hub, `tik` and every DCC write the same name, and TM4's roles (Observer,
+Artist, Lead, Admin, Owner) can be given studio-wide or on one sequence (`tik access`;
+`docs/installing.md`, "Setting up a studio"). Studio plugins run only once an admin approved
+them, published files are read-only, and every record keeps its History. A TM4 commons
+becomes a studio with `tik studio import-tm4` (people, levels as roles, settings), and its
+TM4 projects then import bound to it.
 Studios working with freelancers can run a gateway: each freelancer sees only the tasks
 assigned to them, and their publishes wait in the studio's inbox until accepted
 (`docs/installing.md`, "Running a gateway").
+
+## Documentation
+
+Start at `docs/index.md`: the user guide (artist, lead, admin), the developer guide (plugin
+API v1, the TM4 adapter, extensions, workflows), migrating from Tik Manager 4, the security
+model, and the command line and sidecar references generated from the code.
 
 ## Layout
 
@@ -86,6 +99,47 @@ at the project's root. Tick Everything below to list the works of every task und
 subproject. Each pane has a filter, and the works have Mine, Assigned to me and This DCC
 chips and a sort menu, remembered per project.
 
+The dialogs check names as you type, Save New Work picks the subproject, task and category
+and shows the folder and file it will write before anything is claimed, and the hub's
+project picker can make an existing folder a project in place. `tik init` refuses a drive
+root, your home folder or a folder inside another project unless you pass `--force`.
+Setting `publish.notes_required` to `publish` or `always` makes notes compulsory.
+Every tree node, work and version has Open folder and a Copy menu (folder, file, id,
+`tik://` link); `tik path ROOT Assets/Hero/model` prints the same folder, and a renamed
+record still gives its real one.
+A version's **Info** shows every field of its record, its history and what it links to
+(Copy as JSON for support), and **Continue from This Version** saves an old work version
+as the next one.
+Subprojects and tasks move (Move to..., or drag them; files stay where they are) and
+duplicate (structure and metadata, no works), and a task's categories reorder by drag or
+Move Up / Move Down (`tik move`, `tik duplicate`).
+The hub remembers its window (fitted to the screens there are now), panes, View toggles
+(header, DCC bar, compact) and, per project id, its expanded nodes and tree toggles. F1
+lists the keyboard shortcuts and Ctrl+K every command. A first start shows a skippable
+setup card for the projects folder, the studio folder and how people are known.
+
+## Publish headless
+
+`tik publish WORK_VERSION [--workflow NAME] [--notes TEXT] [--ignore PLUGIN=REASON]
+[--skip EXTRACT] [--python PATH] [--dry-run] [--json]` publishes a work version without
+opening its DCC: the scene opens in `mayapy`, `hython`, `Nuke -t` or `blender -b` and the
+category's (or the named) workflow runs with the same validators, extracts, gates and save
+and publish hooks as the Publish button. `WORK_VERSION` is a work version id, a work id
+(its latest) or the scene file. The batch interpreter is `--python`, else
+`TIK_MAYA_BATCH` (and so on), else the one beside the installed DCC. Exit code 0 means
+published, 1 that a check, extract or hook stopped it, 2 that it could not start. The
+same publish is `tik_manager5.headless.publish_headless(engine, work_version_id)` in
+Python and `publish_versions.headless` on the sidecar; `tik_manager5.workflows.farm.
+SubprocessHost` runs a workflow's package steps in another process (the farm seam).
+
+## Write plugins
+
+Validators, extractors, ingestors and save and publish hooks are Python files in the
+studio's, the project's or your plugin folder. `tik plugins new validator --dcc maya`
+writes a commented template, `tik plugins test NAME SCENE` runs one on a scene headless,
+`tik plugins list` (and the hub's Projects > Plugins...) shows every plugin with its scope,
+version, DCCs and load errors. See `docs/plugins.md`, with a worked example of each kind.
+
 ## Run the hub
 
 Needs Python 3.11+ with PySide6 (`pip install -e ".[dev]" PySide6 pytest-qt`).
@@ -98,7 +152,24 @@ pytest -q hub/pytests
 Without a project the hub reopens the last one, or shows its project picker. On its own it
 runs the engine in its own process; started from a DCC, it attaches to that DCC's sidecar
 (`--runtime-dir`, see `docs/sidecar-protocol.md`) and shows the DCC's Save, Increment and
-Publish buttons. `--smoke PROJECT_ROOT` opens the project and builds the window off screen,
+Publish buttons, and a Tools menu of the DCC's extensions (Apply Project Settings, Set FPS,
+Set Frame Range, Reload, and the studio's own `extension` plugins). Settings forms come
+from one schema (`tik_manager5.core.forms`): ranges, decimals, placeholders, list and object
+editors, and fields that only show when they apply; the mouse wheel never changes a field
+you have not clicked. The studio gives everyone its projects root, bookmarked projects and
+viewers (Settings > Studio > Projects and Viewers), read live under each person's own;
+`tik defaults set --studio PATH` (the installers' `/STUDIO=` and `--studio`) gives a new
+workstation its studio. Publish buttons. **Launch** starts a DCC for the selected task (the task's right-click
+menu has it too) through the project's launch profiles (Settings > Launch Profiles, at
+project or studio scope: the DCC, the version it must be, environment, extra paths and
+arguments); the DCC attaches to the hub on its own, and Open uses the DCC's profile. The
+profile's version is the one the scene checks compare against, unless the metadata pins
+another (TM5-174). Under the search, one row of chips shows the project (its path to
+copy), the studio, the tracker, the version-number relay and who you are, each in words
+and opening what it describes; works say whether they were ever published, and versions
+say "not latest" when someone has an older one open and "2 inputs behind" when their
+inputs moved on. Each colour means one thing in every pane (Help > Colours and Badges;
+TM5-173). `--smoke PROJECT_ROOT` opens the project and builds the window off screen,
 then exits 0 when that worked; `--version` prints the version. Settings (DCC executables,
 recent projects, projects root, bookmarks) live in `hub.json`: `%APPDATA%\Tik` on Windows,
 `~/Library/Application Support/Tik` on macOS, `~/.config/tik` elsewhere. DCCs not set there
@@ -106,5 +177,26 @@ are found through `TIK_MAYA_EXE` (and so on), the usual install folders, then `P
 project opens once it has been imported with `tik import-tm4`. A DCC's "Open hub" runs the
 hub with `TIK_HUB_PYTHON`, else the Python an installer put beside it, else the DCC's own
 Python when it has 3.11+ and PySide6; `TIK_HUB_COMMAND` replaces the whole command.
+
+Help (TM5-162) has Documentation, Report a Problem (copies the diagnostics and opens a
+prefilled issue, or the studio's own desk), Copy Diagnostics, Save Diagnostics (a zip with
+the logs, settings with secrets redacted and a `tik verify` summary), Show Log Folder,
+Check for Updates and About. Each process logs to its own rotating `<kind>.jsonl` beside
+the local cache (`%LOCALAPPDATA%\Tik\logs` on Windows; `TIK_LOG_DIR` overrides it) at the
+`general.log_level` setting. The update check is off by default and makes no network
+call until it is turned on (Settings > Updates); a studio can name its own feed, a
+channel and the one version it approves, and an installer is only offered when its
+SHA-256 matches.
+
+Local work (TM4's Localization, decision 0014): with the project's Localization Policy
+allowing it, an artist turns on Settings > User > Localization and works in a Local Cache
+Folder on their own disk; only what is needed is sent to the project folder.
+`tik local status PROJECT_ROOT` shows what is in effect and where each value comes from;
+`tik local send PROJECT_ROOT --all` sends every version saved on this machine, verified.
+Publishes are extracted locally and recorded only once the whole package is at the studio.
+`tik local pull PROJECT_ROOT ID...` makes versions available on this machine and
+`tik local clean PROJECT_ROOT` lists what Free Local Space would remove (`--apply` removes it).
+Sends and pulls can go through a per-machine transfer queue that survives closing the DCC:
+`tik local queue PROJECT_ROOT --unsent`, `tik local run PROJECT_ROOT`, `tik local jobs PROJECT_ROOT`.
 
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.

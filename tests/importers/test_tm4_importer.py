@@ -586,3 +586,49 @@ def test_metadata_becomes_inherited_annotations(clean_import):
     assert shot.item("mode").source.label == "Shots"
     bob = engine.metadata(keyed["task:Assets/Characters/Bob/Bob"].id)
     assert bob.get("fps") == 30 and bob.get("mode") == "asset"
+
+
+def test_localized_versions_import_as_local_without_absolute_paths(tmp_path):
+    """TM4's Localization, never synced (TM5-134): storage local, no local path in records,
+    never live, and the report says so."""
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    cache = "C:/Users/arda/tik_cache/Clean"
+    work_json = root / BOB_MODEL.removeprefix("work:")
+    data = json.loads(work_json.read_text())
+    data["versions"][-1].update(localized=True, localized_path=f"{cache}/v003.mb")
+    work_json.write_text(json.dumps(data, indent=4))
+    (root / data["path"] / data["versions"][-1]["scene_path"]).unlink()
+    pub_path = root / BOB_MODEL_PUBS / "Bob_Model_main_v002.tpub"
+    pub = json.loads(pub_path.read_text())
+    pub.update(localized=True, localized_path=f"{cache}/publish/v002")
+    pub_path.write_text(json.dumps(pub, indent=4))
+    package = root / pub["path"] / "Bob_Model_main"
+    for name in ("SOURCE_Bob_Model_main_v002.mb", "ALEMBIC_Bob_Model_main_v002.abc"):
+        (package / name).unlink()
+
+    store = MemoryStore("importer")
+    result = TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    localized = result.by_code(Code.LOCALIZED)
+    assert len(localized) == 2 and all("never synced" in p.message for p in localized)
+    assert not result.by_code(Code.MISSING_PUBLISH_FILE)
+    keyed = by_key(store)
+    work_versions = sorted(
+        (r for r in records(store, "work_version") if r.parent_id == keyed[BOB_MODEL].id),
+        key=lambda r: r.body["number"],
+    )
+    v3 = work_versions[-1]
+    assert v3.body["storage"] == "local" and v3.host == "WS02"
+    assert v3.meta["tm4"]["localized"] is True and "localized_path" not in v3.meta["tm4"]
+    assert "storage" not in work_versions[0].body
+    pubs = {
+        r.body["number"]: r
+        for r in records(store, "publish_version")
+        if r.parent_id == keyed[BOB_MODEL.replace("work:", "publish:")].id
+    }
+    assert pubs[2].body["storage"] == "local" and "storage" not in pubs[1].body
+    assert all(not e["path"].startswith("C:") for e in pubs[2].body["elements"])
+    for record in store.iter_records():
+        assert "tik_cache" not in json.dumps({"body": record.body, "meta": record.meta})
+    publish_id = pubs[2].parent_id
+    assert store.read_pointer(f"live/{publish_id}").value == pubs[1].id

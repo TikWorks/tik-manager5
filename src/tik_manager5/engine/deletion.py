@@ -4,14 +4,23 @@ TM4 moved deleted items to a purgatory folder (a move that could half-fail) and 
 Resurrect revived the whole chain. TM5 deletes with one ``deleted`` annotation, so a
 delete is atomic and attributed; the reason is a note written with it ("Deleted: ...").
 ``impact`` says what a delete hides before anyone confirms it, and the rule table here
-lets an artist delete their own unpublished work while published work needs a lead.
+lets an artist delete their own unpublished work while published work needs an admin.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["DELETE_PREFIX", "IMPACT_KINDS", "deleted_info", "impact", "delete_action"]
+from tik_manager5.engine.auth import is_me
+
+__all__ = [
+    "DELETE_PREFIX",
+    "IMPACT_KINDS",
+    "deleted_info",
+    "impact",
+    "delete_action",
+    "rename_action",
+]
 
 DELETE_PREFIX = "Deleted: "
 #: What ``impact`` counts, from the top of the tree down.
@@ -64,22 +73,42 @@ def _has_publish_versions(index, work_id: str) -> bool:
     return publish is not None and bool(index.publish_versions(publish.id, include_deleted=True))
 
 
-def delete_action(index, principal_id: str, target) -> str | None:
+def delete_action(index, principal_id, target, *, restoring: bool = False) -> str | None:
     """The action deleting (or restoring) ``target`` needs, or None for the field's own
-    (``annotate.deleted``: configure, as for the structure).
+    (``annotate.deleted``: ``create_structure``, a lead's, as for empty structure).
 
-    The author deletes their own work, or work version, while nothing was published from
-    it (``write_work_versions``); a publish version, published work and other people's
-    work need ``publish`` (a lead)."""
+    TM4's rules (Work.check_destroy_permissions, task.py and subproject.py "level 2 if
+    empty, else 3"): the author deletes or restores their own work version while nothing
+    was published from it, and a work they created while every work version in it is theirs
+    and it has no publish versions (``write_work_versions``). Other people's work needs
+    ``delete``; a publish, a publish version, a project, and structure holding works or
+    publish versions need ``delete_nonempty`` (an admin's). Restoring structure is a
+    lead's."""
     if target.kind == "work_version":
         published = bool(index.publish_versions_of_work_version(target.id))
-        mine = target.body.get("author") == principal_id
+        mine = is_me(principal_id, target.body.get("author"))
         return "delete_own" if mine and not published else "delete_any"
     if target.kind == "work":
-        mine = target.created_by == principal_id
+        mine = is_me(principal_id, target.created_by) and all(
+            is_me(principal_id, v.body.get("author"))
+            for v in index.children(target.id)
+            if v.kind == "work_version"
+        )
         return (
             "delete_own" if mine and not _has_publish_versions(index, target.id) else "delete_any"
         )
-    if target.kind in ("publish", "publish_version"):
-        return "delete_any"
+    if target.kind in ("publish", "publish_version", "project"):
+        return "delete_nonempty"
+    if target.kind in ("subproject", "task", "category") and not restoring:
+        held = impact(index, target.id)
+        if held["work"] or held["publish_version"]:
+            return "delete_nonempty"
+    return None
+
+
+def rename_action(principal_id, target) -> str | None:
+    """Renaming your own work is yours (TM4's owner rule); anything else is the label's
+    own action (``create_structure``)."""
+    if target.kind == "work" and is_me(principal_id, target.created_by):
+        return "rename_own"
     return None

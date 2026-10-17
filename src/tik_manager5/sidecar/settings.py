@@ -38,17 +38,55 @@ def _studio(api: SidecarApi, p: dict[str, Any]) -> Studio | None:
     folder = studio_folder()
     if folder is None:
         return None
-    key = (id(api), str(folder))
+    principal = api.principal
+    if not api.trusted:
+        # Studio settings are written as the person this login is there.
+        from tik_manager5.engine.identity import resolve
+
+        reader = Studio(folder, api.principal, host=api.host)
+        if reader.record() is not None:
+            principal = resolve(reader, mode=reader.mode(), host=api.host).principal
+    key = (id(api), str(folder), principal.id)
     with _STUDIOS_LOCK:
         found = _STUDIOS.get(key)
         if found is None:
-            found = _STUDIOS[key] = Studio(folder, api.principal, host=api.host)
+            found = _STUDIOS[key] = Studio(folder, principal, host=api.host)
         return found
 
 
 def _resolved(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     engine = api.project(p["handle"]).engine if p.get("handle") else None
-    return resolve(user=UserSettings.load(), project=engine, studio=_studio(api, p)).to_dict()
+    studio = _studio(api, p)
+    out = resolve(user=UserSettings.load(), project=engine, studio=studio).to_dict()
+    out["can_write"], out["managed_by"] = _who_writes(engine, studio)
+    return out
+
+
+def _who_writes(engine, studio) -> tuple[dict[str, bool], dict[str, list[str]]]:
+    """Which scopes this person may change, and who may change the others ('Managed by
+    Arda'): the hub shows those pages read-only (decision 0013)."""
+    from tik_manager5.engine.grants import Rights
+
+    can = {"user": True, "project": False, "studio": False}
+    managed: dict[str, list[str]] = {"project": [], "studio": []}
+    if engine is not None:
+        project_id = engine.ctx.project_id()
+        if project_id is not None and not engine.read_only_reason():
+            can["project"] = engine.ctx.policy.allows(
+                engine.principal, "manage_settings", project_id
+            )
+        if not can["project"]:
+            try:
+                managed["project"] = engine.ctx.policy.rights().holders(
+                    "manage_settings", project_id
+                )
+            except AttributeError:  # a caller-chosen policy (tests, services)
+                managed["project"] = []
+    if studio is not None and studio.record() is not None:
+        can["studio"] = studio.can("manage_settings")
+        if not can["studio"]:
+            managed["studio"] = Rights(studio).holders("manage_settings")
+    return can, managed
 
 
 @method(
@@ -119,6 +157,13 @@ def _apply_one(api: SidecarApi, p: dict[str, Any], scope, section, key, value) -
         st.check_value(section, key, value, scope)
     else:
         st.section(section)
+    if scope == "user" and (section, key) == ("local_cache", "cache_folder") and value:
+        # The Local Cache Folder is checked when it is set (decision 0014).
+        from tik_manager5.sidecar.local import check_folder
+
+        problems = check_folder(api, p, str(value))["problems"]
+        if problems:
+            raise InvalidParams(" ".join(problems))
     if scope == "user":
         user = UserSettings.load()
         if value is None:
@@ -137,7 +182,7 @@ def _apply_one(api: SidecarApi, p: dict[str, Any], scope, section, key, value) -
             raise InvalidParams(
                 "there is no studio folder: pick one under General (studio_folder) first"
             )
-        studio.set(section, key, value)
+        studio.set(section, key, value)  # StudioNotFound when the folder holds no studio
 
 
 @method(

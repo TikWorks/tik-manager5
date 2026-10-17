@@ -48,9 +48,9 @@ def test_principal_validation():
 
 def test_capability_mapping():
     assert capability_for("new_work_version") == "write_work_versions"
-    assert capability_for("create_category") == "configure"
+    assert capability_for("create_category") == "create_structure"
     assert capability_for("publish") == "publish"
-    assert capability_for("promote_publish_version") == "publish"
+    assert capability_for("promote_publish_version") == "promote"
     assert capability_for("annotate.status") == "review"
     assert capability_for("read_files") == "read_files"
     with pytest.raises(ValueError):

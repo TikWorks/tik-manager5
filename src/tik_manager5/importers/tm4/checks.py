@@ -111,12 +111,16 @@ def run_checks(p: TM4Project) -> None:
                     continue
             if v.file_exists:
                 continue
-            if v.localized and v.localized_path and Path(v.localized_path).exists():
+            if v.localized:
+                # TM4's Localization, not synced: imported as only on its workstation.
+                where = v.workstation or "the machine that saved it"
                 p.problem(
-                    Code.MISSING_WORK_FILE,
+                    Code.LOCALIZED,
                     Severity.WARNING,
-                    f"{work.name} v{v.number:03d} is only in a local cache ({v.localized_path}); "
-                    "sync it to the project before relying on it",
+                    f"{work.name} v{v.number:03d} was saved in a TM4 local cache on {where} "
+                    f"({v.localized_path or 'path unknown'}) and never synced; imported as "
+                    "only on that machine. Copy the file into the project to make it "
+                    "reachable.",
                     work.source,
                 )
                 continue
@@ -130,10 +134,14 @@ def run_checks(p: TM4Project) -> None:
 
     for pub in p.publish_versions.values():
         _check_path(p, pub.source, pub.source, seen)
+        unsynced = False
         for el in pub.elements:
             _check_path(p, el.path, pub.source, seen)
             el.exists = el.abs_path.exists()
             if el.exists:
+                continue
+            if pub.localized:
+                unsynced = True
                 continue
             if pub.deleted and _exists(p.root, f"{PURGATORY_DIR}/{el.path}"):
                 el.purgatory_path = f"{PURGATORY_DIR}/{el.path}"
@@ -144,6 +152,17 @@ def run_checks(p: TM4Project) -> None:
                 Severity.WARNING,
                 f"publish version v{pub.number:03d} element {el.role!r}: "
                 f"{el.path} does not exist{note}",
+                pub.source,
+            )
+        if unsynced:
+            pub.local_only = True
+            p.problem(
+                Code.LOCALIZED,
+                Severity.WARNING,
+                f"publish version v{pub.number:03d} was written to a TM4 local cache "
+                f"({pub.localized_path or 'path unknown'}) and never synced; imported as "
+                "only on the machine that published it (live does not move to it). Copy "
+                "its package into the project to make it reachable.",
                 pub.source,
             )
 

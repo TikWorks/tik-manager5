@@ -130,6 +130,7 @@ CAPABILITY_NAMES = (
     "resolution",
     "project",
     "cameras",
+    "reload",
 )
 
 
@@ -239,6 +240,7 @@ class DccHandler:
             "resolution": overrides("get_resolution"),
             "project": overrides("_set_project_context"),
             "cameras": hasattr(cls, "cameras"),
+            "reload": overrides("reload_input"),
         }
         return frozenset(k for k, v in found.items() if v)
 
@@ -479,6 +481,13 @@ class DccHandler:
 
     # -- input stamps (ingest) -------------------------------------------------------
 
+    @property
+    def stamps_inputs(self) -> bool:
+        """Whether this DCC stamps what it brings in (it implements ``write_input_stamp``).
+        A work version saved from it says so, and an input it does not find stamped is
+        then "not found in scene" (kept, never dropped; TM5-175)."""
+        return type(self).write_input_stamp is not DccHandler.write_input_stamp
+
     def iter_input_stamps(self):
         """Yield ``(publish_version_id, number, node)`` for every stamp in the open scene."""
         return iter(())
@@ -518,6 +527,12 @@ class DccHandler:
         reads a file), keeping the artist's edits on it. False when ``node`` cannot be
         repathed: the inventory then removes it and brings the new version in."""
         return False
+
+    def reload_input(self, node) -> bool:
+        """Read a stamped ``node``'s file again from disk (TM4's Reload All References,
+        TM5-154): a reference reloads, a cache refreshes. False when ``node`` reads nothing
+        that can be reloaded. Declared as the ``reload`` capability."""
+        raise NotImplementedError("%s cannot reload scene inputs" % self.name)
 
     # -- hooks, as TM4's MainCore -------------------------------------------------
 

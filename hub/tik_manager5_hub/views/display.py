@@ -18,8 +18,25 @@ __all__ = [
     "deleted_text",
     "open_by_text",
     "resized",
+    "set_author_names",
+    "author_name",
     "version_meta",
 ]
+
+#: How to show each author id of the open project (``access.whoami``'s ``names``): studio
+#: people by name, TM4 users no person claims as "unknown (TM4: Generic)" (TM5-126).
+_AUTHOR_NAMES: dict[str, str] = {}
+
+
+def set_author_names(names: dict[str, str] | None) -> None:
+    _AUTHOR_NAMES.clear()
+    _AUTHOR_NAMES.update(names or {})
+
+
+def author_name(author: str) -> str:
+    """How to show an author: a studio person's name for their id, else the author as is."""
+    return _AUTHOR_NAMES.get(author, author)
+
 
 _BADGES = {"maya": "Ma", "houdini": "Hou", "nuke": "Nk", "blender": "Bl", "standalone": "File"}
 
@@ -107,7 +124,7 @@ def open_by_text(people: list[dict[str, Any]]) -> str:
     """``Open by Anil Demir +1`` for a work's presence notes, or ""."""
     if not people:
         return ""
-    first = people[0].get("name") or people[0].get("user") or "someone"
+    first = author_name(str(people[0].get("name") or people[0].get("user") or "")) or "someone"
     more = len(people) - 1
     return f"Open by {first}" + (f" +{more}" if more else "")
 
@@ -115,7 +132,8 @@ def open_by_text(people: list[dict[str, Any]]) -> str:
 def version_meta(record: dict[str, Any], dcc: str | None = None) -> str:
     """``anil · 21:49 · .ma 2025``."""
     body = record.get("body") or {}
-    parts = [str(body.get("author") or record.get("created_by") or "")]
+    author = str(body.get("author") or record.get("created_by") or "")
+    parts = [author_name(author)]
     parts.append(local_time(record.get("created_at")))
     fmt = str(body.get("file_format") or "")
     version = str(body.get("dcc_version") or "")

@@ -66,7 +66,9 @@ SCHEMA_VERSION = 1
 DEFAULT_NAME = "default"
 
 #: Plugin kinds a step may run. Ingestors bring things in; they are not publish steps.
-STEP_KINDS = ("validator", "extractor")
+#: An ``action`` step runs a hook plugin (``tik_manager5.plugins.Hook``, TM5-170): its
+#: ``pre`` at that point of the publish, where it may stop it.
+STEP_KINDS = ("validator", "extractor", "action")
 
 #: Where a condition reads its value: resolved metadata, the step's merged plugin
 #: settings (dotted key), or a fact about the publish.

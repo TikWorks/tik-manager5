@@ -10,6 +10,7 @@ import pytest
 
 from tik_manager5.core.errors import IncrementVersionRequired
 from tik_manager5.engine import CacheIndex, Engine, ProjectIndex
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.engine.publishing import MANIFEST_NAME, live_pointer, promoted_pointer
 from tik_manager5.engine.work_versions import latest_pointer
 from tik_manager5.store.fs import FileStore
@@ -116,6 +117,7 @@ def test_publish_manifest_hashes_and_resolution(project):
     assert [(o.input.id, o.current.id) for o in stale] == [(ids["geo1"], ids["geo2"])]
     assert [r.id for r in eng.consumers_of(ids["geo1"])] == [ids["consumer"]]
 
+    unprotect(package / "chair.abc")  # read-only (TM5-125)
     (package / "chair.abc").write_bytes(b"tampered")
     assert eng.verify_publish_version(geo1.id) == [
         "geo: " + geo1.body["elements"][0]["path"] + " does not match its hash"

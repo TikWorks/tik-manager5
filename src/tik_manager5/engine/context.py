@@ -10,8 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.core.records import Record
-from tik_manager5.engine.auth import Policy, Principal, authorize
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.auth import (
+    READ_CAPABILITIES,
+    Policy,
+    Principal,
+    authorize,
+    capability_for,
+)
+from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
 from tik_manager5.engine.index import IndexPort
 from tik_manager5.engine.numbering import Numbering
 from tik_manager5.store.port import Claim, StorePort
@@ -32,6 +38,15 @@ class EngineContext:
     #: The studio whose settings the project inherits (``tik_manager5.engine.settings.Studio``),
     #: looked up when first needed; None when there is no studio folder.
     studio: Callable[[], Any] = field(default=lambda: None)
+    #: Why the project is read-only right now ("" when it is not): a project bound to a
+    #: studio this machine does not know (the studio lock, decision 0013).
+    read_only: Callable[[], str] = field(default=lambda: "")
+    #: Called with each record this context wrote (a studio tells its other readers in
+    #: this process to read again).
+    on_write: Callable[[Record], None] | None = None
+    #: Where this machine reads a version's file (``tik_manager5.localization``): its
+    #: local copy when it holds one, else the project folder's. None: the project folder.
+    locator: Callable[[Record, str | None], Path] | None = None
 
     def project_id(self) -> str | None:
         projects = self.index.records("project")
@@ -79,6 +94,10 @@ class EngineContext:
         )
 
     def authorize(self, principal: Principal, action: str, target_id: str | None) -> None:
+        if capability_for(action) not in READ_CAPABILITIES:
+            reason = self.read_only()
+            if reason:
+                raise ReadOnlyProject(reason)
         authorize(principal, action, target_id, self.policy)
         from tik_manager5.engine.omit import check_open
 
@@ -98,6 +117,8 @@ class EngineContext:
             {"kind": record.kind, "parent_id": record.parent_id},
         )
         self.index.add(record, event)
+        if self.on_write is not None:
+            self.on_write(record)
         return record
 
     def get(self, record_id: str, kind: str | None = None) -> Record:
@@ -109,6 +130,14 @@ class EngineContext:
     def abs_path(self, rel_path: str) -> Path:
         return self.project_root.joinpath(*rel_path.split("/"))
 
+    def file_path(self, record: Record, rel_path: str | None = None) -> Path:
+        """The path this machine reads a version's file from (``rel_path``, else its scene):
+        its local copy when this machine holds one (decision 0014), else the project's."""
+        rel = rel_path if rel_path is not None else str(record.body.get("scene_path") or "")
+        if self.locator is not None:
+            return self.locator(record, rel)
+        return self.abs_path(rel)
+
     def rel_path(self, path: str | os.PathLike[str]) -> str:
         """POSIX path relative to the project root. Raises ``ValueError`` if outside it."""
         absolute = Path(os.path.abspath(path))
@@ -118,12 +147,21 @@ class EngineContext:
     def category_path_names(self, category: Record) -> tuple[list[str], str, str]:
         """(subproject names from the top, task name, category name) used to build paths.
 
-        Uses the names records were created with: renaming never moves files.
+        Uses the names and parents records were created with: renaming or moving
+        (TM5-171) never moves files, so the chain is ``parent_id``, not the index's
+        logical parent.
         """
         task = self.get(category.parent_id or "", "task")
-        subprojects = [
-            r.body.get("name", "") for r in self.index.ancestors(task.id) if r.kind == "subproject"
-        ]
+        subprojects: list[str] = []
+        seen = {task.id}
+        parent_id = task.parent_id
+        while parent_id is not None and parent_id not in seen:
+            seen.add(parent_id)
+            parent = self.index.find(parent_id)
+            if parent is None or parent.kind != "subproject":
+                break
+            subprojects.append(parent.body.get("name", ""))
+            parent_id = parent.parent_id
         subprojects.reverse()
         return subprojects, task.body.get("name", ""), category.body.get("name", "")
 

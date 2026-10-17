@@ -29,7 +29,9 @@ from tik_bridge.session import ActionResult, Session
 
 LOG = logging.getLogger(__name__)
 
-__all__ = ["DccHost", "DCC_METHODS", "result_dict", "runtime_dir_for"]
+_EMPTY_STATE = {"scene": "", "modified": False, "context": None, "updates": 0, "read_only": None}
+
+__all__ = ["DccHost", "DCC_METHODS", "prune_runtime_dirs", "result_dict", "runtime_dir_for"]
 
 #: The ``dcc.*`` method names, in the order ``engine.describe`` lists them.
 DCC_METHODS = (
@@ -63,6 +65,9 @@ DCC_METHODS = (
     "dcc.update_input",
     "dcc.select_input",
     "dcc.remove_input",
+    "dcc.reload_input",
+    "dcc.extensions",
+    "dcc.run_extension",
 )
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
@@ -80,6 +85,12 @@ def _has_preview(handler) -> bool:
     return bool(name) and (BUILTIN_FOLDER / name / "extract" / "preview.py").is_file()
 
 
+def _extensions():
+    from tik_bridge import extensions
+
+    return extensions
+
+
 def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
     """This DCC process's own runtime folder: a standalone hub never attaches to it by
     accident, and two Mayas never share one."""
@@ -87,6 +98,38 @@ def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
 
     base = os.path.dirname(str(discovery_path()))
     return os.path.join(base, "dcc", "%s-%d" % (dcc or "dcc", pid or os.getpid()))
+
+
+def prune_runtime_dirs(base: Optional[str] = None) -> int:
+    """Remove the runtime folders of DCCs that are no longer running (a DCC that crashed or
+    was killed never removes its own). A folder is removed only when its name ends in a
+    process id that is gone and it holds nothing but discovery files. Returns how many."""
+    import re
+
+    from tik_manager5.sidecar.discovery import DISCOVERY_NAME, discovery_path, pid_alive
+
+    root = base or os.path.join(os.path.dirname(str(discovery_path())), "dcc")
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    removed = 0
+    for name in names:
+        match = re.match(r"^.+-(\d+)$", name)
+        if not match or int(match.group(1)) == os.getpid() or pid_alive(int(match.group(1))):
+            continue
+        folder = os.path.join(root, name)
+        try:
+            entries = os.listdir(folder)
+            if any(e != DISCOVERY_NAME and not e.endswith(".tmp") for e in entries):
+                continue
+            for entry in entries:
+                os.unlink(os.path.join(folder, entry))
+            os.rmdir(folder)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def result_dict(result: ActionResult) -> Dict[str, Any]:
@@ -135,6 +178,8 @@ class DccHost:
         self._sessions: Dict[str, Session] = {}
         #: The publish job per project handle (``dcc.publish_start``).
         self._jobs: Dict[str, Dict[str, Any]] = {}
+        #: The last ``dcc.state`` read per project handle, answered while a publish runs.
+        self._states: Dict[str, Dict[str, Any]] = {}
         self._job_seq = 0
         self._changed = threading.Condition()
         self._seq = 0
@@ -145,6 +190,8 @@ class DccHost:
         self.api = None
         self.server = None
         self.discovery = None
+        #: The DCC's version, read once on its main thread (``dcc_version``).
+        self._dcc_version = None  # type: Optional[str]
 
     # -- life ----------------------------------------------------------------------------
 
@@ -169,7 +216,21 @@ class DccHost:
         from tik_manager5.sidecar.api import PROTOCOL_VERSION, Dispatcher, SidecarApi
         from tik_manager5.sidecar.discovery import write_discovery
         from tik_manager5.sidecar.server import SidecarServer
+        from tik_manager5.support import logs
 
+        # start() runs on the DCC's main thread: read the version here, directly. Going
+        # through the main-thread call from the main thread itself hung Maya 2027.
+        try:
+            self._dcc_version = str(self.handler.get_dcc_version() or "") or None
+        except Exception:  # not the main thread after all: the sidecar's thread asks later
+            self._dcc_version = None
+        try:  # folders of DCCs that crashed or were killed (TM5-44)
+            prune_runtime_dirs(os.path.dirname(self.runtime_dir))
+        except Exception:  # never stop the DCC from serving the hub
+            LOG.debug("could not prune old runtime folders", exc_info=True)
+        # Each DCC writes its own log file (maya.jsonl, houdini.jsonl...), never one the
+        # hub or another DCC writes (TM5-162). The DCC's own logging is left alone.
+        logs.setup(self.handler.name, logs.user_level())
         # The hub's project index lives in a local cache: a project on a share opens
         # without re-reading every record.
         api = SidecarApi(self._principal, cache_dir=default_cache_dir())
@@ -203,6 +264,10 @@ class DccHost:
         server.close()
         if self.discovery:
             remove_discovery(Path(self.discovery), server.token)
+            try:  # this process's own folder goes with it
+                os.rmdir(os.path.dirname(self.discovery))
+            except OSError:
+                pass
         for session in self._sessions.values():
             session.close()
         self._sessions.clear()
@@ -257,12 +322,22 @@ class DccHost:
             session = self._sessions[handle] = self._session_factory(project.engine, self.handler)
         return session
 
+    def dcc_version(self) -> str:
+        """The DCC's version, read on its main thread: Maya answers ``cmds.about`` only
+        there, and the hub asks from the sidecar's thread. Read once and kept. ``start()``
+        reads it directly, being on the main thread; this goes through the main-thread
+        call only when that found nothing."""
+        if self._dcc_version is None:
+            try:
+                version = self._call_in_main(self.handler.get_dcc_version)
+            except Exception:  # the DCC cannot say; the name is enough
+                version = ""
+            self._dcc_version = str(version or "")
+        return self._dcc_version
+
     def info(self) -> Dict[str, Any]:
         handler = self.handler
-        try:
-            version = handler.get_dcc_version()
-        except Exception:  # the DCC may not answer from this thread; the name is enough
-            version = ""
+        version = self.dcc_version()
         declared = getattr(handler, "capabilities", None)
         try:
             caps = set(declared()) if callable(declared) else set()
@@ -321,9 +396,24 @@ class DccHost:
                 "read_only": read_only,
             }
 
-        out = self._call_in_main(read)
+        key = handle or ""
+        if self.publishing(handle):
+            # The publish holds the main thread. Waiting for it here froze the hub, and on
+            # Windows the hub is an owned window of the DCC's: the DCC then hung too, until
+            # the hub was killed. The hub gets the last state; the publish's end wakes it.
+            out = dict(self._states.get(key) or _EMPTY_STATE)
+            out["publishing"] = True
+        else:
+            out = self._call_in_main(read)
+            self._states[key] = dict(out)
+            out["publishing"] = False
         out.update({"dcc": self.info(), "seq": self._seq})
         return out
+
+    def publishing(self, handle: Optional[str] = None) -> bool:
+        """A publish job is running (for ``handle``, or for any project)."""
+        jobs = [self._jobs.get(handle)] if handle else list(self._jobs.values())
+        return any(job and job.get("running") for job in jobs)
 
     # -- actions -------------------------------------------------------------------------
 
@@ -411,7 +501,6 @@ class DccHost:
     ) -> Dict[str, Any]:
         """Import or reference a publish version's element through an ingestor plugin
         (``Session.ingest``), or, with no publish version, a plain file."""
-        handler = self.handler
         session = self.session(handle)
 
         def act() -> ActionResult:
@@ -419,15 +508,7 @@ class DccHost:
                 return session.ingest(
                     publish_version_id, mode, element, ingestor, namespace, piece, follow
                 )
-            try:
-                if mode == "reference":
-                    handler.reference_scene(path)
-                else:
-                    handler.import_scene(path)
-            except Exception as exc:  # the DCC's own error, shown in the hub
-                return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
-            verb = "Referenced" if mode == "reference" else "Imported"
-            return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(path or "")))
+            return session.ingest_file(path or "", mode)
 
         with self.api.project(handle).lock:
             result = self._call_in_main(act)
@@ -439,7 +520,16 @@ class DccHost:
         session = self.session(handle)
         with self.api.project(handle).lock:
             entries = self._call_in_main(session.inventory)
-        return {"inputs": entries, "updates": sum(1 for e in entries if e["out_of_date"])}
+        updates = sum(1 for e in entries if e["out_of_date"] and e.get("in_scene") is not False)
+        return {"inputs": entries, "updates": updates}
+
+    def extensions(self, handle: str, refresh: bool = False) -> Dict[str, Any]:
+        """The Tools menu for this DCC and project (``tik_bridge.extensions``, TM5-154)."""
+        from tik_bridge import extensions
+
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return self._call_in_main(lambda: extensions.list_extensions(session, refresh))
 
     def ingestors(self, handle: str) -> Dict[str, Any]:
         """The ingestors loaded for this DCC in the project, for the hub's "Ingest with"."""
@@ -862,6 +952,39 @@ class DccHost:
             "Take what a publish version brought in out of the scene.",
             lambda api, p: host.run(p["handle"], lambda s: s.remove_input(p["publish_version_id"])),
             (handle, pv),
+        )
+        add(
+            "dcc.reload_input",
+            "Read what a publish version brought in again from disk (a reference reloads, a "
+            "cache refreshes): the inventory's Reload, where the DCC can reload.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: _extensions().reload_input(s, p["publish_version_id"]),
+            ),
+            (handle, pv),
+        )
+        add(
+            "dcc.extensions",
+            "The hub's Tools menu for this DCC: Tik Manager's tools, then the studio's, the "
+            "project's and the person's extension plugins, each enabled or with why not.",
+            lambda api, p: host.extensions(p["handle"], p["refresh"]),
+            (handle, Param("refresh", "boolean", required=False, default=False)),
+            "{extensions: Extension[], skipped: [{source, message}], errors: [...]}",
+        )
+        add(
+            "dcc.run_extension",
+            "Run one Tools menu entry in the DCC; dry_run only says what it would change "
+            "(its preview, in details).",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: _extensions().run_extension(s, p["name"], p["dry_run"]),
+                not p["dry_run"],
+            ),
+            (
+                handle,
+                Param("name", "string"),
+                Param("dry_run", "boolean", required=False, default=False),
+            ),
         )
         add(
             "dcc.ingestors",

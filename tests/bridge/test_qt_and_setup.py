@@ -88,7 +88,10 @@ def test_panel_smoke(session, project, handler):
     panel = TikPanel(session)
     assert set(panel.buttons) == {b[0] for b in BUTTONS}
     assert panel.context_label.text() == "Untitled scene"
+    assert panel.chip_label.text() == project["engine"].chip()
+    assert panel.chip_label.text().endswith("No studio")
     assert not panel.buttons["save"].isEnabled()
+    assert panel.buttons["send"].isHidden()  # only for work saved on this machine
 
     # Save New Work, with the dialog answered.
     category_id = project["category"].id
@@ -172,3 +175,39 @@ def test_maya_menu_items_are_python():
     for _label, image, command in menu.ITEMS:
         assert os.path.isfile(menu.icon_path(image))
         compile(command, "<menu>", "exec")
+
+
+def test_panel_send_to_studio(session, project, monkeypatch, tmp_path):
+    """Local work (TM5-133): the panel says the version is only here and offers Send."""
+    _qt_or_skip()
+    from tik_bridge.panel import TikPanel
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    project["engine"].set_setting("localization", "policy", "required")
+    project["engine"].local.forget_settings()
+    panel = TikPanel(session)
+    panel.ask_new_work = lambda: (project["category"].id, "main")
+    assert panel.run("new_work").ok
+    assert panel.status.text().endswith("v001 on this machine (not sent to the studio).")
+    assert panel.context_label.text().endswith("on this machine (not sent)")
+    assert not panel.buttons["send"].isHidden()
+    panel.buttons["send"].click()
+    assert panel.last_result.ok, panel.last_result.message
+    assert panel.buttons["send"].isHidden()
+    assert panel.context_label.text() == "anim / Animation / v001, yours"
+    panel.close()
+    panel.deleteLater()
+
+
+def test_panel_refreshes_when_a_save_happens_elsewhere(session, project, handler):
+    """A save made from the hub or a script reaches the panel through the engine's
+    post-save hooks (TM5-170), with no timer tick."""
+    _qt_or_skip()
+    from tik_bridge.panel import TikPanel
+
+    panel = TikPanel(session)
+    assert panel.context_label.text() == "Untitled scene"
+    assert session.new_work(project["category"].id, "main").ok  # not through the panel
+    assert panel.context_label.text() == "anim / Animation / v001, yours"
+    panel.close()
+    assert panel._hook_listener not in session.engine.hooks._listeners

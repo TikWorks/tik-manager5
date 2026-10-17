@@ -12,7 +12,13 @@ from typing import Any
 
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
-from tik_manager5.core.annotations import INGEST_STATES, RESERVED_ANNOTATION_FIELDS, tracker_of
+from tik_manager5.core.annotations import (
+    INGEST_STATES,
+    INPUT_STATES,
+    RESERVED_ANNOTATION_FIELDS,
+    input_of,
+    tracker_of,
+)
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
@@ -24,7 +30,7 @@ from tik_manager5.engine.auth import (
     Principal,
 )
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact
+from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact, rename_action
 from tik_manager5.engine.errors import (
     BatchRefused,
     InvalidName,
@@ -33,7 +39,7 @@ from tik_manager5.engine.errors import (
     StructureLocked,
     WrongKind,
 )
-from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
+from tik_manager5.engine.index import ANNOTATION_FIELDS, MOVABLE_KINDS, is_annotation_field
 from tik_manager5.engine.omit import OMIT_KINDS, OMITTED, REASON_PREFIX
 from tik_manager5.relay.client import check_url
 
@@ -44,6 +50,8 @@ _LOCKED_FIELDS = {
     "label": "rename it",
     "deleted": "delete or restore it",
     "subproject_type": "change its type",
+    "parent": "move it",
+    "category_order": "reorder its categories",
 }
 
 # Children whose names share one directory on disk.
@@ -55,7 +63,12 @@ STRUCTURE_KINDS = ("subproject", "task", "category")
 
 #: Numbered records under a work. Deleted and restored by annotation; files never move.
 VERSION_KINDS = ("work_version", "publish_version")
+#: Settings sections that say who may change what: changing them needs manage_access.
+ACCESS_SECTIONS = ("access", "roles")
 
+
+#: Annotation fields only a person (a ``principal`` record) has (decision 0013).
+_PERSON_FIELDS = ("login", "email", "initials", "aliases", "restricted")
 
 #: How the structure lock names a tracker.
 _TRACKER_LABELS = {"kitsu": "Kitsu", "flow": "Flow", "ftrack": "ftrack"}
@@ -177,7 +190,10 @@ class Projects:
     def _siblings(self, parent_id: str, kinds: Iterable[str]) -> list[Record]:
         kinds = tuple(kinds)
         return [
-            r for r in self.ctx.index.children(parent_id, include_deleted=True) if r.kind in kinds
+            # Folders on disk: what was created here, moved away or not (TM5-171).
+            r
+            for r in self.ctx.index.folder_children(parent_id)
+            if r.kind in kinds
         ]
 
     @staticmethod
@@ -188,12 +204,17 @@ class Projects:
 
     # Hierarchy -------------------------------------------------------------
     def create_project(
-        self, principal: Principal, name: str, settings: Mapping[str, Any] | None = None
+        self,
+        principal: Principal,
+        name: str,
+        settings: Mapping[str, Any] | None = None,
+        *,
+        id: str | None = None,  # noqa: A002 - the record's id, as Record.new names it
     ) -> Record:
         self.ctx.authorize(principal, "create_project", None)
         self._require_text(name, "project name")
         body = {"name": name, "settings": dict(settings or {})}
-        return self.ctx.write(Record.new("project", None, principal.id, body))
+        return self.ctx.write(Record.new("project", None, principal.id, body, id=id))
 
     def create_subproject(
         self, principal: Principal, parent_id: str, name: str, subproject_type: str
@@ -369,7 +390,8 @@ class Projects:
         lineage = self.ctx.index.lineage(task.id)
         assignee = self.ctx.index.find(principal_id)
         if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
-            raise WrongKind(f"{principal_id} is not a principal of this project")
+            if not self._studio_person(principal_id):
+                raise WrongKind(f"{principal_id} is not a principal of this project")
         caps = sorted(set(ASSIGNMENT_CAPABILITIES if capabilities is None else capabilities))
         unknown = set(caps) - CAPABILITIES
         if unknown:
@@ -386,6 +408,17 @@ class Projects:
             "inputs": refs,
         }
         return self.ctx.write(Record.new("assignment", task.id, principal.id, body))
+
+    def _studio_person(self, principal_id: str) -> bool:
+        """``principal_id`` is a live person of the studio this project is bound to (studio
+        people are assigned like the project's own principals, decision 0013)."""
+        studio = self.ctx.studio() if callable(getattr(self.ctx, "studio", None)) else None
+        if studio is None:
+            return False
+        from tik_manager5.engine.people import People
+
+        person = People(studio).find(principal_id)
+        return person is not None and person.active
 
     # Annotations -----------------------------------------------------------
     def annotate(
@@ -406,7 +439,7 @@ class Projects:
         by their own module (``tik_manager5.inbox``), which passes ``reserved=True``.
         ``action`` replaces the one the field needs (omitting your own work, ``omit``).
         """
-        if field in RESERVED_ANNOTATION_FIELDS and not reserved:
+        if (field in RESERVED_ANNOTATION_FIELDS or input_of(field)) and not reserved:
             raise ValueError(f"{field} is written by its own commands, not as an annotation")
         if not is_annotation_field(field):
             raise ValueError(
@@ -421,7 +454,11 @@ class Projects:
         if metadata_key is not None:
             action = "annotate.metadata"
         elif setting is not None:
-            action = "annotate.setting"
+            # Who may change what is access, not a setting.
+            action = "annotate.access" if setting[0] in ACCESS_SECTIONS else "annotate.setting"
+        elif input_of(field) is not None:
+            # An ingest into a work version (TM5-175): whoever may save its next version.
+            action = "annotate.input"
         elif tracker is not None:
             # Linking structure configures the project; recording what a publish posted to
             # the tracker is part of publishing.
@@ -429,7 +466,7 @@ class Projects:
             published = target is not None and target.kind in publish_kinds
             action = "annotate.tracker_publish" if published else "annotate.tracker"
         elif action is None:
-            action = f"annotate.{field}"
+            action = self._owner_action(principal, target_id, field, value) or f"annotate.{field}"
         self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
@@ -446,6 +483,12 @@ class Projects:
                 )
         if tracker is not None:
             value = _check_tracker_value(field, value)
+        elif input_of(field) is not None:
+            if target.kind != "work_version":
+                raise WrongKind(
+                    f"an ingest goes into a work version; {target_id} is a {target.kind}"
+                )
+            value = _check_input_value(value)
         elif setting is not None:
             if target.kind not in ("project", "studio"):
                 raise WrongKind(
@@ -469,12 +512,34 @@ class Projects:
             value = _validate_value(field, value)
         if field == "subproject_type" and target.kind != "subproject":
             raise WrongKind(f"only a subproject has a type; {target_id} is a {target.kind}")
+        if field == "studio" and target.kind != "project":
+            raise WrongKind(
+                f"a studio binding is set on the project; {target_id} is a {target.kind}"
+            )
+        if field in _PERSON_FIELDS and target.kind != "principal":
+            raise WrongKind(f"{field} is set on a person; {target_id} is a {target.kind}")
+        if field == "tm4_commons" and target.kind != "studio":
+            raise WrongKind(f"tm4_commons is set on a studio; {target_id} is a {target.kind}")
+        if field in ("promoted", "live_set") and target.kind != "publish":
+            raise WrongKind(f"{field} is set on a publish; {target_id} is a {target.kind}")
+        if field == "acknowledged" and target.kind != "grant":
+            raise WrongKind(f"only a recovered owner grant is acknowledged; {target_id} is not")
+        if field == "released" and target.kind != "studio_project":
+            raise WrongKind(
+                f"only a studio's accepted project is released; {target_id} is a {target.kind}"
+            )
         if field == "relay" and target.kind != "project":
             raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
         if field == "thumbnail" and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has a thumbnail; {target_id} is a {target.kind}")
         if field == "preview" and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has previews; {target_id} is a {target.kind}")
+        if field in ("storage", "sync_request") and target.kind not in VERSION_KINDS:
+            raise WrongKind(f"only a version has a {field}; {target_id} is a {target.kind}")
+        if field == "checks" and target.kind != "work_version":
+            raise WrongKind(f"only a work version has quick checks; {target_id} is a {target.kind}")
+        if field == "hooks" and target.kind not in ("work_version", "publish_version"):
+            raise WrongKind(f"only a version has hooks; {target_id} is a {target.kind}")
         if field == "scene_sha256" and target.kind != "work_version":
             raise WrongKind(f"only a work version has a scene hash; {target_id} is a {target.kind}")
         if field == "ingest" and target.kind != "submission":
@@ -483,6 +548,10 @@ class Projects:
             )
         if field == "deleted" and value is False:
             self._check_not_purged(target)
+        if field == "parent":
+            value = self._check_move(principal, target, value)
+        if field == "category_order":
+            value = self._check_category_order(target, value)
         # The editing rules hold for every client, annotations.set included.
         if target.kind in STRUCTURE_KINDS or target.kind == "work":
             if field == "label":
@@ -526,7 +595,8 @@ class Projects:
 
     def _check_sibling_label(self, target: Record, label: str) -> None:
         if target.kind != "work":
-            self._check_label(target.parent_id, target.kind, label, exclude_id=target.id)
+            parent_id = self.ctx.index.parent_of(target.id)
+            self._check_label(parent_id, target.kind, label, exclude_id=target.id)
             return
         # Works of different DCCs live in different folders: only one DCC's works clash.
         dcc = naming.collision_key(target.body.get("dcc", "") or "_")
@@ -548,6 +618,64 @@ class Projects:
                     sibling.id,
                     f"there is already a {target.body.get('dcc', '')} work named {shown!r} here",
                 )
+
+    # Moving and reordering (TM5-171) -------------------------------------------------
+    def _check_move(self, principal: Principal, target: Record, value: Any) -> str | None:
+        """Everything a ``parent`` annotation must satisfy, from any client: a subproject
+        or task, into a live project or subproject of the same project, never into itself
+        or below itself, and no live sibling there showing the same label. Moving back
+        to where it was created writes null (no move)."""
+        if target.kind not in MOVABLE_KINDS:
+            raise WrongKind(f"only a subproject or a task moves; {target.id} is a {target.kind}")
+        index = self.ctx.index
+        if value is None:
+            value = target.parent_id
+        if not isinstance(value, str) or not value:
+            raise ValueError("parent must be the id of a project or subproject")
+        parent = self._parent(value, ("project", "subproject"))
+        if value == index.parent_of(target.id):
+            raise ValueError(f"it is already under {index.label(value)!r}")
+        above = index.lineage(parent.id)
+        if target.id in above:
+            raise ValueError("a subproject cannot move into itself or below itself")
+        if above[-1:] != index.lineage(target.id)[-1:]:
+            raise ValueError("it can only move within its own project")
+        for record_id in above:
+            if index.is_deleted(record_id):
+                raise ParentDeleted(
+                    f"the {index.get(record_id).kind} {index.label(record_id)!r} is deleted: "
+                    "restore it first"
+                )
+        self.ctx.authorize(principal, f"create_{target.kind}", parent.id)
+        self._check_lock(principal, parent.id, f"move {target.kind}s here", linked_only=False)
+        self._check_label(parent.id, target.kind, index.label(target.id), exclude_id=target.id)
+        return None if value == target.parent_id else value
+
+    def _check_category_order(self, target: Record, value: Any) -> list[str]:
+        """A task's categories, every id once, in the new order."""
+        if target.kind != "task":
+            raise WrongKind(f"only a task orders its categories; {target.id} is a {target.kind}")
+        if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+            raise ValueError("category_order must be a list of category ids")
+        if len(set(value)) != len(value):
+            raise ValueError("category_order names a category twice")
+        mine = {c.id for c in self.ctx.index.children(target.id, "category", include_deleted=True)}
+        stray = [v for v in value if v not in mine]
+        if stray:
+            raise ValueError(f"{stray[0]} is not a category of this task")
+        return list(value)
+
+    def move(self, principal: Principal, target_id: str, parent_id: str) -> Record:
+        """Move a subproject or task under another project or subproject: a ``parent``
+        annotation (latest change wins; conflicts show). No file moves: new work versions
+        keep writing to the folders it was created in."""
+        return self.annotate(principal, target_id, "parent", parent_id)
+
+    def order_categories(
+        self, principal: Principal, task_id: str, category_ids: Iterable[str]
+    ) -> Record:
+        """Show a task's categories in this order (TM4 shows them in a fixed order)."""
+        return self.annotate(principal, task_id, "category_order", list(category_ids))
 
     def _check_ancestors(self, target: Record) -> None:
         index = self.ctx.index
@@ -581,6 +709,29 @@ class Projects:
             )
         return target
 
+    def _owner_action(
+        self, principal: Principal, target_id: str, field: str, value: Any
+    ) -> str | None:
+        """TM4's owner rules for a plain annotation: deleting, restoring and renaming
+        your own work, editing your own notes (``tik_manager5.engine.deletion``)."""
+        if field not in ("deleted", "label", "note"):
+            return None
+        target = self.ctx.index.find(target_id)
+        if target is None:
+            return None
+        if field == "deleted":
+            if target.kind in ("grant", "principal"):
+                return "create_grant"
+            if target.kind == "assignment":
+                return "create_assignment"
+            return delete_action(self.ctx.index, principal, target, restoring=value is not True)
+        if field == "label":
+            return rename_action(principal, target)
+        author = target.body.get("author") or target.created_by
+        if target.kind in VERSION_KINDS and principal.is_me(author):
+            return "note_own"
+        return None
+
     def rename(self, principal: Principal, target_id: str, label: str) -> Record:
         """Change the display label. Files on disk keep the name the record was created with."""
         return self.annotate(principal, target_id, "label", label)
@@ -589,7 +740,7 @@ class Projects:
         """Tombstone a record. It and everything under it are hidden; no file is touched.
         ``reason`` is kept as a note ("Deleted: ...", TM5-148)."""
         target = self.ctx.get(target_id)
-        action = delete_action(self.ctx.index, principal.id, target)
+        action = delete_action(self.ctx.index, principal, target)
         if not isinstance(reason, str):
             raise ValueError("the reason must be a string")
         record = self.annotate(principal, target_id, "deleted", True, action=action)
@@ -605,7 +756,7 @@ class Projects:
 
     def revive(self, principal: Principal, target_id: str) -> Record:
         target = self.ctx.get(target_id)
-        action = delete_action(self.ctx.index, principal.id, target)
+        action = delete_action(self.ctx.index, principal, target, restoring=True)
         return self.annotate(principal, target_id, "deleted", False, action=action)
 
     def _check_not_purged(self, target: Record) -> None:
@@ -720,7 +871,7 @@ class Projects:
         work = target
         if target.kind == "publish":
             work = self.ctx.index.find(target.parent_id or "") or target
-        mine = principal.id in (target.created_by, work.created_by)
+        mine = principal.is_me(target.created_by) or principal.is_me(work.created_by)
         return "omit_own" if target.kind != "task" and mine else "annotate.status"
 
     def omit(self, principal: Principal, target_id: str, reason: str = "") -> Record:
@@ -822,6 +973,14 @@ def _validate_value(field: str, value: Any) -> Any:
         if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
             raise ValueError("scene_sha256 must be a sha256 hex digest")
         return value
+    if field == "checks":
+        if not isinstance(value, dict) or not isinstance(value.get("results"), list):
+            raise ValueError("checks must be an object with the checks' results")
+        return json.loads(json.dumps(value, allow_nan=False, default=str))
+    if field == "hooks":
+        if not isinstance(value, dict) or not isinstance(value.get("ran"), list):
+            raise ValueError("hooks must be an object with the hooks that ran")
+        return json.loads(json.dumps(value, allow_nan=False, default=str))
     if field == "deleted":
         if not isinstance(value, bool):
             raise ValueError("deleted must be true or false")
@@ -852,6 +1011,19 @@ def _validate_value(field: str, value: Any) -> Any:
         ):
             raise ValueError("preview must be an object with the files it wrote, hashed")
         return json.loads(json.dumps(value, allow_nan=False))
+    if field == "storage":
+        # Where a localized version's file is (decision 0014): written only by
+        # tik_manager5.localization after a verified send, a loss or a purge.
+        from tik_manager5.localization.storage import check_storage_value
+
+        return check_storage_value(value)
+    if field == "sync_request":
+        # Ask to Send: a log, like notes. ``{note}``; plain text is taken as the note.
+        if isinstance(value, str):
+            value = {"note": value}
+        if not isinstance(value, dict) or not isinstance(value.get("note", ""), str):
+            raise ValueError("sync_request must be an object with a note")
+        return {"note": value.get("note", "")}
     if field == "tag":
         if isinstance(value, str):
             value = [value]
@@ -864,6 +1036,8 @@ def _validate_value(field: str, value: Any) -> Any:
         return value
     if field == "subproject_type":
         return _check_type(value)
+    if field == "category_order":
+        return value  # checked against the task's categories (Projects._check_category_order)
     if field == "ingest":
         if not isinstance(value, dict) or value.get("state") not in INGEST_STATES:
             raise ValueError(f"ingest must be an object whose state is one of {INGEST_STATES}")
@@ -871,6 +1045,43 @@ def _validate_value(field: str, value: Any) -> Any:
             return json.loads(json.dumps(value, allow_nan=False))
         except (TypeError, ValueError):
             raise ValueError("ingest must hold only JSON values") from None
+    if field == "studio":
+        return _check_binding(value)
+    if field in ("login", "aliases"):
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, (list, tuple)) or not all(
+            isinstance(v, str) and v.strip() for v in value
+        ):
+            raise ValueError(f"{field} must be a list of names")
+        values = [v.strip().casefold() if field == "login" else v.strip() for v in value]
+        return list(dict.fromkeys(values))
+    if field == "tm4_commons":
+        if not isinstance(value, Mapping) or not value.get("commons_id"):
+            raise ValueError("tm4_commons names a TM4 commons: {commons_id, commons_name}")
+        return dict(value)
+    if field in ("promoted", "live_set"):
+        if not isinstance(value, Mapping) or not isinstance(value.get("publish_version_id"), str):
+            raise ValueError(f"{field} names a publish version: {{publish_version_id, ...}}")
+        return dict(value)
+    if field in ("restricted", "acknowledged"):
+        if not isinstance(value, bool):
+            raise ValueError(f"{field} must be true or false")
+        return value
+    if field == "email":
+        if value in (None, ""):
+            return ""
+        if not isinstance(value, str) or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+            raise ValueError(f"{value!r} is not an email address")
+        return value.strip()
+    if field == "initials":
+        if not isinstance(value, str) or len(value.strip()) > 4:
+            raise ValueError("initials are up to four letters")
+        return value.strip()
+    if field == "released":
+        if not isinstance(value, bool):
+            raise ValueError("released must be true or false")
+        return value
     if field == "relay":
         # The relay's address, or null (or "") to stop using one. Never its secret.
         if value is None or value == "":
@@ -879,3 +1090,35 @@ def _validate_value(field: str, value: Any) -> Any:
     if value is not None and not isinstance(value, str):
         raise ValueError(f"{field} must be a string")
     return value
+
+
+def _check_input_value(value: Any) -> dict[str, Any]:
+    """An ``input.<id>`` value (TM5-175): ``{state, route, mode?, role?}``, short strings."""
+    if not isinstance(value, Mapping) or value.get("state") not in INPUT_STATES:
+        raise ValueError(f"an input's state is one of {INPUT_STATES}")
+    out = {"state": value["state"]}
+    for key in ("route", "mode", "role"):
+        text = value.get(key)
+        if text in (None, ""):
+            continue
+        if not isinstance(text, str) or len(text) > 200:
+            raise ValueError(f"an input's {key} is a short string")
+        out[key] = text
+    return out
+
+
+def _check_binding(value: Any) -> dict[str, Any] | None:
+    """A project's ``studio`` binding: ``{uid, name, roots: {windows, linux, darwin}}``, or
+    null for a personal project (TM4's unrestricted)."""
+    if value is None:
+        return None
+    from tik_manager5.core.ids import is_id
+
+    if not isinstance(value, dict) or not is_id(value.get("uid")):
+        raise ValueError("studio must be {uid, name, roots} or null (a personal project)")
+    roots = value.get("roots") or {}
+    if not isinstance(roots, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in roots.items()
+    ):
+        raise ValueError("studio roots must map an OS name to a folder")
+    return {"uid": value["uid"], "name": str(value.get("name") or ""), "roots": dict(roots)}

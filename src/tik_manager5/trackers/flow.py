@@ -47,6 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from tik_manager5 import __version__
@@ -68,7 +69,14 @@ from tik_manager5.trackers.port import (
     read_media,
 )
 
-__all__ = ["FlowTracker", "METADATA_PAIRING", "CANCELED_STATUSES"]
+__all__ = [
+    "FlowTracker",
+    "METADATA_PAIRING",
+    "CANCELED_STATUSES",
+    "WebLogin",
+    "web_login_poll",
+    "web_login_start",
+]
 
 #: Flow's shot fields -> TM4's metadata keys (TM4's ``metadata_pairing`` for frames).
 METADATA_PAIRING = {"sg_cut_in": "start_frame", "sg_cut_out": "end_frame"}
@@ -112,6 +120,9 @@ class FlowTracker:
         self.page_size = page_size
         self._open = opener or urllib.request.urlopen
         self._token = ""
+        self._refresh = credentials.refresh_token or ""
+        #: Called with ``session()`` whenever the refresh token changes (TM5-146).
+        self.on_session: Callable[[dict[str, str]], None] | None = None
         self._user: TrackerUser | None = None
         self._status_names: dict[str, str] | None = None
 
@@ -201,19 +212,59 @@ class FlowTracker:
             raise TrackerNotFound(f"Flow has no {path} ({detail})")
         raise _Refused(f"Flow refused {method} {path} ({status}: {detail})")
 
+    def session(self) -> dict[str, str]:
+        """What to remember instead of a password: the refresh token of a person's
+        sign-in, or a script's key (whose name is the login)."""
+        if self._refresh:
+            return {"refresh_token": self._refresh}
+        if self.credentials.token:
+            return {"token": self.credentials.token}
+        return {}
+
+    def _grants(self) -> list[tuple[dict[str, str], str]]:
+        """The ways to get an access token, best first, each with what a refusal means."""
+        creds = self.credentials
+        out: list[tuple[dict[str, str], str]] = []
+        if self._refresh:
+            # A remembered sign-in (TM5-146): the refresh token, never the password.
+            out.append(
+                (
+                    {"grant_type": "refresh_token", "refresh_token": self._refresh},
+                    "your session: it has ended. Sign in again",
+                )
+            )
+        if creds.session_token:
+            # A browser sign-in (SSO, Autodesk Identity): the session the site approved.
+            out.append(
+                (
+                    {"grant_type": "session_token", "session_token": creds.session_token},
+                    "the browser sign-in: approve it again",
+                )
+            )
+        if creds.token and creds.login:
+            out.append(
+                (
+                    {
+                        "grant_type": "client_credentials",
+                        "client_id": creds.login,
+                        "client_secret": creds.token,
+                    },
+                    f"the script {creds.login!r}: wrong script name or key?",
+                )
+            )
+        elif creds.login and creds.password:
+            out.append(
+                (
+                    {"grant_type": "password", "username": creds.login, "password": creds.password},
+                    f"{creds.login}: wrong login or password?",
+                )
+            )
+        return out
+
     def _login(self) -> None:
         creds = self.credentials
-        if creds.token and creds.login:
-            form = {
-                "grant_type": "client_credentials",
-                "client_id": creds.login,
-                "client_secret": creds.token,
-            }
-            what = f"the script {creds.login!r}: wrong script name or key?"
-        elif creds.login and creds.password:
-            form = {"grant_type": "password", "username": creds.login, "password": creds.password}
-            what = f"{creds.login}: wrong login or password?"
-        else:
+        grants = self._grants()
+        if not grants:
             needs = (
                 "a script key needs its script name (TIK_FLOW_SCRIPT_NAME). " if creds.token else ""
             )
@@ -223,19 +274,29 @@ class FlowTracker:
                 "--tracker flow`, or set TIK_FLOW_SCRIPT_NAME and TIK_FLOW_SCRIPT_KEY (or "
                 "TIK_FLOW_LOGIN and TIK_FLOW_PASSWORD)."
             )
-        status, answer = self._send(
-            "POST",
-            f"{self.api}/auth/access_token",
-            urllib.parse.urlencode(form).encode("utf-8"),
-            {"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        if status == 404:
-            raise TrackerError(
-                f"{self.url} has no Flow Production Tracking API; is it a Flow site address?"
+        for number, (form, what) in enumerate(grants):
+            status, answer = self._send(
+                "POST",
+                f"{self.api}/auth/access_token",
+                urllib.parse.urlencode(form).encode("utf-8"),
+                {"Content-Type": "application/x-www-form-urlencoded"},
             )
-        if status >= 400 or not isinstance(answer, dict) or not answer.get("access_token"):
-            raise TrackerAuthError(f"Flow at {self.url} refused the login for {what}")
+            if status == 404:
+                raise TrackerError(
+                    f"{self.url} has no Flow Production Tracking API; is it a Flow site address?"
+                )
+            if status < 400 and isinstance(answer, dict) and answer.get("access_token"):
+                break
+            if form["grant_type"] == "refresh_token":
+                self._refresh = ""  # ended: the next way given (a typed password) may work
+            if number == len(grants) - 1:
+                raise TrackerAuthError(f"Flow at {self.url} refused the login for {what}")
         self._token = str(answer["access_token"])
+        if form["grant_type"] != "client_credentials" and answer.get("refresh_token"):
+            if answer["refresh_token"] != self._refresh:
+                self._refresh = str(answer["refresh_token"])
+                if self.on_session is not None:
+                    self.on_session(self.session())
 
     def _search(
         self, collection: str, filters: list[Any], fields: list[str]
@@ -266,9 +327,10 @@ class FlowTracker:
     def connect(self) -> TrackerUser:
         if self._user is not None and self._token:
             return self._user
-        self._login()
+        if not self._token:
+            self._login()
         creds = self.credentials
-        if creds.token:
+        if creds.token and not (self._refresh or creds.session_token):
             self._user = TrackerUser(creds.login, f"script {creds.login}", creds.login)
         else:
             found = self._search(
@@ -281,6 +343,12 @@ class FlowTracker:
                 str(item.get("login") or creds.login),
             )
         return self._user
+
+    def entity_url(
+        self, project_id: str, entity: str, entity_id: str, parent_entity: str = ""
+    ) -> str:
+        """The entity's page on the site, built from its link (TM5-146)."""
+        return entity_url(self.url, project_id, entity, entity_id)
 
     def projects(self) -> list[TrackerProject]:
         base = ["name", "sg_status", "archived", "image"]
@@ -649,3 +717,112 @@ def _entity(item: dict[str, Any], entity: str, parent_id: str | None) -> Tracker
         str(item.get("sg_status_list") or "") in CANCELED_STATUSES,
         _metadata(item),
     )
+
+
+# Browser sign-in (TM5-146) --------------------------------------------------------------
+@dataclass(frozen=True)
+class WebLogin:
+    """A browser sign-in waiting for the person: open ``browser_url``, then poll."""
+
+    url: str
+    request_id: str
+    browser_url: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"url": self.url, "request_id": self.request_id, "browser_url": self.browser_url}
+
+
+def _web_call(url: str, method: str, path: str, body: Any, opener: Opener | None, timeout: float):
+    request = urllib.request.Request(
+        f"{normalize_url(url)}/{path.lstrip('/')}",
+        data=json.dumps(body).encode("utf-8") if body is not None else None,
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": f"tik-manager5/{__version__}",
+        },
+        method=method,
+    )
+    try:
+        with (opener or urllib.request.urlopen)(request, timeout=timeout) as response:
+            status, raw = getattr(response, "status", 200), response.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, b""
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        raise TrackerUnavailable(
+            f"Could not reach Flow at {url}: {getattr(exc, 'reason', exc)}"
+        ) from None
+    try:
+        return status, json.loads(raw.decode("utf-8")) if raw else None
+    except (ValueError, UnicodeDecodeError):
+        return status, None
+
+
+def web_login_start(
+    url: str,
+    *,
+    app: str = "Tik Manager",
+    machine: str = "",
+    opener: Opener | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> WebLogin:
+    """Ask the site for an app session (the approval flow Flow's own desktop apps use, so
+    SSO and Autodesk Identity sites work with no embedded browser): the person approves
+    it at ``browser_url`` in their own browser, then :func:`web_login_poll` gets the
+    session."""
+    import socket
+
+    status, answer = _web_call(
+        url,
+        "POST",
+        "internal_api/app_session_request",
+        {"appName": app, "machineId": machine or socket.gethostname()},
+        opener,
+        timeout,
+    )
+    if status == 404:
+        raise TrackerError(
+            f"{url} does not offer browser sign-in; sign in with a login and password or a "
+            "script key"
+        )
+    request_id = answer.get("sessionRequestId") if isinstance(answer, dict) else None
+    if status >= 400 or not request_id:
+        raise TrackerAuthError(f"Flow at {url} refused to start a browser sign-in")
+    browser = str(answer.get("url") or f"{normalize_url(url)}/app_session_request/{request_id}")
+    return WebLogin(normalize_url(url), str(request_id), browser)
+
+
+def web_login_poll(
+    url: str, request_id: str, *, opener: Opener | None = None, timeout: float = DEFAULT_TIMEOUT
+) -> Credentials | None:
+    """None while the person has not answered; the session's credentials once approved.
+    Raises ``TrackerAuthError`` when it was refused or has expired."""
+    status, answer = _web_call(
+        url, "PUT", f"internal_api/app_session_request/{request_id}", None, opener, timeout
+    )
+    if status == 404:
+        raise TrackerAuthError("The browser sign-in was refused or has expired; start again.")
+    if status >= 400 or not isinstance(answer, dict):
+        raise TrackerAuthError(f"Flow at {url} did not answer the browser sign-in")
+    if not answer.get("approved"):
+        return None
+    token = str(answer.get("sessionToken") or "")
+    if not token:
+        raise TrackerAuthError("Flow approved the sign-in but sent no session")
+    return Credentials(
+        login=str(answer.get("userLogin") or ""),
+        session_token=token,
+        source="browser sign-in",
+    )
+
+
+def entity_url(site: str, project_id: str, entity: str, entity_id: str) -> str:
+    """The Flow page of an entity, from its link alone (no sign-in): ``Shot:1234`` opens
+    ``<site>/detail/Shot/1234``; a project its overview."""
+    site = normalize_url(site)
+    if entity == "project" or not entity_id:
+        return f"{site}/page/project_overview?project_id={project_id}"
+    kind, _, number = str(entity_id).partition(":")
+    if kind == "AssetType" or not number:
+        return f"{site}/page/project_overview?project_id={project_id}"
+    return f"{site}/detail/{kind}/{number}"

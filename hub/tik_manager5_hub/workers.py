@@ -54,6 +54,11 @@ class Background:
             try:
                 if callback is not None:
                     callback()
+            except RuntimeError as exc:
+                # The window or dialog that asked was closed and deleted meanwhile: its
+                # answer has nowhere to go.
+                if "already deleted" not in str(exc):
+                    raise
             finally:
                 with self._lock:
                     self._pending -= 1

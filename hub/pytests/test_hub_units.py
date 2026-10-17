@@ -139,6 +139,26 @@ def test_dcc_paths_per_version_win_for_their_version():
     assert split_executable_key("houdini@20.5") == ("houdini", "20.5")
 
 
+def test_a_pinned_version_is_kept_for_a_dcc_found_on_path():
+    """Found on a Windows PC: the task pins Maya 2030, nothing has it, and the hub opened
+    the Maya 2026 on PATH. A DCC on PATH must fit the pin like any other."""
+    from tik_manager5_hub.dccs import DccResolver
+
+    maya26 = "/usr/autodesk/maya2026/bin"
+    resolver = DccResolver(
+        {},
+        platform="linux",
+        exists=lambda p: p.replace("\\", "/") == f"{maya26}/maya",
+        env=lambda k: maya26 if k == "PATH" else None,
+        drives=[],
+        globber=lambda p: [],
+    )
+    assert resolver.resolve("maya", None, pinned="2030") is None
+    found = resolver.resolve("maya", None, pinned="2026")
+    assert found.path.replace("\\", "/") == f"{maya26}/maya"
+    assert resolver.resolve("maya").path.replace("\\", "/") == f"{maya26}/maya"
+
+
 def test_a_pinned_version_decides_which_dcc_opens_a_scene():
     """TM5-153: the project pins Maya 2025, so a scene saved in 2027 opens in 2025."""
     from tik_manager5_hub.dccs import DccResolver
@@ -304,3 +324,122 @@ def test_ingest_provenance_and_the_latest_version_read_plainly():
     ctx = {"number": 3, "work_name": "anim_main", "latest_text": "latest is v005 by anil"}
     assert scene_text({"context": ctx})[0] == "anim_main v003, latest is v005 by anil"
     assert scene_text({"context": dict(ctx, latest_text="")})[0] == "anim_main v003"
+
+
+def test_tracked_inputs_not_in_the_scene_read_as_such():
+    """TM5-175: an input recorded through Tik Manager whose stamp is gone is kept and said."""
+    from tik_manager5_hub.views.dependencies_dialog import closure_texts, file_list, node_texts
+    from tik_manager5_hub.views.inventory_dialog import how_text
+
+    assert how_text({"mode": "import", "in_scene": False}) == "Not found in scene (tracked)"
+    assert how_text({"mode": "import", "in_scene": None}) == "Import"
+    node = {"kind": "publish_version", "number": 2, "live_number": 2, "in_scene": False}
+    node.update(work_name="model_Model_main", category="Model")
+    assert node_texts(node, "up")[4] == "live, not found in scene"
+    record = {"work_name": "rig_Rig_main", "category": "Rig", "number": 1, "path": "Hero"}
+    record.update(out_of_date=True, live_number=3, deleted=True, cycle=True, via=["a", "b"])
+    assert closure_texts(record, 2) == [
+        "rig_Rig_main (Rig)",
+        "Hero",
+        "v001",
+        "2",
+        "behind v003, deleted, in a cycle, used by 2 of these",
+    ]
+    unsafe = {"work_name": "w", "number": 4, "unsafe": True}
+    assert closure_texts(unsafe, 1)[2:] == ["work v004", "1", "unprotected work version"]
+    closure = {
+        "root": {"files": [{"abs_path": "/p/a.ma"}]},
+        "files": [{"abs_path": "/p/b.abc"}, {"abs_path": "/p/a.ma"}, {"abs_path": ""}],
+    }
+    assert file_list(closure) == ["/p/a.ma", "/p/b.abc"]
+
+
+def test_the_inventory_keeps_a_tracked_input_the_scene_lost(qtbot):
+    """An input with no stamp left is listed; only Remove acts on it, Update All skips it."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QPushButton
+
+    from tik_manager5_hub.views.inventory_dialog import InventoryDialog
+
+    calls = []
+
+    class Background:
+        def run(self, fetch, done, failed):
+            done(fetch())
+
+    def call(method, **params):
+        calls.append((method, params))
+        return {"ok": True, "message": "No longer tracked.", "inputs": []}
+
+    dialog = InventoryDialog(SimpleNamespace(call=call, dcc={}), Background())
+    qtbot.addWidget(dialog)
+    lost = {
+        "publish_version_id": "pv-lost",
+        "label": "model_Model_main (Model)",
+        "known": True,
+        "number": 1,
+        "nodes": [],
+        "out_of_date": True,
+        "live_number": 2,
+        "in_scene": False,
+        "versions": [{"id": "pv-lost", "number": 1}, {"id": "pv-new", "number": 2}],
+    }
+    dialog.show_inventory({"inputs": [lost], "updates": 0})
+    assert dialog.header.text() == (
+        "This scene uses 0 publish versions; 1 tracked but not found in it"
+    )
+    assert dialog.table.item(0, 1).text() == "Not found in scene (tracked)"
+    assert "no stamp" in dialog.table.item(0, 0).toolTip()
+    assert not dialog.update_all.isEnabled()
+    assert not dialog.findChild(QPushButton, "update:pv-lost").isEnabled()
+    assert not dialog.findChild(QPushButton, "select:pv-lost").isEnabled()
+    remove = dialog.findChild(QPushButton, "remove:pv-lost")
+    assert remove.isEnabled()
+    remove.click()
+    assert calls[0] == ("dcc.remove_input", {"publish_version_id": "pv-lost"})
+
+
+def test_open_by_names_the_person_not_their_id():
+    """In a studio project presence notes carry the person's id: the works list and the
+    version badges show their name (they showed the id)."""
+    from tik_manager5_hub.views.display import open_by_text, set_author_names
+
+    person = "01900000-0000-7e9e-8960-d11b09d8df84"
+    set_author_names({person: "Mina Kaya"})
+    try:
+        assert open_by_text([{"name": person}, {"name": "leo"}]) == "Open by Mina Kaya +1"
+    finally:
+        set_author_names({})
+    assert open_by_text([{"user": "leo"}]) == "Open by leo"
+
+
+def test_a_works_creator_shows_by_name():
+    """The works list showed a studio project's person id under the version count."""
+    from tik_manager5_hub.views.display import set_author_names
+    from tik_manager5_hub.views.works_panel import creator_text
+
+    person = "01900000-0000-7e9e-8960-d11b09d8df84"
+    set_author_names({person: "Mina Kaya"})
+    try:
+        assert creator_text({"created_by": person}) == "Mina Kaya"
+    finally:
+        set_author_names({})
+    assert creator_text({"created_by": "leo"}) == "leo" and creator_text({}) == ""
+
+
+def test_only_a_real_fork_is_called_one():
+    """Every Increment records the version it came from: the details called each one "a
+    fork". Only a version saved from an older one than the one before it is."""
+    from tik_manager5_hub.views.details_panel import origin_text
+
+    numbers = {"a": 1, "b": 2, "c": 3}
+    assert origin_text({"derived_from": "b"}, 3, numbers) == ""  # a plain increment
+    assert origin_text({"derived_from": "a"}, 3, numbers) == "Saved from v001 (a fork)."
+    assert origin_text({"derived_from": "gone"}, 3, numbers) == (
+        "Saved from another version (a fork)."
+    )
+    assert origin_text({"from_publish_version": "p", "derived_from": "b"}, 3, numbers) == (
+        "Saved from a publish version (Work from Publish)."
+    )
+    assert origin_text({}, 1, numbers) == ""

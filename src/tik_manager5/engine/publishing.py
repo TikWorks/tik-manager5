@@ -47,6 +47,9 @@ from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
 from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.ingests import add_source, tracked_inputs
+from tik_manager5.engine.protect import protect_tree
+from tik_manager5.engine.required_notes import check_notes
 from tik_manager5.engine.sequences import describe_folder
 from tik_manager5.store.port import Claim
 
@@ -58,6 +61,7 @@ __all__ = [
     "Publishing",
     "hash_file",
     "inputs_from_paths",
+    "publish_inputs",
     "live_pointer",
     "promoted_pointer",
     "publish_id_for",
@@ -81,6 +85,13 @@ def live_pointer(publish_id: str) -> str:
 
 def promoted_pointer(publish_id: str) -> str:
     return f"promoted/{publish_id}"
+
+
+def _ignored_a_check(publish_version: Record) -> bool:
+    return any(
+        isinstance(v, Mapping) and v.get("ignored")
+        for v in publish_version.body.get("validations") or ()
+    )
 
 
 def publish_id_for(work_id: str) -> str:
@@ -131,6 +142,28 @@ def inputs_from_paths(ctx: EngineContext, paths: Iterable[str]) -> list[str]:
         if owner is not None:
             found.append(owner)
     return list(dict.fromkeys(found))
+
+
+def publish_inputs(
+    index: Any, work_version: Record, given: Iterable[str] | None, elements: Any
+) -> dict[str, list[str]]:
+    """A publish version's ``{input id: sources}`` (TM5-175): ``given`` when the caller
+    names them (an external seat, a script), else what its work version stands for now
+    (recorded inputs, plus ingests since its save, minus removals), plus what any
+    extractor read through Tik Manager (an element's ``meta["inputs"]``)."""
+    sources: dict[str, list[str]] = {}
+    if given is not None:
+        for input_id in given:
+            add_source(sources, input_id, "given")
+    else:
+        for input_id, found in tracked_inputs(index, work_version).items():
+            add_source(sources, input_id, "ingest" if found == ["ingest"] else "work_version")
+    for element in elements or ():
+        meta = getattr(element, "meta", None)
+        read = meta.get("inputs") if isinstance(meta, Mapping) else None
+        for input_id in read if isinstance(read, (list, tuple)) else ():
+            add_source(sources, input_id, "extractor")
+    return sources
 
 
 def _piece_sequences(pieces: dict, entry: Mapping[str, Any]) -> dict:
@@ -218,7 +251,7 @@ def recorded_scene_sha256(ctx: EngineContext, work_version: Record) -> str | Non
 def current_scene_sha256(ctx: EngineContext, work_version: Record) -> str | None:
     """The hash of the work version's scene file as it is on disk now; None if unread."""
     try:
-        path = ctx.abs_path(work_version.body["scene_path"])
+        path = ctx.file_path(work_version, work_version.body["scene_path"])
         return hash_file(path)[0] if path.exists() else None
     except (KeyError, OSError, ValueError):
         return None
@@ -299,6 +332,10 @@ class PublishTicket:
     work_version_id: str
     directory: Path
     rel_dir: str
+    #: Local work (decision 0014): ``direct`` (files written at the studio), ``staged``
+    #: (extracted on this machine, recorded once the package is at the studio) or
+    #: ``cached`` (recorded now with ``storage: local``, sent later).
+    mode: str = "direct"
 
 
 @dataclass(frozen=True)
@@ -313,6 +350,9 @@ class Publishing:
     def __init__(self, ctx: EngineContext, projects):
         self.ctx = ctx
         self.projects = projects
+        #: Local work (``tik_manager5.localization.Localizer``), set by the engine; None:
+        #: every publish is made at the studio.
+        self.local = None
 
     # Publishes -----------------------------------------------------------
     def publish_of(self, work_id: str) -> Record | None:
@@ -353,13 +393,20 @@ class Publishing:
         stream = publish_id_for(work_version.parent_id or "")
         return self.ctx.store.highest_claimed(stream) + 1
 
-    def prepare_publish(self, work_version_id: str, principal: Principal) -> PublishTicket:
-        """Claim the next publish version number and create its package directory."""
+    def prepare_publish(
+        self, work_version_id: str, principal: Principal, *, local: bool = True
+    ) -> PublishTicket:
+        """Claim the next publish version number and create its package directory.
+        ``local=False`` publishes at the studio whatever this machine's local work says
+        (an accepted submission)."""
         self.ctx.authorize(principal, "publish", work_version_id)
         work_version = self.ctx.get(work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
         names = self.ctx.work_path_names(work)
         naming.publish_dir(*names)  # a bad name raises before anything is written
+        mode, area = "direct", None
+        if local and self.local is not None:
+            mode, area = self.local.publish_mode(work)  # refuses before the claim
         publish = self._publish_for(principal, work)
 
         token = new_id()
@@ -367,7 +414,12 @@ class Publishing:
             publish.id, token, principal.id, extra={"kind": "publish_version"}
         )
         rel_dir = naming.publish_version_dir(*names, claim.number)
-        directory = self.ctx.abs_path(rel_dir)
+        if mode == "staged" and area is not None:
+            directory = area.staging / publish.id / f"v{claim.number:03d}"
+        elif mode == "cached" and area is not None:
+            directory = area.path(rel_dir)
+        else:
+            directory = self.ctx.abs_path(rel_dir)
         directory.mkdir(parents=True, exist_ok=True)
         return PublishTicket(
             publish_id=publish.id,
@@ -376,6 +428,7 @@ class Publishing:
             work_version_id=work_version_id,
             directory=directory,
             rel_dir=rel_dir,
+            mode=mode,
         )
 
     def commit_publish(
@@ -425,6 +478,7 @@ class Publishing:
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
         checked = check_validations(validations, required)
+        check_notes(self.ctx, notes, "publish")
         publish = self.ctx.get(ticket.publish_id, "publish")
         work_version = self.ctx.get(ticket.work_version_id, "work_version")
         work = self.ctx.get(work_version.parent_id or "", "work")
@@ -441,13 +495,13 @@ class Publishing:
                     f"the scene file of work version v{number:03d} changed after it was "
                     "saved; save a new work version and publish from it"
                 )
+        elements = list(elements) if elements else elements
         entries, trees = self._hash_elements(ticket, elements)
         roles = [e["role"] for e in entries]
         if entry_role not in roles:
             raise PublishError(f"entry role {entry_role!r} is not one of the elements {roles}")
-        if inputs is None:
-            inputs = work_version.body.get("inputs", [])
-        inputs = list(dict.fromkeys(inputs))
+        sources = publish_inputs(self.ctx.index, work_version, inputs, elements)
+        inputs = list(sources)
 
         provenance = _submission_provenance(submission) if submission is not None else None
         publish_version_id = new_id()
@@ -462,6 +516,8 @@ class Publishing:
             "dcc": work.body.get("dcc", ""),
             "dcc_version": work_version.body.get("dcc_version", ""),
         }
+        if inputs:
+            body["input_sources"] = sources
         if scene_sha:
             body["work_version_sha256"] = scene_sha
         if snapshot is not None:
@@ -478,6 +534,8 @@ class Publishing:
         kept = self._package_thumbnail(ticket, work_version, thumbnail)
         if kept is not None:
             body["thumbnail"], body["thumbnail_sha256"] = kept
+        if ticket.mode == "cached":
+            body["storage"] = "local"  # write-once: the package is on this machine
         manifest = {
             "schema_version": 1,
             "publish_version_id": publish_version_id,
@@ -488,6 +546,15 @@ class Publishing:
         if trees:
             manifest["files"] = trees
         (ticket.directory / MANIFEST_NAME).write_bytes(canonical.dumps(manifest))
+        delivered = None
+        if ticket.mode == "staged" and self.local is not None:
+            # The whole package, manifest included, reaches the studio verified before
+            # anyone can see the record; a failure leaves an abandoned number and no record.
+            delivered = self.local.deliver_staged(ticket, entries)
+        if self._write_protect():
+            # The studio's package (the staged copy on this machine stays the artist's).
+            for problem in protect_tree(delivered if delivered is not None else ticket.directory):
+                LOG.warning("could not make a published file read-only: %s", problem)
 
         record = self.ctx.write(
             Record.new("publish_version", publish.id, principal.id, body, id=publish_version_id)
@@ -499,13 +566,19 @@ class Publishing:
             and self.ctx.shared_setting("publish", "auto_live") == "clean"
             and self.ctx.store.read_pointer(live_pointer(publish.id)) is not None
         )
-        if held:
+        if ticket.mode == "cached":
+            LOG.info("v%03d is on this machine: live moves when it is sent", ticket.number)
+        elif held:
             LOG.info("v%03d ignored a check: live stays where it is", ticket.number)
         else:
             streams.advance_pointer(
                 self.ctx.store, live_pointer(publish.id), record.id, ticket.number, self._number_of
             )
         self.refresh_stable_paths(publish.id)
+        if ticket.mode == "staged":
+            import shutil
+
+            shutil.rmtree(ticket.directory, ignore_errors=True)
         return record
 
     def publish(
@@ -528,7 +601,8 @@ class Publishing:
         ``elements`` may be a callable (the extractors) that receives the package
         directory, writes into it and returns ``(role, path)`` pairs.
         """
-        ticket = self.prepare_publish(work_version_id, principal)
+        check_notes(self.ctx, notes, "publish")  # before a number is claimed (TM5-158)
+        ticket = self.prepare_publish(work_version_id, principal, local=submission is None)
         try:
             spec = elements(ticket.directory) if callable(elements) else elements
             return self.commit_publish(
@@ -612,7 +686,12 @@ class Publishing:
                 sha, size, files = hash_tree(full)
             else:
                 sha, size = hash_file(full)
-            entry = {"role": role, "path": self.ctx.rel_path(full), "sha256": sha, "size": size}
+            entry = {
+                "role": role,
+                "path": self._package_rel(ticket, full),
+                "sha256": sha,
+                "size": size,
+            }
             info = meta if isinstance(meta, Mapping) else {}
             # What made it and what it is (TM4's .tpub element type and suffix, TM5-167).
             if isinstance(info.get("extractor"), str) and info["extractor"]:
@@ -656,7 +735,24 @@ class Publishing:
         except OSError as exc:
             LOG.warning("could not keep the publish thumbnail: %s", exc)
             return None
-        return self.ctx.rel_path(target), sha
+        return self._package_rel(ticket, target), sha
+
+    def _package_rel(self, ticket: PublishTicket, path: Path) -> str:
+        """A path in the package as the record keeps it: project-relative, also while the
+        package is on this machine (staged or cached)."""
+        if ticket.mode == "direct":
+            return self.ctx.rel_path(path)
+        root = Path(os.path.abspath(ticket.directory))
+        inside = Path(os.path.abspath(path)).relative_to(root).as_posix()
+        return ticket.rel_dir if inside == "." else f"{ticket.rel_dir}/{inside}"
+
+    def unsent(self, record: Record) -> bool:
+        """A cached publish version whose package is not at the studio yet (decision
+        0014): live does not move to it, Set Live and Promote refuse it."""
+        if record.body.get("storage") != "local":
+            return False
+        value = self.ctx.index.value(record.id, "storage")
+        return not (isinstance(value, Mapping) and value.get("state") == "origin")
 
     def _number_of(self, record_id: str) -> int | None:
         record = self.ctx.index.find(record_id)
@@ -672,7 +768,7 @@ class Publishing:
         problems = []
         manifest_path = self.package_dir(record) / MANIFEST_NAME
         for element in record.body.get("elements", []):
-            path = self.ctx.abs_path(element["path"])
+            path = self.ctx.file_path(record, element["path"])
             if not (path.is_dir() if element.get("bundled") else path.is_file()):
                 problems.append(f"{element['role']}: {element['path']} is missing")
                 continue
@@ -688,7 +784,7 @@ class Publishing:
         trees = (manifest or {}).get("files") or {}
         for element in record.body.get("elements", []):
             tree = trees.get(element["role"])
-            path = self.ctx.abs_path(element["path"])
+            path = self.ctx.file_path(record, element["path"])
             if not tree or not path.is_dir() or hash_file(path)[0] == element["sha256"]:
                 continue
             _sha, _size, now = hash_tree(path)
@@ -721,19 +817,131 @@ class Publishing:
         return self.ctx.abs_path(rel)
 
     # Live and promoted -----------------------------------------------------
-    def promote(self, publish_version_id: str, principal: Principal) -> Record:
-        """Point ``promoted/<publish_id>`` at this publish version (TM4's Promote)."""
+    def promote(self, publish_version_id: str, principal: Principal, reason: str = "") -> Record:
+        """Make this the promoted publish version of its publish (TM4's Promote, which only
+        an admin could do; here the ``promote`` capability). A ``promoted`` annotation on
+        the publish says who, from which machine and why, before ``promoted/<publish_id>``
+        moves; the pointer is a cache ``repair_pointers`` rebuilds from it."""
         self.ctx.authorize(principal, "promote_publish_version", publish_version_id)
-        record = self._point_at(promoted_pointer, publish_version_id)
+        record = self._pointable(publish_version_id)
+        self._move(principal, record, "promoted", promoted_pointer, reason)
         self.refresh_stable_paths(record.parent_id or "")
         return record
 
-    def set_live(self, publish_version_id: str, principal: Principal) -> Record:
+    def set_live(self, publish_version_id: str, principal: Principal, reason: str = "") -> Record:
         """Point ``live/<publish_id>`` at this publish version, forward or back (TM4's
-        Set Live). The next publish moves it forward to the new publish version again."""
+        Set Live), after a ``live_set`` annotation records who did it. The next publish
+        moves it forward to the new publish version again."""
         self.ctx.authorize(principal, "set_live_publish_version", publish_version_id)
-        record = self._point_at(live_pointer, publish_version_id)
+        record = self._pointable(publish_version_id)
+        self._move(principal, record, "live_set", live_pointer, reason)
         self.refresh_stable_paths(record.parent_id or "")
+        return record
+
+    def _move(
+        self,
+        principal: Principal,
+        record: Record,
+        field: str,
+        pointer: Callable[[str], str],
+        reason: str,
+    ) -> None:
+        publish_id = record.parent_id or ""
+        current = self.ctx.store.read_pointer(pointer(publish_id))
+        if current is not None and current.value == record.id:
+            return
+        numbers = [int(r.body["number"]) for r in self.ctx.index.publish_versions(publish_id)]
+        value = {
+            "publish_version_id": record.id,
+            "number": int(record.body["number"]),
+            # Publish versions numbered above this were published after it (numbers are
+            # claimed in order), so a rebuilt live pointer moves on to them.
+            "latest_number": max(numbers, default=0),
+            "reason": str(reason or ""),
+        }
+        action = "promote_publish_version" if field == "promoted" else "set_live_publish_version"
+        self.projects.annotate(principal, publish_id, field, value, reserved=True, action=action)
+        self._point_at(pointer, record.id)
+
+    def _write_protect(self) -> bool:
+        try:
+            return bool(self.ctx.shared_setting("publish", "write_protect"))
+        except Exception:  # noqa: BLE001 - a setting that cannot be read keeps the default
+            return True
+
+    def expected_pointers(self, publish_id: str) -> dict[str, str | None]:
+        """What ``live/`` and ``promoted/`` should name, from the attributed annotations:
+        the latest ``promoted``; the latest ``live_set``, or a publish version published
+        after it that moved live on (``auto_live``), else the highest one. None: no
+        opinion (nothing promoted, or no publish version)."""
+        out: dict[str, str | None] = {"live": None, "promoted": None}
+        promoted = self.ctx.index.value(publish_id, "promoted")
+        if isinstance(promoted, Mapping):
+            found = self._valid(str(promoted.get("publish_version_id") or ""), publish_id)
+            out["promoted"] = found.id if found is not None else None
+        versions = self.ctx.index.publish_versions(publish_id)
+        live_set = self.ctx.index.value(publish_id, "live_set")
+        floor = 0
+        if isinstance(live_set, Mapping):
+            found = self._valid(str(live_set.get("publish_version_id") or ""), publish_id)
+            if found is not None:
+                out["live"] = found.id
+                floor = int(live_set.get("latest_number") or 0)
+        clean_only = self._setting("auto_live") == "clean"
+        for version in versions:  # ordered by claimed number
+            if int(version.body["number"]) <= floor:
+                continue
+            held = clean_only and out["live"] is not None and _ignored_a_check(version)
+            if not held:
+                out["live"] = version.id
+        return out
+
+    def repair_pointers(
+        self,
+        publish_id: str,
+        *,
+        dry_run: bool = False,
+        branches: Iterable[str] = ("live", "promoted"),
+    ) -> list[str]:
+        """Move ``live/`` and ``promoted/`` back to what the annotations say (a pointer a
+        sync folder lost or reverted). Returns one line per pointer it moved (or would)."""
+        moved = []
+        wanted = set(branches)
+        for branch, pointer in (("live", live_pointer), ("promoted", promoted_pointer)):
+            if branch not in wanted:
+                continue
+            want = self.expected_pointers(publish_id)[branch]
+            if want is None:
+                continue
+            current = self.ctx.store.read_pointer(pointer(publish_id))
+            if current is not None and current.value == want:
+                continue
+            record = self.ctx.index.get(want)
+            was = current.value if current is not None else "nothing"
+            moved.append(
+                f"{pointer(publish_id)}: {was} -> v{int(record.body['number']):03d} ({want})"
+            )
+            if not dry_run:
+                self._point_at(pointer, want)
+        if moved and not dry_run:
+            self.refresh_stable_paths(publish_id)
+        return moved
+
+    def _setting(self, key: str) -> Any:
+        try:
+            return self.ctx.shared_setting("publish", key)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _valid(self, publish_version_id: str, publish_id: str) -> Record | None:
+        record = self.ctx.index.find(publish_version_id) if publish_version_id else None
+        if (
+            record is None
+            or record.kind != "publish_version"
+            or record.parent_id != publish_id
+            or self.ctx.index.is_deleted(record.id)
+        ):
+            return None
         return record
 
     def stable_dir(self, publish_id: str) -> Path:
@@ -763,7 +971,9 @@ class Publishing:
                     continue
                 record = self._pointed(pointer(publish_id), publish_id)
                 if record is None and branch == "live":  # as resolve: the highest one
-                    found = self.ctx.index.publish_versions(publish_id)
+                    found = [
+                        r for r in self.ctx.index.publish_versions(publish_id) if not self.unsent(r)
+                    ]
                     record = max(found, key=lambda r: int(r.body["number"]), default=None)
                 if record is None:
                     sp.remove_stable_folder(folder, branch)
@@ -777,14 +987,31 @@ class Publishing:
             except Exception as exc:  # a file held open (Windows), a share gone away
                 LOG.warning("could not refresh %s of %s: %s", branch, publish_id, exc)
                 problems.append(f"{sp.BRANCH_FOLDERS[branch]}: {exc}")
+        if self._write_protect():
+            # Removing a hard link to a read-only file makes Windows clear the attribute,
+            # which every link shares: protect the packages again.
+            for version in self.ctx.index.publish_versions(publish_id):
+                try:
+                    problems.extend(protect_tree(self.package_dir(version)))
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"protect v{int(version.body['number']):03d}: {exc}")
         return problems
 
-    def _point_at(self, pointer: Callable[[str], str], publish_version_id: str) -> Record:
+    def _pointable(self, publish_version_id: str) -> Record:
         record = self.ctx.get(publish_version_id, "publish_version")
         if self.ctx.index.is_deleted(record.id):
             raise PublishError(f"publish version v{int(record.body['number']):03d} is deleted")
         if self.ctx.index.is_deleted(record.parent_id or ""):
             raise PublishError(f"the publish of v{int(record.body['number']):03d} is deleted")
+        if self.unsent(record):
+            raise PublishError(
+                f"publish version v{int(record.body['number']):03d} is only on "
+                f"{record.host or 'another machine'}; send it to the studio first"
+            )
+        return record
+
+    def _point_at(self, pointer: Callable[[str], str], publish_version_id: str) -> Record:
+        record = self._pointable(publish_version_id)
         name = pointer(record.parent_id or "")
         for _ in range(_MAX_PROMOTE_ATTEMPTS):
             current = self.ctx.store.read_pointer(name)
@@ -842,7 +1069,12 @@ class Publishing:
         pointed = self._pointed(live_pointer(publish_id), publish_id)
         if pointed is not None:
             return pointed
-        live = self.ctx.index.publish_versions(publish_id)
+        # A cached publish version not sent yet is only for the machine that holds it.
+        live = [
+            r
+            for r in self.ctx.index.publish_versions(publish_id)
+            if not (self.unsent(r) and r.host != self.ctx.host)
+        ]
         return live[-1] if live else None
 
     def consumers_of(self, publish_version_id: str, principal: Principal) -> list[Record]:
@@ -859,7 +1091,7 @@ class Publishing:
         if record.kind not in ("work_version", "publish_version"):
             raise WrongKind(f"{record.kind} records have no inputs")
         out = []
-        for input_id in record.body.get("inputs", []):
+        for input_id in tracked_inputs(self.ctx.index, record):
             found = self.ctx.index.find(input_id)
             if found is not None and found.kind == "publish_version":
                 out.append(found)
@@ -874,7 +1106,7 @@ class Publishing:
             if current is None or current.id != used.id:
                 stale.append(OutOfDate(input=used, current=current))
         # Work versions brought in unprotected (TM5-166): behind when their work moved on.
-        for input_id in self.ctx.get(record_id).body.get("inputs", []):
+        for input_id in tracked_inputs(self.ctx.index, self.ctx.get(record_id)):
             found = self.ctx.index.find(input_id)
             if found is None or found.kind != "work_version":
                 continue

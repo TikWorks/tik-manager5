@@ -1,0 +1,28 @@
+{
+  "description": "Worked example (docs/guide/developer-guide.md): check for TODOs except in blocking, honour a delivery freeze, then write the notes.",
+  "label": "Review",
+  "name": "review",
+  "schema_version": 1,
+  "steps": [
+    {
+      "id": "no_todo",
+      "kind": "validator",
+      "plugin": "no_todo",
+      "when": {
+        "metadata": "stage",
+        "not_equals": "blocking"
+      }
+    },
+    {
+      "id": "freeze",
+      "kind": "action",
+      "plugin": "delivery_freeze"
+    },
+    {
+      "id": "notes",
+      "kind": "extractor",
+      "plugin": "notes_txt"
+    }
+  ],
+  "version": 1
+}

@@ -54,6 +54,8 @@ class FakeCmds:
             "parent": parent,
             "referenced": referenced,
             "attrs": {},
+            # As Maya: a reference node is created locked.
+            "locked": node_type == "reference",
         }
         return name
 
@@ -213,7 +215,14 @@ class FakeCmds:
         slot[0] = value[0]
 
     def addAttr(self, node, longName, dataType):  # noqa: N802, N803
+        if self.nodes[_key(node)].get("locked"):
+            raise RuntimeError(f"'{node}' is locked so attributes may not be added to it.")
         self.nodes[_key(node)]["attrs"][longName] = [None, False]
+
+    def lockNode(self, node, query=False, lock=None):  # noqa: N802
+        if query:
+            return [self.nodes[_key(node)].get("locked", False)]
+        self.nodes[_key(node)]["locked"] = lock
 
     def attributeQuery(self, attr, node, exists):  # noqa: N802
         return attr in self.nodes[_key(node)]["attrs"]
@@ -407,6 +416,7 @@ def test_stamp_falls_back_to_the_maya_handler(registry, maya, tmp_path):
     run_ingest(_ingestor(registry, "source"), _request(path, "source", mode="reference"))
     assert maya.nodes["rigRN"]["attrs"]["tikPublishVersionId"] == ["pv-1", True]
     assert maya.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["3", True]
+    assert maya.nodes["rigRN"]["locked"] is True  # locked again, as Maya made it
     # The handler reads back what the fallback wrote.
     assert list(MayaHandler().iter_input_stamps()) == [("pv-1", 3, "rigRN")]
 
@@ -465,7 +475,8 @@ def test_alembic_reference_makes_a_gpu_cache(registry, maya, handler, tmp_path):
     _ingest(registry, "alembic", _request(path, "alembic", mode="reference"), handler)
     types_made = [c[1][0] for c in maya._calls("createNode")]
     assert types_made == ["transform", "gpuCache"]
-    assert maya.nodes["crowd:crowdCacheShape"]["attrs"]["cacheFileName"][0] == str(path)
+    # Maya takes forward slashes on every platform.
+    assert maya.nodes["crowd:crowdCacheShape"]["attrs"]["cacheFileName"][0] == path.as_posix()
     assert maya.nodes["crowd:crowdCacheShape"]["parent"] == "crowd:crowd"
     assert handler.stamps == {"|crowd:crowd": ("pv-1", 3)}
     assert "AbcImport" not in maya.loaded and "gpuCache" in maya.loaded

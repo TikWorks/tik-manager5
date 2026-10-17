@@ -43,7 +43,9 @@ def _range(with_sub_steps: bool) -> Dict[str, Any]:
         ),
     }
     if with_sub_steps:
-        group["sub_steps"] = Setting(1, type="int", label="Sub Steps", help="Samples per frame.")
+        group["sub_steps"] = Setting(
+            1, type="int", label="Sub Steps", help="Samples per frame.", minimum=1
+        )
     return group
 
 
@@ -99,7 +101,8 @@ class Alembic(Extractor):
         target = _extract.output_file(self, output_dir, context, ".abc")
         job = self.job(target, context)
         cmds = _maya.cmds()
-        with _extract.keep_time():
+        # AbcExport marks the scene modified; a saved work version stays saved.
+        with _extract.keep_modified(), _extract.keep_time():
             try:
                 cmds.AbcExport(j=job)
             except RuntimeError as exc:

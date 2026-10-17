@@ -59,7 +59,8 @@ def handler_for(dcc: str) -> DccHandler:
     """A handler instance for ``dcc``: one ``register_handler`` added, else one a package
     names in the ``tik_manager5.dcc_handlers`` entry points, else the built-in one the DCC
     table names (``tik_manager5.core.dccs``: maya, houdini, nuke, blender, 3dsmax, krita,
-    photoshop, substance, mari, katana, gaffer), or ``standalone``."""
+    photoshop, substance, mari, katana, gaffer, cinema4d, zbrush, affinity, trigger3), or
+    ``standalone``."""
     key = dcc.strip().lower()
     if key in _REGISTERED:
         return _REGISTERED[key]()

@@ -8,6 +8,7 @@ import pytest
 
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.settings import InvalidSetting
+from tik_manager5.engine.errors import StudioNotFound
 from tik_manager5.engine.settings import UserSettings
 from tik_manager5.sidecar import errors as codes
 from tik_manager5.sidecar.errors import InvalidParams, error_for
@@ -25,13 +26,22 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
     assert [s["name"] for s in got["sections"]] == [
         "general",
         "viewers",
+        "projects",
         "paths",
         "preview",
         "checks",
         "publish",
         "categories",
         "metadata",
+        "access",
+        "roles",
+        "plugin_approval",
         "plugins",
+        "launch",
+        "local_cache",
+        "localization",
+        "updates",
+        "help",
     ]
 
     with pytest.raises(InvalidParams, match="no studio folder"):
@@ -43,7 +53,18 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
         "settings.set",
         {"scope": "user", "section": "general", "key": "studio_folder", "value": str(studio)},
     )
-    assert got["where"]["studio"] == {"folder": str(studio), "exists": False}
+    where = got["where"]["studio"]
+    assert (where["folder"], where["exists"], where["reachable"]) == (str(studio), False, True)
+    # Writing to a folder that is not a studio yet creates nothing (TM5-121).
+    with pytest.raises(StudioNotFound):
+        rpc.call(
+            "settings.set",
+            {"scope": "studio", "section": "preview", "key": "codec", "value": "h264"},
+        )
+    assert list(studio.iterdir()) == []
+    made = rpc.call("studio.init", {"folder": str(studio), "name": "Studio X"})
+    assert made["exists"] and made["name"] == "Studio X" and len(made["short_uid"]) == 6
+    assert rpc.call("studio.show", {}) == made
     got = rpc.call(
         "settings.set",
         {"scope": "studio", "section": "preview", "key": "codec", "value": "h264"},
@@ -180,3 +201,22 @@ def test_localize_path_through_the_path_roots(rpc, tmp_path):
         assert got == {"path": f"{tmp_path}/show", "exists": True, "local_root": str(tmp_path)}
     unknown = rpc.call("settings.localize_path", {"path": "/elsewhere/show"})
     assert unknown["path"] == "/elsewhere/show" and not unknown["exists"]
+
+
+def test_studio_methods(rpc, tmp_path):
+    missing = tmp_path / "typo"
+    with pytest.raises(StudioNotFound) as caught:
+        rpc.call("studio.init", {"folder": str(missing), "name": "Studio X"})
+    assert error_for(caught.value)["code"] == codes.STUDIO_NOT_FOUND
+    assert error_for(caught.value)["data"]["folder"] == str(missing)
+    assert not missing.exists()
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    made = rpc.call(
+        "studio.init", {"folder": str(folder), "name": "Studio X", "use_as_default": False}
+    )
+    assert UserSettings.load().get("general", "studio_folder", "") == ""
+    assert rpc.call("studio.show", {}) is None
+    renamed = rpc.call("studio.rename", {"folder": str(folder), "name": "Studio Ex"})
+    assert (renamed["name"], renamed["uid"]) == ("Studio Ex", made["uid"])
+    assert rpc.call("studio.show", {"folder": str(folder)})["name"] == "Studio Ex"

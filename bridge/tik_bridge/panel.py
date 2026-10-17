@@ -25,6 +25,11 @@ BUTTONS = (
     ("increment_version", "Increment Version", "Save the next work version of this work."),
     ("new_work", "Save New Work", "Start a new work in a category from this scene."),
     ("publish", "Publish Scene", "Validate, extract and publish the open work version."),
+    (
+        "send",
+        "Send to Studio",
+        "Send the open work version from this machine to the project folder, verified.",
+    ),
     ("open_hub", "Hub", "Open the Tik Manager hub."),
 )
 
@@ -47,6 +52,10 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         widgets = qt.QtWidgets
 
         layout = widgets.QVBoxLayout(self)
+        self.chip_label = widgets.QLabel()
+        self.chip_label.setObjectName("tikChip")
+        self.chip_label.setToolTip("Who acts and which studio applies")
+        layout.addWidget(self.chip_label)
         self.context_label = widgets.QLabel()
         self.context_label.setObjectName("tikContext")
         font = self.context_label.font()
@@ -77,6 +86,12 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
 
         self.last_result: Optional[ActionResult] = None
         self.refresh()
+        # A save or publish made anywhere in this DCC (the hub, a script) refreshes the
+        # panel through the engine's post-save and post-publish hooks (TM5-170).
+        hooks = getattr(getattr(session, "engine", None), "hooks", None)
+        self._hook_listener = None
+        if hooks is not None and hasattr(hooks, "listen"):
+            self._hook_listener = hooks.listen(lambda _event: self.refresh())
 
         # Presence: keep "I have this open" fresh and the "also open by" label current.
         self.heartbeat_timer = qt.QtCore.QTimer(self)
@@ -87,6 +102,8 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
     # -- behaviour -------------------------------------------------------------------
 
     def refresh(self) -> None:
+        self.chip_label.setText(self.session.chip_text())
+        unsent = False
         try:
             ctx = self.session.context()
         except Exception as exc:  # a broken project should still show the panel
@@ -97,9 +114,14 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
             self.context_label.setText(self.session.context_label())
             self.context_label.setToolTip("")
         else:
-            self.context_label.setText(ctx.label)
+            state = self.session.local_state() or {}
+            unsent = bool(state.get("unsent")) and state.get("where") == "local"
+            # Local work (decision 0014): say plainly that it is only on this machine.
+            suffix = "  ·  on this machine (not sent)" if unsent else ""
+            self.context_label.setText(ctx.label + suffix)
             self.context_label.setToolTip(ctx.long_label)
         has_context = ctx is not None
+        self.buttons["send"].setVisible(has_context and unsent)
         self.buttons["save"].setEnabled(has_context)
         self.buttons["increment_version"].setEnabled(has_context)
         self.buttons["publish"].setEnabled(has_context)
@@ -111,6 +133,9 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self.heartbeat_timer.stop()
+        hooks = getattr(getattr(self.session, "engine", None), "hooks", None)
+        if self._hook_listener is not None and hooks is not None:
+            hooks.unlisten(self._hook_listener)
         self.session.close()
         super().closeEvent(event)
 
@@ -125,6 +150,8 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
             result = self.session.increment_version(notes)
         elif action == "publish":
             result = self.session.publish(notes)
+        elif action == "send":
+            result = self.session.send_to_studio()
         elif action == "open_hub":
             result = self.session.open_hub()
         elif action == "new_work":

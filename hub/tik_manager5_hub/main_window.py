@@ -37,10 +37,24 @@ from tik_manager5_hub.actions import DccActions, StructureActions, VersionAction
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
 from tik_manager5_hub.dccs import display_name, normalise_dcc
+from tik_manager5_hub.first_run import FirstRunActions
+from tik_manager5_hub.help import HelpActions
+from tik_manager5_hub.launching import LaunchActions
+from tik_manager5_hub.layout import LayoutActions
+from tik_manager5_hub.local_work import LocalWorkActions
+from tik_manager5_hub.locate import LocateActions
+from tik_manager5_hub.plugin_actions import PluginActions
 from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.shortcuts import ShortcutActions
+from tik_manager5_hub.status import badge, badges_tooltip
+from tik_manager5_hub.status_actions import StatusActions
+from tik_manager5_hub.structure_moves import StructureMoveActions
+from tik_manager5_hub.studio_defaults import load_studio_defaults
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.version_info import VersionInfoActions
 from tik_manager5_hub.views.dcc_bar import DccBar
-from tik_manager5_hub.views.details_panel import DetailsPanel
+from tik_manager5_hub.views.details_panel import DetailsPanel, issue_badge
+from tik_manager5_hub.views.display import author_name
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
 from tik_manager5_hub.views.thumbs import is_image
@@ -48,10 +62,10 @@ from tik_manager5_hub.views.tracker_sync import (
     INTERVAL_MS,
     OFFLINE_INTERVAL_MS,
     TrackerFindingsDialog,
-    chip_text,
 )
 from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
+from tik_manager5_hub.wheel_guard import install_wheel_guard
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
 
 __all__ = ["MainWindow"]
@@ -64,7 +78,57 @@ def _type_card(path_or_ext: str) -> str:
     return ext.upper()[:6]
 
 
-class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
+def _badges(keys: list[str], detail: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The badges of ``keys``, in words (TM5-173): "2 inputs behind"."""
+    behind = int(detail.get("out_of_date") or 0)
+    words = detail.get("badge_words") or {}  # the engine's own words: "On ANIL-PC (not sent)"
+    shown = [
+        badge(k, f"{behind} input{'s' if behind != 1 else ''} behind")
+        if k == "inputs_behind"
+        else badge(k, words.get(k))
+        for k in keys
+    ]
+    issues = issue_badge(detail.get("checks"))  # validate while you work (TM5-108)
+    return shown + [issues] if issues is not None else shown
+
+
+def mark_not_latest(
+    versions: list[dict[str, Any]], dcc_open: str | None = None
+) -> list[dict[str, Any]]:
+    """Mark "not latest" on the work versions someone has open (or the attached DCC has
+    open) while a newer one exists: whoever has it open is behind (TM5-173). Every other
+    row keeps its badges, so a long list does not shout on every old version."""
+    live = [int(v.get("number") or 0) for v in versions if not v.get("deleted")]
+    newest = max(live) if live else 0
+    out = []
+    for v in versions:
+        keys = [k for k in v.get("badge_keys") or [] if k != "not_latest"]
+        opened = bool(v.get("open_by_names")) or (dcc_open is not None and v["id"] == dcc_open)
+        if opened and int(v.get("number") or 0) < newest:
+            keys.append("not_latest")
+        out.append(
+            {**v, "badge_keys": keys, "badges": _badges(keys, v), "badge_tip": badges_tooltip(keys)}
+        )
+    return out
+
+
+class MainWindow(
+    StructureActions,
+    LocalWorkActions,
+    VersionActions,
+    DccActions,
+    PluginActions,
+    LaunchActions,
+    StatusActions,
+    LocateActions,
+    VersionInfoActions,
+    StructureMoveActions,
+    LayoutActions,
+    ShortcutActions,
+    FirstRunActions,
+    HelpActions,
+    QMainWindow,
+):
     def __init__(
         self,
         api: HubApi,
@@ -75,6 +139,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         tracker_sync: bool = True,
     ):
         super().__init__()
+        install_wheel_guard()  # TM5-165: the wheel never changes an unfocused field
+        #: Settings > Preview > Thumbnail resolution: a replaced thumbnail fits in it.
+        self.thumbnail_size: tuple[int, int] | None = None
         self.api = api
         self.settings = settings
         self.background = background or Background()
@@ -113,6 +180,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._build_header())
+        from tik_manager5_hub.views.access_chips import StudioLockBanner
+
+        self.studio_banner = StudioLockBanner(api)
+        self.studio_chip.changed.connect(self.studio_banner.show_for)
+        self.studio_banner.located.connect(lambda: self.studio_chip.load(self.api))
+        layout.addWidget(self.studio_banner)
 
         self.dcc_bar = DccBar()
         self.dcc_bar.hide()
@@ -135,12 +208,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.status_text = QLabel("")
         self.statusBar().addWidget(self.status_dot)
         self.statusBar().addWidget(self.status_text, 1)
-        self.tracker_chip = QPushButton("")
-        self.tracker_chip.setFlat(True)
-        self.tracker_chip.setToolTip("The linked production tracker: what the last sync did")
-        self.tracker_chip.clicked.connect(self.review_tracker)
-        self.tracker_chip.hide()
-        self.statusBar().addPermanentWidget(self.tracker_chip)
+        # The tracker's state is a chip in the header's status row (TM5-173).
+        self.tracker_chip = self.chips["tracker"]
         self.statusBar().setSizeGripEnabled(False)
 
         self.start_page.open_folder_requested.connect(self.choose_project)
@@ -149,16 +218,33 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.start_page.new_project_requested.connect(self.new_project)
         self.start_page.import_tm4_requested.connect(self.import_tm4_project)
         self.start_page.set_recent(settings.recent_projects)
+        self.setup_local_work()  # local work (TM5-135): badges, Send, Ask to Send
         self._update_project_ui()
+        # TM5-161: the remembered layout, the command registry, the first-run card.
+        self.project_id: str | None = None
+        self.install_commands()
+        self.restore_window_layout()
+        QTimer.singleShot(0, self.maybe_show_first_run)
+        QTimer.singleShot(1500, self.maybe_check_updates)  # TM5-162: only when opted in
 
     # -- layout --------------------------------------------------------------------------
 
     def _build_header(self) -> QWidget:
         bar = QFrame()
         set_role(bar, "bar")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 10, 16, 10)
+        self.header_bar = bar
+        self._header_on = True
+        column = QVBoxLayout(bar)
+        column.setContentsMargins(16, 10, 16, 8)
+        column.setSpacing(8)
+        row = QHBoxLayout()
         row.setSpacing(10)
+        column.addLayout(row)
+        # Project, studio, tracker, relay and person at a glance (TM5-173).
+        chips = QHBoxLayout()
+        chips.setContentsMargins(40, 0, 0, 0)
+        chips.addWidget(self.build_chip_row())
+        column.addLayout(chips)
         logo = QLabel("T5")
         logo.setFixedSize(30, 30)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -209,6 +295,15 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         for name in ("system", "dark", "light"):
             theme_menu.addAction(name.title(), lambda n=name: self.set_theme(n))
         theme_button.setMenu(theme_menu)
+        view_button = QPushButton("View")  # TM5-161
+        self.view_menu = QMenu(view_button)
+        self.view_menu.aboutToShow.connect(lambda: self.build_view_menu(self.view_menu))
+        view_button.setMenu(self.view_menu)
+        help_button = QPushButton("Help")  # TM5-162
+        help_button.setObjectName("help_button")
+        self.help_menu = QMenu(help_button)
+        self.help_menu.aboutToShow.connect(lambda: self.build_help_menu(self.help_menu))
+        help_button.setMenu(self.help_menu)
         self.settings_button = QPushButton("Settings")
         self.settings_button.setToolTip("Your settings, the project's and the studio's")
         self.settings_button.clicked.connect(lambda: self.open_settings())
@@ -216,8 +311,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.sync_button,
             self.refresh_button,
             projects,
+            view_button,
             theme_button,
             self.settings_button,
+            help_button,
         ):
             set_role(button, "ghost")
             row.addWidget(button)
@@ -225,14 +322,19 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
 
     def _build_body(self) -> QWidget:
         body = QWidget()
+        self.body_widget = body
         layout = QHBoxLayout(body)
         layout.setContentsMargins(12, 12, 12, 12)
         split = QSplitter(Qt.Orientation.Horizontal)
+        self.body_split = split
+        self.density = "comfortable"
+        self._dcc_bar_wanted = True
         split.setHandleWidth(10)
         split.setChildrenCollapsible(False)
         layout.addWidget(split)
 
         self.tree_panel = TreePanel()
+        self.tree_panel.menu_gate = self.gate_menu
         self.works_panel = WorksPanel()
         self.details = DetailsPanel()
         self.tree_panel.setMinimumWidth(240)
@@ -262,9 +364,18 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             )
         )
         self.works_panel.blank_menu.connect(lambda pos: self.build_works_menu().exec(pos))
+        # Start a DCC for the selected task through a launch profile (TM5-174).
+        self.launch_button = self.works_panel.add_action(QPushButton("Launch \u25be"))
+        self.launch_button.setToolTip(
+            "Start a DCC for the selected task with the project's launch profile; it "
+            "attaches to this hub on its own"
+        )
+        self.launch_button.clicked.connect(self.show_launch_menu)
+        self.tree_panel.menu_extender = self.add_launch_menu
         self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
+        self.tree_panel.locate.connect(lambda node, what: self.locate(node["id"], what))
         self.tree_panel.show_deleted_changed.connect(lambda _on: self.reload())
         self.tree_panel.show_omitted_changed.connect(lambda _on: self.reload())
         self.tree_panel.everything_below_changed.connect(
@@ -280,6 +391,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.open_requested.connect(self.open_version)
         self.details.reveal_requested.connect(self.reveal_path)
         self.details.edit_notes_requested.connect(self.edit_notes)
+        self.details.info_requested.connect(self.show_info)
         self.details.import_requested.connect(self.import_publish)
         self.details.ingest_requested.connect(self.ingest_element)
         self.details.bundle_requested.connect(self.ingest_pieces)
@@ -291,11 +403,13 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.details.snapshot_requested.connect(self.publish_snapshot)
         self.details.view_requested.connect(self.view_file)
         self.details.thumbnail_requested.connect(self.view_thumbnail)
+        self.details.check_requested.connect(self.run_quick_check)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.
         space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
         space.setContext(Qt.ShortcutContext.WidgetShortcut)
         space.activated.connect(lambda: self.view_thumbnail())
         self.connect_structure_signals()
+        self.connect_move_signals()
         return body
 
     # -- status --------------------------------------------------------------------------
@@ -335,8 +449,10 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             background=self.background,
         )
         dialog.exec()
+        self.studio_chip.load(self.api)
         if self.api.is_open:
             self.load_display_ratio()  # the project's display ratio may have changed
+            self.refresh_status_chips()  # the studio folder may have changed
             if dialog.synced:
                 self.reload()
             else:
@@ -353,6 +469,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         for item in resolved.get("items", []):
             if item.get("section") == "preview" and item.get("key") == "thumbnail_display_ratio":
                 self.details.display_ratio = parse_ratio(item.get("value"))
+                # The versions list frames its thumbnails the same way (TM5-165).
+                self.works_panel.set_display_ratio(self.details.display_ratio)
+            if item.get("section") == "preview" and item.get("key") == "thumbnail_resolution":
+                value = item.get("value")
+                if isinstance(value, list) and len(value) == 2:
+                    self.thumbnail_size = (int(value[0]), int(value[1]))
 
     # -- projects ------------------------------------------------------------------------
 
@@ -366,6 +488,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         menu.addAction("Set Project...", self.choose_project)
         menu.addAction("New Project...", self.new_project)
         menu.addAction("Import TM4 Project...", self.import_tm4_project)
+        menu.addAction("Plugins...", self.show_plugins)
         if self.settings.recent_projects:
             menu.addSeparator()
             for root in self.settings.recent_projects:
@@ -391,8 +514,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         """TM4's New Project: make the folder from a structure template, then open it."""
         from tik_manager5_hub.views.new_project import NewProjectDialog
 
+        load_studio_defaults(self.api, self.settings)  # TM5-172: the studio's projects root
         dialog = NewProjectDialog(
-            self.api, self.settings.projects_root, parent=self, background=self.background
+            self.api,
+            self.settings.effective_projects_root(),
+            parent=self,
+            background=self.background,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.created:
             root = dialog.created["project_root"]
@@ -432,10 +559,36 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         def opener(root: str) -> str | None:
             return None if self.open_project(root) else self.last_problem
 
+        load_studio_defaults(self.api, self.settings)  # TM5-172: root and bookmarks
+
         dialog = ProjectDialog(
-            self.settings, opener, self.background, self.api.project_root, parent=self
+            self.settings,
+            opener,
+            self.background,
+            self.api.project_root,
+            parent=self,
+            adopter=self.adopt_folder,
         )
         dialog.exec()
+
+    def adopt_folder(self, folder: str) -> bool:
+        """Set Project's "Make This Folder a Project" (TM5-158): New Project's whole flow
+        (structure template, metadata) on an existing folder, then open it."""
+        from tik_manager5_hub.views.new_project import NewProjectDialog
+
+        dialog = NewProjectDialog(
+            self.api,
+            os.path.dirname(os.path.normpath(folder)),
+            parent=self,
+            background=self.background,
+            adopt_folder=folder,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.created:
+            return False
+        root = dialog.created["project_root"]
+        self.open_project(root)
+        self.set_status(f"Made {os.path.basename(os.path.normpath(root))} a project")
+        return True
 
     def open_project(self, root: str, focus: str | None = None) -> bool:
         """Start opening ``root``; it shows where it was left once read. False (and
@@ -513,7 +666,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
 
     def locate_project(self, missing: str) -> None:
         """ "Moved? Locate it": open the folder the user picks in place of ``missing``."""
-        start = self.settings.projects_root or os.path.dirname(os.path.normpath(missing))
+        start = self.settings.effective_projects_root() or os.path.dirname(
+            os.path.normpath(missing)
+        )
         chosen = QFileDialog.getExistingDirectory(
             self, f"Where is {os.path.basename(os.path.normpath(missing))} now?", start
         )
@@ -538,6 +693,14 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.tree_panel.nodes = {}
         self.load_display_ratio()
         self._update_project_ui()
+        self.project_id = project_id
+        if self.restore_project_layout(project_id) and not any(
+            n.get("deleted") for n in nodes
+        ):  # Show deleted was on: read the tree with the deleted nodes
+            try:
+                nodes = self.api.call("project.tree", include_deleted=True)["nodes"]
+            except HubError:
+                pass
         self.nodes = nodes
         self.tree_panel.set_nodes(self.nodes)
         self.set_status(f"Opened {self._project_name}")
@@ -549,6 +712,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.refresh_dcc_state()
         self.tracker_status = None
         self.show_tracker_status()
+        self.refresh_status_chips()
         if self.tracker_sync:
             self.auto_sync_tracker()
 
@@ -572,6 +736,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 },
             },
         )
+        self.save_project_layout()  # TM5-161: by the project's id
         self.settings.save()
 
     def restore_selection(self) -> None:
@@ -613,6 +778,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         self.project_label.setText(self._project_name if is_open else "")
         self.refresh_button.setEnabled(is_open)
         self.search.setEnabled(is_open)
+        self.launch_button.setEnabled(is_open)
         self.sync_button.setVisible(is_open and bool(self.tracker_links()))
         title = "Tik Manager 5"
         if self.api.dcc:
@@ -621,6 +787,28 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             title += f" - {self._project_name}"
         self.setWindowTitle(title)
         self.update_dcc_buttons()
+        self.studio_chip.load(self.api)
+        self.update_chips()
+
+    def gate_menu(self, menu, record: dict[str, Any] | None) -> list[str]:
+        """Grey out what the person may not do on ``record`` (TM5-124), and offer its
+        History (TM5-125)."""
+        from tik_manager5_hub.views.access_gate import gate_menu
+
+        if record and record.get("id") and self.api.is_open:
+            menu.addSeparator()
+            menu.addAction("History...", lambda: self.show_history(record))
+        return gate_menu(self.api, menu, (record or {}).get("id"))
+
+    def show_history(self, record: dict[str, Any]) -> None:
+        from tik_manager5_hub.views.history_dialog import HistoryDialog
+
+        try:
+            dialog = HistoryDialog(self.api, record, parent=self)
+        except HubError as exc:
+            self.fail(exc, "Could not read its history")
+            return
+        dialog.show()
 
     # -- loading -------------------------------------------------------------------------
 
@@ -742,6 +930,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                     ],
                     "publish_id": (publish or {}).get("id"),
                     "publish_omitted": publish_omitted,
+                    # Ever published, in words (TM5-173).
+                    "badges": [badge("published" if publish else "never_published")],
+                    "badge_tip": badges_tooltip(["published" if publish else "never_published"]),
                 }
             )
         for work in works:
@@ -761,6 +952,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             str((self.api.project or {}).get("actor") or ""), (self.api.dcc or {}).get("name")
         )
         self.works_panel.set_works(works, select_work)
+        self.apply_local_counts()
 
     def _category_label(self, category: dict[str, Any], node_kind: str, several: bool) -> str:
         """A work row's category line: ``Animation`` under a task, ``anim / Animation``
@@ -807,10 +999,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 return
             if works_tab:
                 versions = [self._decorate_work_version(work, v) for v in found]
+                versions = mark_not_latest(versions, self._dcc_open_version())
             else:
                 versions = [self._decorate_publish_version(v) for v in found]
             versions.sort(key=lambda v: v["number"], reverse=True)
-            self.works_panel.set_versions(versions, select_version)
+            versions, chosen = self.local_versions(versions, select_version)
+            self.works_panel.set_versions(versions, chosen)
 
         def failed(exc):
             if token == self._versions_token:
@@ -838,21 +1032,28 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             )
             work = self.works_panel.selected_work()
             if work is not None:
+                rows = [
+                    {**v, "open_by_names": self._open_by_names(work, v)}
+                    for v in self.works_panel._all_versions
+                    if v.get("kind") == "work_version"
+                ]
+                marked = {v["id"]: v for v in mark_not_latest(rows, self._dcc_open_version())}
+                panel = self.works_panel
+                panel._all_versions = [marked.get(v.get("id"), v) for v in panel._all_versions]
                 self.works_panel.update_rows(
-                    self.works_panel.versions,
-                    lambda v: (
-                        {**v, "open_by_names": self._open_by_names(work, v)}
-                        if v.get("kind") == "work_version"
-                        else v
-                    ),
+                    self.works_panel.versions, lambda v: marked.get(v.get("id"), v)
                 )
                 self.on_version_selected(self.works_panel.selected_version())
 
         self.background.run(fetch, show, lambda _exc: None)
 
+    def _dcc_open_version(self) -> str | None:
+        """The work version the attached DCC has open, if any."""
+        return ((self.dcc_state or {}).get("context") or {}).get("work_version_id")
+
     def _open_by_names(self, work: dict[str, Any], version: dict[str, Any]) -> list[str]:
         return [
-            p.get("name") or p.get("user") or ""
+            author_name(str(p.get("name") or p.get("user") or ""))
             for p in self.presence.get(work["id"], [])
             if p.get("work_version_id") == version["id"]
         ]
@@ -860,13 +1061,16 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
     def _decorate_work_version(self, work, detail: dict[str, Any]) -> dict[str, Any]:
         record = detail["record"]
         number = int((record.get("body") or {}).get("number") or 0)
-        badges = []
-        if detail.get("published"):
-            badges.append(("published", "contrast", "contrast_soft"))
-        if detail.get("deleted"):
-            badges.append(("deleted", "danger", "danger_soft"))
-        if detail.get("conflicts"):
-            badges.append(("conflict", "warning", "warning_soft"))
+        keys = [
+            k
+            for k, on in (
+                ("published", detail.get("published")),
+                ("deleted", detail.get("deleted")),
+                ("conflict", detail.get("conflicts")),
+                ("inputs_behind", detail.get("out_of_date")),
+            )
+            if on
+        ]
         open_by = self._open_by_names(work, record)
         body = record.get("body") or {}
         scene = detail.get("abs_path") or ""
@@ -877,7 +1081,9 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "kind": "work_version",
             "number": number,
             "number_text": f"v{number:03d}",
-            "badges": badges,
+            "badge_keys": keys,
+            "badges": _badges(keys, detail),
+            "badge_tip": badges_tooltip(keys),
             "open_by_names": open_by,
             # What a row shows: its thumbnail, else a file work's own image (TM5-151),
             # else a card naming the file type.
@@ -891,13 +1097,16 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         record = detail["record"]
         body = record.get("body") or {}
         number = int(body.get("number") or 0)
-        badges = []
-        if detail.get("is_live"):
-            badges.append(("live", "live", "live_soft"))
-        if detail.get("is_promoted"):
-            badges.append(("promoted", "promoted", "promoted_soft"))
-        if detail.get("deleted"):
-            badges.append(("deleted", "danger", "danger_soft"))
+        keys = [
+            k
+            for k, on in (
+                ("live", detail.get("is_live")),
+                ("promoted", detail.get("is_promoted")),
+                ("deleted", detail.get("deleted")),
+                ("inputs_behind", detail.get("out_of_date")),
+            )
+            if on
+        ]
         elements = detail.get("elements") or []
         entry = next((e for e in elements if e.get("entry")), elements[0] if elements else None)
         image = next(
@@ -914,7 +1123,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             "kind": "publish_version",
             "number": number,
             "number_text": f"v{number:03d}",
-            "badges": badges,
+            "badges": _badges(keys, detail),
+            "badge_tip": badges_tooltip(keys),
             "open_by_names": [],
             "folder": (entry or {}).get("abs_path"),
             "thumb": detail.get("thumbnail_path") or image,
@@ -974,6 +1184,8 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
             self.details.show_nothing()
             return
         self.details.dcc = self.api.dcc
+        context = (getattr(self, "dcc_state", None) or {}).get("context") or {}
+        self.details.open_work_version = context.get("work_version_id")
         self.details.ingestors = self.ingestors
         self.details.preferred = dict(self.settings.ingestors)
         self._check_files(version)
@@ -983,6 +1195,12 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 for p in self.presence.get(work["id"], [])
                 if p.get("work_version_id") in (None, version["id"])
             ]
+            self.details.version_numbers = {
+                str(v.get("id")): int(
+                    ((v.get("record") or {}).get("body") or {}).get("number") or 0
+                )
+                for v in self.works_panel._all_versions
+            }
             self.details.show_work_version(work, version, people)
         else:
             if "source_text" not in version and version.get("source_id"):
@@ -994,6 +1212,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
                 version["source_text"] = f"Work version v{number:03d}" if number else ""
             self.details.show_publish_version(work, version)
             self.load_ingestors()
+        self.show_local_state(version)
 
     def settle(self, timeout: float = 15.0) -> bool:
         """Process events until no background read is in flight (tests, benchmarks and
@@ -1188,13 +1407,6 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
         if self.tracker_sync and self.api.is_open:
             self._tracker_timer.start(interval)
 
-    def show_tracker_status(self) -> None:
-        text = chip_text(self.tracker_status)
-        self.tracker_chip.setText(text)
-        self.tracker_chip.setVisible(bool(text))
-        state = (self.tracker_status or {}).get("state")
-        set_role(self.tracker_chip, "danger" if state in ("offline", "login", "failed") else "")
-
     def review_tracker(self) -> TrackerFindingsDialog | None:
         """The findings of the last sync, with Hide, Restore and Sync Now."""
         if not self.tracker_status:
@@ -1212,6 +1424,7 @@ class MainWindow(StructureActions, VersionActions, DccActions, QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
         self.remember_selection()
+        self.save_window_layout()
         self.stop_live_updates()
         self._tracker_token += 1
         self._tracker_timer.stop()

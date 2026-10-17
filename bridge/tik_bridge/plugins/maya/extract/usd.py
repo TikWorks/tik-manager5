@@ -42,7 +42,9 @@ def _animated() -> Dict[str, Any]:
             help="Empty: the timeline's end.",
             from_metadata="end_frame",
         ),
-        "sub_steps": Setting(1, type="int", label="Sub Steps", help="Samples per frame."),
+        "sub_steps": Setting(
+            1, type="int", label="Sub Steps", help="Samples per frame.", minimum=1
+        ),
         "euler_filter": Setting(False, type="bool", label="Euler Filter"),
         "static_single_sample": Setting(False, type="bool", label="Static Single Sample"),
     }

@@ -22,7 +22,9 @@ from tik_manager5.engine.naming import sanitize_component
 
 __all__ = [
     "NewProjectCheck",
+    "check_adopt_folder",
     "check_new_project",
+    "unsafe_project_folder",
     "parse_project_metadata",
     "is_tm4_project",
     "METADATA_DIR",
@@ -37,7 +39,9 @@ class NewProjectCheck:
 
     ``code`` is one of: ``empty_name``, ``invalid_name``, ``no_parent``,
     ``parent_not_absolute``, ``parent_missing``, ``parent_not_folder``, ``not_folder``,
-    ``already_project``, ``tm4_project``, ``not_empty``; None when the project can be made.
+    ``already_project``, ``tm4_project``, ``not_empty``, and for a folder made a project
+    (``check_adopt_folder``, TM5-158) ``folder_missing``, ``drive_root``, ``home_folder``,
+    ``inside_project``; None when the project can be made.
     """
 
     name: str
@@ -77,6 +81,70 @@ def _is_tm5_project(folder: Path) -> bool:
     return meta.is_dir() and any(meta.iterdir())
 
 
+def _inside_project(folder: Path) -> Path | None:
+    """The TM5 project above ``folder`` (not ``folder`` itself), if any."""
+    for above in folder.parents:
+        if _is_tm5_project(above):
+            return above
+    return None
+
+
+def unsafe_project_folder(folder: str | os.PathLike[str]) -> tuple[str, str] | None:
+    """``(code, problem)`` when ``folder`` must never become a project (TM5-158): a drive
+    or filesystem root, the user's home folder, or a folder inside another project."""
+    path = Path(os.path.abspath(str(folder)))
+    if path.parent == path:  # "/", "C:\\", a share's root
+        return "drive_root", f"{path} is a whole drive. Make a project in a folder on it."
+    try:
+        home = Path(os.path.abspath(os.path.expanduser("~")))
+    except (KeyError, RuntimeError):  # no home folder known
+        home = None
+    if home is not None and os.path.normcase(str(path)) == os.path.normcase(str(home)):
+        return "home_folder", f"{path} is your home folder. Make a project in a folder in it."
+    above = _inside_project(path)
+    if above is not None:
+        return (
+            "inside_project",
+            f"{path} is inside the project {above}. A project cannot hold another one.",
+        )
+    return None
+
+
+def check_adopt_folder(folder: str | os.PathLike[str] | None, name: str | None) -> NewProjectCheck:
+    """Whether an existing folder can become a project called ``name`` (the hub's "Make
+    This Folder a Project", TM5-158): its files stay where they are and ``.tik`` is added.
+    Refused for a drive root, the home folder, a folder inside another project, and a
+    folder that already is a TM5 or TM4 project."""
+    name = (name or "").strip()
+    text = str(folder or "").strip().strip('"')
+    root = Path(text) if text else None
+    root_text = None if root is None else str(root)
+    folder_name = root.name if root is not None else None
+
+    def refuse(code: str, problem: str) -> NewProjectCheck:
+        return NewProjectCheck(name, folder_name, root_text, code, problem)
+
+    if not name:
+        return refuse("empty_name", "Enter a project name.")
+    if root is None:
+        return refuse("no_parent", "Choose the folder to make a project.")
+    if not root.is_absolute():
+        return refuse("parent_not_absolute", f"“{text}” is not a full path.")
+    if not root.is_dir():
+        return refuse("folder_missing", f"The folder {text} does not exist.")
+    unsafe = unsafe_project_folder(root)
+    if unsafe is not None:
+        return refuse(*unsafe)
+    if _is_tm5_project(root):
+        return refuse("already_project", f"{root} is already a Tik Manager project. Open it.")
+    if is_tm4_project(root):
+        return refuse(
+            "tm4_project",
+            f"{root} is a Tik Manager 4 project. Bring it in with Import TM4 Project.",
+        )
+    return NewProjectCheck(name, folder_name, root_text)
+
+
 def check_new_project(parent: str | os.PathLike[str] | None, name: str | None) -> NewProjectCheck:
     """Whether a project called ``name`` can be made in ``parent``, and the folder it gets."""
     name = (name or "").strip()
@@ -112,6 +180,9 @@ def check_new_project(parent: str | os.PathLike[str] | None, name: str | None) -
     if not parent_path.is_dir():
         return refuse("parent_not_folder", f"{parent_text} is a file, not a folder.")
     assert root is not None
+    unsafe = unsafe_project_folder(root)
+    if unsafe is not None and unsafe[0] == "inside_project":
+        return refuse(*unsafe)
     if root.exists():
         if not root.is_dir():
             return refuse("not_folder", f"{root} is a file. Pick another project name.")

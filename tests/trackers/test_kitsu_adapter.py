@@ -67,6 +67,9 @@ def test_server_errors_are_unavailable(fake):
 def test_not_a_kitsu_server():
     class Html(http.server.BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
+            # Read the request first: Windows resets a connection closed with unread
+            # bytes in it, and the client would see that instead of this page.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             body = b"<html>hello</html>"
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -138,9 +141,32 @@ def test_post_publish_comments_and_sets_a_status(fake):
     assert kitsu.statuses() == ["Todo", "Work In Progress", "Waiting For Approval", "Retake"]
 
 
-def test_an_expired_session_logs_in_again(fake):
+def test_an_expired_access_token_is_renewed_then_the_password_is_used(fake):
     kitsu = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
     kitsu.connect()
-    fake.tokens.clear()  # the server forgot every session
+    fake.tokens.clear()  # every access token expired: the refresh token renews it
+    assert kitsu.project(fake.project["id"]).name == "Sintel Shorts"
+    assert fake.requests.count(("POST", "/api/auth/login")) == 1
+    assert fake.requests.count(("GET", "/api/auth/refresh-token")) == 1
+    fake.tokens.clear()
+    fake.refresh_tokens.clear()  # the session ended: a typed-in password logs in again
     assert kitsu.project(fake.project["id"]).name == "Sintel Shorts"
     assert fake.requests.count(("POST", "/api/auth/login")) == 2
+
+
+def test_a_remembered_session_renews_itself_and_ends_without_a_password(fake):
+    first = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
+    first.connect()
+    session = first.session()
+    assert set(session) == {"token", "refresh_token"}
+    renewed = []
+    kitsu = KitsuTracker(fake.url, Credentials(LOGIN, **session))
+    kitsu.on_session = renewed.append
+    fake.tokens.clear()
+    assert kitsu.project(fake.project["id"]).name == "Sintel Shorts"
+    assert renewed and renewed[-1]["token"] != session["token"]
+    assert fake.requests.count(("POST", "/api/auth/login")) == 1  # never the password
+    fake.tokens.clear()
+    fake.refresh_tokens.clear()
+    with pytest.raises(TrackerAuthError, match="session at .* has ended. Sign in again"):
+        kitsu.project(fake.project["id"])

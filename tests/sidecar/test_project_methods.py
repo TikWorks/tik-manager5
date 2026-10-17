@@ -183,6 +183,8 @@ def test_import_runs_as_a_job_and_the_project_opens(rpc, tm4):
     assert status["state"] == "done", status
     assert status["done"] == status["total"] > 0
     assert status["created"]["work_version"] == 6 and status["error"] is None
+    # Locked to TM4 commons abc123, which no studio here came from (TM5-126).
+    assert "import it first" in status["studio"]
     opened = rpc.call("project.open", {"project_root": status["project_root"]})
     assert len(opened["projects"]) == 1
     labels = {n["label"] for n in rpc.call("project.tree", {"handle": opened["handle"]})["nodes"]}
@@ -378,3 +380,75 @@ def test_save_template_from_an_open_project(rpc, tmp_path, monkeypatch):
     assert [r["body"]["name"] for r in made["structure"] if r["kind"] == "subproject"] == [
         "Assets", "Characters", "Props", "Environment", "Vehicles",
     ]  # fmt: skip
+
+
+# Make This Folder a Project (TM5-158) ---------------------------------------------------
+def test_a_folder_with_files_becomes_a_project_in_place(rpc, tmp_path):
+    folder = tmp_path / "old_show"
+    (folder / "plates").mkdir(parents=True)
+    (folder / "plates" / "a.exr").write_bytes(b"exr")
+    checked = rpc.call(
+        "project.check_new", {"parent_folder": "", "name": "Old Show", "folder": str(folder)}
+    )
+    assert checked["ok"] and checked["project_root"] == str(folder)
+    made = rpc.call(
+        "project.create",
+        {"parent_folder": "", "name": "Old Show", "folder": str(folder), "template": "simple"},
+    )
+    assert made["project_root"] == str(folder) and made["structure"]
+    assert (folder / ".tik").is_dir() and (folder / "plates" / "a.exr").read_bytes() == b"exr"
+    again = rpc.call("project.check_new", {"parent_folder": "", "name": "X", "folder": str(folder)})
+    assert again["code"] == "already_project"
+    inner = folder / "plates"
+    inside = rpc.call("project.check_new", {"parent_folder": "", "name": "X", "folder": str(inner)})
+    assert inside["code"] == "inside_project" and "inside the project" in inside["problem"]
+    nested = rpc.call("project.check_new", {"parent_folder": str(folder), "name": "Nested"})
+    assert nested["code"] == "inside_project"
+
+
+def test_a_drive_root_or_the_home_folder_never_becomes_a_project(tmp_path, monkeypatch):
+    from tik_manager5.engine.new_project import check_adopt_folder
+
+    assert check_adopt_folder(Path(tmp_path.anchor), "Root").code == "drive_root"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # where Windows looks for "~"
+    assert check_adopt_folder(tmp_path, "Home").code == "home_folder"
+    assert check_adopt_folder(tmp_path / "missing", "X").code == "folder_missing"
+
+
+def test_save_template_for_the_studio_and_manage_it(rpc, tmp_path, monkeypatch):
+    """TM5-164: Save for Me or the Studio; the manager renames, duplicates and trashes."""
+    out = rpc.call(
+        "project.create", {"parent_folder": str(tmp_path), "name": "A", "template": "asset_only"}
+    )
+    handle = rpc.call("project.open", {"project_root": out["project_root"]})["handle"]
+    error = error_of(
+        rpc, "project.save_template", {"handle": handle, "name": "Ours", "scope": "studio"}
+    )
+    assert "no studio folder" in error["message"]
+    studio = tmp_path / "studio"
+    monkeypatch.setenv("TIK_STUDIO", str(studio))
+    # Studios are made on purpose (TM5-121): saving for one never makes it.
+    error = error_of(
+        rpc, "project.save_template", {"handle": handle, "name": "Ours", "scope": "studio"}
+    )
+    assert "Create studio here" in error["message"]
+    studio.mkdir()
+    rpc.call("studio.init", {"folder": str(studio), "name": "Studio"})
+    saved = rpc.call("project.save_template", {"handle": handle, "name": "Ours", "scope": "studio"})
+    assert saved["path"] == str(studio / "templates" / "ours.json") and saved["scope"] == "studio"
+    listed = rpc.call("project.templates")
+    assert listed["studio_folder"] == str(studio / "templates")
+    rows = {t["id"]: t for t in listed["templates"]}
+    assert rows["ours"]["origin"] == "studio" and rows["ours"]["editable"] == "studio"
+    assert rows["empty"]["editable"] is None
+
+    renamed = rpc.call("templates.rename", {"source": saved["path"], "name": "Studio Show"})
+    assert renamed["path"] == str(studio / "templates" / "studio_show.json")
+    copy = rpc.call("templates.duplicate", {"source": renamed["path"], "name": "Mine"})
+    assert copy["template"]["editable"] == "user" and copy["template"]["name"] == "Mine"
+    trashed = rpc.call("templates.delete", {"source": renamed["path"]})
+    assert ".trash" in trashed["trashed"]
+    assert "studio_show" not in {t["id"] for t in rpc.call("project.templates")["templates"]}
+    error = error_of(rpc, "templates.delete", {"source": str(tmp_path / "nope.json")})
+    assert error["data"]["type"] == "InvalidTemplate"

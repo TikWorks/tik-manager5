@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.ids import is_id
 
 if TYPE_CHECKING:
     from tik_manager5.cache.local import LocalCache
@@ -25,9 +26,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CAPABILITIES",
+    "READ_CAPABILITIES",
     "PRINCIPAL_TYPES",
     "ACTIONS",
     "Principal",
+    "is_me",
     "Policy",
     "AllowAllPolicy",
     "GrantPolicy",
@@ -35,60 +38,128 @@ __all__ = [
     "authorize",
     "actor_for",
     "ASSIGNMENT_CAPABILITIES",
+    "ASSIGNMENT_CAPABILITY_CAP",
+    "CONFIGURE_GROUP",
+    "assignment_capabilities",
+    "expand",
     "live_assignments",
     "SYNC_PRINCIPAL",
 ]
 
-CAPABILITIES = frozenset(
-    {"read_meta", "read_files", "write_work_versions", "publish", "submit", "review", "configure"}
+#: The admin group (decision 0013): what ``configure`` meant before it was split. A grant
+#: or role that lists ``configure`` holds all of them, so older grants keep their meaning.
+CONFIGURE_GROUP = frozenset(
+    {
+        "create_structure",  # create, rename, restore subprojects, tasks and categories
+        "delete",  # other people's works and work versions
+        "delete_nonempty",  # structure holding work, publishes, publish versions, purge
+        "promote",  # promote and set live
+        "assign",  # assign people to tasks
+        "manage_settings",
+        "manage_access",  # people, grants, roles, the access mode
+        "manage_integrations",  # production trackers
+        "create_project",
+    }
 )
+
+CAPABILITIES = frozenset(
+    {
+        "read_meta",
+        "read_files",
+        "write_work_versions",
+        "publish",
+        "submit",
+        "review",
+        "configure",
+        "act_for",  # a service (the farm) acting for a person
+        *CONFIGURE_GROUP,
+    }
+)
+
+#: What reading needs: allowed even in a read-only project.
+READ_CAPABILITIES = frozenset({"read_meta", "read_files"})
 
 #: What an assignment grants on its task when it names no capabilities: an external seat
 #: reads, saves work versions and submits publishes to the studio's inbox (decision 0007).
 ASSIGNMENT_CAPABILITIES = ("read_meta", "read_files", "write_work_versions", "submit")
+#: The most an assignment can give, whatever it lists: assignments sit in the project
+#: store, which artists can write, so a forged one must not make anyone an admin.
+ASSIGNMENT_CAPABILITY_CAP = frozenset(
+    {"read_meta", "read_files", "write_work_versions", "submit", "publish", "review"}
+)
 PRINCIPAL_TYPES = frozenset({"user", "service", "external"})
 
 #: Engine action -> the capability it needs. A capability name is also a valid action.
 ACTIONS: dict[str, str] = {
     "read": "read_meta",
     "open_work_version": "read_files",
-    "create_project": "configure",
-    "create_subproject": "configure",
-    "create_task": "configure",
-    "create_category": "configure",
-    "create_principal": "configure",
-    "create_grant": "configure",
-    "create_assignment": "configure",
+    "create_project": "create_project",
+    "create_subproject": "create_structure",
+    "create_task": "create_structure",
+    "create_category": "create_structure",
+    "create_principal": "manage_access",
+    "create_grant": "manage_access",
+    "create_assignment": "assign",
     # An external seat's publish: a submission to the studio's inbox (tik_manager5.inbox).
     "create_submission": "submit",
     "create_work": "write_work_versions",
     "new_work_version": "write_work_versions",
     "save": "write_work_versions",
     "publish": "publish",
-    "promote_publish_version": "publish",
-    "set_live_publish_version": "publish",
-    "annotate.label": "configure",
-    "annotate.deleted": "configure",
-    "annotate.subproject_type": "configure",
-    "annotate.metadata": "configure",
-    "annotate.setting": "configure",
-    "annotate.relay": "configure",
+    # TM4: promoting a publish version is an admin's (level 3); set live moves the same
+    # kind of pointer.
+    "promote_publish_version": "promote",
+    "set_live_publish_version": "promote",
+    "annotate.label": "create_structure",
+    "annotate.deleted": "create_structure",
+    "annotate.subproject_type": "create_structure",
+    # Moving a subproject or task and ordering a task's categories (TM5-171).
+    "annotate.parent": "create_structure",
+    "annotate.category_order": "create_structure",
+    "annotate.metadata": "create_structure",
+    "annotate.setting": "manage_settings",
+    "annotate.relay": "manage_settings",
+    # The access and roles settings: who may change what.
+    "annotate.access": "manage_access",
+    # The studio lock (decision 0013): binding a project, a studio releasing one.
+    "annotate.studio": "manage_access",
+    "annotate.released": "manage_access",
+    # The TM4 commons a studio was imported from (TM5-126).
+    "annotate.tm4_commons": "manage_settings",
+    # Studio people (decision 0013).
+    "annotate.login": "manage_access",
+    "annotate.email": "manage_access",
+    "annotate.initials": "manage_access",
+    "annotate.aliases": "manage_access",
+    "annotate.restricted": "manage_access",
+    "annotate.acknowledged": "manage_access",
     # Linking the project, subprojects, tasks and categories to a production tracker.
-    "annotate.tracker": "configure",
+    "annotate.tracker": "manage_integrations",
     # What a publish posted to the tracker, written by whoever publishes.
     "annotate.tracker_publish": "publish",
     # A submission's state in the inbox: validating, accepting or rejecting it.
     "annotate.ingest": "publish",
+    # An ingest into a work version, or its removal (TM5-175): whoever saves its next one.
+    "annotate.input": "write_work_versions",
     # A save over a work version records its new scene hash (TM5-106).
     "annotate.scene_sha256": "write_work_versions",
+    # What the save and publish hooks did (TM5-170), written by whoever saved or published.
+    "annotate.hooks": "write_work_versions",
+    # The quick checks a save ran (TM5-108), written by whoever saved.
+    "annotate.checks": "write_work_versions",
     "annotate.status": "review",
-    # Deleting (TM5-148): your own unpublished work or work version; a lead deletes
-    # published work, publish versions and other people's work.
+    # Deleting (TM5-148, TM4's Work.check_destroy_permissions): your own unpublished work
+    # or work version needs only write_work_versions; other people's need delete; a
+    # publish, a publish version, and structure holding work need delete_nonempty.
     "delete_own": "write_work_versions",
-    "delete_any": "publish",
-    # Purging deleted files from disk (TM5-148).
-    "purge": "configure",
-    "annotate.purged": "configure",
+    "delete_any": "delete",
+    "delete_nonempty": "delete_nonempty",
+    # Renaming or restoring your own work, and editing your own notes (TM4's owner rules).
+    "rename_own": "write_work_versions",
+    "note_own": "write_work_versions",
+    # Purging deleted files from disk (TM5-148): TM4's Purgatory, an admin's.
+    "purge": "delete_nonempty",
+    "annotate.purged": "delete_nonempty",
     # Omitting (a status annotation, TM5-147) a work or publish you made yourself; a lead
     # omits anyone's with ``review``.
     "omit_own": "write_work_versions",
@@ -99,31 +170,74 @@ ACTIONS: dict[str, str] = {
     "annotate.thumbnail": "review",
     "preview_own": "write_work_versions",
     "annotate.preview": "review",
+    # Changing a tracker-driven project's structure by hand, and resolving sync findings.
+    "override_lock": "manage_integrations",
+    "resolve_finding": "manage_integrations",
+    # Local work (decision 0014). Sending a version to the studio: its author (or anyone
+    # with configure) on the machine that holds it; a publish version needs ``publish``.
+    "send_version": "write_work_versions",
+    "annotate.storage": "write_work_versions",
+    # Declaring a version's file unrecoverable: the author, or a configure holder.
+    "mark_lost": "write_work_versions",
+    # Ask to Send: anyone who may read the file asks its owner to send it.
+    "request_send": "read_files",
+    "annotate.sync_request": "read_files",
+    # Removing files at the studio for good, recorded as ``purged`` storage.
+    "purge_files": "delete_nonempty",
 }
 
 
 @dataclass(frozen=True)
 class Principal:
-    """Who is acting. ``id`` goes into ``created_by`` and a work version's ``author``."""
+    """Who is acting. ``id`` goes into ``created_by`` and a work version's ``author``.
+
+    ``aliases`` are other ids that are this person too (decision 0013): the bare login
+    their work was saved as before they became a studio person, ``login:<login>`` from
+    when they were a newcomer, ``tm4:<name>`` from an import. :meth:`is_me` accepts them,
+    so nobody loses their own work versions when they join a studio.
+    """
 
     id: str
     name: str = ""
     type: str = "user"
+    aliases: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.id:
             raise ValueError("a principal needs an id")
         if self.type not in PRINCIPAL_TYPES:
             raise ValueError(f"principal type must be one of {sorted(PRINCIPAL_TYPES)}")
+        if not isinstance(self.aliases, tuple):
+            object.__setattr__(self, "aliases", tuple(self.aliases))
 
     @property
     def display_name(self) -> str:
         return self.name or self.id
 
+    def is_me(self, author: object) -> bool:
+        """``author`` (a ``created_by`` or ``author``) is this person: the id or an alias.
+        Bare logins compare case-insensitively (the sidecar lower-cased them, the DCC
+        bridge did not)."""
+        if not isinstance(author, str) or not author:
+            return False
+        if author == self.id or author in self.aliases:
+            return True
+        if is_id(author):
+            return False
+        folded = author.casefold()
+        return any(folded == known.casefold() for known in (self.id, *self.aliases))
+
+
+def is_me(principal: Principal | str, author: object) -> bool:
+    """:meth:`Principal.is_me`, also for a bare principal id."""
+    if isinstance(principal, Principal):
+        return principal.is_me(author)
+    return isinstance(author, str) and author == principal
+
 
 #: The service person production tracker sync writes as: the only one who may change a
 #: tracker-driven project's structure (TM5-145). With grants (gateway, server) it needs
-#: ``configure`` on the project like any person.
+#: the ``tik-tracker-sync`` role's capabilities on the project like any person.
 SYNC_PRINCIPAL = Principal("tik-tracker-sync", "Tracker sync", "service")
 
 
@@ -139,6 +253,17 @@ def actor_for(principal: Principal | str, host: str | None = None) -> str:
     if not pid:
         raise ValueError("a principal needs an id")
     return f"{pid}@{host or socket.gethostname()}"
+
+
+def expand(capabilities: Iterable[str]) -> frozenset[str]:
+    """The capabilities a grant, role or assignment listing ``capabilities`` holds:
+    ``configure`` stands for its whole group (older grants keep their meaning)."""
+    caps = set(capabilities or ())
+    if "configure" in caps:
+        caps |= CONFIGURE_GROUP
+    if CONFIGURE_GROUP <= caps:
+        caps.add("configure")
+    return frozenset(caps)
 
 
 def capability_for(action: str) -> str:
@@ -173,6 +298,12 @@ def live_assignments(index: IndexPort, principal_id: str) -> list[Record]:
             continue
         out.append(record)
     return sorted(out, key=lambda r: r.id)
+
+
+def assignment_capabilities(assignment: Record) -> frozenset[str]:
+    """What an assignment gives on its task, capped (``ASSIGNMENT_CAPABILITY_CAP``)."""
+    caps = expand(assignment.body.get("capabilities") or ASSIGNMENT_CAPABILITIES)
+    return caps & ASSIGNMENT_CAPABILITY_CAP
 
 
 class GrantPolicy:
@@ -224,7 +355,7 @@ class GrantPolicy:
     def granted(self, principal: Principal, capability: str, chain: set[str]) -> bool:
         """A ``grant`` record gives ``capability`` on a record of ``chain``."""
         for grant in self.index.grants_for(principal.id):
-            caps = grant.body.get("capabilities") or ()
+            caps = expand(grant.body.get("capabilities") or ())
             if capability in caps and grant.body.get("scope_id") in chain:
                 return True
         return False
@@ -232,7 +363,7 @@ class GrantPolicy:
     def assigned(self, principal: Principal, capability: str, chain: set[str]) -> bool:
         """A live assignment to a task in ``chain`` derives ``capability``."""
         for assignment in live_assignments(self.index, principal.id):
-            caps = assignment.body.get("capabilities") or ASSIGNMENT_CAPABILITIES
+            caps = assignment_capabilities(assignment)
             if capability in caps and assignment.parent_id in chain:
                 return True
         return False
@@ -242,6 +373,9 @@ def authorize(principal: Principal, action: str, target_id: str | None, policy: 
     """Raise ``PermissionDenied`` unless ``policy`` lets ``principal`` do ``action`` there."""
     capability = capability_for(action)
     if not policy.allows(principal, capability, target_id):
+        explain = getattr(policy, "refusal_text", None)
+        if explain is not None:
+            raise PermissionDenied(explain(principal, capability, target_id))
         where = f" on {target_id}" if target_id else ""
         raise PermissionDenied(
             f"{principal.display_name} ({principal.type}) lacks {capability!r} for {action}{where}"

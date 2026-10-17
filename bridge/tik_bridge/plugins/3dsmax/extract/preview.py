@@ -44,7 +44,7 @@ class Preview(Extractor):
     extensions = tuple("." + f for f in FORMATS)
     uses_publish_version = False
     settings = {
-        "cameras": Setting([], type="list", label="Cameras", help="Empty: every camera."),
+        "cameras": Setting([], type="list", label="Cameras", placeholder="Empty: every camera"),
         "start_frame": Setting(
             None,
             type="float",

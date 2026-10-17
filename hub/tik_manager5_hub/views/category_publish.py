@@ -33,8 +33,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.core.forms import rules_from
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.form_fields import DictEditor, is_visible
 
 #: The definition's list per plugin kind.
 LISTS = {"validator": "validations", "extractor": "extracts"}
@@ -187,11 +189,13 @@ class _SettingsForm(QGroupBox):
         self.note.setWordWrap(True)
         self.form.addRow(self.note)
         self.editors: dict[tuple[str, ...], tuple[QWidget, dict]] = {}
+        self.fields: dict[tuple[str, ...], QWidget] = {}
 
     def show_plugin(self, plugin: dict | None, category: str | None, values: dict) -> None:
         while self.form.rowCount() > 1:
             self.form.removeRow(1)
         self.editors = {}
+        self.fields: dict[tuple[str, ...], QWidget] = {}
         if plugin is None:
             self.note.setText("Pick a plugin to set its values for this category.")
             return
@@ -239,6 +243,32 @@ class _SettingsForm(QGroupBox):
                 set_role(source, "muted")
                 row.addWidget(source)
             self.form.addRow(label, field)
+            self.fields[path] = field
+            signal = (
+                editor.currentIndexChanged
+                if isinstance(editor, QComboBox)
+                else editor.editingFinished
+            )
+            signal.connect(lambda *_a: self.update_visibility())
+        self.update_visibility()
+
+    def _effective(self, path: tuple[str, ...]) -> Any:
+        editor, spec = self.editors[path]
+        value = self._read(editor, spec)
+        return spec.get("default") if value is None else value
+
+    def update_visibility(self) -> None:
+        """Hide a field while the sibling its ``visible_if`` names does not hold what it
+        wants (TM5-165); a hidden field keeps its value."""
+        for path, (_editor, spec) in self.editors.items():
+            siblings = {
+                other[-1]: self._effective(other)
+                for other in self.editors
+                if other[:-1] == path[:-1]
+            }
+            field = self.fields.get(path)
+            if field is not None:
+                self.form.setRowVisible(field, is_visible(spec.get("visible_if"), siblings))
 
     def _editor(self, spec: dict, value: Any) -> QWidget:
         kind = spec.get("type")
@@ -258,22 +288,56 @@ class _SettingsForm(QGroupBox):
             if value is not None:
                 box.setCurrentIndex(1 if value else 2)
             return box
+        if kind == "dict":
+            # An object gets rows of keys and values (TM5-165); empty keeps the default.
+            table = DictEditor(spec.get("placeholder", ""))
+            table.set_value(value if value is not None else spec.get("default"))
+            table.original_value = value
+            return table
         edit = QLineEdit("" if value is None else _text(value))
         default = spec.get("default")
-        edit.setPlaceholderText("Default" if default in (None, "") else _text(default))
+        hint = spec.get("placeholder") or ""
+        empty = default is None or default == "" or default == [] or default == {}
+        edit.setPlaceholderText((hint or "Default") if empty else _text(default))
+        limits = [spec.get(k) for k in ("min", "max")]
+        if any(v is not None for v in limits):
+            low, high = limits
+            span = f"{'' if low is None else low}..{'' if high is None else high}"
+            edit.setToolTip(f"{spec.get('help', '')} Allowed: {span}".strip())
         return edit
+
+    @staticmethod
+    def _read(editor: QWidget, spec: dict) -> Any:
+        if isinstance(editor, QComboBox):
+            return editor.currentData()
+        if isinstance(editor, DictEditor):
+            value = editor.value()
+            return value if value != (spec.get("default") or {}) else editor.original_value
+        try:
+            value = _parse(editor.text(), spec.get("type"))
+        except ValueError:  # not a number: the default stays
+            return None
+        if value is not None and rules_from(
+            {k: spec[k] for k in ("min", "max") if spec.get(k) is not None}
+        ).problem(value):
+            return None  # outside the allowed range: the default stays
+        return value
+
+    def problems(self) -> list[str]:
+        """The fields whose text is not used: out of range or not a number."""
+        out = []
+        for path, (editor, spec) in self.editors.items():
+            if isinstance(editor, QLineEdit) and editor.text().strip():
+                if self._read(editor, spec) is None:
+                    label = spec.get("label") or path[-1]
+                    out.append(f"{label}: {editor.text().strip()} is not allowed")
+        return out
 
     def values(self) -> dict:
         """``{key: value}`` (``{group: {key: value}}`` in a group) of the fields set."""
         out: dict = {}
         for path, (editor, spec) in self.editors.items():
-            if isinstance(editor, QComboBox):
-                value = editor.currentData()
-            else:
-                try:
-                    value = _parse(editor.text(), spec.get("type"))
-                except ValueError:  # not a number: the default stays
-                    value = None
+            value = self._read(editor, spec)
             if value is None:
                 continue
             target = out

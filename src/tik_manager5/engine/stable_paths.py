@@ -36,6 +36,7 @@ from typing import Any
 
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
+from tik_manager5.engine.protect import remove_tree
 
 __all__ = [
     "BRANCH_FOLDERS",
@@ -157,10 +158,10 @@ def write_stable_folder(
             os.replace(folder, old)
         os.replace(staging, folder)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        _quiet_remove(staging)
         raise
     if old is not None:
-        shutil.rmtree(old, ignore_errors=True)
+        _quiet_remove(old)
     return info
 
 
@@ -170,8 +171,15 @@ def remove_stable_folder(publish_dir: Path, branch: str) -> bool:
     folder = publish_dir / BRANCH_FOLDERS[branch]
     if not (folder / STABLE_FILE).is_file():
         return False
-    shutil.rmtree(folder)
+    remove_tree(folder)
     return True
+
+
+def _quiet_remove(folder: Path) -> None:
+    try:
+        remove_tree(folder)
+    except OSError:
+        pass
 
 
 def read_stable(publish_dir: Path, branch: str) -> dict[str, Any] | None:

@@ -8,17 +8,17 @@ unreadable record files, streams whose records are gone, every pointer name.
 from __future__ import annotations
 
 import argparse
-import getpass
 import os
-import socket
 from collections import defaultdict
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
 from tik_manager5.core.errors import RecordNotReady, SchemaTooNew, TikError
 from tik_manager5.core.ids import is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import METADATA_DIR, Principal, actor_for, streams
 from tik_manager5.store.fs import FileStore
@@ -30,6 +30,7 @@ __all__ = [
     "add_project_arguments",
     "metadata_root",
     "cli_principal",
+    "open_engine",
     "open_store",
     "Inventory",
     "take_inventory",
@@ -60,8 +61,36 @@ def metadata_root(args: argparse.Namespace) -> Path:
 
 
 def cli_principal(user: str | None = None) -> Principal:
-    name = user or os.environ.get("TIK_USER") or getpass.getuser() or "tik"
+    """Who a read-only command names in its store actor: ``--user``, ``TIK_USER``, else the
+    login from the process token. Commands that write use :func:`open_engine`, which
+    resolves the studio person (decision 0013)."""
+    from tik_manager5.engine.identity import os_login
+
+    name = user or os.environ.get("TIK_USER") or os_login() or "tik"
     return Principal(name)
+
+
+def open_engine(
+    project_root: str | os.PathLike[str],
+    user: str | None = None,
+    *,
+    metadata_root: str | os.PathLike[str] | None = None,
+):
+    """An engine on the project acting as whoever runs the command: the studio person this
+    login is (``tik_manager5.engine.identity``). ``--user`` or ``TIK_USER`` is honoured only
+    where the project's access mode allows it; elsewhere the command stops with why."""
+    from tik_manager5.core.errors import PermissionDenied
+    from tik_manager5.engine import Engine
+    from tik_manager5.engine.identity import apply, host_name, login_principal
+
+    engine = Engine.open(
+        project_root, login_principal(), metadata_root=metadata_root, host=host_name()
+    )
+    try:
+        apply(engine, requested=user or os.environ.get("TIK_USER") or None)
+    except PermissionDenied as exc:
+        raise CommandError(str(exc)) from None
+    return engine
 
 
 def open_store(args: argparse.Namespace, *, must_exist: bool = True) -> FileStore:
@@ -73,7 +102,9 @@ def open_store(args: argparse.Namespace, *, must_exist: bool = True) -> FileStor
     if must_exist and not meta.is_dir():
         raise CommandError(f"{meta} does not exist; is {args.project_root} a tik project?")
     user = getattr(args, "user", None)
-    return FileStore(meta, actor_for(cli_principal(user), socket.gethostname()))
+    from tik_manager5.engine.identity import host_name
+
+    return FileStore(meta, actor_for(cli_principal(user), host_name()))
 
 
 # Inventory ----------------------------------------------------------------
@@ -132,49 +163,60 @@ def _walk_files(base: Path) -> Iterable[Path]:
                 yield Path(dirpath) / name
 
 
+def _read_record(store: FileStore, path: Path) -> Record | tuple[str, str]:
+    """The record a file holds, or ``(key, reason)`` for one that cannot be read."""
+    rid = path.stem
+    if not is_id(rid):
+        return ("", "not a record file name")
+    try:
+        record = store.get_record(rid)
+    except RecordNotReady:
+        return (rid, "empty or half-written")
+    except SchemaTooNew as exc:
+        return (rid, str(exc))
+    except (TikError, ValueError, KeyError, TypeError) as exc:
+        return (rid, f"invalid record: {exc}")
+    if record.id != rid:
+        return (rid, f"file holds record {record.id}")
+    return record
+
+
 def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)) -> Inventory:
     inv = Inventory()
     root = store.root
     # Events first: a record written during the walk is then found by the walk.
     inv.events = store.read_events()
 
-    for path in _walk_files(root / "records"):
-        if path.suffix != ".json":
-            continue
-        rid = path.stem
-        if not is_id(rid):
-            inv.unreadable[str(path.relative_to(root))] = "not a record file name"
-            continue
-        try:
-            record = store.get_record(rid)
-        except RecordNotReady:
-            inv.unreadable[rid] = "empty or half-written"
-            continue
-        except SchemaTooNew as exc:
-            inv.unreadable[rid] = str(exc)
-            continue
-        except (TikError, ValueError, KeyError, TypeError) as exc:
-            inv.unreadable[rid] = f"invalid record: {exc}"
-            continue
-        if record.id != rid:
-            inv.unreadable[rid] = f"file holds record {record.id}"
-            continue
-        inv.records[rid] = record
+    # One read per record file: on a share each waits on the network, so they run
+    # side by side (TM5-25). Results keep the walk's order.
+    paths = [p for p in _walk_files(root / "records") if p.suffix == ".json"]
+    with ThreadPoolExecutor(max_workers=16, thread_name_prefix="tik-inventory") as pool:
+        for path, found in zip_equal(paths, pool.map(lambda p: _read_record(store, p), paths)):
+            if isinstance(found, Record):
+                inv.records[path.stem] = found
+            elif path.stem == found[0]:
+                inv.unreadable[found[0]] = found[1]
+            else:
+                inv.unreadable[str(path.relative_to(root))] = found[1]
 
     claims_dir = root / "claims"
     if claims_dir.is_dir():
-        for name in sorted(os.listdir(claims_dir)):
-            if name.startswith(".") or not (claims_dir / name).is_dir():
-                continue
-            stream_id = decode_component(name)
-            inv.claims[stream_id] = store.list_claims(stream_id)
+        stream_ids = [
+            decode_component(name)
+            for name in sorted(os.listdir(claims_dir))
+            if not name.startswith(".") and (claims_dir / name).is_dir()
+        ]
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="tik-inventory") as pool:
+            inv.claims.update(zip_equal(stream_ids, pool.map(store.list_claims, stream_ids)))
 
     recorded = inv.recorded_numbers()
     for stream_id, claims in sorted(inv.claims.items()):
         numbers = recorded.get(stream_id, set())
         found = {
             (c.number, c.conflicted): c
-            for c in streams.abandoned_claims(store, stream_id, numbers, stale_after=stale_after)
+            for c in streams.abandoned_claims(
+                store, stream_id, numbers, stale_after=stale_after, claims=claims
+            )
         }
         for claim in claims:  # the store already judged these abandoned (older than a day)
             if claim.state == ClaimState.ABANDONED and claim.number not in numbers:

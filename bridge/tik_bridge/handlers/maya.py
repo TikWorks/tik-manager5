@@ -82,6 +82,7 @@ class MayaHandler(DccHandler):
             "ranges",
             "resolution",
             "project",
+            "reload",
         }
     )
     thumbnails_enabled = True
@@ -140,6 +141,9 @@ class MayaHandler(DccHandler):
         if cmds.about(batch=True):
             return False  # no viewport to playblast in batch mode
         frame = cmds.currentTime(query=True)
+        # The thumbnail follows a save; setting the image format (even back to what it
+        # was) dirties the scene, so a scene that was clean is marked clean again.
+        was_modified = bool(cmds.file(query=True, modified=True))
         stored = cmds.getAttr("defaultRenderGlobals.imageFormat")
         cmds.setAttr("defaultRenderGlobals.imageFormat", _JPEG_IMAGE_FORMAT)
         try:
@@ -156,6 +160,8 @@ class MayaHandler(DccHandler):
             )
         finally:
             cmds.setAttr("defaultRenderGlobals.imageFormat", stored)
+            if not was_modified:
+                cmds.file(modified=False)
         return True
 
     # -- timeline ---------------------------------------------------------------------
@@ -236,11 +242,20 @@ class MayaHandler(DccHandler):
     def _set_locked_string(self, node: str, attr: str, value: str) -> None:
         cmds = _cmds()
         plug = "%s.%s" % (node, attr)
-        if not cmds.attributeQuery(attr, node=node, exists=True):
-            cmds.addAttr(node, longName=attr, dataType="string")
-        cmds.setAttr(plug, lock=False)
-        cmds.setAttr(plug, value, type="string")
-        cmds.setAttr(plug, lock=True)
+        # Maya creates a reference node locked: no attribute can be added to it until it
+        # is unlocked. Unlock it for the stamp and lock it again as it was.
+        node_locked = bool((cmds.lockNode(node, query=True, lock=True) or [False])[0])
+        if node_locked:
+            cmds.lockNode(node, lock=False)
+        try:
+            if not cmds.attributeQuery(attr, node=node, exists=True):
+                cmds.addAttr(node, longName=attr, dataType="string")
+            cmds.setAttr(plug, lock=False)
+            cmds.setAttr(plug, value, type="string")
+            cmds.setAttr(plug, lock=True)
+        finally:
+            if node_locked:
+                cmds.lockNode(node, lock=True)
 
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
         self._set_locked_string(node, STAMP_ID_ATTR, str(publish_version_id))
@@ -325,6 +340,21 @@ class MayaHandler(DccHandler):
             return False
         for shape in shapes:
             cmds.setAttr(shape + ".cacheFileName", path, type="string")
+        return True
+
+    def reload_input(self, node) -> bool:
+        """Reload a reference from its file, or refresh a gpuCache (TM4's Reload All
+        References)."""
+        cmds = _cmds()
+        if cmds.nodeType(node) == "reference":
+            cmds.file(loadReference=node)
+            return True
+        shapes = cmds.listRelatives(node, shapes=True, type="gpuCache", fullPath=True) or []
+        if cmds.nodeType(node) == "gpuCache":
+            shapes = [node]
+        if not shapes:
+            return False
+        cmds.gpuCache(shapes, edit=True, refresh=True)
         return True
 
     # -- ingest (TM4's ingest/source.py) ---------------------------------------------------

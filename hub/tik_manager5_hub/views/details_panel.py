@@ -29,11 +29,12 @@ from tik_manager5.media import VIDEO_EXTENSIONS
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.dccs import display_name, has_scene_for, normalise_dcc
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.access_gate import live_action_text
 from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
 from tik_manager5_hub.views.thumbnail_tools import is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
-__all__ = ["DetailsPanel", "ThumbPreview", "parse_ratio"]
+__all__ = ["DetailsPanel", "ThumbPreview", "issue_badge", "parse_ratio"]
 
 PREVIEW_W, PREVIEW_H = 366, 206
 
@@ -148,12 +149,32 @@ def _label(text: str, role: str = "", wrap: bool = True) -> QLabel:
     return label
 
 
+def origin_text(body: dict[str, Any], number: int, numbers: dict[str, int]) -> str:
+    """Where a work version came from, when it is worth saying: a publish (Work from
+    Publish), or a version older than the one before it (a fork). ``numbers``: the work's
+    version numbers by id. Every Increment records its source, so a plain increment
+    says nothing."""
+    if body.get("from_publish_version"):
+        return "Saved from a publish version (Work from Publish)."
+    source = body.get("derived_from")
+    if not source:
+        return ""
+    source_number = numbers.get(str(source))
+    if source_number is None:
+        return "Saved from another version (a fork)."
+    if source_number == number - 1:
+        return ""
+    return f"Saved from v{source_number:03d} (a fork)."
+
+
 class DetailsPanel(QFrame):
     """Buttons emit what to do; the main window does it."""
 
     open_requested = Signal(object)
     reveal_requested = Signal(str)
     edit_notes_requested = Signal(object)
+    #: Every field of the version, its history and links (TM5-160).
+    info_requested = Signal(object)
     import_requested = Signal(object, bool)
     #: Bring one element in: (publish version, element, ingestor name, "import" or "reference").
     ingest_requested = Signal(object, object, str, str, object)
@@ -174,11 +195,16 @@ class DetailsPanel(QFrame):
     view_requested = Signal(str)
     #: The lightbox on the shown version's thumbnail (TM5-151).
     thumbnail_requested = Signal(object)
+    #: Fix or Select a quick check's finding in the attached DCC: (version, plugin,
+    #: "fix" or "select") (TM5-108).
+    check_requested = Signal(object, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         set_role(self, "panel")
         self.dcc: dict[str, Any] | None = None
+        #: The work version open in the attached DCC: its quick checks can be fixed there.
+        self.open_work_version: str | None = None
         #: The attached DCC's ingestors (``dcc.ingestors``); None until they are known.
         self.ingestors: list[dict[str, Any]] | None = None
         #: The ingestor last used per element role, to start "Ingest with" on.
@@ -341,7 +367,13 @@ class DetailsPanel(QFrame):
             line.addStretch(1)
             self.body.addLayout(line)
 
-    def _title(self, caption: str, number: str, badges: list[tuple[str, str]]) -> None:
+    def _title(
+        self,
+        caption: str,
+        number: str,
+        badges: list[tuple[str, str]],
+        version: dict[str, Any] | None = None,
+    ) -> None:
         self.body.addWidget(_label(caption, "muted"))
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -349,6 +381,13 @@ class DetailsPanel(QFrame):
         for text, role in badges:
             row.addWidget(_label(text, role, wrap=False))
         row.addStretch(1)
+        if version is not None:
+            info = QPushButton("Info")
+            info.setObjectName("version_info")
+            set_role(info, "small")
+            info.setToolTip("Every field of this version, its history and what it links to")
+            info.clicked.connect(lambda: self.info_requested.emit(version))
+            row.addWidget(info)
         self.body.addLayout(row)
 
     def show_nothing(self, text: str = "Pick a version to see its details.") -> None:
@@ -367,7 +406,7 @@ class DetailsPanel(QFrame):
         body = record.get("body") or {}
         self._preview(version)
         badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
-        self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
+        self._title(str(work.get("label", "")), version.get("number_text", ""), badges, version)
         self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
         self.body.addSpacing(8)
 
@@ -440,6 +479,8 @@ class DetailsPanel(QFrame):
         notes = str(version.get("notes") or "").strip()
         self.body.addWidget(_label(notes or "No notes.", "" if notes else "muted"))
 
+        self._quick_checks(version)
+
         self._section("Who has this open")
         if presence:
             for person in presence:
@@ -454,12 +495,11 @@ class DetailsPanel(QFrame):
         self.body.addWidget(path)
         if scene and not version.get("scene_exists"):
             self.body.addWidget(_label("The scene file is missing on disk.", "danger"))
-        if body.get("from_publish_version"):
-            self.body.addWidget(
-                _label("Saved from a publish version (Work from Publish).", "muted")
-            )
-        elif body.get("derived_from"):
-            self.body.addWidget(_label("Saved from another version (a fork).", "muted"))
+        origin = origin_text(
+            body, int(body.get("number") or 0), getattr(self, "version_numbers", {}) or {}
+        )
+        if origin:
+            self.body.addWidget(_label(origin, "muted"))
         self._inputs(version)
         self.body.addStretch(1)
 
@@ -468,7 +508,7 @@ class DetailsPanel(QFrame):
         record = version.get("record") or {}
         self._preview(version)
         badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
-        self._title(str(work.get("label", "")), version.get("number_text", ""), badges)
+        self._title(str(work.get("label", "")), version.get("number_text", ""), badges, version)
         self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
         self.body.addSpacing(8)
 
@@ -489,8 +529,11 @@ class DetailsPanel(QFrame):
                 if not reference:
                     set_role(button, "primary")
                 buttons.addWidget(button, 1)
-        live = QPushButton("Set live")
-        live.setToolTip("Consumers that follow the live publish get this version.")
+        live = QPushButton(live_action_text(version))
+        live.setToolTip(
+            "Everything that follows the live publish gets this version until the next "
+            "publish moves live forward again."
+        )
         live.setEnabled(not version.get("is_live") and not version.get("deleted"))
         live.clicked.connect(lambda: self.set_live_requested.emit(version))
         buttons.addWidget(live, 1)
@@ -555,6 +598,13 @@ class DetailsPanel(QFrame):
             view.setEnabled(bool(path) and element.get("exists", True) is not False)
             view.clicked.connect(lambda _=False, p=path: self.view_requested.emit(p))
             row.addWidget(view)
+            copy = QPushButton("Copy")
+            copy.setObjectName("copy_element_path")
+            set_role(copy, "small")
+            copy.setToolTip(f"Copy its path: {path}" if path else "It has no path")
+            copy.setEnabled(bool(path))
+            copy.clicked.connect(lambda _=False, p=path: QGuiApplication.clipboard().setText(p))
+            row.addWidget(copy)
             self.body.addLayout(row)
             made = element_text(element)
             if made:
@@ -606,8 +656,66 @@ class DetailsPanel(QFrame):
         line.addStretch(1)
         self.body.addLayout(line)
 
+    def _quick_checks(self, version: dict[str, Any]) -> None:
+        """What the fast validators found after the save (TM5-108): one row per issue with
+        Fix and Select, live when this work version is the one open in the attached DCC."""
+        checks = version.get("checks") or {}
+        issues = [r for r in checks.get("results") or [] if r.get("state") in _ISSUE_STATES]
+        if not issues:
+            return
+        count = len(issues)
+        self._section(f"Quick checks · {count} issue{'s' if count != 1 else ''}")
+        live = (
+            self.dcc is not None
+            and bool(self.open_work_version)
+            and self.open_work_version == version.get("id")
+        )
+        if checks.get("stale"):
+            note = "Found before the last save; they run again on the next one."
+        elif live:
+            note = "Advisory: they never block a save. Fix or select them in the open scene."
+        else:
+            note = "Advisory. Open this work version in its DCC to fix or select them there."
+        self.body.addWidget(_label(note, "muted"))
+        for check in issues:
+            plugin = str(check.get("plugin"))
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 2, 0, 0)
+            state = str(check.get("state"))
+            name = _label(str(check.get("label") or check.get("plugin")), "", wrap=True)
+            row.addWidget(name, 1)
+            row.addWidget(_label(_ISSUE_STATES[state][0], _ISSUE_STATES[state][1], wrap=False))
+            for action, can in (("fix", "fixable"), ("select", "selectable")):
+                if not check.get(can):
+                    continue
+                button = QPushButton(action.title())
+                button.setObjectName(f"check_{action}:{plugin}")
+                set_role(button, "small")
+                button.setEnabled(live and not checks.get("stale"))
+                button.setToolTip(
+                    f"{action.title()} in the open scene what {check.get('label')} found"
+                    if live
+                    else "Open this work version in its DCC first"
+                )
+                button.clicked.connect(
+                    lambda _=False, a=action, p=plugin: self.check_requested.emit(version, p, a)
+                )
+                row.addWidget(button)
+            self.body.addLayout(row)
+            message = str(check.get("message") or "")
+            items = check.get("items") or []
+            if items:
+                shown = ", ".join(str(i) for i in items[:5])
+                more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+                message = f"{message} ({shown}{more})" if message else shown + more
+            if message:
+                text = _label(message, "muted")
+                text.setContentsMargins(12, 0, 0, 0)
+                self.body.addWidget(text)
+
     def _inputs(self, version: dict[str, Any]) -> None:
-        """The publish versions this version used (its scene's input stamps)."""
+        """What this version used: every ingest through Tik Manager, its scene's stamps
+        and paths (TM5-175). One the DCC no longer found in the scene says so."""
         inputs = version.get("inputs") or []
         tree = QPushButton("Dependencies...")
         tree.setObjectName("dependencies")
@@ -619,13 +727,37 @@ class DetailsPanel(QFrame):
             for item in inputs:
                 text = item.get("label") or item.get("publish_label") or item.get("id", "")
                 number = item.get("number")
-                self.body.addWidget(_label(f"{text} v{number:03d}" if number else str(text)))
+                line = f"{text} v{number:03d}" if number else str(text)
+                if item.get("in_scene") is False:
+                    found = _label(f"{line}  (not found in scene)", "warning")
+                    found.setToolTip(
+                        "Recorded through Tik Manager, but the scene had no stamp of it at "
+                        "this save. It is kept; Scene Inventory > Remove drops it."
+                    )
+                    self.body.addWidget(found)
+                    continue
+                self.body.addWidget(_label(line))
         else:
             self.body.addWidget(_label("Nothing recorded.", "muted"))
 
 
 #: Roles that are previews when the element does not say (published before TM5-167).
 PREVIEW_ROLES = ("preview", "playblast", "turntable", "review")
+
+
+#: How an issue's state reads in the quick checks, and its colour role.
+_ISSUE_STATES = {"failed": ("Failed", "danger"), "warning": ("Warning", "warning")}
+
+
+def issue_badge(checks: dict[str, Any] | None) -> tuple[str, str, str] | None:
+    """The work version row's "3 issues" badge (TM5-108), or None: no checks ran, none
+    found anything, or the scene was saved again since."""
+    if not checks or checks.get("stale"):
+        return None
+    count = int(checks.get("issues") or 0)
+    if count <= 0:
+        return None
+    return (f"{count} issue{'s' if count != 1 else ''}", "warning", "warning_soft")
 
 
 def preview_targets(version: dict[str, Any]) -> list[tuple[str, str]]:
@@ -754,6 +886,8 @@ def _badge_role(fg: str) -> str:
         "live": "badge-live",
         "promoted": "badge-promoted",
         "danger": "badge-deleted",
+        "warning": "badge-warning",
+        "muted": "badge-muted",
     }.get(fg, "badge")
 
 

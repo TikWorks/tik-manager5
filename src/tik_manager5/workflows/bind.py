@@ -11,13 +11,13 @@ Python 3.9 syntax: the DCC bridge imports this package.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from tik_manager5.plugins.api import Hook
 from tik_manager5.plugins.registry import PluginInfo, PluginRegistry
 from tik_manager5.workflows.model import (
     DEFAULT_NAME,
-    STEP_KINDS,
     Problem,
     Step,
     Workflow,
@@ -36,7 +36,19 @@ __all__ = [
     "check_workflow",
     "bind_workflow",
     "plugin_produces",
+    "with_hooks",
+    "registry_kind",
 ]
+
+
+def registry_kind(step_kind: str) -> str:
+    """The registry's kind for a step kind: an ``action`` step runs a ``hook`` plugin."""
+    return "hook" if step_kind == "action" else step_kind
+
+
+def step_kind(plugin_kind: str) -> str:
+    """The step kind a plugin kind runs as: a hook is an ``action`` step."""
+    return "action" if plugin_kind == "hook" else plugin_kind
 
 
 @dataclass(frozen=True)
@@ -54,7 +66,8 @@ class BoundStep:
 
     @property
     def kind(self) -> str:
-        return self.info.kind
+        """``validator``, ``extractor`` or ``action`` (a hook plugin, TM5-170)."""
+        return step_kind(self.info.kind)
 
     @property
     def target(self) -> str:
@@ -77,7 +90,7 @@ class BoundStep:
         """What pins this step's plugin: enough to tell later exactly which code ran."""
         return {
             "id": self.step.id,
-            "kind": self.info.kind,
+            "kind": self.kind,
             "plugin": self.info.name,
             "dcc": self.info.dcc,
             "version": self.info.version,
@@ -229,13 +242,19 @@ def category_workflow(
 def _resolve(
     step: Step, registry: PluginRegistry, dcc: str | None
 ) -> tuple[PluginInfo | None, Problem | None]:
-    kinds = (step.kind,) if step.kind else STEP_KINDS
+    # Without a kind: a validator or an extractor, else a hook (an action step).
+    kinds = (step.kind,) if step.kind else ("validator", "extractor")
     found = []
     for kind in kinds:
         try:
-            found.append(registry.get(kind, step.plugin, dcc))
+            found.append(registry.get(registry_kind(kind), step.plugin, dcc))
         except KeyError:
             continue
+    if not found and not step.kind:
+        try:
+            found.append(registry.get("hook", step.plugin, dcc))
+        except KeyError:
+            pass
     if len(found) == 1:
         return found[0], None
     if len(found) > 1:
@@ -244,7 +263,7 @@ def _resolve(
             f'both a validator and an extractor are called {step.plugin!r}; add "kind" to the step',
             step.id,
         )
-    what = step.kind or "validator or extractor"
+    what = {"action": "hook"}.get(step.kind, step.kind) or "validator or extractor"
     where = f" for {dcc}" if dcc else ""
     return None, Problem(
         "unknown_plugin", f"no {what} named {step.plugin!r} is installed{where}", step.id
@@ -321,3 +340,55 @@ def bind_workflow(workflow: Workflow, registry: PluginRegistry, dcc: str | None)
         ancestors=workflow.ancestors(),
         warnings=tuple(p for p in problems if not p.is_error),
     )
+
+
+def with_hooks(
+    workflow: Workflow, registry: PluginRegistry, dcc: str | None
+) -> tuple[Workflow, list[str]]:
+    """``workflow`` with an ``action`` step for every pre-publish hook it does not list yet
+    (TM5-170), so a studio's hook runs in every publish and is pinned in its provenance.
+
+    In a built-in workflow (a plain chain) a hook goes where its ``stage`` says: before the
+    first extractor, or after the last one. A workflow file gets the missing ones at its
+    start (``before_extract``) or its end (``after_extract``). Returns the workflow and
+    what was added, for the artist's details.
+    """
+    listed = {s.plugin for s in workflow.steps if registry_kind(s.kind) in ("", "hook")}
+    missing = []
+    for info in registry.plugins("hook", dcc):
+        plugin = info.plugin
+        if info.name in listed or not plugin.subscribes("publish_version", "publish"):
+            continue
+        if plugin.pre is Hook.pre:
+            continue
+        listed.add(info.name)
+        missing.append(info)
+    if not missing:
+        return workflow, []
+    steps = list(workflow.steps)
+    taken = [s.id for s in steps]
+    extractors = [i for i, s in enumerate(steps) if _is_extractor(s, registry, dcc)]
+    first = extractors[0] if extractors and workflow.builtin else 0
+    last = extractors[-1] + 1 if extractors and workflow.builtin else len(steps)
+    before, after = [], []
+    for info in missing:
+        step_id = step_id_for(info.name, taken)
+        taken.append(step_id)
+        step = Step(id=step_id, plugin=info.name, kind="action")
+        if getattr(info.plugin, "stage", "before_extract") == "after_extract":
+            after.append(step)
+        else:
+            before.append(step)
+    steps = steps[:first] + before + steps[first:last] + after + steps[last:]
+    added = [f"Hook {s.plugin} runs as step {s.id}." for s in before + after]
+    return replace(workflow, steps=tuple(steps)), added
+
+
+def _is_extractor(step: Step, registry: PluginRegistry, dcc: str | None) -> bool:
+    if step.kind:
+        return step.kind == "extractor"
+    try:
+        registry.get("extractor", step.plugin, dcc)
+    except KeyError:
+        return False
+    return True

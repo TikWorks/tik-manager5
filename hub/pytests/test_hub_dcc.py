@@ -423,7 +423,7 @@ def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
     window.details.findChild(QPushButton, "reference:cache").click()
     window.settle()
     qtbot.waitUntil(lambda: "reference" in (runtime / "maya.log").read_text(), timeout=10000)
-    assert "v001/hero.abc" in (runtime / "maya.log").read_text()
+    assert "v001/hero.abc" in (runtime / "maya.log").read_text().replace("\\", "/")
     qtbot.waitUntil(lambda: window.dcc_bar.inventory.text() == "1 update", timeout=10000)
 
     seen = []
@@ -607,3 +607,153 @@ def test_unsaved_changes_increment_then_load(maya_window, dialogs, monkeypatch):
     versions = real_call("work_versions.details", work_id=info["anim_work_id"])
     numbers = [v["record"]["body"]["number"] for v in versions["work_versions"]]
     assert max(numbers) == newest + 1
+
+
+def test_save_new_work_picks_where_and_previews_the_path(maya_window, dialogs):
+    """TM5-158: subproject, task and category pickers in Save New Work, and the folder and
+    file name shown live from the engine's dry run."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    layout = next(n for n in window.nodes if n["id"] == info["layout_category_id"])
+    layout_task = next(n for n in window.nodes if n["id"] == layout["parent_id"])
+    seen = {}
+
+    def pick_layout(dialog):
+        seen["start"] = dialog.plan_text.text()
+        fields = dialog.fields
+        assert fields["category"].currentData() == info["anim_category_id"]
+        fields["subproject"].setCurrentIndex(
+            fields["subproject"].findData(layout_task["parent_id"])
+        )
+        fields["task"].setCurrentIndex(fields["task"].findData(layout_task["id"]))
+        fields["category"].setCurrentIndex(fields["category"].findData(layout["id"]))
+        dialog.recheck()
+        seen["moved"] = dialog.plan_text.text()
+
+    dialogs.answers = [{"name": "pickers", "notes": "Picked", "_before": pick_layout}]
+    window.save_new_work()
+    window.settle()
+    assert "v001 of a new work, anim_Animation_pickers" in seen["start"]
+    assert "File: anim_Animation_pickers_v001.ma" in seen["start"]
+    # The path shows as the OS writes it: backslashes on Windows.
+    assert "In: " in seen["start"] and "/anim/Animation/maya/" in seen["start"].replace("\\", "/")
+    assert f"{layout_task['name']}_{layout['name']}_pickers_v001.ma" in seen["moved"]
+    work = window.works_panel.selected_work()
+    assert work["parent_id"] == layout["id"]
+
+    shown = {}
+
+    def look(dialog):
+        shown["text"] = dialog.plan_text.text()
+
+    dialogs.answers = [{"notes": "Next", "_before": look}]
+    window.increment_version()
+    window.settle()
+    assert "v002 of" in shown["text"] and "_pickers_v002.ma" in shown["text"]
+
+
+def test_works_menus_follow_the_tab_and_the_dcc(maya_window):
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    blank = [a.text() for a in window.build_works_menu().actions()]
+    assert blank[0] == "Save New Work (the open Maya scene)..."
+    work = window.works_panel.selected_work()
+    texts = [a.text() for a in window.build_work_menu(work).actions()]
+    assert any(t.startswith("Ingest Version") for t in texts)
+    window.works_panel.set_tab(WorksPanel.PUBLISH)
+    window.settle()
+    texts = [a.text() for a in window.build_work_menu(work).actions()]
+    assert not any(t.startswith("Ingest Version") for t in texts)
+
+
+def test_a_hub_the_dcc_opened_closes_when_the_dcc_dies(qtbot, settings, tmp_path):
+    """A Maya that crashes or is killed takes its hub with it (TM5-44): the hub notices
+    the process is gone instead of showing "Maya" as connected forever."""
+    import os
+    import subprocess
+    import sys
+
+    from conftest import SAMPLE, _env
+    from tik_manager5_hub.api import connect_dcc
+    from tik_manager5_hub.main_window import MainWindow
+
+    runtime = tmp_path / "maya-runtime"
+    runtime.mkdir()
+    # A Windows venv's python.exe is a launcher running the real interpreter as a child:
+    # that child is the stand-in DCC, with its own pid, and killing the launcher leaves it
+    # running. Start the base interpreter, with this environment's packages.
+    import site
+
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    env = _env()
+    if python != sys.executable:
+        env["PYTHONPATH"] = os.pathsep.join([*site.getsitepackages(), env.get("PYTHONPATH", "")])
+    process = subprocess.Popen(
+        [python, str(SAMPLE), "maya", str(runtime)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    assert process.stdout.readline()
+    api = connect_dcc(str(runtime))
+    assert api.dcc_pid == process.pid
+    win = MainWindow(api, settings)
+    qtbot.addWidget(win)
+    win.show()
+    win.attach_dcc()
+    try:
+        process.kill()  # no clean exit: its discovery file stays behind
+        process.wait(timeout=20)
+        qtbot.waitUntil(lambda: not win.isVisible(), timeout=30000)
+        assert win._dcc_poller is None
+    finally:
+        win.stop_dcc()
+        win.background.shutdown()
+
+
+def test_dcc_gone_needs_the_process_to_be_gone():
+    import os
+
+    from tik_manager5_hub.actions import dcc_gone
+
+    class Api:
+        dcc_pid = os.getpid()
+
+    assert not dcc_gone(Api, 10)  # alive: only busy
+    Api.dcc_pid = 0
+    assert not dcc_gone(Api, 2) and dcc_gone(Api, 3)  # pid unknown: three misses
+
+
+def test_a_scene_change_refreshes_without_blocking_the_window(maya_window, qtbot):
+    """Found publishing in Maya 2027: a save during the Source extract woke the poller,
+    which read dcc.state on the window's thread; that waits for Maya's main thread, busy
+    saving, while Maya waited on the hub's window it owns: both hung until the hub was
+    killed. The poller's refresh runs off the window's thread."""
+    import threading
+    import time
+
+    window, _info, _runtime = maya_window
+    real_raw = window.api.raw
+    release = threading.Event()
+
+    def raw(method, **params):
+        if method == "dcc.state":
+            release.wait(10)  # Maya's main thread is busy saving
+            return {**real_raw(method, **params), "scene": "after-save.ma"}
+        return real_raw(method, **params)
+
+    window.api.raw = raw
+    began = time.monotonic()
+    window.refresh_dcc_state_later()
+    assert time.monotonic() - began < 1.0  # the window's thread did not wait
+    ticks = []
+    timer_id = window.startTimer(10)
+    window.timerEvent = lambda _e: ticks.append(1)
+    qtbot.waitUntil(lambda: len(ticks) > 5, timeout=3000)  # it keeps processing events
+    window.killTimer(timer_id)
+    release.set()
+    qtbot.waitUntil(lambda: (window.dcc_state or {}).get("scene") == "after-save.ma", timeout=5000)
+    window.api.raw = real_raw

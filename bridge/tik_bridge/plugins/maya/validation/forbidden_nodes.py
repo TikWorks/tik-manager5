@@ -14,6 +14,7 @@ from tik_manager5.plugins import Setting, ValidationResult, Validator
 
 class ForbiddenNodes(Validator):
     name = "forbidden_nodes"
+    fast = True  # runs after every save too (TM5-108)
     label = "Forbidden Nodes"
     dcc = "maya"
     settings = {

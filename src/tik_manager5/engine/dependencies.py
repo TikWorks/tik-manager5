@@ -27,11 +27,12 @@ from typing import TYPE_CHECKING, Any
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.records import Record
 from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.ingests import in_scene, tracked_inputs
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
 
-__all__ = ["DIRECTIONS", "MAX_DEPTH", "dependency_tree"]
+__all__ = ["DIRECTIONS", "MAX_DEPTH", "dependency_closure", "dependency_tree"]
 
 DIRECTIONS = ("up", "down")
 MAX_DEPTH = 20
@@ -96,11 +97,12 @@ class _Walk:
 
     def up(self, record: Record, depth: int, seen: frozenset[str]) -> list[dict[str, Any]]:
         out = []
-        for input_id in record.body.get("inputs") or ():
+        tracked = tracked_inputs(self.index, record)  # ingests since its save too (TM5-175)
+        for input_id, sources in tracked.items():
             found = self.index.find(str(input_id))
             if found is not None and found.kind == "work_version":
                 if self.readable(found.id):
-                    out.append(self.unsafe(found))
+                    out.append({**self.unsafe(found), "sources": sources})
                 continue
             if found is None or found.kind != "publish_version":
                 out.append(
@@ -109,6 +111,7 @@ class _Walk:
                         "kind": "unknown",
                         "known": False,
                         **self.place(None),
+                        "sources": sources,
                         "children": [],
                     }
                 )
@@ -129,6 +132,8 @@ class _Walk:
                 "out_of_date": stale,
                 "deleted": self.index.is_deleted(found.id),
                 **self.place(self.work_of(found)),
+                "sources": sources,
+                "in_scene": in_scene(record, found.id),
                 "repeated": found.id in seen,
                 "children": [],
             }
@@ -277,3 +282,206 @@ def dependency_tree(
             "children": walk.down(work, publish, 1, frozenset({work.id})),
         }
     return {"root": root, "hidden": walk.hidden, "out_of_date": walk.out_of_date}
+
+
+# -- the closure (TM5-175) -------------------------------------------------------------
+
+
+def _version_files(engine: Engine, record: Record) -> list[dict[str, Any]]:
+    """The files a version is, from its record alone: a publish version's elements, a
+    work version's scene (each file of a folder work). Project-relative ``path``, the
+    studio's ``abs_path``, the recorded ``sha256`` and ``size`` (None when not recorded)."""
+    ctx, out = engine.ctx, []
+    storage = "local" if record.body.get("storage") == "local" else "studio"
+
+    def add(path: str, role: str, sha: Any, size: Any, **extra: Any) -> None:
+        out.append(
+            {
+                "record_id": record.id,
+                "role": role,
+                "path": path,
+                "abs_path": str(ctx.abs_path(path)),
+                "sha256": sha if isinstance(sha, str) else None,
+                "size": size if isinstance(size, int) else None,
+                "storage": storage,
+                **extra,
+            }
+        )
+
+    if record.kind == "publish_version":
+        for element in record.body.get("elements") or ():
+            if isinstance(element, dict) and isinstance(element.get("path"), str):
+                folder = bool(element.get("bundled"))
+                extra = {"folder": folder}
+                if folder:
+                    extra["files"] = int(element.get("files") or 0)
+                add(
+                    element["path"],
+                    str(element.get("role") or ""),
+                    element.get("sha256"),
+                    element.get("size"),
+                    **extra,
+                )
+        return out
+    scene = record.body.get("scene_path")
+    if not isinstance(scene, str) or not scene:
+        return out
+    if record.body.get("folder"):
+        for rel, (sha, size) in sorted((record.body.get("scene_files") or {}).items()):
+            add(f"{scene.rstrip('/')}/{rel}", "scene", sha, size, folder=False)
+        return out
+    sha = engine.index.value(record.id, "scene_sha256") or record.body.get("scene_sha256")
+    add(scene, "scene", sha, None, folder=False)
+    return out
+
+
+def _verify_file(entry: dict[str, Any]) -> None:
+    """Check one file of the closure on disk: ``exists``, ``ok`` and ``problem``."""
+    from pathlib import Path
+
+    from tik_manager5.engine.publishing import hash_file, hash_tree
+
+    path = Path(entry["abs_path"])
+    entry["exists"] = path.exists()
+    if not entry["exists"]:
+        entry["ok"], entry["problem"] = False, "missing on disk"
+        return
+    try:
+        sha = hash_tree(path)[0] if path.is_dir() else hash_file(path)[0]
+    except OSError as exc:
+        entry["ok"], entry["problem"] = False, f"unreadable: {exc}"
+        return
+    expected = entry.get("sha256")
+    entry["ok"] = not expected or sha == expected
+    entry["problem"] = None if entry["ok"] else "sha256 differs from the record"
+
+
+def dependency_closure(
+    engine: Engine, record_id: str, *, files: bool = True, verify: bool = False
+) -> dict[str, Any]:
+    """Everything a work version or publish version reaches through its inputs, each once.
+
+    Returns ``{root, records, files, missing, cycles, hidden, totals}``:
+
+    - ``root``: the version itself (``files``: its own files);
+    - ``records``: every reachable publish version and work version (an unprotected
+      input), in the order first reached, with ``depth``, ``via`` (who listed it), its
+      work and place, ``deleted``, ``purged`` and ``out_of_date``;
+    - ``files``: their files (``_version_files``), deduplicated by path; with ``verify``
+      each is checked on disk and hashed (``exists``, ``ok``, ``problem``);
+    - ``missing``: inputs that cannot be followed or whose files may be gone, with a
+      ``reason`` (``unknown``: not in this project or not synced here; ``deleted``;
+      ``purged``: its files were removed from disk), never skipped silently;
+    - ``cycles``: ``{from, to, path}`` for each input that leads back to a version on
+      the way; the loop is marked, not followed again;
+    - ``hidden``: inputs left out because you cannot read them (not followed further).
+
+    A work version's inputs are those it stands for now (``tracked_inputs``: recorded,
+    plus ingests since its save, minus removals). Index lookups only: no file is read
+    unless ``verify``.
+    """
+    from tik_manager5.engine.ingests import INPUT_KINDS
+
+    engine.authorize("read", record_id)
+    engine.index.refresh()
+    root = engine.ctx.get(record_id)
+    if root.kind not in INPUT_KINDS:
+        raise WrongKind(f"{root.kind} records have no inputs")
+    walk = _Walk(engine, MAX_DEPTH)
+    index = engine.index
+
+    def describe(record: Record, depth: int, via: list[str]) -> dict[str, Any]:
+        node: dict[str, Any] = {
+            "id": record.id,
+            "kind": record.kind,
+            "number": walk.number(record),
+            "depth": depth,
+            "via": via,
+            **walk.place(walk.work_of(record)),
+            "deleted": index.is_deleted(record.id),
+            "purged": bool(index.value(record.id, "purged")),
+            "unsafe": record.kind == "work_version",
+            "cycle": False,
+        }
+        if record.kind == "publish_version":
+            live = walk.live(record.parent_id or "")
+            node["publish_id"] = record.parent_id
+            node["live_number"] = walk.number(live)
+            node["out_of_date"] = live is not None and live.id != record.id
+        else:
+            latest = index.latest_work_version(record.parent_id or "")
+            node["live_number"] = walk.number(latest)
+            node["out_of_date"] = latest is not None and latest.id != record.id
+        return node
+
+    root_node = describe(root, 0, [])
+    records: dict[str, dict[str, Any]] = {}
+    missing: list[dict[str, Any]] = []
+    cycles: list[dict[str, Any]] = []
+    visited = {root.id}
+    path = [root.id]
+    stack = [(root, iter(list(tracked_inputs(index, root))))]
+    while stack:
+        record, inputs = stack[-1]
+        input_id = next(inputs, None)
+        if input_id is None:
+            stack.pop()
+            path.pop()
+            continue
+        if input_id in path:
+            loop = path[path.index(input_id) :] + [input_id]
+            cycles.append({"from": record.id, "to": input_id, "path": loop})
+            for member in loop:
+                (records.get(member) or root_node)["cycle"] = True
+            continue
+        if input_id in visited:
+            if input_id in records and record.id not in records[input_id]["via"]:
+                records[input_id]["via"].append(record.id)
+            continue
+        visited.add(input_id)
+        found = index.find(input_id)
+        if found is None or found.kind not in INPUT_KINDS:
+            missing.append({"id": input_id, "reason": "unknown", "via": record.id})
+            continue
+        if not walk.readable(found.id):
+            continue
+        node = describe(found, len(path), [record.id])
+        records[found.id] = node
+        for reason in ("purged", "deleted"):
+            if node[reason]:
+                missing.append({"id": found.id, "reason": reason, "via": record.id})
+                break
+        stack.append((found, iter(list(tracked_inputs(index, found)))))
+        path.append(found.id)
+
+    out_files: list[dict[str, Any]] = []
+    if files:
+        seen: set[str] = set()
+        root_node["files"] = _version_files(engine, root)
+        seen.update(f["path"] for f in root_node["files"])
+        for node in records.values():
+            for entry in _version_files(engine, index.get(node["id"])):
+                if entry["path"] not in seen:
+                    seen.add(entry["path"])
+                    out_files.append(entry)
+        if verify:
+            for entry in root_node["files"] + out_files:
+                _verify_file(entry)
+    every = (root_node.get("files") or []) + out_files
+    totals = {
+        "records": len(records),
+        "files": len(out_files),
+        "size": sum(f["size"] or 0 for f in every),
+        "with_root": len(every),
+    }
+    if verify:
+        totals["problems"] = sum(1 for f in every if not f.get("ok"))
+    return {
+        "root": root_node,
+        "records": list(records.values()),
+        "files": out_files,
+        "missing": missing,
+        "cycles": cycles,
+        "hidden": walk.hidden,
+        "totals": totals,
+    }

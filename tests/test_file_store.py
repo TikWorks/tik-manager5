@@ -303,3 +303,144 @@ def test_actor_case_is_kept_apart(root):
 def test_empty_actor_is_rejected(root):
     with pytest.raises(ValueError):
         FileStore(root, "")
+
+
+# Record packs (TM5-25) -----------------------------------------------------
+@pytest.fixture
+def packing(monkeypatch):
+    from tik_manager5.store.fs import store as store_mod
+
+    monkeypatch.setattr(store_mod, "_PACK_AFTER", 1)
+    return store_mod
+
+
+def _counting_reads(monkeypatch, store_mod):
+    reads = []
+    real = store_mod._read_or_none
+
+    def counted(path):
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(store_mod, "_read_or_none", counted)
+    return reads
+
+
+def test_a_scan_packs_each_folder_and_the_next_scan_reads_the_pack(root, packing, monkeypatch):
+    store = FileStore(root, "a")
+    recs = [Record.new("task", None, "arda") for _ in range(20)]
+    for rec in recs:
+        store.put_record(rec)
+    expected = sorted(r.id for r in recs)
+    assert sorted(r.id for r in store.iter_records()) == expected
+    for rec in recs:
+        assert (store.record_path(rec.id).parent / ".pack.jsonl").is_file()
+
+    reads = _counting_reads(monkeypatch, packing)
+    again = list(FileStore(root, "b").iter_records())
+    assert sorted(r.id for r in again) == expected and reads == []
+    assert {r.id: r.to_dict() for r in again} == {r.id: r.to_dict() for r in recs}
+
+
+def test_a_record_written_after_the_pack_is_read_from_its_file(root, packing, monkeypatch):
+    store = FileStore(root, "a")
+    first = Record.new("task", None, "arda")
+    store.put_record(first)
+    list(store.iter_records())
+    later = Record.new("task", None, "arda")
+    store.put_record(later)
+    reads = _counting_reads(monkeypatch, packing)
+    assert {r.id for r in store.iter_records()} == {first.id, later.id}
+    assert reads == [store.record_path(later.id)]
+
+
+def test_a_pack_never_brings_back_a_record_whose_file_is_gone(root, packing):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+    list(store.iter_records())
+    store.record_path(rec.id).unlink()
+    assert list(store.iter_records()) == []
+
+
+def test_a_pack_entry_counts_only_under_its_own_file_name(root, packing):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+    folder = store.record_path(rec.id).parent
+    impostor = Record.new("task", None, "mallory").to_dict()
+    (folder / ".pack.jsonl").write_bytes(b"not json\n" + canonical.dumps(impostor) + b"\n")
+    assert [r.id for r in store.iter_records()] == [rec.id]
+
+
+def test_a_half_written_record_stays_out_of_the_pack(root, packing):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+    half = store.record_path(rec.id).with_name(f"{new_id()}.json")
+    half.write_bytes(b'{"kind":"task","id":"')
+    assert [r.id for r in store.iter_records()] == [rec.id]
+    pack = (half.parent / ".pack.jsonl").read_bytes()
+    assert half.stem.encode() not in pack
+
+
+def test_a_folder_it_cannot_pack_still_reads(root, packing, monkeypatch):
+    store = FileStore(root, "a")
+    rec = Record.new("task", None, "arda")
+    store.put_record(rec)
+
+    def refuse(path, data):
+        raise PermissionError(13, "read-only share")
+
+    monkeypatch.setattr(store, "_replace", refuse)
+    assert [r.id for r in store.iter_records()] == [rec.id]
+    assert not (store.record_path(rec.id).parent / ".pack.jsonl").exists()
+
+
+def test_a_pack_has_one_record_per_line(root):
+    store = FileStore(root, "a")
+    recs = [Record.new("task", None, "arda") for _ in range(40)]
+    for rec in recs:
+        store.put_record(rec)
+    list(store.iter_records())
+    packs = list(root.glob("records/*/*/.pack.jsonl"))
+    assert packs
+    for pack in packs:
+        lines = pack.read_bytes().split(b"\n")
+        assert lines[-1] == b"" and all(lines[:-1])
+
+
+def test_abandoned_claims_use_the_claims_already_listed(root, monkeypatch):
+    from tik_manager5.engine import streams
+
+    store = FileStore(root, "a")
+    store.claim("s", 1, "tok", {"user": "arda"})
+    claims = store.list_claims("s")
+
+    def no_reread(stream_id):
+        raise AssertionError("claims were read again")
+
+    monkeypatch.setattr(store, "list_claims", no_reread)
+    found = streams.abandoned_claims(store, "s", {2}, claims=claims)
+    assert [c.number for c in found] == [1]
+
+
+def test_a_claim_state_change_waits_longer_for_a_busy_file(root, monkeypatch):
+    """TM5-24: with 50 artists on a NAS a claim file stayed busy past the usual 5 s;
+    its record was already written, so promoting the claim keeps trying for longer."""
+    from tik_manager5.store.fs import store as store_mod
+
+    store = FileStore(root, "a")
+    store.claim("s", 1, "tok", {"user": "arda"})
+    store.claim("s", 2, "tok2", {"user": "arda"})
+    budgets = []
+    real = store_mod.atomic.replace
+
+    def spy(src, dst, *, budget=5.0):
+        budgets.append(budget)
+        return real(src, dst, budget=budget)
+
+    monkeypatch.setattr(store_mod.atomic, "replace", spy)
+    store.promote_claim("s", 1, "tok", new_id())
+    store.abandon_claim("s", 2, "tok2")
+    assert budgets == [store_mod._CLAIM_BUDGET] * 2 and store_mod._CLAIM_BUDGET > 30

@@ -8,6 +8,7 @@ import pytest
 
 from tik_manager5.core.errors import RecordNotFound
 from tik_manager5.engine.errors import PublishError
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.engine.publishing import (
     MANIFEST_NAME,
     live_pointer,
@@ -105,6 +106,7 @@ def test_prepare_and_commit_publish(engine, shot, work_version, tmp_path):
 def test_verify_detects_tampering(engine, work_version):
     pub = engine.publish(work_version.id, _extract({"main": ("a.abc", b"x")}), "main")
     element = engine.index.get(pub.id).body["elements"][0]
+    unprotect(engine.project_root / element["path"])  # read-only (TM5-125)
     (engine.project_root / element["path"]).write_bytes(b"changed")
     assert engine.verify_publish_version(pub.id) == [
         f"main: {element['path']} does not match its hash"

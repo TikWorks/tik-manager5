@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tik_manager5.engine.errors import PublishError
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.engine.publishing import hash_file, inputs_from_paths
 from tik_manager5.plugins import ExtractedElement
 from tik_manager5.workflows.runs import hash_path
@@ -57,6 +58,7 @@ def test_a_folder_element_is_a_bundle_with_pieces(engine, ticket):
     image = folder / "shotCam.1002.jpg"
     assert inputs_from_paths(engine.ctx, [str(image)]) == [pv.id]
 
+    unprotect(image)  # published files are read-only (TM5-125): a forced change
     image.write_bytes(b"changed")
     # The manifest's hash tree names the file that changed (TM5-167).
     assert engine.verify_publish_version(pv.id) == [

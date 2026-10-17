@@ -42,6 +42,7 @@ from tik_manager5.engine.publishing import (
     current_scene_sha256,
     hash_file,
     hash_tree,
+    inputs_from_paths,
     recorded_scene_sha256,
 )
 
@@ -220,10 +221,44 @@ class Works:
             file_format = None
         else:
             handler, file_format = FileCopy(source, dcc), source.suffix
+        # A file copied in from a publish version's package is an ingest through Tik
+        # Manager (TM5-175): the new work version lists that publish version.
+        try:
+            ingested = inputs_from_paths(self.ctx, [str(source)])
+        except Exception:  # noqa: BLE001 - provenance never blocks the copy
+            ingested = []
         work_version = self.work_versions.new_work_version(
-            work.id, principal, handler, notes, file_format=file_format, delivery=delivery
+            work.id,
+            principal,
+            handler,
+            notes,
+            file_format=file_format,
+            delivery=delivery,
+            ingested=ingested,
         )
         return work, work_version, created
+
+    def continue_from(self, principal: Principal, work_version_id: str, notes: str = "") -> Record:
+        """TM4's "save as new version" from an old one (TM5-160): copy a work version's file
+        or folder, verified by sha256, as the next work version of its work, which records
+        ``derived_from`` it. The old version is not touched."""
+        old = self.ctx.get(work_version_id, "work_version")
+        self.ctx.authorize(principal, "read", work_version_id)
+        work = self.ctx.get(old.parent_id or "", "work")
+        if self.ctx.index.is_deleted(work_version_id):
+            raise SourceFileError("this work version is deleted: restore it first")
+        source = self.ctx.abs_path(old.body["scene_path"])
+        if not source.exists():
+            raise SourceFileError(f"the file of this work version is missing: {source}")
+        dcc = str(work.body.get("dcc", ""))
+        if source.is_dir():
+            handler: FileCopy = FolderCopy(source, dcc)
+            file_format = None
+        else:
+            handler, file_format = FileCopy(source, dcc), source.suffix
+        return self.work_versions.new_work_version(
+            work.id, principal, handler, notes, work_version_id, file_format=file_format
+        )
 
     def publish_snapshot(
         self,
@@ -242,7 +277,7 @@ class Works:
             raise ValueError("say what this snapshot is: a snapshot publish needs notes")
         self.ctx.authorize(principal, "publish", work_version_id)
         work_version = self.ctx.get(work_version_id, "work_version")
-        source = self.ctx.abs_path(work_version.body["scene_path"])
+        source = self.ctx.file_path(work_version)
         if not source.exists():
             raise SourceFileError(f"the file of this work version is missing: {source}")
         # The work version must still be what was saved (TM5-106): check before a number

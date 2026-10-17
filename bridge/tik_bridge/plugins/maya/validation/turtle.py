@@ -31,6 +31,7 @@ def turtle_nodes():
 
 class Turtle(Validator):
     name = "turtle"
+    fast = True  # runs after every save too (TM5-108)
     label = "Turtle Nodes"
     dcc = "maya"
 

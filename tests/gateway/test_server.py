@@ -32,6 +32,25 @@ def _raw(url: str, method: str, path: str, body: bytes = b"", headers=None):
         conn.close()
 
 
+def test_a_refused_body_still_gets_its_answer(gateway):
+    """A POST refused before its body was read still gets the refusal, and the connection
+    closes: Windows resets a connection closed with unread bytes in it, which lost the
+    answer now and then, and a kept-alive connection would read the body as a request."""
+    body = json.dumps({"x": "a" * 30000}).encode()
+    for _ in range(40):
+        assert _raw(gateway.url, "POST", "/v1/work_versions", body)[0] == 401
+    parts = urlsplit(gateway.url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    try:
+        conn.request("POST", "/v1/work_versions", body=body)
+        response = conn.getresponse()
+        response.read()
+        assert response.status == 401
+        assert response.getheader("Connection", "").lower() == "close"
+    finally:
+        conn.close()
+
+
 def test_health_needs_no_token_and_everything_else_does(gateway):
     status, doc = _raw(gateway.url, "GET", "/v1/health")
     assert status == 200 and doc["service"] == "tik-gateway"

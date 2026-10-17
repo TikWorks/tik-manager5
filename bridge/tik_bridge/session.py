@@ -42,13 +42,19 @@ clears the note. ``SessionContext.open_by`` lists the others who have the work
 open, and the label says "also open by Anil since 10:02". Presence is advisory:
 it never blocks an action, and a presence failure never fails one.
 
+Local work (decision 0014): with the project's ``send_on_close``, when the DCC's Python
+exits every session queues what this artist saved on this machine and never sent and
+works the transfer queue for up to ``EXIT_SEND_BUDGET`` seconds (``send_on_exit``);
+whatever is left stays queued, and the hub or ``tik local run`` finishes it.
+
 Python 3.9 syntax. ``tik`` is imported lazily so this module imports in any DCC.
 """
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import dataclasses
-import getpass
 import logging
 import os
 import shlex
@@ -57,6 +63,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import weakref
 from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
 
 __all__ = [
@@ -266,21 +273,34 @@ def open_engine(
     display_name: str = "",
     metadata_root: Optional[str] = None,
 ):
-    """An in-process ``Engine`` on the project's ``FileStore``.
-
-    ``user`` defaults to ``TIK_USER`` or the login name; the store actor is
-    ``<user>@<host>``. Raises ``EngineUnavailable`` on Python < 3.9.
+    """An in-process ``Engine`` on the project's ``FileStore``, acting as whoever this
+    login is in the project's studio: the engine's one identity resolver
+    (``tik_manager5.engine.identity``), so the DCC writes under the same person id as the
+    hub and ``tik``. ``user`` (or ``TIK_USER``) is a request, honoured only where the
+    project's access mode allows it. Raises ``EngineUnavailable`` on Python < 3.9.
     """
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason
     from tik_manager5.engine import Engine, Principal
+    from tik_manager5.engine.identity import apply, host_name, os_login
     from tik_manager5.store.fs import FileStore
 
-    user = user or os.environ.get("TIK_USER") or getpass.getuser()
-    host = socket.gethostname().split(".")[0] or "localhost"
+    login = os_login()
+    host = host_name()
     root = metadata_root or os.path.join(project_root, METADATA_DIR)
-    store = FileStore(root, "%s@%s" % (user, host))
-    return Engine(store, project_root, Principal(user, display_name or user))
+    store = FileStore(root, "%s@%s" % (login, host))
+    engine = Engine(store, project_root, Principal(login, display_name or login))
+    apply(engine, requested=user or os.environ.get("TIK_USER") or None)
+    return engine
+
+
+def _is_me(principal, author) -> bool:
+    """The engine's ``Principal.is_me`` (aliases, case-insensitive logins), or id equality
+    for an engine without it."""
+    is_me = getattr(principal, "is_me", None)
+    if is_me is not None:
+        return bool(is_me(author))
+    return author == getattr(principal, "id", None)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -366,6 +386,38 @@ class CategoryChoice:
     label: str
 
 
+#: How long a DCC that is closing keeps sending (seconds); the rest stays queued.
+EXIT_SEND_BUDGET = 30.0
+_EXIT_SESSIONS: "weakref.WeakSet" = weakref.WeakSet()
+_EXIT_HOOK = [False]
+
+
+def _send_all_on_exit() -> None:
+    """``atexit``: every live session sends what it can (``Session.send_on_exit``)."""
+    seen = set()
+    for session in list(_EXIT_SESSIONS):
+        key = id(session.engine)
+        if key in seen:
+            continue
+        seen.add(key)
+        session.send_on_exit()
+
+
+def _watch_exit(session: "Session") -> None:
+    _EXIT_SESSIONS.add(session)
+    if not _EXIT_HOOK[0]:
+        atexit.register(_send_all_on_exit)
+        _EXIT_HOOK[0] = True
+
+
+def _saved_text(record: Any, number: Optional[int] = None) -> str:
+    """``Saved v008.``, or where it is when it was saved on this machine (decision 0014)."""
+    number = int(record.body.get("number", 0)) if number is None else number
+    if record.body.get("storage") == "local":
+        return "Saved v%03d on this machine (not sent to the studio)." % number
+    return "Saved v%03d." % number
+
+
 @dataclasses.dataclass
 class ActionResult:
     """What an action did, for the panel to show."""
@@ -441,6 +493,14 @@ class Session:
         self._publish_options: dict = {"skip": [], "settings": {}}
         #: The publish element open read-only (``open_read_only``), while it is open.
         self._read_only: Optional[dict] = None
+        #: Ingests into a scene that is not a work version yet, ``(scene key, input id)``:
+        #: recorded on the work version that scene becomes (TM5-175).
+        self._unsaved_inputs: List[Tuple[str, str]] = []
+        _watch_exit(self)
+        registry = getattr(runner, "registry", None)
+        hooks = getattr(engine, "hooks", None)
+        if registry is not None and hooks is not None:  # its hooks run on saves too
+            hooks.use(registry)
 
     # -- context ------------------------------------------------------------------------
 
@@ -472,7 +532,7 @@ class Session:
             task_id=task.id,
             number=int(work_version.body.get("number", 0)),
             author=author,
-            mine=author == self.engine.principal.id,
+            mine=_is_me(self.engine.principal, author),
             frozen=self.engine.is_frozen(work_version.id),
             path=subprojects + [index.label(task.id)],
             category=index.label(category.id),
@@ -516,6 +576,17 @@ class Session:
             )
             for o in seen
         ]
+
+    def chip_text(self) -> str:
+        """Who acts and which studio applies: the same chip the hub shows, from the same
+        engine (decision 0013). Empty when the engine cannot say."""
+        chip = getattr(self.engine, "chip", None)
+        if chip is None:
+            return ""
+        try:
+            return str(chip())
+        except Exception:  # noqa: BLE001 - the chip never breaks the panel
+            return ""
 
     def context_label(self) -> str:
         ctx = self.context()
@@ -645,6 +716,7 @@ class Session:
             return refused
         increment_version_required = _increment_version_required()
         project = self.set_project()
+        self._load_hooks()
         try:
             record = self.engine.save(ctx.work_version_id, self.handler)
         except increment_version_required as exc:
@@ -653,21 +725,77 @@ class Session:
             if result.ok:
                 result.details = project + result.details
                 result.increment_reason = reason
-                result.message = "Save became Increment Version: %s. Saved v%03d." % (
+                result.message = "Save became Increment Version: %s. %s" % (
                     reason,
-                    result.work_version.body["number"],
+                    _saved_text(result.work_version),
                 )
+                result = self._quick_checks(result)
             return result
         except Exception as exc:
             return _failed("save", exc)
         self._track(ctx.work_id, ctx.work_version_id)
-        return ActionResult(
-            "save",
-            True,
-            "Saved v%03d." % ctx.number,
-            work_version=record,
-            details=project + self._mismatches(ctx.work_id),
+        return self._quick_checks(
+            ActionResult(
+                "save",
+                True,
+                _saved_text(record, ctx.number),
+                work_version=record,
+                details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
+            )
         )
+
+    def local_state(self) -> Optional[dict]:
+        """Where the open work version's file is, from records alone (decision 0014): the
+        engine's ``storage_state``; None without a context."""
+        ctx = self.context()
+        if ctx is None:
+            return None
+        try:
+            return self.engine.storage_state([ctx.work_version_id]).get(ctx.work_version_id)
+        except Exception as exc:  # a state is display only
+            LOG.debug("could not read where v%03d is: %s", ctx.number, exc)
+            return None
+
+    def send_to_studio(self) -> ActionResult:
+        """Send to Studio: send the open work version from this machine to the project
+        folder, verified (decision 0014)."""
+        ctx = self.context()
+        if ctx is None:
+            return ActionResult("send", False, "This scene is not a Tik Manager work version yet.")
+        try:
+            (result,) = self.engine.send([ctx.work_version_id])
+        except Exception as exc:
+            return _failed("send", exc)
+        return ActionResult("send", bool(result.ok), result.message)
+
+    def send_on_exit(self, budget: float = EXIT_SEND_BUDGET) -> Optional[str]:
+        """The DCC is closing (decision 0014, ``send_on_close``): queue every version this
+        artist saved on this machine and never sent, and send for up to ``budget``
+        seconds. A send cut short is given back to the queue and its temp removed; the hub
+        or ``tik local run`` resumes it. Returns a sentence, or None when nothing was to
+        send. Never raises."""
+        if getattr(self.engine, "run_transfers", None) is None:
+            return None  # an engine without local work (a remote one)
+        try:
+            found = self.engine.localization(fresh=True)
+            if not (found.enabled and found.send_on_close):
+                return None
+            if not self.engine.queue_unsent():
+                return None
+            results = self.engine.run_transfers(budget_seconds=budget)
+        except Exception as exc:
+            LOG.warning("could not send on close: %s", exc)
+            return "Could not send on close: %s" % exc
+        sent = sum(1 for r in results if r.get("ok"))
+        left = len(self.engine.transfer_jobs(("queued", "running")))
+        if sent:
+            text = "Sent %d version(s) to the studio on close." % sent
+        else:
+            text = "Nothing was sent on close."
+        if left:
+            text += " %d left in the queue; the hub sends them." % left
+        LOG.info(text)
+        return text
 
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
@@ -680,7 +808,7 @@ class Session:
                 False,
                 "This scene is not a Tik Manager work version yet. Use Save New Work to start one.",
             )
-        return self._increment_version(ctx, notes, file_format=file_format)
+        return self._quick_checks(self._increment_version(ctx, notes, file_format=file_format))
 
     def _refuse_read_only(self, action: str) -> ActionResult:
         held = self._read_only or {}
@@ -702,6 +830,7 @@ class Session:
         ctx = self.context()
         source = self._ingest_source()
         project = self.set_project()
+        self._load_hooks()
         try:
             record = self.engine.new_work_version(
                 work_id,
@@ -711,16 +840,20 @@ class Session:
                 file_format=file_format or self._file_format(None),
                 from_publish_version=self._read_only_source(),
                 ingested_from=source,
+                ingested=self._held_inputs(),
             )
         except Exception as exc:
             return _failed("ingest_version", exc)
+        self._forget_held()
         self._track(record.parent_id, record.id)
-        return ActionResult(
-            "ingest_version",
-            True,
-            "Saved v%03d." % record.body["number"],
-            work_version=record,
-            details=project + self._mismatches(work_id),
+        return self._quick_checks(
+            ActionResult(
+                "ingest_version",
+                True,
+                _saved_text(record),
+                work_version=record,
+                details=project + self._mismatches(work_id) + self._hook_lines(),
+            )
         )
 
     # -- pre-flight (TM5-153) ------------------------------------------------------------
@@ -795,7 +928,6 @@ class Session:
         as it was last saved on disk, hashed before the new version is written. None for
         an untitled scene. Never raises."""
         import hashlib
-        import socket
 
         try:
             scene = self.handler.get_scene_file()
@@ -831,6 +963,7 @@ class Session:
             if refused is not None:
                 return refused
         project = self.set_project() if action == "increment_version" else []
+        self._load_hooks()
         try:
             record = self.engine.new_work_version(
                 ctx.work_id,
@@ -845,9 +978,9 @@ class Session:
         return ActionResult(
             action,
             True,
-            "Saved v%03d." % record.body["number"],
+            _saved_text(record),
             work_version=record,
-            details=project + self._mismatches(ctx.work_id),
+            details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
         )
 
     def new_work(
@@ -866,6 +999,7 @@ class Session:
         resolution the category's task inherits (``details`` says what was set).
         """
         applied: List[str] = self.set_project()
+        self._load_hooks()
         try:
             work = self._find_work(category_id, name)
             if apply_metadata:
@@ -887,16 +1021,20 @@ class Session:
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
                 from_publish_version=self._read_only_source(),
+                ingested=self._held_inputs(),
             )
         except Exception as exc:
             return _failed("new_work", exc)
+        self._forget_held()
         self._track(record.parent_id, record.id)
-        return ActionResult(
-            "new_work",
-            True,
-            "Saved %s v%03d." % (work.body.get("name", name), record.body["number"]),
-            work_version=record,
-            details=applied,
+        return self._quick_checks(
+            ActionResult(
+                "new_work",
+                True,
+                _saved_text(record).replace("Saved ", "Saved %s " % work.body.get("name", name), 1),
+                work_version=record,
+                details=applied + self._hook_lines(),
+            )
         )
 
     def save_selection_as_work(
@@ -936,6 +1074,7 @@ class Session:
                 derived_from=ctx.work_version_id if ctx is not None else None,
                 file_format=file_format or self._file_format(None),
                 selection=True,
+                ingested=self._held_inputs(),
             )
         except Exception as exc:
             return _failed(action, exc)
@@ -1090,7 +1229,8 @@ class Session:
             values.update({k: v for k, v in given.items() if v is not None})
             modified = bool(self.handler.is_modified())
             folder = self.engine.new_preview_folder(ctx.work_version_id)
-            outcome = extract_with(plugin, folder, context.with_settings(values))
+            with _warnings_of("tik_bridge.plugins._preview") as warned:
+                outcome = extract_with(plugin, folder, context.with_settings(values))
             if outcome.state != "ok" or not outcome.elements:
                 _remove_empty(folder)
                 message = outcome.message or "The preview wrote nothing."
@@ -1115,6 +1255,9 @@ class Session:
             int(ctx.number),
             made,
         )
+        if not movies and warned:
+            # The video was asked for but not made: say why instead of only logging it.
+            message += " " + " ".join(warned)
         if modified:
             message += " The scene has unsaved changes: the preview shows them."
         return ActionResult(action, True, message)
@@ -1150,6 +1293,19 @@ class Session:
         except Exception as exc:
             LOG.debug("could not read the plugin settings: %s", exc)
             return []
+
+    def no_movie_note(self) -> str:
+        """Why a publish's preview, which the project wants as a video, has only its
+        images; "" when the project wants images. Create Preview says it from the
+        preview's own warnings."""
+        preview = self.preview_settings()
+        if preview.get("format", "video") == "image" or not preview.get("post_conversion", True):
+            return ""
+        from tik_manager5 import media
+
+        if media.find_ffmpeg(str(preview.get("ffmpeg_path") or "") or None) is None:
+            return "No movie: " + media.FFMPEG_MISSING
+        return "No movie: ffmpeg could not convert the images; the log says why."
 
     def preview_settings(self) -> dict:
         """The project's preview settings (resolution, HUDs, ffmpeg...). Empty when they
@@ -1212,6 +1368,7 @@ class Session:
         skip: Sequence[str] = (),
         settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
         tracker: Optional[Mapping[str, str]] = None,
+        workflow: Optional[str] = None,
     ) -> ActionResult:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
         publish. A publish always comes from a sealed work version (TM5-106): unsaved
@@ -1224,20 +1381,27 @@ class Session:
         validator's result on the publish version (decision 0012). ``skip`` names optional
         extracts the artist switched off, ``settings`` the artist's values per extract for
         this publish. ``tracker`` is ``{tracker: status}``: the status each linked production
-        tracker's task moves to ("" leaves it; left out, the link's own). Each step's
-        progress goes to ``self.progress`` as it runs."""
+        tracker's task moves to ("" leaves it; left out, the link's own). ``workflow`` names
+        the publish workflow to run instead of the one the category selects (``tik publish
+        --workflow``, TM5-109; ``default`` is the built-in one). Each step's progress goes
+        to ``self.progress`` as it runs."""
         options = {}
         if tracker:
             options["tracker"] = {str(k): str(v or "") for k, v in tracker.items()}
         self.engine.publish_options = options
         try:
-            return self._publish(notes, ignore, skip, settings)
+            return self._publish(notes, ignore, skip, settings, workflow)
         finally:
             self.engine.publish_options = {}
+            self._publish_options["workflow"] = None
 
-    def _publish(self, notes, ignore, skip, settings):
+    def _publish(self, notes, ignore, skip, settings, workflow=None):
         self.progress = []
-        self._publish_options = {"skip": list(skip or ()), "settings": dict(settings or {})}
+        self._publish_options = {
+            "skip": list(skip or ()),
+            "settings": dict(settings or {}),
+            "workflow": workflow or None,
+        }
         ctx = self.context()
         if ctx is None:
             return ActionResult(
@@ -1256,6 +1420,14 @@ class Session:
         ignore = list(reasons)
         details = []
         self._sealed = []
+        named = self._publish_options.get("workflow")
+        if named and _as_workflow_runner(self._plugin_runner()) is None:
+            return ActionResult(
+                "publish",
+                False,
+                "The workflow %r cannot run: no publish plugins are loaded in %s. "
+                "Nothing was published." % (named, self.handler.name),
+            )
         ctx, failed = self._seal(ctx, notes, details)
         if failed is not None:
             return failed
@@ -1273,6 +1445,10 @@ class Session:
         result.details = details + list(self.plugin_errors) + result.details
         if result.ok and self._sealed:
             result.message = " ".join([result.message] + self._sealed)
+        published = getattr(result, "publish_version", None)
+        if result.ok and published is not None and published.body.get("storage") == "local":
+            # Cache Publish Files (decision 0014): say where it is.
+            result.message += " It is on this machine (not sent to the studio)."
         if result.ok:
             # What the engine's publish hooks said (a production tracker comment, say).
             for line in getattr(self.engine, "publish_messages", None) or []:
@@ -1314,6 +1490,81 @@ class Session:
         self._sealed.append("v%03d holds %s." % (sealed.number, held))
         return sealed, None
 
+    def _load_hooks(self) -> None:
+        """Load the plugins before a save, so the save and publish hooks of this DCC's
+        plugin folders run (TM5-170). Never raises."""
+        try:
+            self._plugin_runner()
+        except Exception as exc:  # a broken plugin setup never blocks a save
+            LOG.debug("could not load the plugins before a save: %s", exc)
+
+    def quick_validators(self, ctx=None) -> List[str]:
+        """The scene validators a save runs at once (TM5-108): those a publish of the open
+        work version runs (``validator_names``) that say they are ``fast``."""
+        runner = self._plugin_runner()
+        registry = getattr(runner, "registry", None)
+        if registry is None:
+            return []
+        out = []
+        for name in self.validator_names(ctx):
+            try:
+                info = registry.get("validator", name, runner.dcc)
+            except KeyError:
+                continue
+            if getattr(info.plugin, "fast", False) and getattr(info.plugin, "target", "") in (
+                "scene",
+                "",
+            ):
+                out.append(name)
+        return out
+
+    def _quick_checks(self, result: ActionResult) -> ActionResult:
+        """Validate while you work (TM5-108): after a save, run the fast validators on the
+        saved scene, keep their results for Fix and Select, record them on the work version
+        (``Engine.record_checks``) and say how many issues they found. Advisory: it never
+        changes whether the save worked, and it never raises."""
+        record = result.work_version
+        if not result.ok or record is None:
+            return result
+        try:
+            ctx = self._context_for(self.engine.get(record.id))
+            names = self.quick_validators(ctx)
+            if not names:
+                return result
+            runner = self._plugin_runner()
+            context = runner.context(
+                category=ctx.category,
+                name=ctx.work_name,
+                metadata=self.metadata(ctx.work_id),
+                metadata_from=self.metadata_from(ctx.work_id),
+                preview=self.preview_settings(),
+            )
+            overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+            checks = [
+                self._check(runner, context, name, settings=overrides.get(name)) for name in names
+            ]
+            scene = self._scene_hash(ctx)
+            self.engine.record_checks(record.id, checks, scene.split(":", 1)[-1] if scene else None)
+        except Exception as exc:  # advisory: a broken check never fails a save
+            LOG.warning("quick checks after the save failed: %s", exc)
+            return result
+        result.checks = checks
+        issues = [c for c in checks if c["state"] in ("failed", "warning")]
+        if issues:
+            result.details.append(
+                "%d issue%s: %s. Fix them now or in the publish."
+                % (
+                    len(issues),
+                    "" if len(issues) == 1 else "s",
+                    ", ".join("%s (%s)" % (c["label"], c["message"] or c["state"]) for c in issues),
+                )
+            )
+        return result
+
+    def _hook_lines(self) -> List[str]:
+        """What the post-save hooks said (a failed one included), for the artist."""
+        return [str(line) for line in getattr(self.engine, "hook_messages", None) or []]
+
     def _plugin_runner(self):
         """The publish runner for this DCC: entry-point plugins, then Tik Manager's own
         plugins for this DCC (``tik_bridge.plugins``), then the studio, project and user
@@ -1352,13 +1603,30 @@ class Session:
                 "plugin %s did not load: %s\n%s", error.source, error.message, error.traceback
             )
             self.plugin_errors.append("Plugin %s did not load: %s" % (error.source, error.message))
-        if not registry.plugins(None, dcc):
+        hooks = getattr(self.engine, "hooks", None)
+        if hooks is not None:  # save and publish hooks of this DCC's folders (TM5-170)
+            hooks.use(registry)
+        if not [i for i in registry.plugins(None, dcc) if i.kind != "extension"]:
             return None
         if not registry.plugins("extractor", dcc):
             registry.register(SceneCopy, origin="builtin")
-        self._runner = WorkflowRunner(registry, dcc, dcc_handler=self.handler)
+        self._runner = WorkflowRunner(
+            registry, dcc, dcc_handler=self.handler, transport=self._transport()
+        )
         self._runner.plugin_settings = self.plugin_layers()
         return self._runner
+
+    def _transport(self):
+        """The plugins' file access: ``LocalCacheTransport`` (decision 0014), so ingestors
+        read this machine's copies and pull what is missing; None (the filesystem) for an
+        engine without local work."""
+        if getattr(self.engine, "local", None) is None:
+            return None
+        try:
+            from tik_manager5.localization.transport import LocalCacheTransport
+        except ImportError:
+            return None
+        return LocalCacheTransport(self.engine)
 
     # -- checks --------------------------------------------------------------------------
 
@@ -1503,8 +1771,16 @@ class Session:
         self._checked[name] = (entry, result, runner, context)
         return entry
 
+    def _scene_file(self, ctx) -> str:
+        """The open work version's scene file as this machine reads it: its local copy when
+        localized (decision 0014), else the project folder's."""
+        record = self.engine.index.find(getattr(ctx, "work_version_id", "") or "")
+        if record is None:
+            return os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        return str(self.engine.ctx.file_path(record, ctx.scene_path))
+
     def _publish_scene_copy(self, ctx, notes):
-        source = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        source = self._scene_file(ctx)
 
         def extract(directory):
             target = os.path.join(str(directory), os.path.basename(source))
@@ -1540,6 +1816,7 @@ class Session:
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
+            work_version_id=ctx.work_version_id,
             metadata=self.metadata(ctx.work_id),
             metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
@@ -1556,7 +1833,8 @@ class Session:
             if failed is not None:
                 raise _PublishStopped(failed)
             current[0] = sealed
-            ticket = self.engine.prepare_publish(sealed.work_version_id)
+            # The workflow ran the pre-publish hooks as action steps (TM5-170).
+            ticket = self.engine.prepare_publish(sealed.work_version_id, hooks=False)
             tickets.append(ticket)
             return ticket.directory, ticket.number
 
@@ -1578,6 +1856,12 @@ class Session:
                 self._abandon(ticket, "%s: %s" % (type(exc).__name__, exc))
             raise
         ctx = current[0]
+        veto = result.veto
+        if veto is not None:  # a hook said no (TM5-170): the same words everywhere
+            for ticket in tickets:
+                self._abandon(ticket, veto.message)
+            said = veto.message if veto.message.endswith((".", "!", "?")) else veto.message + "."
+            return ActionResult("publish", False, said + " Nothing was published.")
         # A setting a plugin does not have, or of the wrong type, was not used: say so.
         out.extend("Setting not used: %s" % w for w in result.warnings)
         for step in result.steps:
@@ -1586,6 +1870,10 @@ class Session:
                     out.append("%s: %s" % (step.plugin, step.message))
             elif step.kind == "extractor" and step.state not in ("ok", "blocked"):
                 out.append("%s %s: %s" % (step.plugin, step.state, step.message))
+        if _preview_without_movie(result.steps):
+            note = self.no_movie_note()
+            if note:
+                out.append("preview: " + note)
         if not tickets:
             if result.blocking:
                 return ActionResult("publish", False, "Validation failed; nothing was published.")
@@ -1631,20 +1919,28 @@ class Session:
     def _workflow_for(self, runner, ctx, context, out):
         """The workflow a publish of ``ctx`` runs: one ``publish_workflow`` metadata names,
         else the category's validations and extracts, else every plugin loaded here."""
-        from tik_manager5.workflows import category_workflow, library_for
+        from tik_manager5.workflows import category_workflow, library_for, with_hooks
 
         library = library_for(self.engine)
+        named = (self._publish_options or {}).get("workflow")
         selection = library.select(context.metadata, ctx.category)
-        if not selection.builtin:
-            return library.load(selection.name)
-        definition = self.engine.category_definition(ctx.work_version_id)
-        workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
-        for name in definition.get("extracts") or ():
-            try:
-                runner.registry.get("extractor", name, runner.dcc)
-            except KeyError:
-                out.append("%s is not available in %s." % (name, runner.dcc))
-        return workflow or runner.default_workflow()
+        if named == "default":
+            workflow = runner.default_workflow()
+        elif named:
+            workflow = library.load(named)
+        elif not selection.builtin:
+            workflow = library.load(selection.name)
+        else:
+            definition = self.engine.category_definition(ctx.work_version_id)
+            workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
+            for name in definition.get("extracts") or ():
+                try:
+                    runner.registry.get("extractor", name, runner.dcc)
+                except KeyError:
+                    out.append("%s is not available in %s." % (name, runner.dcc))
+            workflow = workflow or runner.default_workflow()
+        # Every pre-publish hook runs as an action step, pinned in the provenance (TM5-170).
+        return with_hooks(workflow, runner.registry, runner.dcc)[0]
 
     def publish_plan(self) -> dict:
         """What a publish of the open work version will do, for the publish window: the
@@ -1687,6 +1983,7 @@ class Session:
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
+            work_version_id=ctx.work_version_id,
             metadata=self.metadata(ctx.work_id),
             metadata_from=self.metadata_from(ctx.work_id),
             preview=self.preview_settings(),
@@ -1768,7 +2065,7 @@ class Session:
         """The saved scene's content hash, so unchanged steps can be reused; None if unread."""
         from tik_manager5.workflows.runs import hash_path
 
-        path = os.path.join(str(self.engine.project_root), *ctx.scene_path.split("/"))
+        path = self._scene_file(ctx)
         try:
             return "sha256:" + hash_path(path)[0]
         except OSError:
@@ -2156,7 +2453,10 @@ class Session:
         registry = getattr(runner, "registry", None)
         loaded = self.ingestors() if registry is not None else []
         if not loaded:
-            return self._handler_ingest(abs_path, publish_version_id, number, mode, namespace)
+            result = self._handler_ingest(abs_path, publish_version_id, number, mode, namespace)
+            if result.ok:
+                self._record_ingest(result, publish_version_id, "dcc." + mode, mode, role)
+            return result
         from pathlib import Path
 
         from tik_manager5.plugins import (
@@ -2217,7 +2517,7 @@ class Session:
             if node not in before:
                 self._note_ingest(node, info)
         verb = "Referenced" if mode == "reference" else "Imported"
-        return ActionResult(
+        result = ActionResult(
             mode,
             True,
             "%s %s v%03d (%s) with %s."
@@ -2229,6 +2529,7 @@ class Session:
                 "piece": piece or None,
             },
         )
+        return self._record_ingest(result, publish_version_id, "dcc." + mode, mode, role)
 
     def _stable_element(self, record, entry, branch: str):
         """``(publish version the branch folder holds, the element's path in it)``."""
@@ -2282,10 +2583,31 @@ class Session:
             group["nodes"].append(node)
             if not group["info"]:
                 group["info"] = self.handler.ingest_info(node) or {}
+        stamps = bool(getattr(self.handler, "stamps_inputs", False))
+        tracked = self._tracked_ids()
+        for group in groups.values():
+            group["in_scene"] = True
+        # What Tik Manager recorded for this scene but the scene shows no stamp of (it was
+        # merged, flattened or renamed, or the DCC cannot stamp): kept, never dropped
+        # silently; Remove drops it (TM5-175).
+        for pv_id in tracked:
+            if pv_id not in groups:
+                groups[pv_id] = {
+                    "number": None,
+                    "nodes": [],
+                    "info": {},
+                    "in_scene": False if stamps else None,
+                }
         if not groups:
             return []
         self.engine.refresh()
-        return [self._inventory_entry(pv_id, group) for pv_id, group in groups.items()]
+        out = []
+        for pv_id, group in groups.items():
+            entry = self._inventory_entry(pv_id, group)
+            entry["in_scene"] = group["in_scene"]
+            entry["tracked"] = pv_id in tracked
+            out.append(entry)
+        return out
 
     def _node_label(self, node) -> str:
         label = getattr(self.handler, "node_label", None)
@@ -2317,6 +2639,8 @@ class Session:
         record = index.find(pv_id)
         if record is None:  # another project's, or not synced here yet
             return entry
+        if not entry["number"]:
+            entry["number"] = int(record.body.get("number", 0))
         if record.kind == "work_version":
             return self._work_version_entry(record, entry)
         ancestors = {r.kind: r for r in index.ancestors(record.id)}
@@ -2404,7 +2728,10 @@ class Session:
         if record is None or record.kind != "work_version":
             return ActionResult(mode, False, "There is no work version %s." % work_version_id)
         number = int(record.body.get("number", 0))
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(record.body["scene_path"])))
+        found = self.engine.locate(record.id)
+        if not found.reachable and found.where != "missing":
+            return ActionResult(mode, False, found.reason)
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(record)))
         if not os.path.isfile(abs_path):
             return ActionResult(mode, False, "%s is missing on disk." % abs_path)
         work = index.get(record.parent_id)
@@ -2466,6 +2793,7 @@ class Session:
                 index.label(work.id),
                 number,
             )
+            self._record_ingest(result, record.id, "dcc.ingest_work_version", mode, "source")
         return result
 
     def update_input(self, publish_version_id: str, to: Optional[str] = None) -> ActionResult:
@@ -2533,9 +2861,11 @@ class Session:
                     % (number, again.message),
                     details=again.details,
                 )
-        return ActionResult(
+        result = ActionResult(
             "update", True, "%s is now v%03d." % (source["work_name"] or "The input", number)
         )
+        self._record_switch(result, publish_version_id, to, mode, role or "")
+        return result
 
     def _update_work_version_input(self, record, nodes, to: Optional[str]) -> ActionResult:
         """Move an unprotected work version input to ``to`` (default: its work's newest)."""
@@ -2551,7 +2881,7 @@ class Session:
         info = self.handler.ingest_info(nodes[0]) or {}
         mode = info.get("mode") or "reference"
         number = int(target.body.get("number", 0))
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(target.body["scene_path"])))
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(target)))
         rest = []
         try:
             for node in nodes:
@@ -2574,11 +2904,13 @@ class Session:
                     "Removed the old version but could not bring v%03d in: %s"
                     % (number, again.message),
                 )
-        return ActionResult(
+        result = ActionResult(
             "update",
             True,
             "%s is now work version v%03d." % (index.label(record.parent_id), number),
         )
+        self._record_switch(result, record.id, to, mode, "source")
+        return result
 
     def _branch_target(self, record, branch: str) -> Optional[str]:
         """The publish version a branch folder of ``record``'s publish holds now."""
@@ -2599,16 +2931,124 @@ class Session:
         return ActionResult("select", True, "Selected %d node(s)." % len(nodes))
 
     def remove_input(self, publish_version_id: str) -> ActionResult:
-        """Take what ``publish_version_id`` brought in out of the scene."""
+        """Take what ``publish_version_id`` brought in out of the scene, and record the
+        removal, so the next work version no longer carries it (TM5-175). An input Tik
+        Manager tracks but the scene no longer shows (its stamp was lost) is only dropped
+        from the record."""
         nodes = self._stamped(publish_version_id)
         if not nodes:
-            return ActionResult("remove", False, "Nothing in the scene uses that version.")
+            if publish_version_id not in self._tracked_ids():
+                return ActionResult("remove", False, "Nothing in the scene uses that version.")
+            result = ActionResult(
+                "remove", True, "No longer tracked: the scene had nothing of it left."
+            )
+            return self._record_removal(result, publish_version_id)
         try:
             for node in nodes:
                 self.handler.remove_input(node)
         except Exception as exc:
             return ActionResult("remove", False, str(exc) or type(exc).__name__, error=exc)
-        return ActionResult("remove", True, "Removed %d node(s)." % len(nodes))
+        result = ActionResult("remove", True, "Removed %d node(s)." % len(nodes))
+        return self._record_removal(result, publish_version_id)
+
+    # -- ingest records (TM5-175) ---------------------------------------------------------
+
+    def _scene_key(self) -> str:
+        try:
+            scene = self.handler.get_scene_file()
+        except Exception:  # an untitled scene, or a handler that cannot say
+            scene = None
+        return os.path.normcase(os.path.abspath(scene)) if scene else ""
+
+    def _held_inputs(self) -> List[str]:
+        """What was brought into the open scene while it was not a work version."""
+        key = self._scene_key()
+        return list(dict.fromkeys(i for k, i in self._unsaved_inputs if k == key))
+
+    def _forget_held(self) -> None:
+        self._unsaved_inputs = []
+
+    def _tracked_ids(self) -> List[str]:
+        """The inputs Tik Manager records for the open scene: its work version's tracked
+        inputs, or what is held for an unsaved scene. Never raises."""
+        ctx = None
+        try:
+            ctx = self.context()
+            if ctx is None:
+                return self._held_inputs()
+            return [i["id"] for i in self.engine.tracked_inputs(ctx.work_version_id)]
+        except Exception as exc:  # the inventory still shows the stamps
+            LOG.debug("could not read the tracked inputs: %s", exc)
+            return []
+
+    def _record_ingest(
+        self, result: ActionResult, input_id: str, route: str, mode: str = "", role: str = ""
+    ) -> ActionResult:
+        """Record what was just brought in (``Engine.record_ingest``): on the open work
+        version, or held for the work version an unsaved scene becomes. The ingest itself
+        is done either way; a failure to record it is said in ``details``."""
+        try:
+            ctx = self.context()
+            if ctx is None:
+                self._unsaved_inputs.append((self._scene_key(), input_id))
+            else:
+                self.engine.record_ingest(
+                    ctx.work_version_id, input_id, route=route, mode=mode, role=role
+                )
+        except Exception as exc:
+            LOG.warning("could not record the ingest of %s: %s", input_id, exc)
+            result.details = list(result.details) + [
+                "Tik Manager could not record this ingest: %s" % exc
+            ]
+        return result
+
+    def _record_removal(self, result: ActionResult, input_id: str) -> ActionResult:
+        """Record that ``input_id`` left the open scene (Scene Inventory > Remove)."""
+        try:
+            ctx = self.context()
+            if ctx is None:
+                self._unsaved_inputs = [(k, i) for k, i in self._unsaved_inputs if i != input_id]
+            else:
+                self.engine.record_removal(ctx.work_version_id, input_id)
+        except Exception as exc:
+            LOG.warning("could not record the removal of %s: %s", input_id, exc)
+            result.details = list(result.details) + [
+                "Tik Manager could not record this removal: %s" % exc
+            ]
+        return result
+
+    def _record_switch(
+        self, result: ActionResult, old: str, new: Optional[str], mode: str, role: str
+    ) -> None:
+        """An update or switch: the old version left the scene, the new one came in."""
+        if new and new != old:
+            self._record_removal(result, old)
+            self._record_ingest(result, new, "dcc.update_input", mode, role)
+
+    def ingest_file(self, abs_path: str, mode: str = "import") -> ActionResult:
+        """Import or reference a plain file through the DCC handler. When the file is a
+        publish version's element, the ingest is recorded like any other (TM5-175); any
+        other file is the artist's own responsibility."""
+        try:
+            if mode == "reference":
+                self.handler.reference_scene(abs_path)
+            else:
+                self.handler.import_scene(abs_path)
+        except Exception as exc:  # the DCC's own error, shown in the hub
+            return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
+        verb = "Referenced" if mode == "reference" else "Imported"
+        result = ActionResult(mode, True, "%s %s" % (verb, os.path.basename(abs_path or "")))
+        try:
+            from tik_manager5.engine.publishing import inputs_from_paths
+
+            self.engine.refresh()
+            found = inputs_from_paths(self.engine.ctx, [abs_path])
+        except Exception as exc:  # provenance never fails the ingest
+            LOG.debug("could not match %s to a publish version: %s", abs_path, exc)
+            found = []
+        for input_id in found:
+            self._record_ingest(result, input_id, "dcc." + mode, mode)
+        return result
 
     def _element(self, publish_version_id: str, element: Optional[str]):
         """``(record, element, abs_path, source)`` of a publish version's element:
@@ -2638,7 +3078,7 @@ class Session:
             "work_name": index.label(work.id) if work is not None else "",
             "category": index.label(category.id) if category is not None else "",
         }
-        abs_path = os.path.abspath(str(self.engine.ctx.abs_path(picked[0].get("path"))))
+        abs_path = os.path.abspath(str(self.engine.ctx.file_path(record, picked[0].get("path"))))
         return record, picked[0], abs_path, source
 
     def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):
@@ -3000,6 +3440,42 @@ def _spawn(args: List[str], env: dict) -> None:
 
 
 _VIDEO = (".mp4", ".mov", ".avi", ".mkv", ".webm")
+
+
+class _Collect(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.lines: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.lines.append(record.getMessage())
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def _warnings_of(name: str):
+    """The warnings logger ``name`` writes inside the block, as a list of lines."""
+    logger = logging.getLogger(name)
+    handler = _Collect()
+    logger.addHandler(handler)
+    try:
+        yield handler.lines
+    finally:
+        logger.removeHandler(handler)
+
+
+def _preview_without_movie(steps) -> bool:
+    """Whether a publish's preview extract made its images (role ``preview``) but no
+    video (role ``review``)."""
+    for step in steps:
+        if getattr(step, "kind", "") != "extractor" or getattr(step, "state", "") != "ok":
+            continue
+        roles = {getattr(e, "role", "") for e in getattr(step, "elements", None) or ()}
+        if "preview" in roles and "review" not in roles:
+            return True
+    return False
 
 
 def _remove_empty(folder) -> None:

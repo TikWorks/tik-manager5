@@ -32,11 +32,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tik_manager5.core import forms
 from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
-from tik_manager5.core.errors import RecordExists
+from tik_manager5.core.errors import PermissionDenied, RecordExists, TikError
+from tik_manager5.core.ids import derived_id, new_id
 from tik_manager5.core.paths import RootMap, split_aliases
 from tik_manager5.core.records import Record
+from tik_manager5.engine.errors import StudioNotFound
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
@@ -45,7 +48,11 @@ if TYPE_CHECKING:
 __all__ = [
     "STUDIO_ENV",
     "STUDIO_METADATA_DIR",
+    "STUDIO_IDENTITY_ID",
     "STUDIO_RECORD_ID",
+    "StudioNotFound",
+    "short_uid",
+    "acceptance_id",
     "USER_FILE_ENV",
     "ResolvedSettings",
     "SettingItem",
@@ -142,19 +149,118 @@ class UserSettings:
 
 
 def studio_folder(user: UserSettings | None = None) -> Path | None:
-    """The user's studio folder, else ``TIK_STUDIO``, else None."""
+    """The user's studio folder, else ``TIK_STUDIO`` (a launcher's), else the one the
+    installer was given (:func:`install_defaults`, TM5-172), else None."""
     user = user if user is not None else UserSettings.load()
     chosen = str(user.get("general", "studio_folder", "") or "").strip()
     chosen = chosen or os.environ.get(STUDIO_ENV, "").strip()
+    chosen = chosen or str(install_defaults().get("studio_folder") or "").strip()
     return Path(chosen) if chosen else None
 
 
+# Install defaults (TM5-172) ----------------------------------------------------------------
+#: Names another install-defaults file (a deployment tool, tests).
+INSTALL_DEFAULTS_ENV = "TIK_INSTALL_DEFAULTS"
+INSTALL_DEFAULTS_FILE = "defaults.json"
+
+
+def install_defaults_path() -> Path:
+    """``defaults.json`` at the top of the installed folder (beside ``src/``, ``bridge/``
+    and ``python/``), or ``TIK_INSTALL_DEFAULTS``. Every program of the install reads it:
+    the hub, ``tik`` and the DCCs, which load the engine from ``src/``."""
+    override = os.environ.get(INSTALL_DEFAULTS_ENV)
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[3] / INSTALL_DEFAULTS_FILE
+
+
+def install_defaults() -> dict[str, Any]:
+    """What the installer was told for every person on this computer: ``studio_folder``,
+    the studio a new workstation starts with (a person's own studio folder, then
+    ``TIK_STUDIO``, come first). Missing or unreadable: nothing."""
+    try:
+        data = json.loads(install_defaults_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_install_defaults(*, studio_folder: str | None = None) -> Path:
+    """Write the install defaults (the installer's ``/STUDIO=`` or ``--studio``); an empty
+    ``studio_folder`` removes it. Returns the file."""
+    target = install_defaults_path()
+    data = install_defaults()
+    if studio_folder is not None:
+        if studio_folder.strip():
+            data["studio_folder"] = studio_folder.strip()
+        else:
+            data.pop("studio_folder", None)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+# Projects root and bookmarks (TM5-172) -----------------------------------------------------
+_OS_KEYS = {"win32": "root_windows", "darwin": "root_darwin"}
+
+
+def projects_root_key(system: str | None = None) -> str:
+    """The ``projects`` key of this OS's projects root (``root_windows``...)."""
+    return _OS_KEYS.get(system or sys.platform, "root_linux")
+
+
+def bookmark_entries(value: Any) -> list[dict[str, str]]:
+    """``projects.bookmarks`` as ``[{"path", "project_id"}]`` (project_id "" when the
+    bookmark only names a folder); anything unreadable is left out."""
+    try:
+        checked = st.check_bookmarks(value if isinstance(value, list) else [])
+    except st.InvalidSetting:
+        return []
+    return [{"path": e, "project_id": ""} if isinstance(e, str) else dict(e) for e in checked]
+
+
 # Studio ------------------------------------------------------------------------------------
+#: Gives a studio made before studios had a uid its uid, once (decision 0013): every machine
+#: computes this id, so the store's exclusive create lets exactly one first writer win.
+STUDIO_IDENTITY_ID = derived_id(STUDIO_RECORD_ID, "identity")
+
+
+def acceptance_id(project_id: str) -> str:
+    """The id of a studio's ``studio_project`` record for a project: every machine binding
+    the project computes the same, so racing writers make one."""
+    return derived_id(STUDIO_RECORD_ID, f"project:{project_id}")
+
+
+def short_uid(uid: str | None) -> str:
+    """The last six hex digits of a studio uid: what the hub shows. A UUIDv7 starts with its
+    time, so studios made the same day would share their first digits."""
+    return (uid or "").replace("-", "")[-6:]
+
+
+def _capability_for_section(section: str) -> str:
+    """Who may change a studio section: people and roles need ``manage_access``, which
+    plugins may run ``manage_integrations``, everything else ``manage_settings``."""
+    if section in ("access", "roles"):
+        return "manage_access"
+    if section == "plugin_approval":
+        return "manage_integrations"
+    return "manage_settings"
+
+
+#: Writes made through any Studio in this process, per folder (see ``Studio._wrote``).
+_WRITES: dict[str, int] = {}
+_WRITES_LOCK = threading.Lock()
+
+
 class Studio:
     """The studio folder's store: one ``studio`` record holding the studio's settings.
 
-    Opening one touches nothing; the store is read on the first ``values`` and written on
-    the first ``set`` (which makes the ``.tik-studio`` folder and the studio record).
+    A studio is created only on purpose (:meth:`create`, ``tik studio init``); opening one,
+    reading it and resolving settings from it never write anything, so the folder can be
+    read-only for everyone but its admins. Writing a setting to a folder with no studio
+    raises ``StudioNotFound``.
     ``max_age`` is how long a read is reused before the store's new events are read again:
     a studio folder is often on the same slow share as the projects.
     """
@@ -175,7 +281,81 @@ class Studio:
         self.max_age = max_age
         self._engine: Engine | None = None
         self._read_at = 0.0
+        self._seen_writes = 0
         self._lock = threading.RLock()
+
+    def _folder_key(self) -> str:
+        return os.path.normcase(os.path.abspath(str(self.folder)))
+
+    def _wrote(self, _record: Record) -> None:
+        # Every Studio of this folder in this process reads again on its next read: a
+        # grant written through one is not missed by the engine checking with another.
+        with _WRITES_LOCK:
+            key = self._folder_key()
+            _WRITES[key] = _WRITES.get(key, 0) + 1
+
+    @classmethod
+    def init(
+        cls,
+        folder: str | os.PathLike[str],
+        name: str,
+        principal: Principal,
+        *,
+        host: str | None = None,
+        mode: str = "guardrails",
+        newcomer_role: str = "artist",
+        owner_name: str | None = None,
+        owner_login: str | None = None,
+        meta: Mapping[str, Any] | None = None,
+    ) -> Studio:
+        """Make ``folder`` a studio named ``name`` (``tik studio init``), or give an existing
+        studio from before uids its uid. Two machines doing this at once make one studio.
+
+        A new studio gets its founder in the same operation (decision 0013): a person
+        (``owner_name``, default the principal's name, bound to ``owner_login``, default
+        this OS login) with the owner grant, the access ``mode`` (guardrails: prevents
+        mistakes, not a lock) and the ``newcomer_role`` of logins it does not know yet
+        (artist: everyone who can reach the folder works; observer: only people added)."""
+        studio = cls(folder, principal, host=host, max_age=0)
+        existed = studio.record() is not None
+        studio.create(name, meta=meta)
+        if not existed:
+            studio._found(mode, newcomer_role, owner_name, owner_login)
+        return studio
+
+    def _found(
+        self, mode: str, newcomer_role: str, owner_name: str | None, owner_login: str | None
+    ) -> None:
+        from tik_manager5.core.ids import is_id
+        from tik_manager5.engine.grants import Grants, founder_ids
+        from tik_manager5.engine.identity import os_login
+        from tik_manager5.engine.people import NEWCOMER_PREFIX, People
+
+        pid = self.principal.id
+        bare = pid[len(NEWCOMER_PREFIX) :] if pid.startswith(NEWCOMER_PREFIX) else pid
+        login = (owner_login or os_login()).casefold()
+        if owner_login is None and bare.casefold() != login:
+            login = ""  # a principal given by name (a service, a test): bind no login
+        aliases = []
+        if not is_id(pid):
+            aliases = [a for a in dict.fromkeys([pid, bare]) if a.casefold() != login]
+        people = People(self)
+        person_id, grant_id = founder_ids()
+        founder = people.find(person_id)
+        if founder is None:
+            name = owner_name or self.principal.display_name
+            if name.startswith(NEWCOMER_PREFIX):
+                name = name[len(NEWCOMER_PREFIX) :]
+            taken = people.by_login(login) if login else None
+            founder = people.add(
+                name,
+                logins=[login] if login and taken is None else [],
+                aliases=aliases,
+                id=person_id,
+            )
+        Grants(self).grant_owner(founder.id, id=grant_id)
+        self.set("access", "newcomer_role", newcomer_role)
+        self.set("access", "mode", mode)
 
     @property
     def metadata_root(self) -> Path:
@@ -183,21 +363,27 @@ class Studio:
 
     @property
     def exists(self) -> bool:
-        return self.metadata_root.is_dir()
+        """The folder has a studio store (it may still lack its record: see ``record``)."""
+        try:
+            return self.metadata_root.is_dir()
+        except OSError:
+            return False
 
     def engine(self) -> Engine:
         with self._lock:
             if self._engine is None:
                 from tik_manager5.engine import Engine
+                from tik_manager5.engine.auth import AllowAllPolicy
 
                 self._engine = Engine.open(
                     self.folder,
                     self.principal,
-                    self.policy,
+                    self.policy or AllowAllPolicy(),
                     metadata_root=self.metadata_root,
                     host=self.host,
                     studio=None,
                 )
+                self._engine.ctx.on_write = self._wrote
             return self._engine
 
     def _fresh(self, force: bool = False) -> Engine | None:
@@ -208,14 +394,85 @@ class Studio:
                 return None
             engine = self.engine()
             now = time.monotonic()
-            if force or now - self._read_at > self.max_age:
+            writes = _WRITES.get(self._folder_key(), 0)
+            if force or writes != self._seen_writes or now - self._read_at > self.max_age:
                 engine.refresh()
                 self._read_at = now
+                self._seen_writes = writes
             return engine
+
+    def expire(self) -> None:
+        """Read the store's new events on the next read, however recent the last one."""
+        self._read_at = 0.0
 
     def record(self) -> Record | None:
         engine = self._fresh()
         return None if engine is None else engine.index.find(STUDIO_RECORD_ID)
+
+    @property
+    def uid(self) -> str | None:
+        """The studio's permanent identity: its record's ``uid``, or for a studio made
+        before uids, its ``studio_identity`` record's. None: no studio, or no uid yet."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is None:
+                return None
+            record = engine.index.find(STUDIO_RECORD_ID)
+            if record is None:
+                return None
+            uid = record.body.get("uid")
+            if not uid:
+                identity = engine.index.find(STUDIO_IDENTITY_ID)
+                uid = identity.body.get("uid") if identity is not None else None
+            return str(uid) if uid else None
+
+    @property
+    def name(self) -> str:
+        """The studio's name (a rename is a ``label`` annotation), else the folder's."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is not None and engine.index.find(STUDIO_RECORD_ID) is not None:
+                return engine.index.label(STUDIO_RECORD_ID) or self.folder.name
+            return self.folder.name
+
+    def status(self) -> dict[str, Any]:
+        """What the hub's studio chip shows: ``{folder, uid, short_uid, name, exists,
+        reachable, writable, damaged}``. ``exists``: a studio lives there; ``reachable``: the
+        folder can be read now; ``writable``: this person can write its store (or, with no
+        store, the folder). Reads only."""
+        try:
+            reachable = self.folder.is_dir()
+        except OSError:
+            reachable = False
+        record = None
+        if reachable:
+            try:
+                record = self.record()
+            except (OSError, TikError):
+                record = None
+        exists = record is not None
+        damaged = reachable and not exists and self._has_store()
+        target = self.metadata_root if self.exists else self.folder
+        writable = reachable and os.access(target, os.W_OK)
+        uid = self.uid if exists else None
+        return {
+            "folder": str(self.folder),
+            "uid": uid,
+            "short_uid": short_uid(uid),
+            "name": self.name if exists else "",
+            "exists": exists,
+            "reachable": reachable,
+            "writable": bool(writable),
+            "damaged": damaged,
+        }
+
+    def _has_store(self) -> bool:
+        try:
+            return (self.metadata_root / "events").is_dir() or (
+                self.metadata_root / "records"
+            ).is_dir()
+        except OSError:
+            return False
 
     def values(self, section: str) -> dict[str, Any]:
         """``{key: value}`` the studio sets in ``section`` (unset keys left out)."""
@@ -232,35 +489,237 @@ class Studio:
                 return False
             return bool(engine.index.conflicts(STUDIO_RECORD_ID, st.field_for(section, key)))
 
-    def ensure(self) -> Record:
-        """The studio record, written when the folder has none yet."""
+    def create(self, name: str, *, meta: Mapping[str, Any] | None = None) -> Record:
+        """Write the studio record with a new random uid and ``name`` (on purpose only).
+        On a studio that already exists nothing changes but a missing uid, which is minted
+        once. A folder whose store has no studio record is refused as damaged."""
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("give the studio a name")
         with self._lock:
-            engine = self.engine()
-            engine.refresh()
-            found = engine.index.find(STUDIO_RECORD_ID)
+            found = self._require(missing_ok=True)
             if found is not None:
+                self._ensure_uid(found)
                 return found
-            engine.authorize("configure", None)
+            if not self.folder.is_dir():
+                raise StudioNotFound(
+                    f"{self.folder} does not exist: make the folder first, so a mistyped "
+                    "path never becomes a studio.",
+                    str(self.folder),
+                )
+            if self._has_store():
+                # Another machine may be creating it right now: give its record a moment.
+                for _ in range(5):
+                    time.sleep(0.1)
+                    found = self._require(missing_ok=True)
+                    if found is not None:
+                        self._ensure_uid(found)
+                        return found
+                raise StudioNotFound(
+                    f"{self.metadata_root} holds a studio store without its studio record: "
+                    "it may still be syncing, or be damaged. Check it before making a "
+                    "studio here.",
+                    str(self.folder),
+                    damaged=True,
+                )
+            engine = self.engine()
             record = Record.new(
                 "studio",
                 None,
                 self.principal.id,
-                {"name": self.folder.name or "Studio"},
+                {"name": name, "uid": new_id()},
+                dict(meta or {}),
                 id=STUDIO_RECORD_ID,
             )
             try:
-                return engine.ctx.write(record)
+                written = self._write(engine, record)
             except RecordExists:
                 engine.refresh()
-                return engine.index.get(STUDIO_RECORD_ID)
+                written = engine.index.get(STUDIO_RECORD_ID)
+            self._read_at = 0.0
+            return written
+
+    def _require(self, *, missing_ok: bool = False) -> Record | None:
+        """The studio record; ``StudioNotFound`` when the folder holds no studio."""
+        engine = self._fresh(force=True)
+        found = None if engine is None else engine.index.find(STUDIO_RECORD_ID)
+        if found is None and not missing_ok:
+            if not self.folder.is_dir():
+                why = f"{self.folder} cannot be reached or does not exist"
+            else:
+                why = f"{self.folder} is not a studio yet"
+            raise StudioNotFound(
+                f"{why}. Make one on purpose with 'tik studio init' or Settings > Studio > "
+                "Create studio here.",
+                str(self.folder),
+            )
+        return found
+
+    def _ensure_uid(self, record: Record) -> str:
+        """A studio from before uids gets its uid once, through an exclusive create."""
+        if record.body.get("uid"):
+            return str(record.body["uid"])
+        engine = self.engine()
+        found = engine.index.find(STUDIO_IDENTITY_ID)
+        if found is None:
+            identity = Record.new(
+                "studio_identity",
+                STUDIO_RECORD_ID,
+                self.principal.id,
+                {"uid": new_id(), "name": engine.index.label(STUDIO_RECORD_ID)},
+                id=STUDIO_IDENTITY_ID,
+            )
+            try:
+                found = self._write(engine, identity)
+            except RecordExists:
+                engine.refresh()
+                found = engine.index.get(STUDIO_IDENTITY_ID)
+        return str(found.body["uid"])
+
+    def _write(self, engine: Engine, record: Record) -> Record:
+        try:
+            return engine.ctx.write(record)
+        except PermissionError as exc:
+            raise self._read_only(exc) from exc
+
+    def _read_only(self, exc: OSError) -> PermissionDenied:
+        return PermissionDenied(
+            f"{self.principal.display_name} cannot write the studio folder {self.folder} "
+            f"({exc.strerror or exc}): only the studio's admins can change it."
+        )
+
+    # The studio lock: projects the studio accepted (decision 0013) ----------------------
+    def acceptance(self, project_id: str) -> Record | None:
+        """The studio's ``studio_project`` record for a project, unless it was released."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is None or engine.index.find(STUDIO_RECORD_ID) is None:
+                return None
+            found = engine.index.find(acceptance_id(project_id))
+            if found is None or engine.index.value(found.id, "released", False):
+                return None
+            return found
+
+    def accepted_projects(self) -> list[Record]:
+        """The projects bound to this studio and not released, oldest first."""
+        with self._lock:
+            engine = self._fresh()
+            if engine is None:
+                return []
+            return [
+                r
+                for r in engine.index.records("studio_project")
+                if not engine.index.value(r.id, "released", False)
+            ]
+
+    def accept(self, project_id: str, name: str, roots: Mapping[str, str]) -> Record:
+        """Accept a project (the studio side of its binding): one write-once record every
+        writer computes the same id for. Accepting it again after a release revives it."""
+        with self._lock:
+            record = self._require()
+            assert record is not None
+            self._ensure_uid(record)
+            engine = self.engine()
+            found = engine.index.find(acceptance_id(project_id))
+            if found is None:
+                self.authorize("create_project")
+                body = {"project_id": project_id, "name": name, "roots": dict(roots)}
+                record = Record.new(
+                    "studio_project",
+                    STUDIO_RECORD_ID,
+                    self.principal.id,
+                    body,
+                    id=acceptance_id(project_id),
+                )
+                try:
+                    found = self._write(engine, record)
+                except RecordExists:
+                    engine.refresh()
+                    found = engine.index.get(acceptance_id(project_id))
+            elif engine.index.value(found.id, "released", False):
+                self.annotate(found.id, "released", False, reserved=True)
+            self._read_at = 0.0
+            return found
+
+    def release(self, project_id: str) -> Record:
+        """Unbind a project on the studio side (a ``released`` annotation, kept in its
+        history): the studio's people, roles and grants stop applying to it."""
+        with self._lock:
+            self._require()
+            engine = self._fresh(force=True)
+            assert engine is not None
+            found = engine.index.find(acceptance_id(project_id))
+            if found is None:
+                raise StudioNotFound(
+                    f"{self.name} never accepted project {project_id}", str(self.folder)
+                )
+            self.authorize("manage_access")
+            return self.annotate(found.id, "released", True, reserved=True)
 
     def set(self, section: str, key: str, value: Any) -> Record:
-        """Write the studio's value (null unsets it): one annotation."""
+        """Write the studio's value (null unsets it): one annotation. Raises
+        ``StudioNotFound`` when the folder holds no studio. Access and roles need
+        ``manage_access``, other settings ``manage_settings`` (outside open mode)."""
+        self.authorize(_capability_for_section(section))
+        return self.annotate(STUDIO_RECORD_ID, st.field_for(section, key), value)
+
+    def rename(self, name: str) -> Record:
+        """Rename the studio (a ``label`` annotation; its uid never changes)."""
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("give the studio a name")
+        self.authorize("manage_settings")
+        return self.annotate(STUDIO_RECORD_ID, "label", name)
+
+    def mode(self) -> str:
+        """The studio's access mode: the floor of every project it accepted."""
+        return str(self.values("access").get("mode") or "open")
+
+    def can(self, capability: str) -> bool:
+        """Whether this studio's principal may ``capability`` at the studio itself."""
+        if self.mode() == "open" or self.record() is None:
+            return True
+        from tik_manager5.engine.grants import Rights
+
+        return capability in Rights(self).capabilities(self.principal, None)
+
+    def authorize(self, capability: str) -> None:
+        """Refuse a studio change this person may not make (guardrails and enforced: the
+        studio's roles and grants decide; open: everyone)."""
+        if self.can(capability):
+            return
+        from tik_manager5.engine.grants import Rights
+
+        rights = Rights(self)
+        raise PermissionDenied(
+            rights.refusal(self.principal, capability, None).text(self.principal.display_name)
+        )
+
+    def require(self, capability: str = "manage_settings") -> Record:
+        """The studio record, after checking this person may ``capability`` there: for
+        writing files into the studio folder (its templates). Never makes a studio (they
+        are made on purpose, decision 0013): ``StudioNotFound`` when the folder holds none."""
+        found = self._require()
+        assert found is not None
+        self.authorize(capability)
+        return found
+
+    def annotate(
+        self, target_id: str, field_name: str, value: Any, *, reserved: bool = False
+    ) -> Record:
         with self._lock:
-            self.ensure()
-            record = self.engine().annotate(STUDIO_RECORD_ID, st.field_for(section, key), value)
+            record = self._require()
+            assert record is not None
+            self._ensure_uid(record)
+            engine = self.engine()
+            try:
+                written = engine.projects.annotate(
+                    engine.principal, target_id, field_name, value, reserved=reserved
+                )
+            except PermissionError as exc:
+                raise self._read_only(exc) from exc
             self._read_at = 0.0
-            return record
+            return written
 
 
 def _annotated(engine: Engine, target_id: str, section: str) -> dict[str, Any]:
@@ -318,7 +777,7 @@ class ResolvedSettings:
     """Every section's items, as one person sees them in one project (or none)."""
 
     items: tuple[SettingItem, ...]
-    #: ``{"user": path, "project": {id, name} | None, "studio": {folder, exists} | None}``
+    #: ``{"user": path, "project": {id, name} | None, "studio": Studio.status() | None}``
     where: dict[str, Any] = field(default_factory=dict)
 
     def item(self, section: str, key: str) -> SettingItem | None:
@@ -356,6 +815,15 @@ class ResolvedSettings:
                 if isinstance(item.scopes.get(scope), dict):
                     layers[scope][item.key] = item.scopes[scope]
         return [(scope, values) for scope, values in layers.items() if values]
+
+    def projects_root(self, system: str | None = None) -> str:
+        """This OS's projects root: the nearest scope's (user, then studio), else ""."""
+        return str(self.get("projects", projects_root_key(system), "") or "")
+
+    def bookmarks(self) -> list[dict[str, str]]:
+        """The nearest scope's bookmarked projects (an empty list set by the user stays
+        empty: it does not bring the studio's back)."""
+        return bookmark_entries(self.get("projects", "bookmarks", []))
 
     def categories(self, kind: str | None = None) -> list[str]:
         """Live category names, in order (``kind``: those for asset or shot tasks)."""
@@ -428,9 +896,7 @@ def resolve(
         where["project"] = {"id": project_id, "name": project.index.label(project_id)}
     else:
         where["project"] = None
-    where["studio"] = (
-        None if studio is None else {"folder": str(studio.folder), "exists": studio.exists}
-    )
+    where["studio"] = None if studio is None else studio.status()
     return ResolvedSettings(tuple(items), where)
 
 
@@ -459,6 +925,7 @@ def _metadata_defaults(engine: Engine | None, project_id: str | None) -> dict[st
         value: dict[str, Any] = {"type": d.type, "default": d.default}
         if d.enum:
             value["enum"] = list(d.enum)
+        value.update(d.rules.to_dict())
         out[key] = value
     return out
 
@@ -477,5 +944,9 @@ def metadata_definitions(
                 continue
             enum = tuple(str(e) for e in value.get("enum") or ())
             kind = value.get("type") if value.get("type") in md.TYPES else "string"
-            out[key] = md.MetadataDefinition(key, kind, value.get("default"), enum)
+            try:
+                rules = forms.rules_from({k: value[k] for k in md.RULE_FIELDS if k in value})
+            except forms.InvalidRules:
+                rules = forms.Rules()
+            out[key] = md.MetadataDefinition(key, kind, value.get("default"), enum, rules)
     return out

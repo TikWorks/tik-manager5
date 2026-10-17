@@ -52,12 +52,15 @@ def test_describe_covers_every_method(rpc):
     assert set(described) == set(REGISTRY)
     params = {p["name"]: p for p in described["annotations.set"]["params"]}
     assert params["field"]["enum"] == [
+        "category_order",
         "deleted",
         "label",
         "note",
+        "parent",
         "relay",
         "status",
         "subproject_type",
+        "sync_request",
         "tag",
     ]
     json.dumps(described)  # JSON-serializable
@@ -197,6 +200,9 @@ def test_work_versions_and_publish_versions(api, opened, tmp_path):
     assert promoted["id"] == pub.id
     assert c("publish_versions.resolve", publish_id=publish_id)["id"] == pub2.id
 
+    from tik_manager5.engine.protect import unprotect
+
+    unprotect(tmp_path / pub.body["elements"][0]["path"])  # read-only (TM5-125)
     (tmp_path / pub.body["elements"][0]["path"]).write_bytes(b"tampered")
     verified = c("publish_versions.verify", publish_version_id=pub.id)
     assert verified["ok"] is False and verified["problems"]

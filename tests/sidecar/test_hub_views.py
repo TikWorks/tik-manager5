@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tik_manager5.engine.errors import BatchRefused
@@ -86,6 +88,7 @@ def test_work_versions_details(api, opened, tmp_path):
     assert first["scene_exists"] is True
     assert first["thumbnail_path"] == str(tmp_path / v1.body["thumbnail"])
     assert first["published"] is False and first["deleted"] is False
+    assert first["out_of_date"] == 0  # no inputs (TM5-173)
     assert second["thumbnail_path"] is None
 
     (tmp_path / v2.body["scene_path"]).unlink()
@@ -156,11 +159,15 @@ def test_publish_versions_details(api, opened, tmp_path):
             "number": 1,
             "publish_id": pub1.parent_id,
             "publish_label": "anim_Animation_main",
+            "sources": ["given"],
+            "in_scene": None,
         }
     ]
     # The work version's thumbnail is kept in the package (TM5-167).
-    assert first["thumbnail_path"].endswith("v001/thumbnail.jpg")
+    assert Path(first["thumbnail_path"]).as_posix().endswith("v001/thumbnail.jpg")
     assert result["stable"] == {}
+    # Its input is no longer the live publish version: the lists badge it (TM5-173).
+    assert (first["out_of_date"], second["out_of_date"]) == (0, 1)
 
     engine.set_setting("publish", "stable_paths", "live_promoted")
     assert engine.publishing.refresh_stable_paths(pub1.parent_id) == []
@@ -371,6 +378,39 @@ def test_publish_versions_dependencies(api, opened):
     assert used["id"] == pub1.id and used["out_of_date"] and up["out_of_date"] == 1
     down = c("publish_versions.dependencies", record_id=work_id, direction="down")
     assert down["root"]["kind"] == "publish" and down["root"]["children"] == []
+
+
+def test_ingests_are_recorded_and_the_closure_reaches_them(api, opened):
+    """TM5-175: a tool with no integration records an ingest; the closure lists it."""
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
+    pub1 = engine.publish(v1.id, _extract, "cache")
+    v2 = engine.new_work_version(work_id, FakeSceneHandler())
+    note = c("work_versions.record_ingest", work_version_id=v2.id, input_id=pub1.id, mode="import")
+    assert note["body"]["value"] == {"state": "in", "route": "sidecar", "mode": "import"}
+    assert c("work_versions.record_ingest", work_version_id=v2.id, input_id=pub1.id) is None
+    (item,) = c("publish_versions.tracked_inputs", record_id=v2.id)["inputs"]
+    assert item["id"] == pub1.id and item["sources"] == ["ingest"]
+    details = c("work_versions.details", work_id=work_id)["work_versions"]
+    newest = next(d for d in details if d["record"]["id"] == v2.id)
+    assert [i["id"] for i in newest["inputs"]] == [pub1.id]
+    assert newest["inputs"][0]["sources"] == ["ingest"]
+
+    found = c("publish_versions.closure", record_id=v2.id)
+    assert [n["id"] for n in found["records"]] == [pub1.id]
+    (entry,) = found["files"]
+    assert entry["role"] == "cache" and entry["size"] == 3 and len(entry["sha256"]) == 64
+    checked = c("publish_versions.closure", record_id=v2.id, verify=True)
+    assert checked["files"][0]["ok"] and checked["totals"]["problems"] == 0
+    bare = c("publish_versions.closure", record_id=v2.id, files=False)
+    assert bare["files"] == []
+
+    removed = c("work_versions.record_removal", work_version_id=v2.id, input_id=pub1.id)
+    assert removed["body"]["value"]["state"] == "removed"
+    assert c("publish_versions.tracked_inputs", record_id=v2.id)["inputs"] == []
+    assert c("work_versions.record_removal", work_version_id=v2.id, input_id=pub1.id) is None
 
 
 def test_omit_and_revive(api, opened):

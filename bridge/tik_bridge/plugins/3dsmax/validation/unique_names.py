@@ -22,6 +22,7 @@ def _shared():
 
 class UniqueNames(Validator):
     name = "unique_names"
+    fast = True  # runs after every save too (TM5-108)
     label = "Unique Names"
     dcc = "3dsmax"
 

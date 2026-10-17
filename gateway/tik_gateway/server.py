@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import socket
 import ssl
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +40,10 @@ LOG = logging.getLogger(__name__)
 
 _RECORD = re.compile(r"^/v1/records/([^/]+)$")
 _FILE = re.compile(r"^/v1/files/([^/]+)$")
+#: How long a refused request's unread body is waited for, per read, and how far past
+#: the largest JSON body it is read before the connection closes anyway.
+_DRAIN_SECONDS = 0.5
+_DRAIN_MARGIN = 64 * 1024
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -51,7 +56,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     # Plumbing ----------------------------------------------------------------------------
     def _send(self, status: int, doc: dict[str, Any]) -> None:
-        if status >= 400 and self.command == "POST":
+        refused_post = status >= 400 and self.command == "POST"
+        if refused_post:
             self.close_connection = True  # its body may be unread
         # The audit row is written before the answer leaves: no answer goes unlogged.
         self._audit(status, str(doc.get("error") or "ok"), str(doc.get("message") or ""))
@@ -60,8 +66,32 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
+        if refused_post:
+            self._drain()
+
+    def _drain(self) -> None:
+        """Read and drop what the client still sends, then let the connection close.
+
+        Windows resets a connection closed with unread bytes in it, and the client then
+        loses the answer just sent. So the answer is flushed, the sending side shut, and
+        the rest read for a moment: never more than the largest JSON body plus a margin,
+        nor longer than ``_DRAIN_SECONDS`` per read."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(_DRAIN_SECONDS)
+            budget = protocol.MAX_JSON + _DRAIN_MARGIN
+            while budget > 0:
+                chunk = self.connection.recv(min(65536, budget))
+                if not chunk:
+                    break
+                budget -= len(chunk)
+        except OSError:
+            pass  # the client is gone or slow: nothing more to do
 
     def _json_body(self) -> dict[str, Any]:
         length = self._length()

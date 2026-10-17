@@ -32,10 +32,10 @@ from typing import TYPE_CHECKING
 from tik_manager5.core.annotations import is_tracker_field
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import (
-    ASSIGNMENT_CAPABILITIES,
     CAPABILITIES,
     GrantPolicy,
     Principal,
+    assignment_capabilities,
     live_assignments,
 )
 
@@ -110,7 +110,7 @@ def seat_view(index: IndexPort, principal_id: str) -> SeatView:
     tasks: dict[str, set[str]] = {}
     explicit_inputs: list[str] = []
     for assignment in assignments:
-        caps = assignment.body.get("capabilities") or ASSIGNMENT_CAPABILITIES
+        caps = assignment_capabilities(assignment)
         tasks.setdefault(assignment.parent_id or "", set()).update(caps)
         explicit_inputs.extend(i for i in assignment.body.get("inputs") or () if isinstance(i, str))
 

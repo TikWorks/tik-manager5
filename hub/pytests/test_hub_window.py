@@ -167,12 +167,21 @@ def test_edit_task_renames_and_changes_categories(window, project, dialogs):
 
         picker = next(w for w in dialog.findChildren(CategoryPicker))
         for box, _id, _deleted in picker.boxes:
-            if box.text() == "Rig":
+            if picker.name_of(box) == "Rig":
                 box.setChecked(False)
         picker.new_name.setText("Groom")
         picker._add_typed()
 
-    dialogs.answers = [{"name": "rigging", "_before": untick_rig_add_groom}]
+    # Rig holds works: a second dialog asks before removing it (TM5-158), answered No first.
+    dialogs.answers = [{"name": "rigging", "_before": untick_rig_add_groom}, None]
+    window.edit_node(task)
+    window.settle()
+    asked = dialogs.seen[-1]
+    assert "Remove categories with works?" in asked.windowTitle()
+    edit = dialogs.seen[-2]
+    assert "Nothing was saved" in edit.problem.text()
+    assert next(n for n in window.nodes if n["id"] == task["id"])["label"] == "rig"
+    dialogs.answers = [{"name": "rigging", "_before": untick_rig_add_groom}, {}]
     window.edit_node(task)
     window.settle()
     renamed = next(n for n in window.nodes if n["id"] == task["id"])
@@ -333,6 +342,49 @@ def test_dependencies_show_who_is_behind(window, project, qtbot):
     assert window.works_panel.selected_work()["id"] == info["layout_work_id"]
 
 
+def test_all_dependencies_list_every_version_and_copy_their_files(window, project, qtbot):
+    """TM5-175: the closure tab lists every dependency once; Copy file list puts every
+    file the version and its dependencies need on the clipboard."""
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QPushButton
+
+    from tik_manager5_hub.views.dependencies_dialog import DependenciesDialog
+
+    root, info = project
+    assert window.open_project(str(root))
+    window.settle()
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    shown = []
+
+    def capture(self_):
+        shown.append(self_)
+        qtbot.waitUntil(lambda: self_.all.result is not None, timeout=10000)
+
+    original = DependenciesDialog.exec
+    DependenciesDialog.exec = capture
+    try:
+        window.details.findChild(QPushButton, "dependencies").click()
+    finally:
+        DependenciesDialog.exec = original
+    (dialog,) = shown
+    assert dialog.tabs.tabText(2) == "All dependencies"
+    tab = dialog.all
+    assert tab.tree.topLevelItemCount() == 1
+    model = tab.tree.topLevelItem(0)
+    assert model.text(0) == "model_Model_main (Model)" and model.text(2) == "v001"
+    assert model.text(3) == "2" and model.text(4) == "behind v002"
+    assert [model.child(i).text(0) for i in range(model.childCount())] == ["cache", "preview"]
+    assert tab.summary.text().startswith("Depends on 1 version in all, 2 files")
+    assert tab.copy.isEnabled() and not tab.problems.isVisible()
+    tab.copy.click()
+    lines = QGuiApplication.clipboard().text().splitlines()
+    assert len(lines) == 5  # the layout's source, preview and review, the model's two
+    assert all(line.startswith(str(root)) for line in lines)
+    assert lines[-2].replace("\\", "/").endswith("hero.abc")
+    assert tab.summary.text() == "Copied 5 file paths to the clipboard."
+
+
 def test_play_preview_offers_each_camera_video_first(window, project):
     from PySide6.QtWidgets import QPushButton
 
@@ -413,3 +465,14 @@ def test_publish_snapshot_from_the_details(window, project, dialogs):
         published["record"]["body"]["snapshot"]["source"] == version["record"]["body"]["scene_path"]
     )
     assert window.status_text.text().endswith(f"as a snapshot of v{version['number']:03d}.")
+
+
+def test_moving_live_back_is_called_a_rollback():
+    from tik_manager5_hub.views.access_gate import action_for, live_action_text
+
+    older = {"number": 3, "number_text": "v003", "live_number": 5}
+    newer = {"number": 6, "number_text": "v006", "live_number": 5}
+    assert live_action_text(older) == "Roll back to v003"
+    assert live_action_text(newer) == "Make v006 live"
+    assert action_for("Roll back to v003") == "set_live_publish_version"
+    assert action_for("Make v006 live") == "set_live_publish_version"

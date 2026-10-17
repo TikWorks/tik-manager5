@@ -25,6 +25,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from tik_manager5.core import forms
+
 __all__ = [
     "METADATA",
     "ResolvedPluginSettings",
@@ -69,9 +71,31 @@ class Setting:
     #: The metadata key this setting takes its value from, when the record's metadata
     #: (project, subproject or task) sets it. Only declared bindings apply.
     from_metadata: str = ""
+    #: The form rules every declared form shares (``tik_manager5.core.forms``, TM5-165):
+    #: ``Setting(5, minimum=1, maximum=10)``; ``visible_if={"key": "format", "equals":
+    #: "video"}`` names a sibling setting of the same group.
+    minimum: float | None = None
+    maximum: float | None = None
+    decimals: int | None = None
+    placeholder: str = ""
+    required: bool = False
+    visible_if: Any = None
+
+    @property
+    def rules(self) -> forms.Rules:
+        return forms.rules_from(
+            minimum=self.minimum,
+            maximum=self.maximum,
+            decimals=self.decimals,
+            placeholder=self.placeholder,
+            required=self.required,
+            visible_if=self.visible_if,
+        )
 
     def accepts(self, value: Any) -> bool:
         if self.choices and value not in self.choices:
+            return False
+        if self.rules.problem(value):
             return False
         if self.type is None or self.type not in _TYPES:
             return True

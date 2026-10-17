@@ -54,7 +54,13 @@ class FakeCmds:
         self._log("dirmap", (), kwargs)
 
     def add_node(self, name, node_type="transform", referenced=False):
-        self.nodes[name] = {"type": node_type, "referenced": referenced, "attrs": {}}
+        # As Maya: a reference node is created locked.
+        self.nodes[name] = {
+            "type": node_type,
+            "referenced": referenced,
+            "attrs": {},
+            "locked": node_type == "reference",
+        }
 
     # -- file --------------------------------------------------------------
     def file(self, *args, **kwargs):
@@ -82,6 +88,9 @@ class FakeCmds:
             self.add_node(ns + ":geo", referenced=True)
             return [ns + ":geo"]
         if kwargs.get("loadReference") or kwargs.get("removeReference"):
+            return None
+        if "modified" in kwargs:
+            self.modified = kwargs["modified"]
             return None
         if kwargs.get("exportSelected"):
             Path(args[0]).write_text("//Maya selection")
@@ -130,7 +139,9 @@ class FakeCmds:
     def setAttr(self, plug, *value, **kwargs):  # noqa: N802
         self._log("setAttr", (plug, *value), kwargs)
         if plug in self.render_globals:
+            # As Maya: any setAttr dirties the scene, even with the value it had.
             self.render_globals[plug] = value[0]
+            self.modified = True
             return
         node, attr = plug.split(".")
         slot = self.nodes[node]["attrs"][attr]
@@ -144,7 +155,14 @@ class FakeCmds:
 
     def addAttr(self, node, longName, dataType):  # noqa: N802, N803
         assert dataType == "string"
+        if self.nodes[node].get("locked"):
+            raise RuntimeError(f"'{node}' is locked so attributes may not be added to it.")
         self.nodes[node]["attrs"][longName] = [None, False]
+
+    def lockNode(self, node, query=False, lock=None):  # noqa: N802
+        if query:
+            return [self.nodes[node].get("locked", False)]
+        self.nodes[node]["locked"] = lock
 
     def attributeQuery(self, attr, node, exists):  # noqa: N802
         return attr in self.nodes[node]["attrs"]
@@ -272,6 +290,22 @@ def test_thumbnail_playblasts_current_frame(maya, tmp_path):
     assert cmds.render_globals["defaultRenderGlobals.imageFormat"] == 32
 
 
+def test_thumbnail_keeps_a_saved_scene_unmodified(maya, tmp_path):
+    """The thumbnail is taken right after a save: setting the render globals' image
+    format (and putting it back) must not leave the just-saved scene dirty."""
+    cmds, _ = maya
+    cmds.modified = False
+    assert MayaHandler().capture_thumbnail(str(tmp_path / "t.jpg"), 220, 124)
+    assert cmds.modified is False
+
+
+def test_thumbnail_keeps_unsaved_changes_flagged(maya, tmp_path):
+    cmds, _ = maya
+    cmds.modified = True
+    assert MayaHandler().capture_thumbnail(str(tmp_path / "t.jpg"), 220, 124)
+    assert cmds.modified is True
+
+
 def test_thumbnail_skipped_in_batch(maya, tmp_path):
     cmds, _ = maya
     cmds.batch = True
@@ -291,6 +325,8 @@ def test_stamps_round_trip(maya, tmp_path):
 
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionId"] == ["pub-rig", True]
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["4", True]
+    # Maya's reference node is locked; the stamp goes on and the node is locked again.
+    assert cmds.nodes["rigRN"]["locked"] is True
     assert handler.read_input_stamps() == ["pub-rig", "pub-set"]
     assert sorted(handler.iter_input_stamps()) == [
         ("pub-rig", 4, "rigRN"),
@@ -403,7 +439,8 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
 
     result = session.new_work(project["category"].id, "main", "from maya")
     assert result.ok, result.message
-    assert result.details == [
+    # The quick checks' line (TM5-108) depends on what the fake cmds can answer.
+    assert [d for d in result.details if " issue" not in d] == [
         "Set the Maya project to " + str(engine.project_root).replace("\\", "/"),
         "Set fps 24",
         "Set frame range 1001-1050",
@@ -427,7 +464,7 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
     cmds.ranges["animationEndTime"] = 1080.0
     result = session.increment_version("longer")
     assert result.ok, result.message
-    assert result.details == [
+    assert [d for d in result.details if " issue" not in d] == [
         "The scene runs at 30 fps; the project says 24 fps.",
         "The scene's frame range is 1001-1050 (animation 1001-1080); the project says "
         "1001-1050 (animation 1001-1050).",
@@ -436,7 +473,8 @@ def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
 
     # Opting out leaves the scene as it is.
     result = session.new_work(project["category"].id, "keep", apply_metadata=False)
-    assert result.ok and result.details == [] and mel.fps == 30.0
+    assert result.ok and mel.fps == 30.0
+    assert [d for d in result.details if " issue" not in d] == []
 
 
 def test_export_selection_keeps_the_open_scene(maya, tmp_path, monkeypatch):

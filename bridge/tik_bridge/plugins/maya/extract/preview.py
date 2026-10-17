@@ -73,7 +73,11 @@ class Preview(Extractor):
     uses_publish_version = False
     settings = {
         "cameras": Setting(
-            [], type="list", label="Cameras", help="Empty: every camera but the startup ones."
+            [],
+            type="list",
+            label="Cameras",
+            help="Empty: every camera but the startup ones.",
+            placeholder="Empty: every camera but the startup ones",
         ),
         "start_frame": Setting(
             None,

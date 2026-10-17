@@ -32,6 +32,11 @@ class StartPage(QWidget):
     new_project_requested = Signal()
     import_tm4_requested = Signal()
 
+    def show_side_card(self, card) -> None:
+        """A card beside "Open a project" (the first-run setup, TM5-161)."""
+        self.cards_row.insertWidget(1, card, 0, Qt.AlignmentFlag.AlignTop)
+        self.cards_row.insertSpacing(2, 16)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         outer = QVBoxLayout(self)
@@ -41,8 +46,9 @@ class StartPage(QWidget):
         card = QFrame()
         set_role(card, "panel")
         card.setFixedWidth(560)
-        row.addWidget(card)
+        row.addWidget(card, 0, Qt.AlignmentFlag.AlignTop)
         row.addStretch(1)
+        self.cards_row = row
         outer.addLayout(row)
         outer.addStretch(2)
 

@@ -31,6 +31,9 @@ from tik_manager5.store.port import Event, StorePort
 
 __all__ = [
     "ANNOTATION_FIELDS",
+    "MOVABLE_KINDS",
+    "logical_parent",
+    "ordered_children",
     "is_annotation_field",
     "IndexPort",
     "ProjectIndex",
@@ -38,6 +41,37 @@ __all__ = [
     "scene_key",
     "pick_scene_work_version",
 ]
+
+
+#: The kinds a ``parent`` annotation moves (TM5-171).
+MOVABLE_KINDS = ("subproject", "task")
+
+
+def logical_parent(index: IndexPort, record: Record, moved: bool = True) -> str | None:
+    """Where ``record`` sits in the tree: its ``parent`` annotation's id when it was moved
+    (and that record is known), else the parent it was created under. ``moved`` False
+    skips the annotation lookup for a record known never to have moved."""
+    if moved and record.kind in MOVABLE_KINDS:
+        value = index.value(record.id, "parent")
+        if isinstance(value, str) and value and value != record.id:
+            if index.find(value) is not None:
+                return value
+    return record.parent_id
+
+
+def ordered_children(
+    index: IndexPort, parent_id: str | None, records: list[Record]
+) -> list[Record]:
+    """Children in id order, except a task's categories, which follow its
+    ``category_order`` annotation (ids it lists first, in that order; the rest by id)."""
+    out = sorted(records, key=lambda r: r.id)
+    if parent_id is None or not any(r.kind == "category" for r in out):
+        return out
+    order = index.value(parent_id, "category_order")
+    if not isinstance(order, list) or not order:
+        return out
+    rank = {rid: i for i, rid in enumerate(order) if isinstance(rid, str)}
+    return sorted(out, key=lambda r: (rank.get(r.id, len(rank)), r.id))
 
 
 @dataclass(frozen=True)
@@ -92,6 +126,17 @@ class IndexPort(Protocol):
 
     def ancestors(self, record_id: str) -> list[Record]: ...
 
+    def parent_of(self, record_id: str) -> str | None:
+        """The record's logical parent: where a ``parent`` annotation moved it, else the
+        parent it was created under (TM5-171). ``children``, ``lineage`` and
+        ``ancestors`` follow it; paths on disk never do."""
+        ...
+
+    def folder_children(self, parent_id: str | None) -> list[Record]:
+        """Records created under ``parent_id`` (deleted ones and those moved away too):
+        the ones whose folders sit in its folder. Never annotations; by id."""
+        ...
+
     def value(self, target_id: str, field: str, default: Any = None) -> Any: ...
 
     def current(self, target_id: str, field: str) -> Record | None: ...
@@ -108,6 +153,12 @@ class IndexPort(Protocol):
         ...
 
     def notes(self, record_id: str) -> list[Record]: ...
+
+    def event_of(self, record_id: str) -> tuple[str, int | None]:
+        """(actor, seq) of the record's ``record.created`` event: the writer and its own
+        count, which order one writer's records. ``created_by@host`` and None when no
+        event names it (found by a scan)."""
+        ...
 
     def metadata_keys(self, target_id: str) -> list[str]:
         """Keys with at least one ``metadata.<key>`` annotation on the target, sorted. The
@@ -174,6 +225,8 @@ class ProjectIndex:
         # scene_key(scene_path) -> work version ids
         self._by_scene: dict[str, set[str]] = defaultdict(set)
         self._event_pos: dict[str, EventPos] = {}
+        # ids of records with a ``parent`` annotation (moved at least once, TM5-171)
+        self._moved: set[str] = set()
         self._cursor: dict[str, int] = {}
         self._pending: set[str] = set()
 
@@ -229,6 +282,8 @@ class ProjectIndex:
             field = record.body.get("field")
             if record.parent_id and is_annotation_field(field):
                 self._annotations[record.parent_id][field].append(record)
+                if field == "parent":
+                    self._moved.add(record.parent_id)
             return
         self._children[record.parent_id].append(record.id)
         if record.kind in ("work_version", "publish_version"):
@@ -263,17 +318,33 @@ class ProjectIndex:
     def children(
         self, parent_id: str | None, kind: str | None = None, *, include_deleted: bool = False
     ) -> list[Record]:
-        """Direct children (never annotations), in creation-id order."""
+        """Direct children (never annotations) under their logical parent, in creation-id
+        order (a task's categories in its ``category_order``)."""
         with self._lock:
-            ids = sorted(self._children.get(parent_id, ()))
+            ids = set(self._children.get(parent_id, ()))
+            moved = set(self._moved)
+        ids = {i for i in ids if i not in moved or self.parent_of(i) == parent_id}
+        ids |= {i for i in moved - ids if i in self._records and self.parent_of(i) == parent_id}
+        with self._lock:
             out = [self._records[i] for i in ids]
         out = [r for r in out if kind is None or r.kind == kind]
         if not include_deleted:
             out = [r for r in out if not self.is_deleted(r.id)]
-        return out
+        return ordered_children(self, parent_id, out)
+
+    def folder_children(self, parent_id: str | None) -> list[Record]:
+        with self._lock:
+            return [self._records[i] for i in sorted(self._children.get(parent_id, ()))]
+
+    def parent_of(self, record_id: str) -> str | None:
+        record = self.get(record_id)
+        with self._lock:
+            moved = record_id in self._moved
+        return logical_parent(self, record, moved)
 
     def lineage(self, record_id: str) -> list[str]:
-        """``record_id`` and its ancestors up to the root. Empty if the record is unknown."""
+        """``record_id`` and its logical ancestors up to the root. Empty if the record is
+        unknown."""
         chain: list[str] = []
         current: str | None = record_id
         while current is not None and current not in chain:
@@ -281,7 +352,9 @@ class ProjectIndex:
             if record is None:
                 break
             chain.append(current)
-            current = record.parent_id
+            with self._lock:
+                moved = current in self._moved
+            current = logical_parent(self, record, moved)
         return chain
 
     def ancestors(self, record_id: str) -> list[Record]:
@@ -375,6 +448,14 @@ class ProjectIndex:
     def notes(self, record_id: str) -> list[Record]:
         """Every note annotation (notes are a log, not a single value)."""
         return self.annotations(record_id, "note")
+
+    def event_of(self, record_id: str) -> tuple[str, int | None]:
+        record = self.get(record_id)
+        with self._lock:
+            pos = self._event_pos.get(record_id)
+        return annotation_actor(
+            record.created_by, record.host, (pos.actor, pos.seq) if pos else None
+        )
 
     def is_deleted(self, record_id: str) -> bool:
         return self.value(record_id, "deleted", False) is True

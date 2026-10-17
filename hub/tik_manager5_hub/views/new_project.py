@@ -120,9 +120,15 @@ class _Dialog(QDialog):
 class NewProjectDialog(_Dialog):
     """``created`` holds ``project.create``'s answer after Create Project."""
 
-    def __init__(self, api, parent_folder: str = "", parent=None, background=None):
-        super().__init__(parent, "New Project", "Create Project")
+    def __init__(
+        self, api, parent_folder: str = "", parent=None, background=None, adopt_folder: str = ""
+    ):
+        title = "Make This Folder a Project" if adopt_folder else "New Project"
+        super().__init__(parent, title, "Create Project")
         self.api = api
+        #: Set Project's "Make This Folder a Project" (TM5-158): this existing folder
+        #: becomes the project, its files staying where they are.
+        self.adopt_folder = adopt_folder
         self.background = background
         self.created: dict[str, Any] | None = None
         self.templates: list[dict[str, Any]] = []
@@ -131,9 +137,13 @@ class NewProjectDialog(_Dialog):
         self.setMinimumWidth(760)
         self.body.addWidget(
             _muted(
-                "A project is a folder named after it. Pick the structure it starts with: "
-                "TM4's templates, or your studio's. Or start it from a production tracker "
-                "project, which names, links and syncs it."
+                "The folder becomes the project. Pick the structure it starts with: TM4's "
+                "templates, or your studio's. Or start it from a production tracker "
+                "project, which links and syncs it."
+                if adopt_folder
+                else "A project is a folder named after it. Pick the structure it starts "
+                "with: TM4's templates, or your studio's. Or start it from a production "
+                "tracker project, which names, links and syncs it."
             )
         )
         source = QHBoxLayout()
@@ -159,7 +169,16 @@ class NewProjectDialog(_Dialog):
         self.name = QLineEdit()
         self.name.setPlaceholderText("e.g. Spring Short")
         self.body.addWidget(self.name)
-        self.body.addWidget(_section("Goes in"))
+        if adopt_folder:
+            self.body.addWidget(
+                _muted(
+                    "Its files stay where they are: Tik Manager adds its .tik folder and the "
+                    "structure you pick. Works are not made from the files; New Work from "
+                    "File brings them in."
+                )
+            )
+        goes_in = _section("Goes in")
+        self.body.addWidget(goes_in)
         row = QHBoxLayout()
         self.parent_folder = QLineEdit(parent_folder)
         self.parent_folder.setPlaceholderText("The folder your projects live in")
@@ -168,6 +187,10 @@ class NewProjectDialog(_Dialog):
         row.addWidget(self.parent_folder, 1)
         row.addWidget(browse)
         self.body.addLayout(row)
+        if adopt_folder:
+            for widget in (goes_in, self.parent_folder, browse):
+                widget.hide()
+            self.name.setText(os.path.basename(os.path.normpath(adopt_folder)))
         card = QFrame()
         set_role(card, "card")
         inner = QVBoxLayout(card)
@@ -211,24 +234,46 @@ class NewProjectDialog(_Dialog):
         structure.addWidget(preview, 1)
         self.body.addLayout(structure)
 
-        self.body.addWidget(_section("Project settings (optional)"))
+        self.body.addWidget(_section("Project metadata (optional)"))
         self.body.addWidget(
             _muted(
-                "TM4's project settings, set as project metadata: every subproject and task "
-                "inherits them. Leave a box empty to set nothing; Project Metadata changes "
-                "them later."
+                "Every key the studio defines (TM4's project settings and the rest). Tick one "
+                "to set it on the project: every subproject and task inherits it. Project "
+                "Metadata changes them later."
             )
         )
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
         self.settings: dict[str, QLineEdit] = {}
-        for column, (key, label, placeholder) in enumerate(PROJECT_SETTINGS):
-            grid.addWidget(_muted(label, wrap=False), 0, column)
+        self.enabled: dict[str, QCheckBox] = {}
+        holder = QWidget()
+        grid = QGridLayout(holder)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(4)
+        for index, (key, kind, default) in enumerate(self._metadata_keys()):
+            row_at, column = divmod(index, 2)
+            box = QCheckBox(key)
+            box.setObjectName(f"enable_{key}")
+            box.setToolTip(f"Set {key} on the project ({kind})")
             edit = QLineEdit()
-            edit.setPlaceholderText(placeholder)
+            edit.setObjectName(f"value_{key}")
+            edit.setPlaceholderText(default)
+            edit.setEnabled(False)
+            box.toggled.connect(edit.setEnabled)
+            # Typing in a box ticks it: what is typed is what gets set.
+            edit.textChanged.connect(lambda text, b=box: b.setChecked(bool(text) or b.isChecked()))
+            grid.addWidget(box, row_at, column * 2)
+            grid.addWidget(edit, row_at, column * 2 + 1)
             self.settings[key] = edit
-            grid.addWidget(edit, 1, column)
-        self.body.addLayout(grid)
+            self.enabled[key] = box
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(holder)
+        scroll.setMinimumHeight(min(150, 30 * max(1, (len(self.settings) + 1) // 2)))
+        self.body.addWidget(scroll)
+        self._add_studio_choice()
 
         self.name.textChanged.connect(self.recheck)
         self.parent_folder.textChanged.connect(self.recheck)
@@ -236,6 +281,63 @@ class NewProjectDialog(_Dialog):
         self._load_templates()
         self.set_tracker_source(None)
         self.recheck()
+
+    # -- studio (the studio lock, TM5-122) --------------------------------------------------
+
+    def _add_studio_choice(self) -> None:
+        """Bind the project to the user's studio (on by default), or make it personal."""
+        try:
+            studio = self.api.raw("studio.show")
+        except HubError:
+            studio = None
+        self.studio = studio if studio and studio.get("exists") else None
+        self.studio_bind = QCheckBox("")
+        self.studio_bind.setChecked(True)
+        if self.studio is None:
+            self.studio_bind.hide()
+            return
+        name = self.studio.get("name") or "the studio"
+        self.body.addWidget(_section("Studio"))
+        self.studio_bind.setText(f"Bind to {name} ({self.studio.get('short_uid', '')})")
+        self.studio_bind.setToolTip(
+            f"The project uses {name}'s settings, people and roles on every machine, and "
+            f"{name} lists it as one of its projects. A machine that does not know {name} "
+            "opens it read-only. Untick it for a personal project (TM4's unrestricted)."
+        )
+        self.body.addWidget(self.studio_bind)
+
+    def _metadata_keys(self) -> list[tuple[str, str, str]]:
+        """``(key, type, default text)`` of every metadata key the studio defines (the
+        merged definitions: built in, then the studio's), TM4's project settings first."""
+        from tik_manager5.core import metadata as md
+
+        try:
+            found = self.api.raw("settings.get", handle=None)
+            items = [i for i in found.get("items", []) if i.get("section") == "metadata"]
+        except HubError:
+            items = []
+        rows = []
+        for item in items:
+            value = item.get("value") if isinstance(item.get("value"), dict) else {}
+            kind = str(value.get("type") or "string")
+            try:
+                default = md.format_value(value.get("default"), kind)
+            except Exception:  # noqa: BLE001 - only a placeholder
+                default = ""
+            rows.append((str(item["key"]), kind, default))
+        if not rows:
+            rows = [(key, "", placeholder) for key, _label, placeholder in PROJECT_SETTINGS]
+        first = [k for k, _l, _p in PROJECT_SETTINGS]
+        rows.sort(key=lambda r: first.index(r[0]) if r[0] in first else len(first))
+        return rows
+
+    def set_metadata_text(self, key: str, text: str) -> None:
+        """Put ``text`` in a key's box and tick it (a template's or tracker's value)."""
+        edit, box = self.settings.get(key), self.enabled.get(key)
+        if edit is None or box is None:
+            return
+        edit.setText(text)
+        box.setChecked(bool(text))
 
     # -- production tracker --------------------------------------------------------------
 
@@ -279,7 +381,7 @@ class NewProjectDialog(_Dialog):
         for key, value in (project.get("metadata") or {}).items():
             edit = self.settings.get(key)
             if edit is not None and not edit.text().strip():
-                edit.setText(str(value))
+                self.set_metadata_text(key, str(value))
 
     # -- templates -----------------------------------------------------------------------
 
@@ -330,8 +432,8 @@ class NewProjectDialog(_Dialog):
         self.template_settings.setText(" · ".join(bits))
         self.template_settings.setVisible(bool(bits))
         # The template's values start in the boxes, as TM4's New Project showed them.
-        for key, edit in self.settings.items():
-            edit.setText(str(metadata.get(key, "")))
+        for key in self.settings:
+            self.set_metadata_text(key, str(metadata.get(key, "")))
         parents: dict[int, QTreeWidgetItem] = {}
         for row in template.get("preview", []):
             depth = int(row.get("depth", 0))
@@ -372,10 +474,11 @@ class NewProjectDialog(_Dialog):
     def check(self) -> dict[str, Any] | None:
         """``project.check_new`` for what is typed, or None when nothing is typed yet."""
         name, parent = self.name.text().strip(), self.parent_folder.text().strip()
-        if not name or not parent:
+        if not name or not (parent or self.adopt_folder):
             return None
+        params = {"folder": self.adopt_folder} if self.adopt_folder else {}
         try:
-            return self.api.raw("project.check_new", parent_folder=parent, name=name)
+            return self.api.raw("project.check_new", parent_folder=parent, name=name, **params)
         except HubError as exc:
             return {"ok": False, "problem": exc.message, "project_root": None}
 
@@ -397,7 +500,16 @@ class NewProjectDialog(_Dialog):
         if not self.ok_button.isEnabled():
             return
         template = self.selected_template()
-        metadata = {key: edit.text().strip() for key, edit in self.settings.items()}
+        # A ticked key is set; an unticked one is left out, or typed empty to drop the
+        # template's value of it.
+        metadata = {
+            key: (edit.text().strip() if self.enabled[key].isChecked() else "")
+            for key, edit in self.settings.items()
+        }
+        metadata = {
+            k: v for k, v in metadata.items() if v or k in ((template or {}).get("metadata") or {})
+        }
+        extra = {"folder": self.adopt_folder} if self.adopt_folder else {}
         self.ok_button.setEnabled(False)
         self.setCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -407,6 +519,7 @@ class NewProjectDialog(_Dialog):
                 name=self.name.text().strip(),
                 template=template["id"] if template else None,
                 metadata=metadata,
+                personal=self.studio is not None and not self.studio_bind.isChecked(),
                 tracker=None
                 if self.tracker_source is None
                 else {
@@ -415,6 +528,7 @@ class NewProjectDialog(_Dialog):
                     "project_id": self.tracker_source["project"]["id"],
                     "drives_structure": self.tracker_owns.isChecked(),
                 },
+                **extra,
             )
         except HubError as exc:
             self.show_problem(exc.message)
@@ -427,35 +541,61 @@ class NewProjectDialog(_Dialog):
 
 # Save as Template --------------------------------------------------------------------------
 def save_as_template(window) -> str | None:
-    """TM4's Set Project as A Structure Template, for the open project. The status line to
-    show afterwards, or None when cancelled."""
+    """TM4's Set Project as A Structure Template, for the open project, saved for Me or the
+    Studio (TM5-164). The status line to show afterwards, or None when cancelled."""
     project = getattr(window, "_project_name", "") or "the project"
+    try:
+        studio_folder = window.api.raw("project.templates").get("studio_folder")
+    except Exception:  # listing never stops a save for oneself
+        studio_folder = None
     dialog = FormDialog(
         window,
         "Save as Template",
-        f"Saves the subprojects of {project} (names, types and their metadata) and its "
-        "project metadata as a structure template. New Project offers it from then on.",
+        f"Saves {project}'s subprojects, tasks with their categories, metadata and project "
+        "settings as a structure template. New Project offers it from then on.",
         action="Save",
     )
     dialog.add_text("name", "Template name", f"{project} structure", "e.g. Studio Show")
     dialog.add_text("description", "Description", "", "One line, shown in New Project")
+    choices = [("Me: my templates folder", "user")]
+    if studio_folder:
+        choices.append(("Studio: everyone in the studio", "studio"))
+    scope = dialog.add_choice("scope", "Save for", choices, "user")
+    scope.setEnabled(len(choices) > 1)
+    if not studio_folder:
+        scope.setToolTip("Pick a studio folder under Settings > User > General to share them.")
+    keep = dialog.add_check("keep_tasks", "Keep the tasks and project settings", True)
+    keep.setToolTip("Off: only the subprojects and metadata, as TM4 saved them.")
     overwrite = dialog.add_check("overwrite", "Replace a template with the same name")
-    dialog.add_hint(
-        "hint",
-        "Tasks are not kept, as in TM4: a project made from it gets the main task with every "
-        "category.",
-    )
+    hint = dialog.add_hint("hint", "")
+
+    def explain(*_args):
+        where = studio_folder if scope.currentData() == "studio" else "your templates folder"
+        text = f"Saved in {where}."
+        if scope.currentData() == "studio":
+            text += " Saving for the studio needs the right to configure it."
+        if not keep.isChecked():
+            text += " A project made from it gets the main task with every category."
+        hint.setText(text)
+
+    scope.currentIndexChanged.connect(explain)
+    keep.toggled.connect(explain)
+    explain()
     dialog.validate = lambda d: "" if d.value("name").strip() else "Give it a name."
     dialog.apply = lambda d: window.api.call(
         "project.save_template",
         name=d.value("name").strip(),
         description=d.value("description").strip(),
         overwrite=overwrite.isChecked(),
+        scope=scope.currentData(),
+        keep_tasks=keep.isChecked(),
+        keep_settings=keep.isChecked(),
     )
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
     path = (dialog.result_value or {}).get("path", "")
-    return f"Saved the template {dialog.value('name').strip()} to {path}"
+    whose = " for the studio" if scope.currentData() == "studio" else ""
+    return f"Saved the template {dialog.value('name').strip()}{whose} to {path}"
 
 
 # Import TM4 Project ------------------------------------------------------------------------
@@ -617,7 +757,7 @@ class ImportTM4Dialog(_Dialog):
         row.setSpacing(8)
         error = problem.get("severity") == "error"
         badge = QLabel("left out" if error else "warning")
-        set_role(badge, "badge-deleted" if error else "badge-promoted")
+        set_role(badge, "badge-deleted" if error else "badge-warning")
         badge.setAlignment(Qt.AlignmentFlag.AlignTop)
         row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
         text = QVBoxLayout()
@@ -698,4 +838,7 @@ class ImportTM4Dialog(_Dialog):
         created = (self.imported or {}).get("created") or {}
         parts = [_counted(n, k) for k, n in created.items() if n]
         name = os.path.basename(os.path.normpath(self.project_root))
-        return f"Imported {name}: {', '.join(parts) or 'nothing new'}"
+        text = f"Imported {name}: {', '.join(parts) or 'nothing new'}"
+        # Bound to the studio of its TM4 commons, personal, or what to do (TM5-126).
+        studio = str((self.imported or {}).get("studio") or "")
+        return f"{text}. {studio[:1].upper()}{studio[1:]}." if studio else text

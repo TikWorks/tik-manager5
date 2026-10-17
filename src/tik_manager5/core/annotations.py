@@ -32,6 +32,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from tik_manager5.core.ids import is_id
 from tik_manager5.core.metadata import is_metadata_field
 from tik_manager5.core.settings import is_setting_field
 
@@ -51,6 +52,11 @@ __all__ = [
     "is_tracker_field",
     "tracker_of",
     "tracker_field",
+    "INPUT_FIELD_PREFIX",
+    "INPUT_STATES",
+    "input_field",
+    "input_of",
+    "is_input_field",
 ]
 
 #: The fields an annotation sets; ``metadata.<key>`` (one metadata value) is one too.
@@ -68,6 +74,29 @@ ANNOTATION_FIELDS = frozenset(
         "purged",
         "thumbnail",
         "preview",
+        # The studio lock (decision 0013): a project's binding, a studio's release of it.
+        "studio",
+        "released",
+        # Studio people (decision 0013): their OS logins, contact and older ids.
+        "login",
+        "email",
+        "initials",
+        "aliases",
+        "restricted",
+        "acknowledged",
+        # Who promoted or set live which publish version, before the pointer moved (TM5-125).
+        "promoted",
+        "live_set",
+        # The TM4 commons a studio was imported from (TM5-126).
+        "tm4_commons",
+        # Moving a subproject or task (TM5-171): its logical parent's id. Files never move.
+        "parent",
+        # A task's categories in the order the hub shows them: a list of category ids.
+        "category_order",
+        "storage",
+        "sync_request",
+        "hooks",
+        "checks",
     }
 )
 
@@ -76,8 +105,41 @@ ANNOTATION_FIELDS = frozenset(
 #: ``scene_sha256`` (a work version's scene hash after a save over it, TM5-106) by ``Engine.save``;
 #: ``purged`` (the files a purge removed from disk, TM5-148) by ``tik_manager5.engine.purge``;
 #: ``thumbnail`` (a replaced thumbnail, TM5-151) by ``tik_manager5.engine.thumbnails``;
-#: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``.
-RESERVED_ANNOTATION_FIELDS = frozenset({"ingest", "scene_sha256", "purged", "thumbnail", "preview"})
+#: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``;
+#: ``storage`` (where a localized version's file is, decision 0014) by
+#: ``tik_manager5.localization``; ``hooks`` (what the post hooks did with a work version
+#: or publish version, TM5-170) by
+#: the engine after a save or publish; ``checks`` (the fast validators' results after a
+#: save, TM5-108) by ``Engine.record_checks``.
+#: ``studio`` (a project's binding) by ``Engine.bind_studio`` and ``create_project``;
+#: ``released`` (a studio letting a project go) by ``Studio.release`` (decision 0013).
+#: The person fields (``login``, ``email``, ``initials``, ``aliases``, ``restricted``) by
+#: ``tik_manager5.engine.people``, which checks that names and logins stay unique.
+#: ``promoted`` and ``live_set`` (who moved a publish's pointers) by
+#: ``tik_manager5.engine.publishing``.
+RESERVED_ANNOTATION_FIELDS = frozenset(
+    {
+        "ingest",
+        "scene_sha256",
+        "purged",
+        "thumbnail",
+        "preview",
+        "studio",
+        "released",
+        "login",
+        "email",
+        "initials",
+        "aliases",
+        "restricted",
+        "acknowledged",
+        "promoted",
+        "live_set",
+        "tm4_commons",
+        "hooks",
+        "checks",
+        "storage",
+    }
+)
 
 #: A submission's states in the studio's inbox, in the order they usually come
 #: (decision 0007). ``rejected`` and ``live`` are final.
@@ -113,15 +175,47 @@ def tracker_field(name: str) -> str:
     return field
 
 
+#: ``input.<record id>`` on a work version records an ingest made through Tik Manager into
+#: its scene, or a removal of one (TM5-175, ``tik_manager5.engine.ingests``): its value is
+#: ``{state: "in" | "removed", route, mode?, role?}``, and the latest change wins per input.
+INPUT_FIELD_PREFIX = "input."
+
+#: The states of an ``input.<id>`` annotation: brought in, or taken out of the scene.
+INPUT_STATES = ("in", "removed")
+
+
+def input_of(field: object) -> str | None:
+    """The record id of an ``input.<id>`` field, else None."""
+    if isinstance(field, str) and field.startswith(INPUT_FIELD_PREFIX):
+        record_id = field[len(INPUT_FIELD_PREFIX) :]
+        if is_id(record_id):
+            return record_id
+    return None
+
+
+def is_input_field(field: object) -> bool:
+    return input_of(field) is not None
+
+
+def input_field(record_id: str) -> str:
+    """The annotation field of one input: ``input.<record id>``."""
+    field = INPUT_FIELD_PREFIX + str(record_id)
+    if input_of(field) is None:
+        raise ValueError(f"{record_id!r} is not a record id")
+    return field
+
+
 def is_annotation_field(field: object) -> bool:
     """One of ``ANNOTATION_FIELDS``, ``metadata.<key>`` (one metadata value; see
-    ``tik_manager5.core.metadata``), ``tracker.<name>`` (a production tracker link) or
-    ``setting.<section>.<key>`` (a project or studio setting; ``tik_manager5.core.settings``)."""
+    ``tik_manager5.core.metadata``), ``tracker.<name>`` (a production tracker link),
+    ``setting.<section>.<key>`` (a project or studio setting; ``tik_manager5.core.settings``)
+    or ``input.<record id>`` (an ingest into a work version, TM5-175)."""
     return (
         field in ANNOTATION_FIELDS
         or is_metadata_field(field)
         or is_tracker_field(field)
         or is_setting_field(field)
+        or is_input_field(field)
     )
 
 

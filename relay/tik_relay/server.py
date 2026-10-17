@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -40,6 +41,10 @@ LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 _MAX_TEXT = 200
 _PATH = re.compile(r"^/v1/([a-z]+)$")
+#: How long a refused request's unread body is waited for, per read, and how far past
+#: the largest body allowed it is read before the connection closes anyway.
+_DRAIN_SECONDS = 0.5
+_DRAIN_MARGIN = 64 * 1024
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -319,11 +324,33 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
     def _error(self, err: RelayRequestError) -> None:
         self._send(err.status, {"error": err.code, "message": err.message})
+
+    def _drain(self) -> None:
+        """Read and drop what the client still sends, then let the connection close.
+
+        Windows resets a connection closed with unread bytes in it, and the client then
+        loses the answer just sent. So the answer is flushed, the sending side shut, and
+        the rest read for a moment: never more than the largest body plus a margin, nor
+        longer than ``_DRAIN_SECONDS`` per read."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(_DRAIN_SECONDS)
+            budget = protocol.MAX_BODY + _DRAIN_MARGIN
+            while budget > 0:
+                chunk = self.connection.recv(min(65536, budget))
+                if not chunk:
+                    break
+                budget -= len(chunk)
+        except OSError:
+            pass  # the client is gone or slow: nothing more to do
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib name
         if self.path == "/v1/health":
@@ -335,12 +362,17 @@ class _Handler(BaseHTTPRequestHandler):
         self._error(RelayRequestError(HTTPStatus.NOT_FOUND, "not_found", "no such path"))
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib name
+        self._body_read = False
         try:
             self._send(HTTPStatus.OK, self._post())
         except RelayRequestError as err:
-            if err.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
+            if not self._body_read:
+                # The body is still in the connection: it cannot be reused, or the body
+                # would be read as the next request.
                 self.close_connection = True
             self._error(err)
+            if not self._body_read:
+                self._drain()
         except Exception:  # pragma: no cover - a bug; never leak a traceback
             LOG.exception("relay request failed")
             self._error(
@@ -363,6 +395,7 @@ class _Handler(BaseHTTPRequestHandler):
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "too_large", "request body too large"
             )
         raw = self.rfile.read(length)
+        self._body_read = True
         project_id = self.headers.get(protocol.PROJECT_HEADER, "")
         secret = self.server.db.secret(project_id) if project_id else None
         # Unknown project and bad signature answer alike: no probing for project ids.

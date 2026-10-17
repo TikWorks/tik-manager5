@@ -10,6 +10,7 @@ from tik_manager5.plugins import ValidationResult, Validator
 
 class Fps(Validator):
     name = "fps"
+    fast = True  # runs after every save too (TM5-108)
     label = "FPS"
     dcc = "nuke"
 
