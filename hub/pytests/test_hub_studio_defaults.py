@@ -4,13 +4,14 @@ read live, with the user's own on top; an emptied bookmark list stays empty."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 
 import pytest
 from PySide6.QtWidgets import QDialog
 
 from tik_manager5.engine.settings import UserSettings, projects_root_key
-from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.settings import HubSettings, _key
 from tik_manager5_hub.studio_defaults import load_studio_defaults, viewers
 from tik_manager5_hub.views import project_dialog as pd
 from tik_manager5_hub.views.settings_dialog import SettingsDialog
@@ -41,8 +42,12 @@ def test_hub_json_tells_unset_bookmarks_from_emptied_ones(tmp_path):
         {"path": "/p/show", "project_id": "019a"},
         {"path": "/p/film", "project_id": ""},
     ]
-    settings.project_ids = {"/mnt/show": "019a"}  # opened here at another mount
-    assert settings.effective_bookmarks() == ["/mnt/show", "/p/film"]
+    settings.project_ids = {_key("/mnt/show"): "019a"}  # opened here at another mount
+    # Paths come back as this OS writes them.
+    assert settings.effective_bookmarks() == [
+        os.path.normpath("/mnt/show"),
+        os.path.normpath("/p/film"),
+    ]
 
     # The first change starts from the studio's list; emptied, it stays empty.
     settings.remove_bookmark("/mnt/show")
@@ -54,7 +59,7 @@ def test_hub_json_tells_unset_bookmarks_from_emptied_ones(tmp_path):
     again.studio_bookmarks = settings.studio_bookmarks
     assert again.effective_bookmarks() == []
     again.inherit_bookmarks()
-    assert again.effective_bookmarks() == ["/mnt/show", "/p/film"]
+    assert again.effective_bookmarks() == [os.path.normpath(p) for p in ("/mnt/show", "/p/film")]
     # Before TM5-172 a non-empty list was the user's own.
     path.write_text(json.dumps({"bookmarks": ["/mine"]}))
     assert HubSettings.load(path).bookmarks_set
@@ -90,7 +95,7 @@ def test_set_project_starts_in_the_studios_root_with_its_bookmarks(
 
 
 def test_studio_pages_set_viewers_and_projects_for_everyone(qtbot, window, studio):
-    window.settings.project_ids = {"/p/show": "019a"}
+    window.settings.project_ids = {_key("/p/show"): "019a"}  # as remember_project keys it
     dialog = SettingsDialog(window.api, window.settings, parent=window, page="studio/projects")
     qtbot.addWidget(dialog)
     page = dialog.pages["studio/projects"]

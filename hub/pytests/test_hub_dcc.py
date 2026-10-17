@@ -423,7 +423,7 @@ def test_scene_inventory_updates_an_old_input(maya_window, qtbot, monkeypatch):
     window.details.findChild(QPushButton, "reference:cache").click()
     window.settle()
     qtbot.waitUntil(lambda: "reference" in (runtime / "maya.log").read_text(), timeout=10000)
-    assert "v001/hero.abc" in (runtime / "maya.log").read_text()
+    assert "v001/hero.abc" in (runtime / "maya.log").read_text().replace("\\", "/")
     qtbot.waitUntil(lambda: window.dcc_bar.inventory.text() == "1 update", timeout=10000)
 
     seen = []
@@ -636,7 +636,8 @@ def test_save_new_work_picks_where_and_previews_the_path(maya_window, dialogs):
     window.settle()
     assert "v001 of a new work, anim_Animation_pickers" in seen["start"]
     assert "File: anim_Animation_pickers_v001.ma" in seen["start"]
-    assert "In: " in seen["start"] and "/anim/Animation/maya/" in seen["start"]
+    # The path shows as the OS writes it: backslashes on Windows.
+    assert "In: " in seen["start"] and "/anim/Animation/maya/" in seen["start"].replace("\\", "/")
     assert f"{layout_task['name']}_{layout['name']}_pickers_v001.ma" in seen["moved"]
     work = window.works_panel.selected_work()
     assert work["parent_id"] == layout["id"]
@@ -670,6 +671,7 @@ def test_works_menus_follow_the_tab_and_the_dcc(maya_window):
 def test_a_hub_the_dcc_opened_closes_when_the_dcc_dies(qtbot, settings, tmp_path):
     """A Maya that crashes or is killed takes its hub with it (TM5-44): the hub notices
     the process is gone instead of showing "Maya" as connected forever."""
+    import os
     import subprocess
     import sys
 
@@ -679,12 +681,21 @@ def test_a_hub_the_dcc_opened_closes_when_the_dcc_dies(qtbot, settings, tmp_path
 
     runtime = tmp_path / "maya-runtime"
     runtime.mkdir()
+    # A Windows venv's python.exe is a launcher running the real interpreter as a child:
+    # that child is the stand-in DCC, with its own pid, and killing the launcher leaves it
+    # running. Start the base interpreter, with this environment's packages.
+    import site
+
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    env = _env()
+    if python != sys.executable:
+        env["PYTHONPATH"] = os.pathsep.join([*site.getsitepackages(), env.get("PYTHONPATH", "")])
     process = subprocess.Popen(
-        [sys.executable, str(SAMPLE), "maya", str(runtime)],
+        [python, str(SAMPLE), "maya", str(runtime)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
-        env=_env(),
+        env=env,
     )
     assert process.stdout.readline()
     api = connect_dcc(str(runtime))
