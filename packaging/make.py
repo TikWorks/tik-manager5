@@ -6,12 +6,13 @@ Development (a ``.venv`` at the repository root, made by ``dev``):
 
     dev              make .venv (or reuse it) and install what is missing: the engine, the
                      dev tools, PySide6 and pytest-qt; every job below then uses it
-    shell            open a new shell with .venv active (exit to leave)
+    shell            open a new shell with .venv active (exit to leave; cmd on Windows)
     check            lint, format check and every test: what to run before a commit
     lint             ruff check and ruff format --check
     format           ruff format and ruff check --fix
     tests            every test (engine, bridge, hub); narrow it with one or more of:
-                       --unit         the fast tests of the engine, bridge and services
+                       --unit         the engine, bridge and services, with no real projects
+                                      or processes
                        --integration  real projects on disk, many processes, package builds,
                                       Maya (skipped without mayapy) and the slow scale tests
                        --hub          the hub's tests (PySide6, off screen)
@@ -129,7 +130,7 @@ def shell() -> None:
         command = [env.get("COMSPEC", "cmd.exe"), "/k", "prompt (.venv) $P$G"]
     else:
         command = [env.get("SHELL", "/bin/sh")]
-    print(f"{VENV} is active in this shell; type exit to leave it")
+    print(f"{VENV} is active in this shell; type exit to leave it", flush=True)
     raise SystemExit(subprocess.call(command, cwd=REPO, env=env))
 
 

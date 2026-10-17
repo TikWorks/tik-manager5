@@ -47,7 +47,7 @@ tests: ## Every test (engine, bridge, hub)
 	$(MAKE_PY) tests $(ARGS)
 
 .PHONY: tests-unit
-tests-unit: ## The fast tests of the engine, bridge and services
+tests-unit: ## Engine, bridge and services: no real projects or processes
 	$(MAKE_PY) tests --unit $(ARGS)
 
 .PHONY: tests-integration
