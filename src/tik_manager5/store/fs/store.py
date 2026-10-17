@@ -176,10 +176,10 @@ class FileStore:
         if not linked:
             self._use_link = False
 
-    def _replace(self, path: Path, data: bytes) -> None:
+    def _replace(self, path: Path, data: bytes, budget: float = 5.0) -> None:
         tmp = atomic.write_temp(path.parent, path.name, data)
         try:
-            atomic.replace(tmp, path)
+            atomic.replace(tmp, path, budget=budget)
         except BaseException:
             try:
                 os.unlink(tmp)
@@ -319,7 +319,7 @@ class FileStore:
         if existing.get("state") == ClaimState.ABANDONED.value:
             raise ClaimNotOwned(f"v{number:03d} of {stream_id} was abandoned by its owner")
         doc = dict(existing, state=ClaimState.RECORDED.value, record_id=record_id)
-        self._replace(path, canonical.dumps(doc))
+        self._replace(path, canonical.dumps(doc), budget=_CLAIM_BUDGET)
         return self._claim_from_doc(stream_id, number, doc)
 
     def abandon_claim(
@@ -338,7 +338,7 @@ class FileStore:
         if reason:
             extra["abandon_reason"] = reason
         doc = dict(existing, state=ClaimState.ABANDONED.value, extra=extra)
-        self._replace(path, canonical.dumps(doc))
+        self._replace(path, canonical.dumps(doc), budget=_CLAIM_BUDGET)
         return self._claim_from_doc(stream_id, number, doc)
 
     def list_claims(self, stream_id: str) -> list[Claim]:
@@ -638,6 +638,11 @@ class FileStore:
                 out.append(presence_from_doc(scope_id, actor, doc))
         return out
 
+
+#: Seconds a claim's state change keeps retrying while others hold the file open. Its
+#: record is already written, so giving up early only strands the claim as "claiming"
+#: (TM5-24: 50 artists on a NAS kept a claim file busy past the usual 5 s).
+_CLAIM_BUDGET = 60.0
 
 #: Folders read at once when scanning every record (``iter_records``).
 _READERS = 16

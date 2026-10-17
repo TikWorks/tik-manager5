@@ -423,3 +423,24 @@ def test_abandoned_claims_use_the_claims_already_listed(root, monkeypatch):
     monkeypatch.setattr(store, "list_claims", no_reread)
     found = streams.abandoned_claims(store, "s", {2}, claims=claims)
     assert [c.number for c in found] == [1]
+
+
+def test_a_claim_state_change_waits_longer_for_a_busy_file(root, monkeypatch):
+    """TM5-24: with 50 artists on a NAS a claim file stayed busy past the usual 5 s;
+    its record was already written, so promoting the claim keeps trying for longer."""
+    from tik_manager5.store.fs import store as store_mod
+
+    store = FileStore(root, "a")
+    store.claim("s", 1, "tok", {"user": "arda"})
+    store.claim("s", 2, "tok2", {"user": "arda"})
+    budgets = []
+    real = store_mod.atomic.replace
+
+    def spy(src, dst, *, budget=5.0):
+        budgets.append(budget)
+        return real(src, dst, budget=budget)
+
+    monkeypatch.setattr(store_mod.atomic, "replace", spy)
+    store.promote_claim("s", 1, "tok", new_id())
+    store.abandon_claim("s", 2, "tok2")
+    assert budgets == [store_mod._CLAIM_BUDGET] * 2 and store_mod._CLAIM_BUDGET > 30
