@@ -4,6 +4,11 @@
 returns the problem, or "" when the form can be applied), and runs ``apply`` when the main
 button is pressed. A failure (a name already taken, the DCC refusing) is shown inside the
 dialog, which stays open so nothing typed is lost.
+
+TM5-158: a name field (``add_name``) says under it, as it is typed, why the name cannot
+become a folder (the engine's ``check_name``, in this process); notes the project requires
+(``require_notes``) hold the main button until they are long enough; and closing a dialog
+with notes typed into it asks first.
 """
 
 from __future__ import annotations
@@ -21,16 +26,41 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
+from tik_manager5.engine import naming
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.theme import set_role
 
-__all__ = ["FormDialog", "confirm"]
+__all__ = ["FormDialog", "confirm", "ask_discard", "name_problem"]
+
+
+def name_problem(text: str, what: str = "name") -> str:
+    """Why ``text`` cannot be a subproject, task, category or work name, as a sentence;
+    "" when it can. The engine's own check, so the hub and the engine never disagree."""
+    try:
+        naming.check_name(text, what)
+    except naming.InvalidName as exc:
+        found = str(exc)
+        return found[:1].upper() + found[1:] + "."
+    return ""
+
+
+def ask_discard(parent: QWidget | None, what: str = "notes") -> bool:
+    """Ask before closing a dialog that holds typed ``what``; True to close anyway."""
+    answer = QMessageBox.question(
+        parent,
+        "Discard your notes?",
+        f"You typed {what} in this dialog. Close it and lose them?",
+        QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.Cancel,
+    )
+    return answer == QMessageBox.StandardButton.Discard
 
 
 class FormDialog(QDialog):
@@ -58,6 +88,12 @@ class FormDialog(QDialog):
         #: publishing) while the dialog shows ``busy_text``.
         self.background = None
         self.busy_text = "Working..."
+        #: Name fields checked as they are typed: key -> (what, hint label, optional).
+        self._names: dict[str, tuple[str, QLabel, bool]] = {}
+        #: Notes the project requires: key -> the fewest characters (TM5-158).
+        self._notes_min: dict[str, int] = {}
+        #: Notes as they were when the dialog opened, to ask before losing typed ones.
+        self._notes_start: dict[str, str] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(22, 20, 22, 18)
@@ -136,8 +172,73 @@ class FormDialog(QDialog):
         self.body.addWidget(edit)
         return edit
 
+    def add_name(
+        self,
+        key: str,
+        label: str,
+        value: str = "",
+        placeholder: str = "",
+        *,
+        what: str = "name",
+        optional: bool = False,
+    ) -> QLineEdit:
+        """A name field checked as it is typed: the reason it cannot become a folder shows
+        under it and holds the main button. ``optional``: empty is allowed."""
+        edit = self.add_text(key, label, value, placeholder)
+        hint = QLabel("")
+        hint.setObjectName(f"problem_{key}")
+        hint.setWordWrap(True)
+        set_role(hint, "danger")
+        hint.hide()
+        self.body.addWidget(hint)
+        self._names[key] = (what, hint, optional)
+        return edit
+
+    def require_notes(self, key: str, shortest: int) -> None:
+        """Hold the main button until the notes ``key`` have ``shortest`` characters (the
+        project's ``publish.notes_required``); 0 makes them optional again."""
+        if shortest > 0:
+            self._notes_min[key] = int(shortest)
+            widget = self.fields.get(key)
+            if isinstance(widget, QPlainTextEdit) and "(required)" not in widget.placeholderText():
+                widget.setPlaceholderText((widget.placeholderText() + " (required)").strip())
+        else:
+            self._notes_min.pop(key, None)
+        self.recheck()
+
+    def _field_problem(self) -> str:
+        """The first name or notes problem, showing each name's under its field."""
+        first = ""
+        for key, (what, hint, optional) in self._names.items():
+            text = str(self.value(key))
+            problem = ""
+            if text.strip() or not optional:
+                problem = name_problem(text, what) if text.strip() else ""
+                first = first or problem or ("" if text.strip() else "Give it a name.")
+            hint.setText(problem)
+            hint.setVisible(bool(problem))
+        for key, shortest in self._notes_min.items():
+            length = len(str(self.value(key)).strip())
+            if length < shortest:
+                first = first or (
+                    "This project requires notes: say what changed."
+                    if shortest == 1
+                    else f"This project requires notes of at least {shortest} characters "
+                    f"({length} so far)."
+                )
+        return first
+
+    def typed_notes(self) -> bool:
+        """Notes were typed since the dialog opened (closing would lose them)."""
+        return any(
+            str(self.value(key)).strip() and str(self.value(key)) != start
+            for key, start in self._notes_start.items()
+            if key in self.fields
+        )
+
     def add_notes(self, key: str, label: str, value: str = "", placeholder: str = ""):
         self._label(label)
+        self._notes_start[key] = value
         edit = QPlainTextEdit(value)
         edit.setPlaceholderText(placeholder)
         edit.setFixedHeight(96)
@@ -237,7 +338,9 @@ class FormDialog(QDialog):
     # -- run -----------------------------------------------------------------------------
 
     def recheck(self, *_args) -> None:
-        problem = self.validate(self) if self.validate else ""
+        problem = self._field_problem()
+        validated = self.validate(self) if self.validate else ""
+        problem = problem or validated
         self.ok_button.setEnabled(not problem)
         self.ok_button.setToolTip(problem)
 
@@ -295,8 +398,11 @@ class FormDialog(QDialog):
         self.background.run(lambda: apply(snapshot), done, failed)
 
     def reject(self) -> None:
-        if self.cancel_button.isEnabled():
-            super().reject()
+        if not self.cancel_button.isEnabled():
+            return
+        if self.typed_notes() and not ask_discard(self):
+            return
+        super().reject()
 
     def exec(self) -> int:  # noqa: A003 - Qt's name
         self.recheck()

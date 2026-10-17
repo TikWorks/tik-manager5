@@ -125,9 +125,13 @@ class ProjectDialog(QDialog):
         background=None,
         current: str = "",
         parent: QWidget | None = None,
+        adopter: Callable[[str], bool] | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Set Project")
+        #: "Make This Folder a Project" (TM5-158): runs New Project on the picked folder;
+        #: True when it made and opened the project.
+        self.adopter = adopter
         self.setModal(True)
         self.resize(980, 520)
         self.settings = settings
@@ -201,6 +205,17 @@ class ProjectDialog(QDialog):
             button.setFixedWidth(36)
             buttons.addWidget(button)
         buttons.addStretch(1)
+        # TM5-172: the studio's bookmarks show until the user changes the list.
+        self.bookmarks_source = QLabel("")
+        set_role(self.bookmarks_source, "muted")
+        buttons.addWidget(self.bookmarks_source)
+        self.studio_button = QPushButton("Use the studio's")
+        set_role(self.studio_button, "small")
+        self.studio_button.setToolTip(
+            "Drop your own bookmarks: the studio's apply again, with its later changes."
+        )
+        self.studio_button.clicked.connect(self.use_studio_bookmarks)
+        buttons.addWidget(self.studio_button)
         right_layout.addLayout(buttons)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 3)
@@ -216,6 +231,14 @@ class ProjectDialog(QDialog):
         self.selected_label = QLabel("")
         set_role(self.selected_label, "muted")
         footer.addWidget(self.selected_label, 1)
+        self.adopt_button = QPushButton("Make This Folder a Project...")
+        self.adopt_button.setToolTip(
+            "Turn the selected folder into a Tik Manager project, its files staying where "
+            "they are: pick its structure, metadata and settings as in New Project"
+        )
+        self.adopt_button.clicked.connect(self.adopt_selected)
+        self.adopt_button.setVisible(adopter is not None)
+        footer.addWidget(self.adopt_button)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         self.set_button = QPushButton("Set Project")
@@ -229,7 +252,7 @@ class ProjectDialog(QDialog):
         self._selected: str | None = None
         self._update_selected()
         self.populate_bookmarks()
-        root = settings.projects_root or (
+        root = settings.effective_projects_root() or (
             os.path.dirname(os.path.normpath(current)) if current else ""
         )
         if not root and settings.recent_projects:
@@ -247,7 +270,9 @@ class ProjectDialog(QDialog):
         token = self._token
         if not root:
             return
-        self.settings.projects_root = root
+        if root != os.path.normpath(self.settings.effective_projects_root() or os.sep):
+            # A folder the user chose (the studio's stays inherited until then, TM5-172).
+            self.settings.projects_root = root
         self._show_message("Reading the folder...")
 
         def names():
@@ -329,11 +354,21 @@ class ProjectDialog(QDialog):
 
     def populate_bookmarks(self) -> None:
         self.bookmarks.clear()
-        for path in self.settings.bookmarks:
+        for path in self.settings.effective_bookmarks():
             item = QListWidgetItem(os.path.basename(os.path.normpath(path)) or path)
             item.setData(PATH_ROLE, path)
             item.setToolTip(path)
             self.bookmarks.addItem(item)
+        inherited = not self.settings.bookmarks_set and bool(self.settings.studio_bookmarks)
+        self.bookmarks_source.setText("From the studio" if inherited else "")
+        self.studio_button.setVisible(
+            self.settings.bookmarks_set and bool(self.settings.studio_bookmarks)
+        )
+
+    def use_studio_bookmarks(self) -> None:
+        self.settings.inherit_bookmarks()
+        self.settings.save()
+        self.populate_bookmarks()
 
     def add_bookmark(self, path: str) -> None:
         if path and self.settings.add_bookmark(path):
@@ -375,6 +410,18 @@ class ProjectDialog(QDialog):
     def _update_selected(self) -> None:
         self.set_button.setEnabled(bool(self._selected))
         self.selected_label.setText(self._selected or "")
+        plain = bool(self._selected) and not is_project(self._selected or "")
+        self.adopt_button.setEnabled(plain)
+        self.set_button.setDefault(not plain)
+
+    def adopt_selected(self) -> None:
+        """Make the selected plain folder a project, then close (it is open by then)."""
+        if not self._selected or self.adopter is None or is_project(self._selected):
+            return
+        if self.adopter(self._selected):
+            self.chosen = self._selected
+            self.settings.save()
+            self.accept()
 
     def _show_message(self, text: str, error: bool = False) -> None:
         self.problem.setText(text)

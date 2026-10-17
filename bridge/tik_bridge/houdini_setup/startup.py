@@ -64,6 +64,13 @@ def _ensure_assets() -> None:
         print("Tik Manager: could not install the Tik Import nodes: %s" % exc)
 
 
+def _attach_on_start() -> None:
+    """Launched from the hub (TM5-174): serve it, so it attaches to this Houdini."""
+    from tik_bridge.houdini_setup import launch
+
+    launch.ATTACH.attach_on_start()
+
+
 def run() -> None:
     """Register the scene callback (once) and set ``$JOB``; build the loaders after the
     UI is up (at once in hython)."""
@@ -80,5 +87,6 @@ def run() -> None:
         import hdefereval
 
         hdefereval.executeDeferred(_ensure_assets)
+        hdefereval.executeDeferred(_attach_on_start)
     else:
         _ensure_assets()

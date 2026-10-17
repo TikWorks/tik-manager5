@@ -32,6 +32,7 @@ __all__ = [
     "display_name",
     "executable_key",
     "normalise_dcc",
+    "launch_dcc",
     "launch_env",
     "open_in_dcc",
     "open_with_viewer",
@@ -179,6 +180,14 @@ class DccResolver:
                 "mari": [r"{r}\Mari*\Bundle\bin\Mari*.exe"],
                 "katana": [r"{r}\Katana*\bin\katanaBin.exe"],
                 "gaffer": [r"{r}\gaffer-*\bin\gaffer.cmd"],
+                "cinema4d": [r"{r}\Maxon Cinema 4D *\Cinema 4D.exe"],
+                "zbrush": [r"{r}\Maxon ZBrush *\ZBrush.exe", r"{r}\Pixologic\ZBrush *\ZBrush.exe"],
+                "affinity": [
+                    r"{r}\Affinity\Affinity\Affinity.exe",
+                    r"{r}\Affinity\Photo *\Photo.exe",
+                    r"{r}\Affinity\Designer *\Designer.exe",
+                    r"{r}\Affinity\Publisher *\Publisher.exe",
+                ],
             }.get(dcc, [])
             return [p.format(r=root) for root in roots for p in per_root]
         if self.platform == "darwin":
@@ -202,6 +211,16 @@ class DccResolver:
                     "Contents/MacOS/Adobe Substance 3D Painter"
                 ],
                 "mari": ["/Applications/Mari*/Mari*.app/Contents/MacOS/Mari*"],
+                "cinema4d": [
+                    "/Applications/Maxon Cinema 4D */Cinema 4D.app/Contents/MacOS/Cinema 4D"
+                ],
+                "zbrush": ["/Applications/Maxon ZBrush */ZBrush.app/Contents/MacOS/ZBrush"],
+                "affinity": [
+                    "/Applications/Affinity.app/Contents/MacOS/Affinity",
+                    "/Applications/Affinity Photo *.app/Contents/MacOS/Affinity Photo *",
+                    "/Applications/Affinity Designer *.app/Contents/MacOS/Affinity Designer *",
+                    "/Applications/Affinity Publisher *.app/Contents/MacOS/Affinity Publisher *",
+                ],
             }.get(dcc, [])
         return {
             "maya": ["/usr/autodesk/maya*/bin/maya"],
@@ -312,16 +331,28 @@ def open_arguments(dcc: str, scene: str) -> list[str]:
 
 
 def launch_env(
-    project_root: str, plugin_dirs: Sequence[str] = (), base: Mapping[str, str] | None = None
+    project_root: str,
+    plugin_dirs: Sequence[str] = (),
+    base: Mapping[str, str] | None = None,
+    dcc: str = "",
 ) -> dict[str, str]:
     """The environment a DCC starts with: ``TIK_PROJECT_ROOT``, and the hub's plugin folders
     ahead of any ``TIK_PLUGIN_PATH`` already set (the bridge loads them after the user's
-    own plugin folder)."""
+    own plugin folder). ZBrush also gets Tik Manager's ZBrush folder on
+    ``ZBRUSH_PLUGIN_PATH``, where it finds the Tik Manager menu (TM5-98)."""
     env = dict(os.environ if base is None else base, TIK_PROJECT_ROOT=project_root)
     folders = [d for d in plugin_dirs if d and d.strip()]
     if folders:
         current = env.get(PLUGIN_PATH_ENV, "")
         env[PLUGIN_PATH_ENV] = os.pathsep.join(folders + ([current] if current else []))
+    if dcc == "zbrush":
+        from tik_manager5.integrations.detect import Host
+        from tik_manager5.integrations.install import zbrush_dir
+
+        folder = str(zbrush_dir(Host.current()))
+        current = [p for p in env.get("ZBRUSH_PLUGIN_PATH", "").split(os.pathsep) if p]
+        if folder not in current:
+            env["ZBRUSH_PLUGIN_PATH"] = os.pathsep.join([folder] + current)
     return env
 
 
@@ -329,12 +360,44 @@ def open_in_dcc(
     exe: DccExecutable, scene: str, project_root: str, plugin_dirs: Sequence[str] = ()
 ) -> subprocess.Popen:
     """Start ``exe`` on ``scene`` with ``TIK_PROJECT_ROOT`` (and the plugin folders) set."""
-    env = launch_env(project_root, plugin_dirs)
+    env = launch_env(project_root, plugin_dirs, dcc=exe.dcc)
     folder = os.path.dirname(scene)
     return subprocess.Popen(
         [exe.path, *open_arguments(exe.dcc, scene)],
         env=env,
         cwd=folder if os.path.isdir(folder) else None,
+    )
+
+
+def launch_dcc(
+    exe: DccExecutable,
+    project_root: str,
+    *,
+    scene: str | None = None,
+    profile: Any = None,
+    task_id: str | None = None,
+    runtime_dir: str | None = None,
+    plugin_dirs: Sequence[str] = (),
+    popen: Callable[..., Any] | None = None,
+) -> Any:
+    """Start ``exe`` for a task (TM5-174), on ``scene`` or on no scene, with the launch
+    ``profile``'s environment, paths and arguments (``tik_manager5.engine.launch``) and
+    ``runtime_dir``, the folder the DCC serves the hub from so the hub attaches on its own."""
+    from tik_manager5.engine.launch import launch_environment
+
+    env = launch_environment(
+        profile,
+        project_root=project_root,
+        task_id=task_id,
+        runtime_dir=runtime_dir,
+        plugin_dirs=plugin_dirs,
+    )
+    args = [exe.path, *(getattr(profile, "args", ()) or ())]
+    if scene:
+        args += open_arguments(exe.dcc, scene)
+    folder = os.path.dirname(scene) if scene else project_root
+    return (popen or subprocess.Popen)(
+        args, env=env, cwd=folder if folder and os.path.isdir(folder) else None
     )
 
 

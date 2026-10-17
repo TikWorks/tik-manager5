@@ -120,6 +120,37 @@ DCC_SPECS: tuple[DccSpec, ...] = (
         (".gfr",),
         handler="tik_bridge.handlers.gaffer:GafferHandler",
     ),
+    DccSpec(
+        "cinema4d",
+        "Cinema 4D",
+        (".c4d",),
+        aliases=("c4d", "cinema 4d", "cinema_4d", "cinema4d"),
+        handler="tik_bridge.handlers.cinema4d:Cinema4dHandler",
+    ),
+    DccSpec(
+        "zbrush",
+        "ZBrush",
+        (".zpr", ".ztl"),
+        min_python="3.11",
+        handler="tik_bridge.handlers.zbrush:ZBrushHandler",
+    ),
+    # Affinity runs no Python: its handler runs in Tik Manager's own (TM5-98).
+    DccSpec(
+        "affinity",
+        "Affinity",
+        (".af", ".afphoto", ".afdesign", ".afpub"),
+        aliases=("affinity photo", "affinity designer", "affinity publisher"),
+        handler="tik_bridge.handlers.affinity:AffinityHandler",
+    ),
+    # Trigger3 (``tik.trigger``) runs inside Maya; a work is a Trigger session (TM5-168).
+    # Trigger v1 is retired: works that say "trigger" are Trigger3's.
+    DccSpec(
+        "trigger3",
+        "Trigger",
+        (".tr",),
+        aliases=("trigger", "tik.trigger"),
+        handler="tik_bridge.handlers.trigger3:Trigger3Handler",
+    ),
 )
 
 _BY_ID: dict[str, DccSpec] = {s.id: s for s in DCC_SPECS}

@@ -26,6 +26,7 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
     assert [s["name"] for s in got["sections"]] == [
         "general",
         "viewers",
+        "projects",
         "paths",
         "preview",
         "checks",
@@ -36,6 +37,11 @@ def test_without_a_project_user_and_studio_settings_work(rpc, tmp_path):
         "roles",
         "plugin_approval",
         "plugins",
+        "launch",
+        "local_cache",
+        "localization",
+        "updates",
+        "help",
     ]
 
     with pytest.raises(InvalidParams, match="no studio folder"):

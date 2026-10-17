@@ -27,17 +27,9 @@ from tik_manager5_hub.views.settings_dialog import _Page
 
 def studio_state_text(status: dict[str, Any] | None) -> str:
     """One line for a studio's state, as the chip's tooltip and this page say it."""
-    if not status:
-        return "No studio: built-in settings"
-    if not status.get("reachable"):
-        return "Offline: the studio folder cannot be reached"
-    if status.get("damaged"):
-        return "Damaged: a studio store without its studio record"
-    if not status.get("exists"):
-        return "Not a studio yet"
-    if not status.get("writable"):
-        return "Online, read-only for you"
-    return "Online"
+    from tik_manager5_hub.status import _studio_state_text
+
+    return _studio_state_text(status)
 
 
 class StudioPage(_Page):

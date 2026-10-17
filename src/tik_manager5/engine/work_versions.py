@@ -38,6 +38,7 @@ from tik_manager5.engine.publishing import (
     hash_tree,
     inputs_from_paths,
 )
+from tik_manager5.engine.required_notes import check_notes
 from tik_manager5.store.port import Claim
 
 __all__ = [
@@ -73,6 +74,9 @@ class WorkVersions:
         self.ctx = ctx
         #: Fixed by the caller, else the project's (or studio's) preview settings decide.
         self.thumbnail_size = thumbnail_size
+        #: Local work (``tik_manager5.localization.Localizer``), set by the engine; None:
+        #: every file goes to the project folder.
+        self.local = None
 
     def thumbnail_resolution(self) -> tuple[int, int]:
         """The size thumbnails are saved at: ``preview.thumbnail_resolution`` (TM4's
@@ -156,27 +160,37 @@ class WorkVersions:
         subprojects, task_name, category_name, dcc, work_name = self.ctx.work_path_names(work)
         names = (subprojects, task_name, category_name, dcc, work_name)
 
+        check_notes(self.ctx, notes, "work_version")  # TM5-158, before a number is claimed
         # Validate names before claiming so a bad name does not burn a number.
         naming.work_file_path(*names, 1, ext)
+        # Local work (decision 0014): with Cache Work Files in effect the scene goes into
+        # this machine's area; a folder that cannot take it refuses before the claim. The
+        # number is still claimed centrally and the record still goes to the studio.
+        area = self.local.save_area(work) if self.local is not None else None
 
         token = new_id()
         claim = self.ctx.claim_next(work_id, token, principal.id)
         number = claim.number
 
         rel = naming.work_file_path(*names, number, ext)
-        target = self.ctx.abs_path(rel)
+        target = area.path(rel) if area is not None else self.ctx.abs_path(rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         # A failure here leaves the claim as is: it becomes abandoned, never reused.
         written = save(str(target))
         try:
-            scene_path = self.ctx.rel_path(written or target)
+            if area is not None:
+                scene_path = area.rel_path(written or target)
+            else:
+                scene_path = self.ctx.rel_path(written or target)
         except ValueError:
+            where = area.root if area is not None else self.ctx.project_root
             raise TikError(
                 f"{handler.name} wrote {written}, outside the project root "
-                f"{self.ctx.project_root}; v{number:03d} is left abandoned"
+                f"{where}; v{number:03d} is left abandoned"
             ) from None
         actual_format = "" if folder else (Path(scene_path).suffix or ext)
-        scene_sha, scene_files = _scene_hashes(self.ctx.abs_path(scene_path), handler)
+        scene_file = area.path(scene_path) if area is not None else self.ctx.abs_path(scene_path)
+        scene_sha, scene_files = _scene_hashes(scene_file, handler)
 
         thumbnail = self._thumbnail(handler, names, number)
         inputs = list(dict.fromkeys(handler.read_input_stamps() or ()))
@@ -220,7 +234,11 @@ class WorkVersions:
             body["ingested_from"] = {
                 k: ingested_from[k] for k in ("path", "sha256", "host") if ingested_from.get(k)
             }
+        if area is not None:
+            body["storage"] = "local"  # write-once: where the file was saved
         record = self.ctx.write(Record.new("work_version", work_id, principal.id, body))
+        if area is not None:
+            self.local.remember(record, scene_file)
         self.ctx.store.promote_claim(work_id, number, token, record.id)
         streams.advance_pointer(
             self.ctx.store, latest_pointer(work_id), record.id, number, self._number_of
@@ -259,7 +277,20 @@ class WorkVersions:
                 f"v{number:03d} is published ({len(published)} publish version(s) reference it) "
                 "and is frozen; increment the version to keep your changes"
             )
-        handler.save(str(self.ctx.abs_path(work_version.body["scene_path"])))
+        if work_version.body.get("storage") == "local":
+            path = self.ctx.file_path(work_version)
+        else:
+            # Saved at the studio: a save goes there, never into a copy made available on
+            # this machine (that copy is then stale and is no longer read).
+            path = self.ctx.abs_path(work_version.body["scene_path"])
+        if work_version.body.get("storage") == "local" and not path.exists():
+            # Its file is on another machine, or gone: saving here would write a stray file
+            # at the studio (decision 0014).
+            raise IncrementVersionRequired(
+                f"v{number:03d} is not on this machine ({work_version.host} has it); "
+                "increment the version to keep your changes"
+            )
+        handler.save(str(path))
         return work_version
 
     def scene_changed(self, work_version_id: str, principal: Principal) -> bool:
@@ -291,7 +322,7 @@ class WorkVersions:
             work_id=work_version.parent_id or "",
             number=int(work_version.body.get("number", 0)),
             scene_path=scene_path,
-            abs_path=self.ctx.abs_path(scene_path),
+            abs_path=self.ctx.file_path(work_version, scene_path),
         )
 
     def context_for_path(
@@ -309,7 +340,9 @@ class WorkVersions:
             try:
                 rel = self.ctx.rel_path(abs_path)
             except ValueError:
-                return None
+                rel = _area_rel_path(self.ctx, abs_path)
+                if rel is None:
+                    return None
         else:
             found = root_map.relative(abs_path, self.ctx.project_root)
             if found is None:
@@ -364,6 +397,21 @@ class WorkVersions:
                 streams.abandoned_claims(self.ctx.store, wid, recorded, stale_after=stale_after)
             )
         return out
+
+
+def _area_rel_path(ctx: EngineContext, abs_path: str | os.PathLike[str]) -> str | None:
+    """The project-relative path of a file in this project's area of a Local Cache Folder
+    (decision 0014): its ``.tik-local.json`` marker names the project. None otherwise."""
+    from tik_manager5.localization.area import find_area_root
+
+    found = find_area_root(abs_path)
+    if found is None or found[1].get("project_id") != ctx.project_id():
+        return None
+    root = Path(os.path.abspath(found[0]))
+    try:
+        return Path(os.path.abspath(abs_path)).relative_to(root).as_posix()
+    except ValueError:
+        return None
 
 
 def _scene_hashes(path: Path, handler: Any) -> tuple[str | None, dict[str, list] | None]:

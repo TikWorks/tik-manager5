@@ -176,6 +176,11 @@ class PublishVersion:
     source: str
     live: bool = False
     promoted: bool = False
+    #: TM4's Cache Publish Files: the package was written to a local cache and not synced.
+    localized: bool = False
+    localized_path: str | None = None
+    #: Localized and its package is not in the project: imported with ``storage: local``.
+    local_only: bool = False
 
 
 @dataclass
@@ -633,6 +638,8 @@ class _Reader:
                 thumbnail=self.db_rel(publish_rel, thumb) if thumb else None,
                 deleted=bool(data.get("deleted", False)),
                 source=self.rel(path),
+                localized=bool(data.get("localized", False)),
+                localized_path=data.get("localized_path") or None,
             )
             self.p.publish_versions[pub.key] = pub
             by_work.setdefault(work_key, []).append(pub)

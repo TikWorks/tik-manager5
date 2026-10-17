@@ -82,6 +82,7 @@ class MayaHandler(DccHandler):
             "ranges",
             "resolution",
             "project",
+            "reload",
         }
     )
     thumbnails_enabled = True
@@ -325,6 +326,21 @@ class MayaHandler(DccHandler):
             return False
         for shape in shapes:
             cmds.setAttr(shape + ".cacheFileName", path, type="string")
+        return True
+
+    def reload_input(self, node) -> bool:
+        """Reload a reference from its file, or refresh a gpuCache (TM4's Reload All
+        References)."""
+        cmds = _cmds()
+        if cmds.nodeType(node) == "reference":
+            cmds.file(loadReference=node)
+            return True
+        shapes = cmds.listRelatives(node, shapes=True, type="gpuCache", fullPath=True) or []
+        if cmds.nodeType(node) == "gpuCache":
+            shapes = [node]
+        if not shapes:
+            return False
+        cmds.gpuCache(shapes, edit=True, refresh=True)
         return True
 
     # -- ingest (TM4's ingest/source.py) ---------------------------------------------------

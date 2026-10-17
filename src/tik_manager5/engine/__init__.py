@@ -11,6 +11,7 @@ one principal; the operation classes underneath (``Projects``, ``WorkVersions``,
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import os
 import socket
@@ -51,6 +52,8 @@ from tik_manager5.engine.scene_templates import SceneTemplate
 from tik_manager5.engine.settings import ResolvedSettings, Studio, UserSettings
 from tik_manager5.engine.work_versions import OpenContext, SceneHandler, WorkVersions
 from tik_manager5.engine.works import Works
+from tik_manager5.plugins.api import HookEvent
+from tik_manager5.plugins.hooks import HookOutcome, Hooks, load_hooks
 from tik_manager5.store.port import Claim, Presence, StorePort
 
 #: The metadata folder inside a project root (docs/decisions/0001, decision 2).
@@ -119,6 +122,7 @@ class Engine:
         presence_tracker: PresenceTracker | None = None,
         numbering: Numbering | None = None,
         studio: Studio | None | str = "auto",
+        local_files: str | os.PathLike[str] | None = None,
     ):
         """``index`` is any ``IndexPort``, or a ``LocalCache`` (wrapped in ``CacheIndex``).
         By default the policy's index is reused when it reads this store, else a
@@ -141,6 +145,9 @@ class Engine:
         settings give it. ``studio`` is the studio whose settings the project inherits
         (``tik_manager5.engine.settings``): ``"auto"`` finds it from the user's settings or
         ``TIK_STUDIO`` when first needed, None means none.
+
+        ``local_files`` fixes this machine's Local Cache Folder (decision 0014); by default
+        the user's ``local_cache.cache_folder`` setting, else the default folder.
         """
         if index is None:
             index = getattr(policy, "index", None)
@@ -172,9 +179,16 @@ class Engine:
             # The project's access mode decides (decision 0013), never the caller.
             self.ctx.policy.engine = self
         self.ctx.read_only = self.read_only_reason
+        from tik_manager5.localization.locate import Localizer
+
+        #: Local work (decision 0014): this machine's area, its files DB and ``locate``.
+        self.local = Localizer(self, local_files)
+        self.ctx.locator = self.local.readable_path
         self.projects = Projects(self.ctx)
         self.work_versions = WorkVersions(self.ctx, thumbnail_size)
+        self.work_versions.local = self.local
         self.publishing = Publishing(self.ctx, self.projects)
+        self.publishing.local = self.local
         self.works = Works(self.ctx, self.projects, self.work_versions)
         self._metadata = Metadata(self.ctx, self.projects)
         self._conflicts = Conflicts(self.ctx, self.projects)
@@ -192,6 +206,12 @@ class Engine:
         #: publishes and cleared after it (``{"tracker": {"kitsu": "WIP"}}``: the status to
         #: move the tracker task to; "" leaves it).
         self.publish_options: dict[str, Any] = {}
+        #: Save and publish hooks from the plugin folders and entry points (TM5-170),
+        #: loaded the first time a save or publish needs them. A DCC session hands in its
+        #: own registry (``hooks.use``), with its DCC's plugin folders.
+        self.hooks = Hooks(loader=lambda: load_hooks(self.project_root))
+        #: What the post hooks of the last save or new work version said.
+        self.hook_messages: list[str] = []
 
     @classmethod
     def open(
@@ -205,6 +225,7 @@ class Engine:
         cache_path: str | os.PathLike[str] | None = None,
         numbering: Numbering | None = None,
         studio: Studio | None | str = "auto",
+        local_files: str | os.PathLike[str] | None = None,
         **store_options: Any,
     ) -> Engine:
         """An engine on a project folder: ``FileStore(<root>/.tik, actor_for(principal, host))``.
@@ -227,6 +248,7 @@ class Engine:
             host=host,
             numbering=numbering,
             studio=studio,
+            local_files=local_files,
         )
 
     @property
@@ -376,7 +398,10 @@ class Engine:
         project_id = self.ctx.project_id()
         if project_id is None:
             raise WrongKind("this store has no project record to hold settings")
-        return self.annotate(project_id, st.field_for(section, key), value)
+        written = self.annotate(project_id, st.field_for(section, key), value)
+        if section == "localization":
+            self.local.forget_settings()  # what a save or publish does changes at once
+        return written
 
     def refresh(self) -> None:
         self.index.refresh()
@@ -385,6 +410,13 @@ class Engine:
     def get(self, record_id: str) -> Record:
         self.authorize("read", record_id)
         return self.ctx.get(record_id)
+
+    def folder_of(self, record_id: str) -> dict[str, Any]:
+        """Where a record is on disk (``tik_manager5.engine.locations.locate``): its folder
+        and file from the names it was created with, its id and ``tik://`` link."""
+        from tik_manager5.engine.locations import locate
+
+        return locate(self.ctx, self.get(record_id))
 
     def create_project(
         self,
@@ -489,6 +521,22 @@ class Engine:
         return self.projects.annotate(self.principal, record.id, "deleted", True)
 
     # Editing the structure (subprojects, tasks, categories) -----------------
+    def move(self, record_id: str, parent_id: str) -> Record:
+        """Move a subproject or task under another project or subproject (TM5-171): a
+        ``parent`` annotation. No file moves; new versions keep their original folders."""
+        return self.projects.move(self.principal, record_id, parent_id)
+
+    def order_categories(self, task_id: str, category_ids: Iterable[str]) -> Record:
+        """Show a task's categories in this order: a ``category_order`` annotation."""
+        return self.projects.order_categories(self.principal, task_id, category_ids)
+
+    def duplicate(self, record_id: str, parent_id: str, name: str) -> list[Record]:
+        """Copy a subproject or task and the structure under it (never works or files)
+        under ``parent_id`` as ``name``. The copy is the first record returned."""
+        from tik_manager5.engine.duplicate import duplicate
+
+        return duplicate(self, record_id, parent_id, name)
+
     def rename(self, record_id: str, label: str) -> Record:
         """Rename a subproject, task or category. Only the label changes; folders on disk
         keep the name the record was created with."""
@@ -647,6 +695,19 @@ class Engine:
             template={"id": template.id, "scope": template.scope, "label": template.label},
         )
 
+    def continue_from(self, work_version_id: str, notes: str = "") -> Record:
+        """Save an old work version as the next one of its work (``derived_from`` it), a
+        verified copy of its file or folder (TM5-160)."""
+        return self.works.continue_from(self.principal, work_version_id, notes)
+
+    def record_info(self, record_id: str) -> dict[str, Any]:
+        """Everything about a record for the Info view (``engine.record_info``): envelope,
+        body, meta, who wrote it (actor, seq, the writer's clock), its annotation history,
+        the records it names and where it is on disk."""
+        from tik_manager5.engine.record_info import record_info
+
+        return record_info(self.ctx, self.get(record_id))
+
     def publish_snapshot(
         self,
         work_version_id: str,
@@ -654,7 +715,9 @@ class Engine:
         validations: Iterable[Mapping[str, Any]] | None = None,
     ) -> Record:
         """TM4's Publish Snapshot: publish the work version's file or folder as it is, with
-        no DCC. Notes are required; the category's publish gates apply."""
+        no DCC. Notes are required; the category's publish gates apply, and so do the
+        pre-publish hooks (TM5-170)."""
+        self._pre_hooks("publish_version", "publish", work_version_id, notes=notes)
         record = self.works.publish_snapshot(
             self.principal,
             self.publishing,
@@ -826,13 +889,21 @@ class Engine:
         ``tik_manager5.engine.preflight.Finding``s. The project's ``checks`` settings say
         which warn, block or are off. A work (or work version) also says when it was
         last saved in a newer version of the DCC."""
+        from tik_manager5.engine import launch
         from tik_manager5.engine.preflight import preflight
 
         values = dict(self.metadata(record_id).values)
+        profile = None
         try:
-            policies = dict(self.settings().section("checks"))
+            resolved = self.settings()
+            policies = dict(resolved.section("checks"))
         except Exception:  # a broken settings read never stops a save
-            policies = {}
+            resolved, policies = None, {}
+        if resolved is not None and os.environ.get(launch.PROFILE_ENV):
+            # The launch profile this DCC was started with (TM5-174) constrains its version
+            # when the metadata pins none, as it did when the hub picked the executable.
+            profiles = launch.profiles_from(resolved.section("launch"))
+            profile = launch.find_profile(profiles, os.environ.get(launch.PROFILE_ENV))
         record = self.index.get(record_id)
         work = None
         if record.kind == "work":
@@ -844,7 +915,15 @@ class Engine:
             found = self.index.work_versions(work.id)
             if found:
                 saved = str(found[-1].body.get("dcc_version") or "")
-        return preflight(values, scene, policies=policies, work_dcc_version=saved, action=action)
+        dcc = str(scene.get("dcc") or "")
+        return preflight(
+            values,
+            scene,
+            policies=policies,
+            work_dcc_version=saved,
+            action=action,
+            profile_version=launch.version_constraint({}, dcc, profile) if profile else "",
+        )
 
     def set_metadata(self, record_id: str, key: str, value: Any) -> Record:
         """Set (override) ``key`` on a project, subproject or task: a ``metadata.<key>``
@@ -915,8 +994,12 @@ class Engine:
         ``from_publish_version``: the scene is that publish version's source (TM5-115).
         ``selection``: save only what is selected (Export Selection as Work, TM5-150).
         ``ingested_from``: ``{path, sha256, host}`` of the scene Ingest Version took in
-        (TM5-155)."""
-        return self.work_versions.new_work_version(
+        (TM5-155).
+
+        Pre hooks (TM5-170) run before the number is claimed and may veto it (``Veto``);
+        post hooks get the record."""
+        self._pre_hooks("work_version", "new_work_version", work_id, notes=notes)
+        record = self.work_versions.new_work_version(
             work_id,
             self.principal,
             handler,
@@ -927,19 +1010,127 @@ class Engine:
             selection=selection,
             ingested_from=ingested_from,
         )
+        self._post_hooks(record, "new_work_version")
+        self._auto_send(record)
+        return record
+
+    def _auto_send(self, record: Record) -> None:
+        """Auto-send latest (decision 0014): queue a send of a work version saved on this
+        machine; a worker here sends it in the background. Never fails the save."""
+        if record.body.get("storage") != "local":
+            return
+        try:
+            if self.localization().auto_send_latest:
+                self.queue_transfers("send", [record.id])
+        except Exception as exc:  # noqa: BLE001 - the save is done; the send can wait
+            _log.debug("could not queue the send of %s: %s", record.id, exc)
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:
         """Save over a work version (its author's, unpublished). The new scene hash goes in
-        a ``scene_sha256`` annotation, so the work version stays sealed (TM5-106)."""
+        a ``scene_sha256`` annotation, so the work version stays sealed (TM5-106). Pre hooks
+        may veto the save; post hooks get the work version (TM5-170)."""
         from tik_manager5.engine.publishing import current_scene_sha256
 
+        self._pre_hooks("work_version", "save", work_version_id)
         record = self.work_versions.save(work_version_id, self.principal, handler)
         sha = current_scene_sha256(self.ctx, record)
         if sha:
             self.projects.annotate(
                 self.principal, work_version_id, "scene_sha256", sha, reserved=True
             )
+        self._post_hooks(record, "save")
         return record
+
+    def record_checks(
+        self,
+        work_version_id: str,
+        results: Iterable[Mapping[str, Any]],
+        scene_sha256: str | None = None,
+    ) -> Record:
+        """Record what the fast validators found after a save (TM5-108, validate while you
+        work): a ``checks`` annotation ``{scene_sha256, results, issues}``. Advisory: it
+        never blocks anything; the hub shows "3 issues" on the work version while the
+        scene is still the one checked."""
+        results = [dict(r) for r in results]
+        issues = sum(1 for r in results if r.get("state") in ("failed", "warning"))
+        value = {"scene_sha256": scene_sha256, "results": results, "issues": issues}
+        return self.projects.annotate(
+            self.principal, work_version_id, "checks", value, reserved=True
+        )
+
+    # Hooks (TM5-170) ---------------------------------------------------------
+    def _hook_event(
+        self, record_kind: str, action: str, phase: str, target_id: str, **info: Any
+    ) -> HookEvent:
+        """An event with what is cheap to know: the work, its category and DCC."""
+        found = self.index.find(target_id) if target_id else None
+        work = found
+        if found is not None and found.kind in ("work_version", "publish_version"):
+            info.setdefault("number", found.body.get("number"))
+            if found.kind == "work_version":
+                info.setdefault("work_version_id", found.id)
+            else:
+                info.setdefault("work_version_id", found.body.get("work_version_id"))
+            parent = self.index.find(found.parent_id or "")
+            if parent is not None and parent.kind == "publish":
+                parent = self.index.find(str(parent.body.get("work_id") or parent.parent_id or ""))
+            work = parent
+        dcc = ""
+        if work is not None and work.kind == "work":
+            dcc = str(work.body.get("dcc") or "")
+            info.setdefault("work_id", work.id)
+            info.setdefault("work", self.index.label(work.id))
+            category = self.index.find(work.parent_id or "")
+            if category is not None:
+                info.setdefault("category", self.index.label(category.id))
+        return HookEvent(
+            record_kind=record_kind,
+            action=action,
+            phase=phase,
+            target_id=target_id,
+            principal=self.principal.id,
+            dcc=dcc,
+            info=info,
+            engine=self,
+        )
+
+    def _pin_post_hooks(
+        self, workflow: Mapping[str, Any] | None, work_version_id: str
+    ) -> Mapping[str, Any] | None:
+        if workflow is None:
+            return None
+        dcc = self._hook_event("publish_version", "publish", "pre", work_version_id).dcc
+        pins = self.hooks.pins("publish_version", "publish", "post", dcc or None)
+        return {**workflow, "post_hooks": pins} if pins else workflow
+
+    def _pre_hooks(self, record_kind: str, action: str, target_id: str, **info: Any) -> None:
+        """Run the pre hooks; a ``Veto`` propagates before anything is claimed."""
+        if not self.hooks.subscribed(record_kind, action, "pre"):
+            return
+        self.hooks.pre(self._hook_event(record_kind, action, "pre", target_id, **info))
+
+    def _post_hooks(self, record: Record, action: str) -> list[HookOutcome]:
+        """Run the post hooks on a written record, record what they did on it (a ``hooks``
+        annotation, pinned by version and hash) and keep their lines for the artist."""
+        if record.kind == "work_version":
+            self.hook_messages = []
+        event = self._hook_event(record.kind, action, "post", record.id)
+        event = dataclasses.replace(event, record=record)
+        outcomes = self.hooks.post(event)
+        if record.kind == "work_version":
+            self.hook_messages = [o.line for o in outcomes if o.line]
+        if outcomes:
+            try:
+                self.projects.annotate(
+                    self.principal,
+                    record.id,
+                    "hooks",
+                    {"action": action, "ran": [o.to_dict() for o in outcomes]},
+                    reserved=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - the record stands either way
+                _log.warning("could not record the hooks of %s: %s", record.id, exc)
+        return outcomes
 
     def scene_changed(self, work_version_id: str) -> bool:
         """True when the work version's scene file is not what was saved: publish from a
@@ -947,7 +1138,130 @@ class Engine:
         return self.work_versions.scene_changed(work_version_id, self.principal)
 
     def open_work_version(self, work_version_id: str) -> OpenContext:
-        return self.work_versions.open_work_version(work_version_id, self.principal)
+        """Where the scene is, for this machine. Raises ``FileUnreachable`` (with the
+        reason) when it is on another machine, not here yet or lost (decision 0014)."""
+        opened = self.work_versions.open_work_version(work_version_id, self.principal)
+        found = self.local.locate(work_version_id)
+        if found.where in ("elsewhere", "not_here_yet", "lost"):
+            from tik_manager5.localization.storage import FileUnreachable
+
+            raise FileUnreachable(found.reason)
+        if found.where == "origin" and not found.local_copy and self._pull_on_open():
+            # Pull on open (decision 0014): a remote artist never opens a scene over a VPN.
+            try:
+                self.make_available([work_version_id])
+                opened = self.work_versions.open_work_version(work_version_id, self.principal)
+            except Exception as exc:  # noqa: BLE001 - the studio's file still opens
+                _log.info("could not make v%03d available here: %s", opened.number, exc)
+        return opened
+
+    def _pull_on_open(self) -> bool:
+        found = self.localization()
+        return bool(found.enabled and found.pull_on_open and found.cache_works)
+
+    # Local files (decision 0014): Make Available Locally, Free Local Space ----------
+    def make_available(self, ids: Iterable[str], progress=None) -> list[Any]:
+        """Make Available Locally: copy versions (or every work under a task...) from the
+        studio into this machine's Local Cache Folder, verified by sha256."""
+        from tik_manager5.localization.files import pull
+
+        return pull(self, list(ids), progress)
+
+    def free_local_space(
+        self,
+        paths: Iterable[str] | None = None,
+        *,
+        dry_run: bool = True,
+        limit_gb: float | None = None,
+        include_deleted_unsent: bool = False,
+    ) -> list[Any]:
+        """Free Local Space: with ``dry_run`` the plan (every local copy, what would happen
+        and why); else remove the planned copies (only ``paths`` when given)."""
+        from tik_manager5.localization import files
+
+        if dry_run:
+            return files.clean_plan(
+                self, limit_gb=limit_gb, include_deleted_unsent=include_deleted_unsent
+            )
+        return files.clean(
+            self, paths, limit_gb=limit_gb, include_deleted_unsent=include_deleted_unsent
+        )
+
+    def verify_local(self) -> list[dict[str, Any]]:
+        """Re-hash this machine's local copies; the problems found."""
+        from tik_manager5.localization.files import verify
+
+        return verify(self)
+
+    def relink_local(self) -> int:
+        """After moving the Local Cache Folder: find this project's local copies again."""
+        from tik_manager5.localization.files import relink
+
+        return relink(self)
+
+    def unsent_report(self) -> list[dict[str, Any]]:
+        """The Unsent Work report: per artist and machine, versions never sent."""
+        from tik_manager5.localization.files import unsent_report
+
+        return unsent_report(self)
+
+    # The transfer queue (TM5-137) ---------------------------------------------------
+    def queue_transfers(self, kind: str, record_ids: Iterable[str]) -> list[Any]:
+        """Queue sends (``kind`` ``send``) or pulls (``pull``) on this machine's transfer
+        queue; any worker here (the hub, a DCC, ``tik local run``) runs them. Each id is
+        checked now: a send needs the version's owner, a pull needs ``read_files``."""
+        from tik_manager5.localization.send import _authorize_send
+
+        area = self.local_area()
+        if area is None:
+            raise ValueError("Localization is off for this project; nothing is queued.")
+        ids = list(record_ids)
+        for record_id in ids:
+            if kind == "send":
+                _authorize_send(self, self.ctx.get(record_id))
+            else:
+                self.authorize("read_files", record_id)
+        return self.local.queue().enqueue(area.project_id, str(self.project_root), kind, ids)
+
+    def transfer_jobs(self, states: Iterable[str] | None = None) -> list[Any]:
+        """This project's transfer jobs on this machine, oldest first."""
+        area = self.local_area()
+        if area is None:
+            return []
+        return self.local.queue().jobs(area.project_id, states)
+
+    def run_transfers(self, **options: Any) -> list[dict[str, Any]]:
+        """Work this project's transfer queue here (``localization.queue.run_jobs``)."""
+        from tik_manager5.localization.queue import run_jobs
+
+        return run_jobs(self, **options)
+
+    def queue_unsent(self, *, latest_only: bool = False) -> list[Any]:
+        """Queue a send of this person's versions only on this machine: every one, or with
+        ``latest_only`` the newest work version of each work (Auto-send latest)."""
+        mine = [
+            r
+            for r in self.unsent_versions(self.ctx.host)
+            if (r.body.get("author") or r.created_by) == self.principal.id
+        ]
+        if latest_only:
+            newest: dict[str, Record] = {}
+            for record in mine:
+                if record.kind != "work_version":
+                    continue
+                held = newest.get(record.parent_id or "")
+                if held is None or int(record.body.get("number", 0)) > int(
+                    held.body.get("number", 0)
+                ):
+                    newest[record.parent_id or ""] = record
+            mine = list(newest.values())
+        if not mine:
+            return []
+        return self.queue_transfers("send", [r.id for r in mine])
+
+    def unsent_summary(self) -> dict[str, Any]:
+        """This person's versions only on this machine: count, size, oldest, level."""
+        return self.local.unsent_summary()
 
     def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
         """The work version whose scene file is ``abs_path``, or None. An indexed lookup.
@@ -971,7 +1285,12 @@ class Engine:
         """True once the work version was published: ``save`` over it is refused."""
         return self.work_versions.is_frozen(work_version_id, self.principal)
 
-    def latest_work_version(self, work_id: str) -> Record | None:
+    def latest_work_version(self, work_id: str, *, reachable: bool = False) -> Record | None:
+        """The newest work version; with ``reachable`` the newest this machine can open
+        (decision 0014: a newer one may be on another machine, not sent yet)."""
+        if reachable:
+            self.authorize("read", work_id)
+            return self.local.latest_reachable(work_id)[0]
         return self.work_versions.latest(work_id, self.principal)
 
     def abandoned_claims(
@@ -986,7 +1305,12 @@ class Engine:
         self.ctx.get(work_id, "work")
         return self.publishing.publish_of(work_id)
 
-    def prepare_publish(self, work_version_id: str) -> PublishTicket:
+    def prepare_publish(self, work_version_id: str, *, hooks: bool = True) -> PublishTicket:
+        """Claim the next publish version number. Pre-publish hooks run first and may veto
+        it (TM5-170); ``hooks=False`` when a publish workflow already ran them as action
+        steps."""
+        if hooks:
+            self._pre_hooks("publish_version", "publish", work_version_id)
         return self.publishing.prepare_publish(work_version_id, self.principal)
 
     def commit_publish(
@@ -1006,7 +1330,9 @@ class Engine:
         (``tik_manager5.workflows.WorkflowRunResult.provenance()``), recorded on the publish
         version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``);
         ``validations`` the validators' results, checked against the category's required
-        validators (``tik_manager5.engine.gates``) and recorded."""
+        validators (``tik_manager5.engine.gates``) and recorded. The post-publish hooks
+        that will run are pinned in the workflow provenance (``post_hooks``, TM5-170)."""
+        workflow = self._pin_post_hooks(workflow, ticket.work_version_id)
         record = self.publishing.commit_publish(
             ticket,
             self.principal,
@@ -1036,7 +1362,9 @@ class Engine:
         thumbnail: str | os.PathLike[str] | None = None,
     ) -> Record:
         """Publish a work version into its work's publish; returns the publish version.
-        ``validations`` and ``thumbnail`` as for :meth:`commit_publish`."""
+        ``validations`` and ``thumbnail`` as for :meth:`commit_publish`. Pre-publish hooks
+        run before the number is claimed and may veto it (TM5-170)."""
+        self._pre_hooks("publish_version", "publish", work_version_id)
         record = self.publishing.publish(
             work_version_id,
             self.principal,
@@ -1087,6 +1415,20 @@ class Engine:
 
     def _after_publish(self, record: Record) -> None:
         self.publish_messages = []
+        self._send_source(record)
+        if self.publishing.unsent(record):
+            # A cached publish version (decision 0014): tracker posts and the other hooks
+            # wait until its package is at the studio; the send runs them.
+            number = int(record.body.get("number", 0))
+            self.publish_messages.append(
+                f"Publish v{number:03d} is on this machine; tracker posts and live wait "
+                "until it is sent to the studio."
+            )
+            return
+        # Studio and project post-publish hooks (TM5-170) first: they get the record.
+        for outcome in self._post_hooks(record, "publish"):
+            if outcome.line:
+                self.publish_messages.append(outcome.line)
         for hook in list(self.publish_hooks):
             try:
                 line = hook(self, record)
@@ -1095,6 +1437,32 @@ class Engine:
                 line = f"{getattr(hook, '__name__', 'a publish hook')} failed: {exc}"
             if line:
                 self.publish_messages.append(str(line))
+
+    def _send_source(self, record: Record) -> None:
+        """With ``send_source_on_publish`` (decision 0014), send the publish's source work
+        version when it is still only on this machine. Never fails the publish."""
+        source_id = record.body.get("work_version_id")
+        source = self.index.find(source_id) if source_id else None
+        if source is None or source.body.get("storage") != "local":
+            return
+        try:
+            if not self.localization().send_source_on_publish:
+                return
+            from tik_manager5.localization.send import is_local_unsent
+
+            if not is_local_unsent(self, source) or source.host != self.ctx.host:
+                return
+            (result,) = self.send([source.id])
+        except Exception as exc:  # noqa: BLE001 - the publish is committed; say so, go on
+            self.publish_messages.append(f"Could not send the source work version: {exc}")
+            return
+        number = int(source.body.get("number", 0))
+        if result.ok:
+            self.publish_messages.append(f"Sent the source v{number:03d} to the studio too.")
+        else:
+            self.publish_messages.append(
+                f"The source v{number:03d} is still only on this machine: {result.message}"
+            )
 
     def abandon_publish(self, ticket: PublishTicket, reason: str = "") -> Claim:
         """Release a prepared publish whose extraction failed. Its number is never reused."""
@@ -1137,6 +1505,80 @@ class Engine:
         from tik_manager5.engine.dependencies import dependency_tree
 
         return dependency_tree(self, record_id, direction, depth)
+
+    # Local work (decision 0014) -------------------------------------------------
+    def localization(self, *, fresh: bool = False):
+        """The localization in effect for this person in this project
+        (``tik_manager5.localization.Effective``)."""
+        return self.local.effective(fresh=fresh)
+
+    def local_area(self):
+        """This project's area in this machine's Local Cache Folder, or None."""
+        return self.local.area()
+
+    def locate(self, record_id: str, role: str | None = None):
+        """Where a work version's scene, or a publish version's element (``role``, else its
+        entry), is for this machine: a ``tik_manager5.localization.Location`` with
+        ``where`` (origin, local, elsewhere, not_here_yet, lost, missing), the path to read
+        (or None) and a sentence. Never raises for an unreachable file."""
+        self.authorize("read", record_id)
+        return self.local.locate(record_id, role)
+
+    def storage_state(self, record_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Where each version's file is, from records alone (no file system calls): for
+        lists of hundreds of versions on a share."""
+        ids = list(record_ids)
+        for record_id in ids:
+            self.authorize("read", record_id)
+        return self.local.storage_state(ids)
+
+    def send(self, record_ids: Iterable[str], progress=None) -> list[Any]:
+        """Send to Studio: copy each version's file from this machine to the project folder,
+        verified by sha256 and placed atomically, never over a file this machine did not
+        send; then record it (a ``storage`` annotation). Safe to repeat. Returns one
+        ``tik_manager5.localization.send.SendResult`` per id; a refusal never stops the rest."""
+        from tik_manager5.localization.send import send_versions
+
+        return send_versions(self, list(record_ids), progress)
+
+    def send_all(self, progress=None) -> list[Any]:
+        """Send All: every version this person saved on this machine and never sent."""
+        mine = [
+            r.id
+            for r in self.unsent_versions(self.ctx.host)
+            if (r.body.get("author") or r.created_by) == self.principal.id
+        ]
+        return self.send(mine, progress)
+
+    def mark_lost(self, record_id: str, reason: str = "") -> Record:
+        """Declare a version's file unrecoverable (its owner, or a configure holder)."""
+        from tik_manager5.localization.actions import mark_lost
+
+        return mark_lost(self, record_id, reason)
+
+    def mark_host_lost(self, host: str, reason: str = "") -> list[Record]:
+        """Mark every unsent version saved on ``host`` as lost (a dead workstation)."""
+        from tik_manager5.localization.actions import mark_host_lost
+
+        return mark_host_lost(self, host, reason)
+
+    def request_send(self, record_id: str, note: str = "") -> Record:
+        """Ask to Send: ask the owner of a version saved on their machine to send it."""
+        from tik_manager5.localization.actions import request_send
+
+        return request_send(self, record_id, note)
+
+    def sync_requests(self, owner: str | None = None) -> list[dict[str, Any]]:
+        """Pending Ask to Send requests (on ``owner``'s versions; anyone's when None)."""
+        from tik_manager5.localization.actions import sync_requests
+
+        return sync_requests(self, owner)
+
+    def unsent_versions(self, host: str | None = None) -> list[Record]:
+        """Versions saved on a machine (``host``, else any) and never sent."""
+        from tik_manager5.localization.actions import unsent_versions
+
+        return unsent_versions(self, host)
 
     # Presence --------------------------------------------------------------
     def open_presence(self, work_id: str, work_version_id: str | None = None, **info: Any) -> None:

@@ -69,6 +69,14 @@ def test_init_refuses_existing_project(tmp_path, capsys):
     assert len(list(_store(root).iter_records("project"))) == 1
 
 
+def test_init_refuses_a_folder_inside_another_project(tmp_path, capsys):
+    root = tmp_path / "show"
+    assert _run(capsys, "init", root, "--name", "Show")[0] == 0
+    code, _, err = _run(capsys, "init", root / "assets", "--name", "Inner")
+    assert code == 1 and "inside the project" in err and "--force" in err
+    assert _run(capsys, "init", root / "assets", "--name", "Inner", "--force")[0] == 0
+
+
 def test_init_separate_metadata_root(tmp_path, capsys):
     root, meta = tmp_path / "proj", tmp_path / "meta"
     code, _, _ = _run(capsys, "init", root, "--name", "A", "--metadata-root", meta)

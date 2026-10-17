@@ -31,6 +31,16 @@ MENU_ACTIONS = {
     "Set live": "set_live_publish_version",
     "Edit notes...": "note",
     "Publish Snapshot...": "publish",
+    # Moving, duplicating and ordering structure (TM5-171): Lead and up, not configure.
+    "Move to...": "annotate.parent",
+    "Duplicate...": "create_subproject",
+    "Move Up": "annotate.category_order",
+    "Move Down": "annotate.category_order",
+    # Local work (decision 0014): the engine says whose versions a person may send.
+    "Send to Studio": "send_version",
+    "Send Again": "send_version",
+    "Ask to Send...": "request_send",
+    "Mark as Lost...": "mark_lost",
 }
 
 

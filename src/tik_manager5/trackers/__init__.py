@@ -26,7 +26,13 @@ from collections.abc import Callable
 from typing import Any
 
 from tik_manager5.core.annotations import tracker_field
-from tik_manager5.trackers.credentials import Credentials, load_credentials
+from tik_manager5.trackers.credentials import (
+    Credentials,
+    forget_credentials,
+    load_credentials,
+    normalize_url,
+    save_credentials,
+)
 from tik_manager5.trackers.flow import FlowTracker
 from tik_manager5.trackers.ftrack import FtrackTracker
 from tik_manager5.trackers.kitsu import KitsuTracker
@@ -38,7 +44,9 @@ from tik_manager5.trackers.port import (
     TrackerNotLinked,
     TrackerPort,
     TrackerUnavailable,
+    TrackerUser,
 )
+from tik_manager5.trackers.sessions import SESSIONS
 
 __all__ = [
     "TRACKERS",
@@ -52,6 +60,10 @@ __all__ = [
     "ProjectLink",
     "tracker_info",
     "open_tracker",
+    "sign_in",
+    "sign_out",
+    "entity_url",
+    "SESSIONS",
     "link_project",
     "unlink_project",
     "require_link",
@@ -95,15 +107,126 @@ def open_tracker(
     credentials: Credentials | None = None,
     *,
     timeout: float | None = None,
+    reuse: bool = False,
 ) -> TrackerPort:
     """An adapter for ``url``, logged in with ``credentials`` or the machine's own login
-    (``tik_manager5.trackers.credentials``)."""
+    (``tik_manager5.trackers.credentials``).
+
+    With the machine's own login, a renewed session is remembered again (TM5-146), and a
+    password left in trackers.json from before is replaced by the session it opens.
+    ``reuse`` hands back the adapter an earlier call opened for the same server and login
+    (``SESSIONS``), so a sidecar signs in once, not on every call."""
     info = tracker_info(name)
+    loaded = credentials is None
     creds = credentials if credentials is not None else load_credentials(name, url)
+    key = (name, normalize_url(url), creds.login, creds.kind)
+    if reuse and timeout is None:
+        cached = SESSIONS.get(key)
+        if cached is not None:
+            return cached
     options: dict[str, Any] = {}
     if timeout is not None:
         options["timeout"] = timeout
-    return info.factory(url, creds, **options)
+    port = info.factory(url, creds, **options)
+    if loaded and not creds.source.startswith("environment") and creds.usable:
+        _remember_renewals(port, name, url, creds.login)
+        if not creds.store and creds.token and not creds.password:
+            # A key left in plain trackers.json by an older version: into the secret store.
+            save_credentials(name, url, login=creds.login, token=creds.token)
+    if reuse and timeout is None:
+        port = SESSIONS.put(key, port)
+    return port
+
+
+def _remember_renewals(port: Any, name: str, url: str, login: str) -> None:
+    if not hasattr(port, "on_session"):
+        return
+
+    def remember(session: dict[str, str]) -> None:
+        if session:
+            save_credentials(name, url, login=login, **session)
+
+    port.on_session = remember
+
+
+def sign_in(
+    name: str, url: str, credentials: Credentials, *, remember: bool = True
+) -> tuple[TrackerUser, TrackerPort]:
+    """Sign in with what a person typed (a password, a key) or a browser sign-in, and
+    with ``remember`` keep the session it opened, never the password (TM5-146)."""
+    port = open_tracker(name, url, credentials)
+    user = port.connect()
+    SESSIONS.drop(name, url)
+    if remember:
+        session = port.session() if hasattr(port, "session") else {}
+        if not session and credentials.token:
+            session = {"token": credentials.token}
+        if session:
+            login = credentials.login or user.login
+            save_credentials(name, url, login=login, **session)
+            _remember_renewals(port, name, url, login)
+    return user, port
+
+
+def sign_out(name: str, url: str) -> bool:
+    """Forget this machine's session for ``url`` (and the secret store's copy)."""
+    tracker_info(name)
+    SESSIONS.drop(name, url)
+    return forget_credentials(name, url)
+
+
+def entity_url(engine, record_id: str, name: str | None = None) -> list[dict[str, str]]:
+    """``[{tracker, label, url}]``: where a subproject, task, category or publish version
+    lives on each tracker the project is linked to, built from the links alone (no
+    sign-in, no call to the tracker). A publish version opens the version its publish
+    made (Flow, ftrack), else its category's task."""
+    from tik_manager5.trackers.links import record_link
+
+    record = engine.index.get(record_id)
+    out = []
+    for tracker in [name] if name else list(TRACKERS):
+        link = project_link(engine.index, tracker)
+        if link is None:
+            continue
+        port = open_tracker(tracker, link.url, Credentials())
+        target = _url_target(engine, record, tracker, record_link)
+        if target is None:
+            continue
+        entity, entity_id, parent = target
+        out.append(
+            {
+                "tracker": tracker,
+                "label": TRACKERS[tracker].label,
+                "url": port.entity_url(link.project_id, entity, entity_id, parent),
+            }
+        )
+    return out
+
+
+def _url_target(engine, record, tracker: str, record_link) -> tuple[str, str, str] | None:
+    """(entity, id, parent entity) of what a record opens on ``tracker``."""
+    index = engine.index
+    if record.kind == "project":
+        return ("project", "", "")
+    if record.kind == "publish_version":
+        marker = index.value(record.id, tracker_field(tracker))
+        if isinstance(marker, dict) and marker.get("version_id"):
+            kind = "Version" if tracker == "flow" else "AssetVersion"
+            version_id = str(marker["version_id"])
+            if tracker == "flow" and ":" not in version_id:
+                version_id = f"{kind}:{version_id}"
+            return ("version", version_id, "")
+    current = record
+    while current is not None:
+        link = record_link(index, current, tracker)
+        if link is not None and link.entity != "root":
+            parent = ""
+            if link.entity == "task" and current.parent_id:
+                above = record_link(index, index.get(current.parent_id), tracker)
+                parent = above.entity if above is not None else ""
+            return (link.entity, link.id, parent)
+        current = index.get(current.parent_id) if current.parent_id else None
+    return None
 
 
 def pick_status(port: TrackerPort, text: str) -> str:

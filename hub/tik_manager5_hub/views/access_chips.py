@@ -15,37 +15,43 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton
 
 from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.status import studio_status_chip, whoami_chip
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import set_author_names
-from tik_manager5_hub.views.studio_page import studio_state_text
 
 
 def studio_chip_text(status: dict[str, Any] | None) -> str:
     """The engine's own wording (``tik_manager5.engine.access.studio_chip``), so the hub and
     the DCC panel say the same."""
-    from tik_manager5.engine.access import studio_chip
+    return studio_status_chip(status)[0]
 
-    choice = (status or {}).get("choice") or {}
-    if choice.get("locked"):
-        return f"{status.get('name') or 'Studio'} · {status.get('short_uid', '')} · not found"
-    return studio_chip(status)
+
+def _show(chip: QPushButton, words: str, tone: str, tip: str) -> None:
+    """Words in a tone, as every status chip of the header (TM5-173)."""
+    chip.setText(words)
+    chip.setToolTip(tip)
+    chip.setProperty("tone", tone)
+    set_role(chip, f"status-{tone}")
 
 
 class StudioChip(QPushButton):
-    """Shows ``studio.show`` for the open project (or the user's studio folder)."""
+    """The header's one studio chip: ``studio.show`` for the open project (or the user's
+    studio folder), its binding, lock state and uid."""
 
     #: The status just loaded (None: no studio).
     changed = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__("No studio", parent)
-        self.setFlat(True)
+        self.setObjectName("chip:studio")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.status: dict[str, Any] | None = None
-        set_role(self, "chip")
+        self.loaded = False
+        _show(self, *studio_status_chip(None))
 
     def load(self, api: HubApi) -> None:
         try:
@@ -56,18 +62,8 @@ class StudioChip(QPushButton):
 
     def show_status(self, status: dict[str, Any] | None) -> None:
         self.status = status
-        self.setText(studio_chip_text(status))
-        choice = (status or {}).get("choice") or {}
-        lines = [choice.get("text") or studio_state_text(status)]
-        if status:
-            lines.append(status.get("folder", ""))
-            if status.get("uid"):
-                lines.append(f"Studio id {status['uid']}")
-        self.setToolTip("\n".join(line for line in lines if line))
-        bad = bool(status) and (
-            bool(choice.get("locked")) or not status.get("reachable") or status.get("damaged")
-        )
-        set_role(self, "danger" if bad else "chip")
+        self.loaded = True
+        _show(self, *studio_status_chip(status))
         self.changed.emit(status)
 
 
@@ -112,33 +108,20 @@ class StudioLockBanner(QFrame):
 def person_chip_text(whoami: dict[str, Any] | None) -> str:
     """``Anil Yilmaz · Artist · Guardrails``: the engine's chip without the studio part,
     which the studio chip beside it shows."""
-    if not whoami:
-        return ""
-    from tik_manager5.engine.access import MODE_SHORT
-
-    parts = [whoami["principal"].get("name") or whoami["principal"]["id"]]
-    if whoami.get("role"):
-        parts.append(whoami["role"])
-    mode = whoami.get("mode") or "open"
-    if mode != "open" or whoami.get("role"):
-        parts.append(MODE_SHORT.get(mode, mode))
-    identity = whoami.get("identity") or {}
-    text = " · ".join(parts)
-    if identity.get("source") == "requested":
-        text += " · not your login"
-    elif identity.get("source") == "newcomer":
-        text += " · newcomer"
-    return text
+    return whoami_chip(whoami)[0]
 
 
 class PersonChip(QPushButton):
-    """Shows ``access.whoami`` for the open project (or the user's studio)."""
+    """The header's one person chip: ``access.whoami`` for the open project (or the user's
+    studio), with the person's role rather than the principal's type."""
 
     def __init__(self, parent=None):
         super().__init__("", parent)
-        self.setFlat(True)
+        self.setObjectName("chip:person")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.whoami: dict[str, Any] | None = None
-        set_role(self, "chip")
+        self.loaded = False
+        set_role(self, "status-muted")
 
     def load(self, api: HubApi) -> None:
         try:
@@ -153,27 +136,6 @@ class PersonChip(QPushButton):
 
     def show_whoami(self, whoami: dict[str, Any] | None) -> None:
         self.whoami = whoami
+        self.loaded = whoami is not None
         set_author_names((whoami or {}).get("names"))
-        self.setText(person_chip_text(whoami))
-        if not whoami:
-            self.setToolTip("")
-            return
-        identity = whoami.get("identity") or {}
-        lines = [whoami.get("mode_label") or ""]
-        source = identity.get("source")
-        if source == "person":
-            lines.append(f"Your login {identity.get('login')} is bound to this person.")
-        elif source == "newcomer":
-            lines.append(
-                f"The studio does not know your login ({identity.get('login')} on "
-                f"{identity.get('host')}) yet: ask an owner to add you."
-            )
-        elif source == "requested":
-            lines.append(
-                f"Named by TIK_USER or --user, not by your login ({identity.get('login')}): "
-                "only open mode honours that."
-            )
-        elif source == "login":
-            lines.append("No studio applies: you act as your login.")
-        self.setToolTip("\n".join(line for line in lines if line))
-        set_role(self, "danger" if source == "requested" else "chip")
+        _show(self, *whoami_chip(whoami))

@@ -190,7 +190,7 @@ def _check_work_versions(
 def _changed_files(ctx: EngineContext, work_version) -> str:
     """``: a.exr, b.exr`` for a folder work version (its recorded per-file hashes)."""
     files = work_version.body.get("scene_files") or {}
-    path = ctx.abs_path(work_version.body["scene_path"])
+    path = ctx.file_path(work_version)
     if not files or not path.is_dir():
         return ""
     _sha, _size, now = hash_tree(path)

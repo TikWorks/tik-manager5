@@ -167,12 +167,21 @@ def test_edit_task_renames_and_changes_categories(window, project, dialogs):
 
         picker = next(w for w in dialog.findChildren(CategoryPicker))
         for box, _id, _deleted in picker.boxes:
-            if box.text() == "Rig":
+            if picker.name_of(box) == "Rig":
                 box.setChecked(False)
         picker.new_name.setText("Groom")
         picker._add_typed()
 
-    dialogs.answers = [{"name": "rigging", "_before": untick_rig_add_groom}]
+    # Rig holds works: a second dialog asks before removing it (TM5-158), answered No first.
+    dialogs.answers = [{"name": "rigging", "_before": untick_rig_add_groom}, None]
+    window.edit_node(task)
+    window.settle()
+    asked = dialogs.seen[-1]
+    assert "Remove categories with works?" in asked.windowTitle()
+    edit = dialogs.seen[-2]
+    assert "Nothing was saved" in edit.problem.text()
+    assert next(n for n in window.nodes if n["id"] == task["id"])["label"] == "rig"
+    dialogs.answers = [{"name": "rigging", "_before": untick_rig_add_groom}, {}]
     window.edit_node(task)
     window.settle()
     renamed = next(n for n in window.nodes if n["id"] == task["id"])

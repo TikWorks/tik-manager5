@@ -21,6 +21,7 @@ __all__ = [
     "BatchRefused",
     "StudioNotFound",
     "ReadOnlyProject",
+    "NotesRequired",
 ]
 
 
@@ -129,3 +130,8 @@ class StudioNotFound(TikError):
 class ReadOnlyProject(PermissionDenied):
     """The project is bound to a studio this machine does not know (decision 0013): it
     opens read-only until Locate studio is given a folder with that studio's uid."""
+
+
+class NotesRequired(TikError, ValueError):
+    """The project requires notes on this publish or work version (``publish.notes_required``,
+    TM5-158) and none, or too short ones, were given."""

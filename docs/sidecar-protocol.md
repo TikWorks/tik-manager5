@@ -173,6 +173,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
 | -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
 | -32022 | `StudioNotFound` | the folder holds no studio: studios are made only on purpose (`studio.init`); `data.folder`, and `data.damaged` when it has a studio store without its record |
+| -32030 | `Veto` | a save or publish hook said no before anything was claimed (TM5-170); the message reads `<hook label> stopped the publish: <reason>` in the hub, the DCC and headless runs alike, and `data.hook` and `data.reason` say who and why |
 | -32020 | `UnknownHandle` | the project handle was never opened here or was closed (for example the sidecar restarted): reopen the project |
 
 `PermissionDenied` (-32001) and `IncrementVersionRequired` (-32002) always have distinct
@@ -309,8 +310,15 @@ Errors: `-32602 ProjectRootNotFound` if the folder does not exist; `-32602` for 
 malformed principal.
 
 #### `project.check_new`
-`{parent_folder: string, name: string}` → `NewProjectCheck`. Needs no open project and
-writes nothing. The hub calls it as the user types in New Project.
+`{parent_folder: string, name: string, folder?: string | null}` → `NewProjectCheck`. Needs
+no open project and writes nothing. The hub calls it as the user types in New Project.
+
+With `folder` (TM5-158, Set Project's "Make This Folder a Project"), that existing folder
+becomes the project as it is: its files stay, `.tik` is added, and `parent_folder` is
+ignored. It is refused for a drive or filesystem root (`drive_root`), the user's home
+folder (`home_folder`), a folder inside another project (`inside_project`, also refused
+for a new project's folder), a missing folder (`folder_missing`) and a folder that already
+is a TM5 or TM4 project. A folder that is not empty is fine.
 
 A new project is the folder `<parent_folder>/<name made safe>`: TM4 names the project
 folder after the project, so TM5 does too. The record keeps the name as typed (trimmed);
@@ -348,8 +356,9 @@ same `id` replaces an earlier one in place.
   templates: Template[],
   default: "empty",             // TM4's default choice (Empty Project)
   problems: {source: string, message: string}[],   // files that could not be read
-  user_folder: string,          // where project.save_template writes
-  studio_folders: string[]
+  user_folder: string,          // where project.save_template writes for Me
+  studio_folders: string[],
+  studio_folder: string | null  // where it writes for the Studio; null: no studio folder
 }
 Template = {
   id: string,                   // "asset_shot"; a file's name without .json
@@ -361,6 +370,8 @@ Template = {
   main_task: {name, categories: string[]} | null,  // TM4's automatic main task
   counts: {subproject: number, task: number, category: number},
   summary: string,              // "6 subprojects, 1 task, 11 categories"
+  settings: {[section]: {[key]: any}},  // project settings it sets (TM5-164)
+  editable: "user" | "studio" | null,   // the template manager may change its file
   preview: PreviewRow[]         // the tree it makes, in tree order
 }
 PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {[key]: string}}
@@ -372,6 +383,7 @@ PreviewRow = {depth: number, kind: "subproject", name, type: string, metadata: {
 |---|---|---|
 | `parent_folder` | string | absolute path of the folder the project goes in |
 | `name` | string | the project's name |
+| `folder?` | string \| null | an existing folder to make the project, as for `project.check_new` |
 | `metadata?` | object \| null | key → typed text, TM4's project settings: `{"fps": "25", "resolution": "1920x1080", "start_frame": "1001", "end_frame": "1100"}`. Empty texts set nothing |
 | `template?` | string \| null | a template `id` or `name` from `project.templates`. Null or absent: no structure |
 | `principal?` | string \| Principal \| null = sidecar default | who creates it |
@@ -406,13 +418,38 @@ any of these cases.
 | `name` | string | the template's name; its id (and file name) is the name in lowercase with `_` |
 | `description?` | string = "" | one line for New Project |
 | `overwrite?` | boolean = false | replace a template of that id |
+| `scope?` | `"user"` \| `"studio"` = `"user"` | save for Me or for the Studio (TM5-164) |
+| `keep_tasks?` | boolean = true | keep the tasks with their categories and metadata |
+| `keep_settings?` | boolean = true | keep the project's own settings (`settings` in the file) |
 
-TM4's Set Project as A Structure Template: writes `<user_folder>/<id>.json` with the
-project's own metadata and its live subprojects (labels, types and the metadata set on
-each). Tasks are not kept, as in TM4; a project made from it gets the `main` task.
-Result: `{path: string, template: Template}`. Errors: `-32007 InvalidTemplate` when a
-template of that id exists (a user file, or a built-in one) and `overwrite` is false, or
-the name is empty.
+TM4's Set Project as A Structure Template, better (TM5-164): writes `<folder>/<id>.json`
+with the project's own metadata, its live subprojects (labels, types and the metadata set
+on each), its live tasks with their live categories and own metadata, and its project
+settings. `<folder>` is `user_folder`, or `studio_folder` for `scope: "studio"`, which
+needs `configure` on the studio (as studio settings do) and sets the studio record up when
+the studio folder has none. With `keep_tasks` false only the structure is kept, as in TM4,
+and a project made from it gets the `main` task. Result: `{path, scope, template:
+Template}`. Errors: `-32007 InvalidTemplate` when a template of that id exists there (or is
+a built-in one) and `overwrite` is false, the name is empty, or there is no studio folder.
+
+#### `templates.rename`
+`{handle?, source, name, description?: string | null}` → `{path, template: Template &
+{editable}}`. The template manager's Rename: `source` is a template file in the user's or
+the studio's templates folder (`project.templates`' `source` with `editable` set). The file
+is rewritten under the new name's id and the old one moves to `.trash` in the same folder.
+A studio file needs `configure` on the studio.
+
+#### `templates.duplicate`
+`{handle?, source, name, scope?: "user" | "studio" = "user"}` → `{path, template}`. Copy any
+template, a file or a built-in one by id, under a new name into the user's or the studio's
+folder.
+
+#### `templates.delete`
+`{handle?, source}` → `{trashed: string}`. Move a user or studio template file into its
+folder's `.trash` folder; nothing is removed, so it can be put back by hand. Every
+`Template` in `project.templates` carries `editable`: `"user"` or `"studio"` when these may
+change its file, else null (a built-in template, a file elsewhere, a whole TM4
+`structures.json`).
 
 ### tm4 (importing a Tik Manager 4 project)
 
@@ -708,6 +745,19 @@ DependencyNode = {
 `{handle, publish_version_id}` → `{ok: boolean, problems: string[]}`. Re-hashes
 every file. Can be slow for large packages; use a longer HTTP timeout.
 
+#### `publish_versions.headless`
+`{handle, work_version_id, workflow?, notes?, ignore?, skip?, python?}` →
+`{ok, message, details: string[], publish_version_id, number, steps, returncode}`.
+Publishes a work version without its DCC open (TM5-109): the sidecar starts the DCC's
+batch interpreter (`mayapy`, `hython`, `Nuke -t`, `blender -b`; `python` overrides it,
+else `TIK_<DCC>_BATCH`, else the installed DCC's), which opens the scene and runs the
+category's workflow (or `workflow`) with the same validators, extracts, gates and hooks
+as the DCC's Publish button. `ignore` is `{plugin: reason}` for failed checks that may be
+ignored; `skip` names optional extracts. A failed check, extract or hook veto comes back
+as `ok: false` with the message the DCC shows (`returncode` 1); no batch interpreter is
+`-32602`. Needs the `publish` permission. Runs for as long as the publish does: use a
+long HTTP timeout.
+
 ### annotations
 
 #### `annotations.set`
@@ -715,10 +765,10 @@ every file. Can be slow for large packages; use a longer HTTP timeout.
 |---|---|---|
 | `handle` | string | |
 | `target_id` | Id | the record to annotate (not an annotation) |
-| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"relay"` \| `"subproject_type"` | |
-| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only; `relay`: the relay's address (`http(s)://host:port`) or null to stop using one, the project only (see `relay.status`) |
+| `field` | `"label"` \| `"status"` \| `"note"` \| `"tag"` \| `"deleted"` \| `"relay"` \| `"subproject_type"` \| `"parent"` \| `"category_order"` | |
+| `value` | any | `label`: non-empty string; `status`, `note`: string or null; `tag`: string or string[] (stored sorted, deduplicated; replaces the tag set); `deleted`: boolean (`true` tombstones, `false` revives); `subproject_type`: non-empty string, subprojects only; `relay`: the relay's address (`http(s)://host:port`) or null to stop using one, the project only (see `relay.status`); `parent`: a project or subproject id, subprojects and tasks only, checked as `structure.move`; `category_order`: a list of the task's category ids (`structure.order_categories`) |
 
-→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type`/`relay` need `configure`;
+→ the new annotation `Record`. Capabilities: `label`/`deleted`/`subproject_type`/`relay`/`parent`/`category_order` need `configure`;
 `status`/`note`/`tag` need `review`. A submission's `ingest` state is not set here: the
 `inbox.*` methods write it (`annotations.list` reads its history).
 The engine fills `body.supersedes` (never pass it); the latest change wins, as
@@ -1024,7 +1074,10 @@ missing (not readable) should be dropped by the client together with its subtree
 ```ts
 TreeNode = {
   id: Id, kind: "project" | "subproject" | "task" | "category" | "work" | "publish",
-  parent_id: Id | null,
+  parent_id: Id | null,  // where it sits: a moved subproject or task's new parent (TM5-171)
+  created_under?: Id     // on a moved subproject or task: the parent it was created under,
+                         // whose folder still holds its files
+  order?: number         // on a category: its place in the task's category_order
   name: string,          // body.name
   label: string,         // current label (annotation or name)
   type: string,          // current subproject_type (annotation, else body) for a subproject,
@@ -1084,9 +1137,16 @@ WorkVersionDetail = {
   inputs: Input[],                // publish versions its scene used: {id, number,
                                   // publish_id, publish_label}, from input stamps and,
                                   // for unstamped files, their paths
+  out_of_date: integer,           // how many inputs are behind (publish_versions.out_of_date)
   notes: string,                  // current notes: the last edit (notes.add), else body.notes
   notes_edited: boolean,          // notes.add was used on it
-  conflicts: string[]             // fields edited concurrently (see conflicts.list)
+  conflicts: string[],            // fields edited concurrently (see conflicts.list)
+  checks: {                       // validate while you work (TM5-108): what the fast
+    scene_sha256: string | null,  // validators found after the last save, or null when
+    results: Check[],             // none ran; Check as dcc.validate gives them
+    issues: number,               // failed and warning results
+    stale: boolean                // the scene was saved again since they ran
+  } | null
 }
 ```
 
@@ -1123,6 +1183,7 @@ PublishVersionDetail = {
             }[],
   inputs: {id: Id, number: number | null, publish_id: Id | null,
            publish_label: string | null}[],     // null fields: input record unknown here
+  out_of_date: integer,                  // inputs that are behind, as in WorkVersionDetail
   thumbnail_path: string | null,         // the thumbnail kept in the package (TM5-167)
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
   conflicts: string[]                    // as in WorkVersionDetail
@@ -1182,10 +1243,188 @@ WorkHit = {
 }
 ```
 
+#### `pick.candidates`
+`{handle, work_id: Id, extensions?: string[] = []}` → `{candidates: PickCandidate[]}`.
+What a version picker offers for one work (TM5-168): each publish version's elements,
+then each work version, newest first, whose file has one of `extensions` (any, when
+empty). A bundle element (a folder) offers the first fitting file inside it. Deleted and
+omitted versions are left out. Nothing is loaded. The hub's picker
+(`tik-hub --pick KIND [--extensions .tr,.trg] [PROJECT]`) shows these and prints the
+chosen one as a JSON line on its standard output; `tik_bridge.picker.pick` runs it for a
+DCC or a tool.
+
+```ts
+PickCandidate = {
+  id: Id, kind: "work_version" | "publish_version", number: integer,
+  role: string,                         // the element's role; "" for a work version
+  label: string, path: string           // absolute, "/" separated
+}
+```
+
 #### `work_versions.context_for_path`
 `{handle, path: string}` → `WorkVersionLocation | null`: the work version whose
 scene file is `path` (absolute). Null when the file is outside the project,
 unknown or its work version is deleted.
+
+### dry runs and live checks (TM5-158)
+
+What the hub's dialogs check while the artist types. None of them writes anything or
+claims a number; the number shown is the one a save or publish would get now.
+
+#### `naming.check`
+`{name: string, what?: "subproject name" | "task name" | "category name" | "work name" |
+"name" = "name"}` → `{ok: boolean, problem: string}`: whether a typed name can become a
+folder (the engine's `check_name`), and the sentence saying why not ("Task name 'a:b'
+cannot contain :."). Needs no project.
+
+#### `work_versions.plan_new`
+`{handle, category_id, name, dcc, file_format?: string | null}` → `Plan & {work_name,
+existing_work_id: Id | null}`: Save New Work's dry run. The work's full name
+(`<task>_<category>_<name>`), and the folder, file name and number its version would get:
+the next version of a live work of that name and DCC (`existing_work_id`), else v001. A
+null `file_format` is a folder work version (no extension).
+
+#### `work_versions.plan_next`
+`{handle, work_id, file_format?: string | null}` → `Plan & {work_name}`: the next work
+version of a work (Increment Version, Ingest Version).
+
+#### `publish_versions.plan`
+`{handle, work_version_id}` → `Plan & {work_name}`: the publish version folder and number
+a publish of this work version would get now (`file_name` is "").
+
+```ts
+Plan = {
+  ok: boolean, problem: string,   // problem: why it cannot happen, a sentence; "" when ok
+  folder: string, file_name: string, path: string,  // relative to the project root (POSIX)
+  abs_folder: string, abs_path: string,             // on this machine
+  number: number                                    // 0 when not ok
+}
+```
+
+#### `notes.rule`
+`{handle, what: "publish" | "work_version"}` → `{min_length: number}`: the shortest note
+the project requires (settings `publish.notes_required`: `off`, `publish` or `always`, and
+`publish.notes_min_length`); 0 when notes are optional. The engine refuses a publish or
+save with shorter notes (`NotesRequired`, code -32007) whatever the client checked.
+
+### where records are (TM5-159)
+
+#### `paths.of`
+`{handle, record_id}` → `{id, kind, label, link, folder, abs_folder, file: string | null,
+abs_file: string | null, metadata_root: string | null, local: string | null}`: where a
+project, subproject, task, category, work, work version, publish or publish version is on
+disk, for Open folder and the Copy menu. Built from the names records were created with
+(`Engine.folder_of`), so a renamed record still gives its real folder. `folder` and `file`
+are relative to the project root (POSIX; "" is the root); `file` is a work version's scene
+file (null for a folder work version and every other kind); a publish version's folder is
+its package. `link` is `tik://<project id>/<record id>`, which survives renames and moves.
+`local` is the local copy's folder once local work exists; null now. `tik path` prints the
+same from the command line.
+
+### the Info view and continuing a version (TM5-160)
+
+#### `records.info`
+`{handle, record_id}` → `RecordInfo`: everything about one record, for the hub's Info view
+and its Copy as JSON.
+
+```ts
+RecordInfo = {
+  envelope: {kind, id, parent_id, schema_version, created_by, created_at, host, revision},
+  label: string,
+  written: Written,          // who wrote the record
+  body: object, meta: object,// as written (meta.tm4 for an imported TM4 record)
+  current: {[field]: any},   // each annotated field's current value (not notes)
+  history: (Written & {id, field, value, current: boolean, conflicted: boolean})[],
+  references: {role: "under" | "continued from" | "worked from publish version" |
+               "published from" | "input", id, kind: string | null, label}[],
+  where: PathsOf | null      // paths.of
+}
+Written = {actor: string, seq: number | null, by: string, host: string, clock: string}
+```
+
+`clock` is the writer's clock (`created_at` as the machine that wrote it read it), labelled
+so in the hub. `actor` and `seq` are the writer's own event count, which orders one
+writer's records; `seq` is null for a record no event names (found by a scan). `history`
+is every annotation on the record (notes, labels, deletes, live, promote, metadata),
+sorted by field, then actor, then seq: never across machines by clock.
+
+#### `work_versions.continue_from`
+`{handle, work_version_id, notes?: string = ""}` → `Record`: TM4's "save as new version"
+from an old one. The old work version's file or folder is copied, verified by sha256, as
+the next work version of its work, `derived_from` the old one. The project's notes rule
+applies (`NotesRequired`); a missing file is `SourceFileError`.
+
+### moving, duplicating and ordering structure (TM5-171)
+
+TM4 cannot move a subproject or task, duplicate a branch, or order a task's categories.
+None of these moves or copies a file: paths always come from the names and parents
+records were created with (`paths.of`), so new versions of a moved task keep writing to
+its original folder.
+
+#### `structure.move`
+`{handle, record_id, parent_id, override_lock?}` → `Record` (the `parent` annotation): put
+a subproject or task under another project or subproject of the same project. The tree
+(`project.tree`'s `parent_id`, with `created_under` naming the original parent), metadata
+inheritance, deletes and permissions follow the new parent. Latest change wins and
+concurrent moves show as a conflict, like any annotation. Refused: into itself or below
+itself, outside its project, under a deleted record (`ParentDeleted`), beside a live
+sibling with the same label (`NameCollision`), or onto a category. Moving it back where it
+was created writes null.
+
+#### `structure.duplicate`
+`{handle, record_id, parent_id, name}` → `{record: Record, written: number}`: copy a
+subproject or task and the live structure under it (subprojects, tasks, categories in
+their order, the metadata set on each) under `parent_id` as `name`. Works, versions,
+publishes and files are never copied. A name that is taken refuses before anything is
+written.
+
+#### `structure.order_categories`
+`{handle, task_id, category_ids: Id[], override_lock?}` → `Record` (the `category_order`
+annotation): the task's categories in this order everywhere (`records.children`,
+`project.tree`'s `order`); categories it leaves out follow in creation order. Each id once,
+and only the task's own.
+
+### support: diagnostics, logs and the opt-in update check (TM5-162)
+
+Every process (the hub, the standalone sidecar, each DCC's sidecar) writes its own rotating
+JSON-lines log, `<kind>.jsonl` (2 MB, five old files kept), in the user's Tik folder beside
+the local cache (`%LOCALAPPDATA%\Tik\logs`, `~/Library/Caches/Tik/logs`,
+`~/.cache/tik/logs`; `TIK_LOG_DIR` overrides it), at the `general.log_level` setting. Only
+Tik's own loggers write there, never a DCC's. Each line holds `time` (this machine's
+clock, for reading only), `level`, `logger`, `message`, `process`, `session` (new every
+run), `pid`, and `context` or `exception` when there is one. An uncaught exception is
+written there before Python reports it.
+
+#### `support.diagnostics`
+`{handle?}` → `Diagnostics`: `engine_version`, `python_version`, `os`, `platform`,
+`machine`, `pid`, `host`, `principal`, `studio_folder`, `project` (`{id, label, root}`
+with a handle), `log_file`, `log_folder`, `log_level`, `log_session` and `log_tail` (this
+process's last 40 log lines). The hub adds its own version, PySide6 and Qt, the DCC and
+its version, the access mode and its own log file (Help > Copy Diagnostics).
+
+#### `support.bundle`
+`{handle?, path, extra?, verify?: true}` → `{path, files}`: a zip at `path` with
+`diagnostics.json` and `.txt` (support.diagnostics plus `extra`), `settings.json` (every
+setting resolved, any field named like a token, password, secret or API key replaced by
+`<redacted>`), `verify.txt` (`tik verify` on the open project) and `logs/` (the end of
+every `*.jsonl*` file in the logs folder). Nothing is sent anywhere.
+
+#### `support.check_updates`
+`{handle?}` → `{status, current, message, release, approved, channel}`. **Makes no
+network call unless `updates.check` is on**; off, `status` is `off`. `updates.feed` is
+empty (Tik Manager's public GitHub releases), an `https://` URL of the studio's own feed,
+or a feed file (read with no network). A studio feed is `{approved?, releases: [{version,
+channel, url, installer, sha256, notes}]}`. `approved` or `updates.pinned` is the version
+the studio rolls out: it is the only one offered (`approved: true`, "your studio approved
+5.1.2"). Otherwise the newest release of `updates.channel` (`stable` skips pre-releases).
+`status` is `off`, `offline` (no DNS, proxy, timeout: never an error), `error` (the feed
+is not valid JSON), `current` or `newer`.
+
+#### `support.download_update`
+`{handle?, release, folder?}` → `{path, sha256}`: fetch `release.installer` (into the
+temp folder's `tik-updates` by default) and keep it only when its SHA-256 matches the
+feed's `sha256` or its `sha256_url` (the `.sha256` file the packaging publishes). Refused
+(`InvalidParams`) when the check is off, with no installer or hash, or on a mismatch.
 
 ### settings (user, project and studio settings)
 
@@ -1207,9 +1446,18 @@ ResolvedSettings = {
   sections: {name: string, label: string, help: string,
              scopes: ("user" | "project" | "studio")[],   // where its settings are set
              definitions: boolean,                        // keys are names a studio adds (categories, metadata)
-             keys: {key, type, default, label, help, choices?}[]}[],   // fixed keys (definitions: [])
+             keys: ({key, type, default, label, help, choices?, dccs?} & FormRules)[]}[],   // fixed keys (definitions: [])
   items: SettingItem[]
 }
+// TM5-165: the one form schema (tik_manager5.core.forms) every declared form shares:
+// settings keys, plugin settings (CatalogPlugin.settings) and metadata definitions.
+FormRules = {
+  min?: number, max?: number,          // each number of a vector too
+  decimals?: number,                   // a float field's decimals
+  placeholder?: string,                // what an empty text field means
+  required?: boolean,                  // may not be left empty
+  visible_if?: {key: string, equals: any}[]   // shown while every named key of the same
+}                                             // form holds that value (a list: any of them)
 SettingItem = {
   section: string, key: string, value: any,
   source: "user" | "project" | "studio" | "default",       // the nearest scope that sets it
@@ -1219,8 +1467,14 @@ SettingItem = {
 }
 ```
 
-Sections: `general` (user: `studio_folder`, `user_templates`), `viewers` (user: the
-programs that open Alembic, USD, FBX, image, sequence and video files), `preview` (project or
+Sections: `general` (user: `studio_folder`, `user_templates`, `log_level`: `debug`, `info`,
+`warning` or `error`, how much each process writes to its log file), `updates` (user or
+studio: `check`, off by default, `automatic`, `channel`, `feed`, `pinned`; see support),
+`help` (user or studio: `docs_url`, `issues_url`, `support_link`), `viewers` (user or studio,
+TM5-172: the programs that open Alembic, USD, FBX, image, sequence and video files),
+`projects` (user or studio, TM5-172: `root_windows`, `root_linux`, `root_darwin`, the folder
+Set Project lists, and `bookmarks`, each a folder path or `{path, project_id}`; the hub
+keeps the user's own in `hub.json` on top of these), `preview` (project or
 studio: TM4's preview settings, `thumbnail_resolution` included), `categories` (project or
 studio definitions: `{name: {type: "" | "asset" | "shot", archived: boolean}}`, TM4's order
 first) and `metadata` (project or studio definitions: `{key: {type, default, enum?}}`, typing
@@ -1498,11 +1752,44 @@ CatalogPlugin = {
   scope: string, ignorable: boolean, optional: boolean, extensions: string[],
   dccs: string[],                                  // the DCCs that have it
   dcc_extensions: {[dcc: string]: string[]},       // what it writes in each of them
-  settings: {[key: string]: {default, type, label, choices: any[], help,
-                             from_metadata?: string}   // the metadata key that feeds it
+  settings: {[key: string]: ({default, type, label, choices: any[], help,
+                              from_metadata?: string}   // the metadata key that feeds it
+                             & FormRules)               // min, max, visible_if... (TM5-165)
                            | {group: {...}}}
 }
 ```
+
+#### `plugins.overview`
+`{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, folders: PluginFolder[],
+plugins: OverviewPlugin[], errors: OverviewError[]}`. The hub's Plugins view and `tik
+plugins list` (TM5-110): every validator, extractor, ingestor and hook once per scope,
+loaded as a publish in each DCC loads them (default maya, houdini, nuke, blender, 3dsmax,
+standalone), including the ones a later scope replaces.
+
+```ts
+OverviewPlugin = {
+  kind: "validator" | "extractor" | "ingestor" | "hook", name: string, label: string,
+  description: string, scope: "builtin" | "package" | "studio" | "project" | "user",
+  version: string, api_version: number, dcc: string,   // "*": any DCC
+  dccs: string[], source: string, origin: string, sha256: string | null,
+  replaced_by: string,           // the scope of the plugin that wins over this one, or ""
+  fast?: boolean, target?: "scene" | "package", ignorable?: boolean,   // validators
+  role?: string, optional?: boolean,                                    // extractors
+  roles?: string[],                                                     // ingestors
+  records?: string[], stage?: string,                                   // hooks
+}
+OverviewError = {
+  source: string, origin: string, scope: string, message: string, traceback: string,
+  dcc_only: string,              // the DCC module it needs ("maya"): loads only in the DCC
+  dccs: string[],
+}
+```
+
+#### `plugins.new`
+`{handle?, kind, name, dcc? = "*", scope? = "user", label?}` → `{path, name, kind,
+scope}`. Writes a commented template that works as it is (`tik plugins new`) into the
+user's, the open project's (`.tik/plugins`) or the studio's plugin folder, under `<dcc>/`
+when `dcc` is not `*`. A bad name, no studio folder or an existing file is `-32602`.
 
 ### relay
 
@@ -1548,6 +1835,20 @@ mirrors. **Logins never enter the project.** They come from the environment
 `~/Library/Application Support/Tik/trackers.json` on macOS, `$XDG_CONFIG_HOME/tik/trackers.json`
 elsewhere), written readable by the user only. No method returns a password or token.
 
+**A sign-in keeps the session, never the password (TM5-146).** `tracker.login` (and a
+browser sign-in) keeps what the tracker gave back: Kitsu's access and refresh tokens, Flow's
+refresh token, or the API key a person typed for ftrack or a Flow script. The secret goes
+to the operating system's store: Windows DPAPI, the macOS login Keychain (`security`), or a
+Linux desktop's Secret Service (`secret-tool`, GNOME Keyring, KWallet), and `trackers.json`
+keeps only who it is and where the secret is (`{"kind": "session" | "key", "login",
+"secret": {"store", "key"}}`). With no OS store (a headless box, a container), the session
+token stays in `trackers.json`, readable by the user only, and `secret_store` says so.
+`TIK_SECRET_STORE` (`dpapi`, `keychain`, `secret-service`, `file`) picks one. A renewed
+session is kept again as it changes; a `password` left in `trackers.json` by an older
+version still signs in once, and the session it opens replaces it. The sidecar keeps one
+signed-in adapter per server and login for 15 minutes (`tracker.projects`,
+`tracker.statuses`), so it does not sign in on every call; a refusal drops it.
+
 `tracker` params default to `"kitsu"`. Calls that reach the tracker can fail with
 -32015, -32016 or -32017 (see Errors).
 
@@ -1555,9 +1856,11 @@ elsewhere), written readable by the user only. No method returns a password or t
 TrackerInfo = { name: string, label: string }         // {"name": "kitsu", "label": "Kitsu"}, ftrack/ftrack, flow/Flow
 TrackerCredentials = {
   found: boolean, login: string,                       // "" for a Kitsu token; ftrack's API user, Flow's script name
-  kind: "password" | "token" | "",
-  source: string,                                      // "environment (TIK_KITSU_TOKEN)", "config file (<path>)"...
-  config_path: string                                  // where tracker.login saves (tracker.credentials, tracker.login)
+  kind: "session" | "token" | "password" | "",        // "password": the environment's, or one left from before TM5-146
+  source: string,                                      // "environment (TIK_KITSU_TOKEN)", "a session kept in the macOS Keychain (<path>)"...
+  store?: "dpapi" | "keychain" | "secret-service" | "file",   // where a kept session or key is
+  config_path: string,                                 // where tracker.login saves (tracker.credentials, tracker.login, tracker.logout)
+  secret_store: string                                 // where a sign-in on this computer is kept, for people; says so when it is the file
 }
 TrackerUser = { id: string, name: string, login: string }
 TrackerProject = { id: string, name: string, status: string }   // status: "Open", "Closed"...
@@ -1625,12 +1928,39 @@ server and where it comes from. Does not contact the tracker.
 | `login?` | string = `""` | email or login; ftrack: the API user; Flow: a login, or the script name with `token` |
 | `password?` | string = `""` | Kitsu, or a Flow person's password |
 | `token?` | string = `""` | an API token or key: a Kitsu bot's token (alone), ftrack's API key or a Flow script's key (with `login`) |
-| `remember?` | boolean = true | save to the user's `trackers.json` |
+| `remember?` | boolean = true | keep the session it opens (or the key) in the OS secret store; never the password |
 | `handle?` | string | an open project: remember the tracker person on the logged-in principal's record (`tracker.<name>` `{user_id, login, verified: true}`) |
 
 → `{user: TrackerUser, credentials: TrackerCredentials}`. Logs in first and saves only
 when the tracker accepted it. -32602 when neither a login with a password nor a token is
 given; -32016 when refused.
+
+#### `tracker.logout`
+`{tracker?, url}` → `{forgotten: boolean, credentials: TrackerCredentials}`: signs out on
+this computer, forgetting the kept session or key (from the OS secret store too).
+`forgotten` is false when there was none. An environment login is not touched (it still
+shows in `credentials`).
+
+#### `tracker.web_login`
+`{tracker?, url}` → `{url, request_id, browser_url}`: starts a browser sign-in, for Flow
+sites behind SSO or Autodesk Identity (the approval flow Flow's own desktop apps use; no
+embedded browser). Open `browser_url` in the person's browser, where they approve "Tik
+Manager", then poll `tracker.web_login_poll`. Only Flow has one (-32015 for others);
+-32015 when the site does not offer it, -32017 when it cannot be reached.
+
+#### `tracker.web_login_poll`
+`{tracker?, url, request_id, remember? = true}` → `{state: "pending"}` until the person
+answers; then `{state: "signed_in", user: TrackerUser, credentials: TrackerCredentials}`,
+with the session kept as `tracker.login` keeps it. -32016 when it was refused or has
+expired. Poll every two seconds or so.
+
+#### `tracker.entity_url`
+`{handle, record_id}` → `{urls: {tracker, label, url}[]}`: where the project, a
+subproject, task or category, or a publish version lives on each linked tracker, for
+"Open in Kitsu / Flow / ftrack". Built from the links alone: no sign-in, no call to the
+tracker. A publish version opens the Flow Version or ftrack AssetVersion its publish
+posted, else its category's task; a record with no link opens its nearest linked parent.
+Empty when the project is not linked.
 
 #### `tracker.projects`
 `{tracker?, url}` → `{user: TrackerUser, projects: TrackerProject[]}`: the projects the
@@ -1902,7 +2232,18 @@ The DCC's Tik Manager button starts the sidecar inside the DCC
 (`tik_bridge.dcc_host.DccHost`) and opens the hub with `--runtime-dir` pointing at
 its discovery folder, so the hub attaches to it. `engine.hello` then carries `dcc`
 and these methods are served. Scene actions run on the DCC's main thread, under the
-project lock. Each action returns
+project lock.
+
+**A DCC the hub launched** (TM5-174) attaches the other way round: the hub makes a new
+folder, `<runtime dir>/launch/<dcc>-<id>`, and starts the DCC with it in
+`TIK_HUB_RUNTIME_DIR` (with `TIK_PROJECT_ROOT`, `TIK_TASK_ID` and `TIK_LAUNCH_PROFILE`).
+The bridge's start-up script serves the sidecar from that folder at once
+(`HubAttach.attach_on_start`, and takes the variable out of its environment so nothing the
+DCC starts answers too); the hub, watching the folder, reads the discovery file when it
+appears and works through that sidecar from then on. When the DCC exits the hub goes back
+to its own engine. A hub already attached to a DCC launches others without the variable.
+
+Each action returns
 `DccResult = {action, ok, message, details: string[], work_version_id?, work_id?,
 publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an RPC error.
 
@@ -2134,10 +2475,207 @@ mode and ingestor.
 `{handle, publish_version_id}` → `DccResult`. Select, or take out of the scene, what
 `publish_version_id` brought in.
 
+#### `dcc.reload_input`
+`{handle, publish_version_id}` → `DccResult`. Reads what `publish_version_id` brought in
+again from disk (a reference reloads, a cache refreshes), where the DCC declares the
+`reload` capability (`engine.hello`'s `dcc.capabilities`): the inventory's Reload (TM5-154).
+
+#### `dcc.extensions`
+`{handle, refresh?: bool}` → `{extensions: Extension[], skipped: [{source, message}],
+errors: [{source, message}]}`. The hub's Tools menu for this DCC (TM5-154): Tik Manager's
+own tools for every DCC (Apply Project Settings, Set FPS, Set Frame Range, Update All
+Inputs to Live, Reload All Inputs), its per-DCC ones (`tik_bridge/plugins/<dcc>/extension`:
+Maya's Reload All References), then `extension` plugins from the studio's, the project's and
+the person's plugin folders (`<folder>/<dcc>/extension` or any plugin file). A tool needing
+a capability the DCC lacks is not listed. `Extension` is `{name, label, menu, order,
+description, scope, enabled, reason, confirm, previews}`: `menu` is a `/` path of submenus,
+`reason` says why a disabled one is off, `previews` that `dcc.run_extension` with `dry_run`
+says what it would change. The list is loaded once per project; `refresh` loads it again.
+`skipped` lists TM4 extensions (Qt inside the DCC) left out, to be ported.
+
+#### `dcc.run_extension`
+`{handle, name, dry_run?: bool}` → `DccResult`. Runs one tool in the DCC; `message` is
+its sentence for the artist, a failure is `ok: false` (a crash's traceback in `details`).
+With `dry_run` nothing changes: `details` lists what it would change (empty: nothing to
+do), and the hub asks before running it.
+
 #### `dcc.ingestors`
 `{handle}` → `{ingestors: [{name, label, roles, extensions, modes, description}]}`: the
 ingestors loaded for this DCC in the project, in load order. The hub ranks them per
 element with `tik_manager5.plugins.rank_ingestors` for "Ingest with".
+
+### local (local work, decision 0014)
+
+Artists may work in a Local Cache Folder on their own machine and send only what is
+needed to the studio. Every version stays a central record; only its file may live on one
+machine. A `Location` is `{record_id, role, where, path, rel_path, origin_path,
+local_path, host, owner, at_origin, local_copy, dirty, storage, state, reachable, reason,
+badge}`: `where` is `origin`, `local`, `elsewhere`, `not_here_yet`, `lost` or `missing`;
+`path` is what this machine reads (its local copy when it holds one), null when it cannot
+reach the file, and `reason` says so in a sentence. A `StorageState` is `{storage, state,
+where, host, owner, unsent, requests, badge, tooltip, hub_open}`, from records alone
+(`hub_open`: the owner's hub has the project open on that machine now, from presence).
+`work_versions.details` and `publish_versions.details` carry one as `storage`.
+
+#### `local.status`
+`{handle?: string | null}` → `{effective, policy_cache_publishes, default_folder, folder,
+problems, free_bytes, area: {root, exists} | null, unsent_here}`. `effective` is the
+localization in effect (`{policy, enabled, locked, cache_works, cache_publishes,
+publish_staging, send_source_on_publish, auto_send_latest, max_unsent_days,
+keep_local_after_send, pull_on_open, cache_limit_gb, cache_folder, source, reason}`): the
+artist's `local_cache` choice clamped by the project's or studio's `localization` policy.
+`source` says where the choice comes from (`policy`, `project`, `switch`, `default`).
+
+#### `local.check_folder`
+`{handle?, folder: string}` → `{folder, problems: string[], free_bytes}`. Checks a folder as
+the Local Cache Folder (created when missing): writable, free space, not inside an open
+project, the studio folder or a sync tool's folder. `settings.set`/`settings.apply` run the
+same check when `local_cache.cache_folder` is set and refuse it with the sentences.
+
+#### `local.locate`
+`{handle, record_id: Id, role?: string | null}` → `Location`. A publish version's element by
+`role`, else its entry.
+
+#### `local.storage_state`
+`{handle, record_ids: Id[]}` → `{states: {[id]: StorageState}}`. No file system calls.
+
+#### `local.request_send`
+`{handle, record_id: Id, note?: string}` → `{annotation: Record}`. Ask to Send: a
+`sync_request` annotation on a version saved on another machine and not sent. Refused
+(`InvalidParams`) when the version needs no send.
+
+#### `local.requests`
+`{handle, mine?: boolean = true}` → `{requests: SyncRequest[]}`: pending Ask to Send
+requests on unsent versions (`{record_id, kind, number, work_id, host, owner, by, at, note,
+request_id}`), this person's own or everyone's.
+
+#### `local.mark_lost`
+`{handle, record_id: Id, reason?: string}` → `{annotation: Record}`. Its owner, or
+`configure`. Refused while the file is at the studio or on this machine.
+
+#### `local.mark_host_lost`
+`{handle, host: string, reason?: string}` → `{annotations: Record[]}`: every unsent version
+saved on `host`.
+
+#### `local.send`
+`{handle, record_ids?: Id[], all?: boolean = false}` → `{results: SendResult[]}`. Send to
+Studio. A cached publish version sends its whole package and then moves `live` forward and
+runs the publish hooks that waited. Each work version's file is copied from this machine to a hidden temp beside its place
+at the studio (`.<name>.<token>.tiksend`), fsynced, checked by size and sha256, and put in
+place without ever overwriting (a hard link, else a lock and a rename); only then is a
+`storage` annotation `{state: origin, sha256, size, machine}` written. Safe to repeat: when
+the studio already has the same sha256 only the annotation is written. A version saved again
+after its send replaces the studio's copy only while that copy is still exactly what this
+machine sent and the version is not published. `all`: every version this person saved on
+this machine and never sent (Send All). A `SendResult` is `{record_id, ok, message,
+outcome, size, sha256, annotation_id}`; `outcome` is `sent`, `already`, `replaced` or
+`refused`. One refusal never stops the others. With neither `record_ids` nor `all`:
+`InvalidParams`.
+
+#### `local.overview`
+`{handle}` → `{counts: {[id]: integer}, mine_here: Id[], summary: UnsentSummary, jobs:
+JobsSummary, requests: SyncRequest[], hubs: {[host]: string[]}, effective}`. For the hub: unsent versions counted on every subproject,
+task, category, work and publish above them (the tree's and work rows' "N not sent"), this
+person's unsent versions on this machine (Send All), the Ask to Send requests waiting for
+them ("Bob asked for v009 [Send]"), whose hub is open on which machine, and the
+localization in effect. Records and presence notes only, plus this machine's local files
+DB for `summary` and `jobs`. An `UnsentSummary` is the status bar's `{count, size,
+oldest_days, max_unsent_days, level}` for this person's versions only on this machine;
+`level` is `none`, `ok`, `approaching` (a day before `max_unsent_days`) or `over`. The age
+compares a record this machine wrote with this machine's clock. A `JobsSummary` is
+`{pending, running: Job[], failed}`.
+
+#### `local.hub_heartbeat`
+`{handle, open?: boolean = true}` → `{}`. A presence note on the project record saying this
+person's hub has it open (the hub sends one a minute); `open: false` clears it. Liveness is
+judged from heartbeats seen to change, never from clocks.
+
+#### `local.latest_reachable`
+`{handle, work_id: Id}` → `{record: Record | null, newer: Location[]}`: the newest work
+version this machine can open, and the newer ones it cannot (each `Location` with its
+`number`). Open and Increment start from it; the hub selects it and names the newer ones.
+
+#### `local.pull`
+`{handle, record_ids: Id[]}` → `{results: PullResult[]}`. Make Available Locally (TM5-136):
+copy versions from the studio into this machine's Local Cache Folder. A work version or
+publish version brings its own files; a work its newest work version and its live publish
+version; a category, task, subproject or the project every work below it. Each copy goes
+through a hidden temp, is checked by size and sha256 against its record (a studio file that
+does not match is refused, never copied), and is remembered with the studio file's size and
+mtime: the local copy is read only while the studio's file is still that one. Never over a
+copy that is the only one or was saved again since its send. A `PullResult` is `{record_id,
+role, ok, outcome, message, size}`; `outcome` is `pulled`, `already`, `skipped` or `refused`.
+With localization on and `pull_on_open`, `works.open_version` pulls the same way first.
+
+#### `local.files`
+`{handle}` → `{files: LocalFile[], folder: string, area: string | null}`: this project's
+copies on this machine. A `LocalFile` is the local files DB row (`record_id`, `role`,
+`rel_path`, `size`, `sha256`, `state`: `local`, `sent` or `pulled`, `last_used`) with
+`path`, `exists`, `number`, `kind`, `work_id`, `where`, `badge` and `unsent`.
+
+#### `local.clean`
+`{handle, dry_run?: boolean = true, paths?: string[] | null, limit_gb?: number | null,
+include_deleted_unsent?: boolean = false}` → `{items: CleanItem[]}`. Free Local Space.
+`dry_run` (the default) only lists: every local copy with what would happen and why.
+Otherwise the planned copies (only `paths` when given) are checked again and removed. A
+copy goes only when the studio holds the same file (both hashed), it was not saved again
+since its send and it is not open in an application on this machine. `limit_gb` keeps the
+most recently used copies up to that size. `include_deleted_unsent` also removes deleted
+versions that were never sent, writing a `storage` `{state: lost}` annotation for each. A
+`CleanItem` is `{record_id, role, rel_path, path, size, action, reason, number, kind,
+last_used}`; `action` is `remove`, `remove_lost` or `keep`.
+
+#### `local.verify`
+`{handle}` → `{problems: {record_id, role, path, problem}[]}`: re-hash every local copy
+against its sha256; empty when all are intact. A never-sent copy that is gone is a problem.
+
+#### `local.relink`
+`{handle}` → `{found: integer}`: after the Local Cache Folder moved (Settings >
+Localization), find this project's area in the new folder and remember its copies again.
+
+#### `local.report`
+`{handle}` → `{groups: {owner, host, oldest, versions: {record_id, kind, number, work_id,
+requests}[]}[]}`: the Unsent Work report for leads, per artist and machine. `oldest` is the
+writer's own time, for display only.
+
+#### `local.queue`
+`{handle, record_ids: Id[], kind?: "send" | "pull" = "send"}` → `{jobs: Job[]}`. The
+per-machine transfer queue (TM5-137), in the `jobs` table of the Local Cache Folder's
+`local.sqlite`: any process here (this sidecar, a DCC bridge, `tik local run`) works it. A
+version already queued or running is not queued twice. Each id is checked now (a send
+needs the version's owner). Starts this sidecar's worker: a thread with its own engine, so
+a long copy never holds the project. A `Job` is `{id, project_id, project_root, kind,
+record_id, state, attempts, next_try, lease_until, bytes_done, bytes_total, error,
+created}`; `state` is `queued`, `running`, `done`, `failed` or `cancelled`.
+
+A worker **leases** a job in one `BEGIN IMMEDIATE` transaction (a queued job that is due,
+or a running one whose 60 s lease ran out because its worker died); progress renews the
+lease. Before running a job it removes the hidden temps a dead worker left for it (each
+temp a copy starts is remembered on the job). A problem that may pass (the share
+dropped) is retried after 5 s doubling to 10 min, with jitter, up to 6 attempts; a
+refusal fails at once with its sentence. Leases and backoff use this machine's clock
+only.
+
+#### `local.run_queue`
+`{handle, idle?: boolean = false, wait?: boolean = false}` → `{queued: integer, started:
+boolean, running: boolean, results: {job, ok, state, message}[]}`. Work the queue in the
+background; poll `local.jobs`. First queues what the policies ask: with `idle` (the hub
+has been idle `send_when_idle_minutes`) every unsent version of this person's on this
+machine, else with `auto_send_latest` the newest unsent work version of each work. `wait`
+returns only once the worker is done (tools, tests). The hub calls it every 30 s.
+
+#### `local.jobs`
+`{handle}` → `{jobs: Job[], summary: UnsentSummary, running: boolean, progress: {job,
+record_id, done, total}, results: object[]}`: this project's jobs on this machine, the
+status bar's summary and the running worker's progress (bytes of the current file).
+
+#### `local.retry_jobs`
+`{handle, job_ids: integer[]}` → `{retried: integer}`: failed or cancelled jobs queued
+again now, attempts reset; starts the worker.
+
+#### `local.cancel_jobs`
+`{handle, job_ids: integer[]}` → `{cancelled: integer}`: queued or running jobs cancelled;
+a running copy stops at its next step and its temp at the studio is removed.
 
 ### events (live refresh)
 

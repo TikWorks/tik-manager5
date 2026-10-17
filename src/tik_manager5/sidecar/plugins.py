@@ -99,6 +99,8 @@ def schema_dict(schema: Mapping[str, Any]) -> dict[str, Any]:
                 "help": item.help,
                 # The metadata key it follows when the record's metadata sets it (TM5-169).
                 "from_metadata": item.from_metadata,
+                # min, max, decimals, placeholder, required, visible_if (TM5-165).
+                **item.rules.to_dict(),
             }
         elif isinstance(item, Mapping):
             out[key] = {"group": schema_dict(item)}
@@ -182,3 +184,54 @@ def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             )
     plugins = sorted(found.values(), key=lambda e: (e["kind"], e["label"].lower()))
     return {"dccs": dccs, "plugins": plugins, "errors": list(errors.values())}
+
+
+@method(
+    "plugins.overview",
+    "Every validator, extractor, ingestor and hook once per scope (builtin, package, "
+    "studio, project, user) with its version, the DCCs it runs in, its file and sha256 and "
+    "what replaces it; plugins that did not load under errors with their scope and "
+    "traceback (TM5-110: the hub's Plugins view, tik plugins list).",
+    (
+        OPTIONAL_HANDLE,
+        Param("dccs", "array", required=False, nullable=True),
+        Param("entry_points", "boolean", required=False, default=True),
+    ),
+    result="{dccs: string[], folders: PluginFolder[], plugins: OverviewPlugin[], "
+    "errors: OverviewError[]}",
+)
+def _plugins_overview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.plugins.overview import plugin_overview
+
+    root = api.project(p["handle"]).engine.project_root if p.get("handle") else None
+    return plugin_overview(root, p.get("dccs") or None, entry_points=p["entry_points"])
+
+
+@method(
+    "plugins.new",
+    "Write a new plugin from its commented template into a plugin folder: the user's, the "
+    "open project's or the studio's (TM5-110, tik plugins new). Never replaces a file.",
+    (
+        OPTIONAL_HANDLE,
+        Param("kind", "string", enum=("validator", "extractor", "ingestor", "hook")),
+        Param("name", "string"),
+        Param("dcc", "string", required=False, default="*"),
+        Param(
+            "scope", "string", required=False, default="user", enum=("user", "project", "studio")
+        ),
+        Param("label", "string", required=False, default=""),
+    ),
+    result="{path: string, name: string, kind: string, scope: string}",
+)
+def _plugins_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.plugins.templates import TemplateError, new_plugin
+    from tik_manager5.sidecar.errors import InvalidParams
+
+    root = api.project(p["handle"]).engine.project_root if p.get("handle") else None
+    try:
+        path = new_plugin(
+            p["kind"], p["name"], p["dcc"], scope=p["scope"], project_root=root, label=p["label"]
+        )
+    except TemplateError as exc:
+        raise InvalidParams(str(exc)) from None
+    return {"path": str(path), "name": p["name"], "kind": p["kind"], "scope": p["scope"]}

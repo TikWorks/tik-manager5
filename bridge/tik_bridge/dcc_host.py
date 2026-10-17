@@ -63,6 +63,9 @@ DCC_METHODS = (
     "dcc.update_input",
     "dcc.select_input",
     "dcc.remove_input",
+    "dcc.reload_input",
+    "dcc.extensions",
+    "dcc.run_extension",
 )
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
@@ -78,6 +81,12 @@ def _has_preview(handler) -> bool:
 
     name = str(getattr(handler, "name", "") or "").lower()
     return bool(name) and (BUILTIN_FOLDER / name / "extract" / "preview.py").is_file()
+
+
+def _extensions():
+    from tik_bridge import extensions
+
+    return extensions
 
 
 def runtime_dir_for(dcc: str, pid: Optional[int] = None) -> str:
@@ -169,7 +178,11 @@ class DccHost:
         from tik_manager5.sidecar.api import PROTOCOL_VERSION, Dispatcher, SidecarApi
         from tik_manager5.sidecar.discovery import write_discovery
         from tik_manager5.sidecar.server import SidecarServer
+        from tik_manager5.support import logs
 
+        # Each DCC writes its own log file (maya.jsonl, houdini.jsonl...), never one the
+        # hub or another DCC writes (TM5-162). The DCC's own logging is left alone.
+        logs.setup(self.handler.name, logs.user_level())
         # The hub's project index lives in a local cache: a project on a share opens
         # without re-reading every record.
         api = SidecarApi(self._principal, cache_dir=default_cache_dir())
@@ -440,6 +453,14 @@ class DccHost:
         with self.api.project(handle).lock:
             entries = self._call_in_main(session.inventory)
         return {"inputs": entries, "updates": sum(1 for e in entries if e["out_of_date"])}
+
+    def extensions(self, handle: str, refresh: bool = False) -> Dict[str, Any]:
+        """The Tools menu for this DCC and project (``tik_bridge.extensions``, TM5-154)."""
+        from tik_bridge import extensions
+
+        session = self.session(handle)
+        with self.api.project(handle).lock:
+            return self._call_in_main(lambda: extensions.list_extensions(session, refresh))
 
     def ingestors(self, handle: str) -> Dict[str, Any]:
         """The ingestors loaded for this DCC in the project, for the hub's "Ingest with"."""
@@ -862,6 +883,39 @@ class DccHost:
             "Take what a publish version brought in out of the scene.",
             lambda api, p: host.run(p["handle"], lambda s: s.remove_input(p["publish_version_id"])),
             (handle, pv),
+        )
+        add(
+            "dcc.reload_input",
+            "Read what a publish version brought in again from disk (a reference reloads, a "
+            "cache refreshes): the inventory's Reload, where the DCC can reload.",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: _extensions().reload_input(s, p["publish_version_id"]),
+            ),
+            (handle, pv),
+        )
+        add(
+            "dcc.extensions",
+            "The hub's Tools menu for this DCC: Tik Manager's tools, then the studio's, the "
+            "project's and the person's extension plugins, each enabled or with why not.",
+            lambda api, p: host.extensions(p["handle"], p["refresh"]),
+            (handle, Param("refresh", "boolean", required=False, default=False)),
+            "{extensions: Extension[], skipped: [{source, message}], errors: [...]}",
+        )
+        add(
+            "dcc.run_extension",
+            "Run one Tools menu entry in the DCC; dry_run only says what it would change "
+            "(its preview, in details).",
+            lambda api, p: host.run(
+                p["handle"],
+                lambda s: _extensions().run_extension(s, p["name"], p["dry_run"]),
+                not p["dry_run"],
+            ),
+            (
+                handle,
+                Param("name", "string"),
+                Param("dry_run", "boolean", required=False, default=False),
+            ),
         )
         add(
             "dcc.ingestors",

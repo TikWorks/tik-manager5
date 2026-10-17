@@ -83,6 +83,14 @@ ANNOTATION_FIELDS = frozenset(
         "live_set",
         # The TM4 commons a studio was imported from (TM5-126).
         "tm4_commons",
+        # Moving a subproject or task (TM5-171): its logical parent's id. Files never move.
+        "parent",
+        # A task's categories in the order the hub shows them: a list of category ids.
+        "category_order",
+        "storage",
+        "sync_request",
+        "hooks",
+        "checks",
     }
 )
 
@@ -91,7 +99,12 @@ ANNOTATION_FIELDS = frozenset(
 #: ``scene_sha256`` (a work version's scene hash after a save over it, TM5-106) by ``Engine.save``;
 #: ``purged`` (the files a purge removed from disk, TM5-148) by ``tik_manager5.engine.purge``;
 #: ``thumbnail`` (a replaced thumbnail, TM5-151) by ``tik_manager5.engine.thumbnails``;
-#: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``.
+#: ``preview`` (a preview run, TM5-152) by ``tik_manager5.engine.previews``;
+#: ``storage`` (where a localized version's file is, decision 0014) by
+#: ``tik_manager5.localization``; ``hooks`` (what the post hooks did with a work version
+#: or publish version, TM5-170) by
+#: the engine after a save or publish; ``checks`` (the fast validators' results after a
+#: save, TM5-108) by ``Engine.record_checks``.
 #: ``studio`` (a project's binding) by ``Engine.bind_studio`` and ``create_project``;
 #: ``released`` (a studio letting a project go) by ``Studio.release`` (decision 0013).
 #: The person fields (``login``, ``email``, ``initials``, ``aliases``, ``restricted``) by
@@ -116,6 +129,9 @@ RESERVED_ANNOTATION_FIELDS = frozenset(
         "promoted",
         "live_set",
         "tm4_commons",
+        "hooks",
+        "checks",
+        "storage",
     }
 )
 

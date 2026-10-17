@@ -15,11 +15,14 @@ from typing import Any
 from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, record_dict
 from tik_manager5.trackers import (
     TRACKERS,
+    entity_url,
     link_project,
     linked_tracker,
     open_tracker,
     pick_status,
     require_link,
+    sign_in,
+    sign_out,
     status,
     tracker_info,
     unlink_project,
@@ -29,7 +32,7 @@ from tik_manager5.trackers.credentials import (
     Credentials,
     config_path,
     load_credentials,
-    save_credentials,
+    secret_store_note,
 )
 from tik_manager5.trackers.findings import REASONS, hide, restore
 from tik_manager5.trackers.port import TrackerUnavailable
@@ -50,6 +53,7 @@ URL = Param("url", "string", description="The tracker's address, e.g. https://ki
 def _credentials(tracker: str, url: str) -> dict[str, Any]:
     found = load_credentials(tracker, url).describe()
     found["config_path"] = str(config_path())
+    found["secret_store"] = secret_store_note()
     return found
 
 
@@ -81,8 +85,9 @@ def _tracker_credentials(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 @method(
     "tracker.login",
-    "Log in to a tracker server and, with remember, save the login in the user's "
-    "trackers.json (readable by the user only). Fails with TrackerAuthError when refused.",
+    "Sign in to a tracker server and, with remember, keep the session it opens (Kitsu's "
+    "tokens, Flow's refresh token) or the API key in the OS secret store, never the "
+    "password (TM5-146). Fails with TrackerAuthError when refused.",
     (
         TRACKER,
         URL,
@@ -109,9 +114,7 @@ def _tracker_login(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         from tik_manager5.sidecar.errors import InvalidParams
 
         raise InvalidParams("give a login and password, or a token")
-    user = open_tracker(name, url, creds).connect()
-    if p["remember"]:
-        save_credentials(name, url, login=creds.login, password=creds.password, token=creds.token)
+    user, _port = sign_in(name, url, creds, remember=p["remember"])
     if p["handle"]:
         from tik_manager5.trackers.people import remember_login
 
@@ -122,13 +125,83 @@ def _tracker_login(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 
 @method(
+    "tracker.logout",
+    "Sign out of a tracker server on this machine: forget the session or key (from the "
+    "OS secret store too). Environment logins are not touched.",
+    (TRACKER, URL),
+    result="{forgotten: boolean, credentials: TrackerCredentials}",
+)
+def _tracker_logout(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    forgotten = sign_out(p["tracker"], p["url"])
+    return {"forgotten": forgotten, "credentials": _credentials(p["tracker"], p["url"])}
+
+
+@method(
+    "tracker.web_login",
+    "Start a browser sign-in (Flow: SSO and Autodesk Identity sites): returns the page "
+    "the person approves the sign-in at, in their own browser, and the request to poll "
+    "with tracker.web_login_poll.",
+    (TRACKER, URL),
+    result="{url: string, request_id: string, browser_url: string}",
+)
+def _tracker_web_login(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.trackers.port import TrackerError
+
+    if p["tracker"] != "flow":
+        raise TrackerError(f"{tracker_info(p['tracker']).label} has no browser sign-in here")
+    from tik_manager5.trackers.flow import web_login_start
+
+    return web_login_start(p["url"]).to_dict()
+
+
+@method(
+    "tracker.web_login_poll",
+    "Whether the person approved a browser sign-in: {state: pending} until then; once "
+    "approved the session is kept (remember) and the result is as tracker.login's.",
+    (
+        TRACKER,
+        URL,
+        Param("request_id", "string", description="From tracker.web_login."),
+        Param("remember", "boolean", required=False, default=True),
+    ),
+    result="{state: 'pending'} | {state: 'signed_in', user: TrackerUser, "
+    "credentials: TrackerCredentials}",
+)
+def _tracker_web_login_poll(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.trackers.flow import web_login_poll
+
+    creds = web_login_poll(p["url"], p["request_id"])
+    if creds is None:
+        return {"state": "pending"}
+    user, _port = sign_in(p["tracker"], p["url"], creds, remember=p["remember"])
+    return {
+        "state": "signed_in",
+        "user": user.to_dict(),
+        "credentials": _credentials(p["tracker"], p["url"]),
+    }
+
+
+@method(
+    "tracker.entity_url",
+    "Where a subproject, task, category, publish version or the project lives on each "
+    "linked tracker (Open in Kitsu, Flow, ftrack), built from the links: no sign-in.",
+    (HANDLE, Param("record_id", "string")),
+    result="{urls: {tracker: string, label: string, url: string}[]}",
+)
+def _tracker_entity_url(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"urls": entity_url(engine, p["record_id"])}
+
+
+@method(
     "tracker.projects",
     "The projects this machine's login sees on a tracker server, to pick one to link.",
     (TRACKER, URL),
     result="{user: TrackerUser, projects: TrackerProject[]}",
 )
 def _tracker_projects(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    port = open_tracker(p["tracker"], p["url"])
+    port = open_tracker(p["tracker"], p["url"], reuse=True)
     user = port.connect()
     found = port.projects()
     with _LISTED_LOCK:
@@ -234,7 +307,7 @@ def _tracker_statuses(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     with project.lock:
         link = require_link(engine, p["tracker"])
     try:
-        return {"statuses": open_tracker(link.tracker, link.url).statuses()}
+        return {"statuses": open_tracker(link.tracker, link.url, reuse=True).statuses()}
     except TrackerUnavailable:
         # Offline: the statuses the last sync saw, so a publish can still pick one.
         last = last_sync(engine.store, link.tracker)

@@ -1,0 +1,283 @@
+"""Headless publishing (TM5-109): a work version published in its DCC's batch interpreter.
+
+TM4 had no batch or farm path: a publish needed the artist's open DCC. ``tik publish``
+opens the work version's scene in ``mayapy``, ``hython``, ``Nuke -t`` or ``blender -b`` and
+runs the same publish the DCC's Publish button runs (``tik_bridge.batch``): the category's
+workflow, the same validators and extracts, the same gates and hooks. A work with no DCC
+(``standalone``) publishes in this Python.
+
+The batch interpreter is, in order: the one given (``python=``), ``TIK_<DCC>_BATCH``
+(``TIK_MAYA_BATCH=/opt/autodesk/maya2025/bin/mayapy``), else the one beside the newest
+installed DCC that runs the work version's DCC version (``tik_manager5.integrations.detect``).
+
+The engine never imports the bridge or a DCC: the run is always another process, which is
+also the seam a farm job or the studio inbox reuse.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "BATCH",
+    "BatchCommand",
+    "HeadlessError",
+    "HeadlessResult",
+    "batch_command",
+    "batch_python",
+    "parse_result",
+    "publish_args",
+    "publish_headless",
+    "run_batch",
+]
+
+#: The line the batch module prints its outcome on (``tik_bridge.batch.RESULT_PREFIX``).
+RESULT_PREFIX = "TIK_RESULT "
+
+#: How each DCC runs a Python file headless: ``module`` (a Python: ``-m tik_bridge.batch``),
+#: ``nuke`` (``Nuke -t batch.py``) or ``blender`` (``blender -b --python batch.py --``), and
+#: the batch executable's name beside the DCC's own (None: the DCC's executable itself).
+BATCH: dict[str, tuple[str, str | None]] = {
+    "maya": ("module", "mayapy"),
+    "houdini": ("module", "hython"),
+    "nuke": ("nuke", None),
+    "blender": ("blender", None),
+    "standalone": ("module", None),
+}
+
+
+class HeadlessError(Exception):
+    """A headless run cannot start (no batch interpreter, unknown DCC)."""
+
+
+@dataclass(frozen=True)
+class BatchCommand:
+    """What to run, and with which environment."""
+
+    argv: list[str]
+    env: dict[str, str]
+    dcc: str
+    python: str
+
+
+@dataclass
+class HeadlessResult:
+    """The batch run's outcome: its ``TIK_RESULT`` and how it ended."""
+
+    returncode: int
+    result: dict[str, Any] = field(default_factory=dict)
+    output: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0 and bool(self.result.get("ok"))
+
+    @property
+    def message(self) -> str:
+        if self.result.get("message"):
+            return str(self.result["message"])
+        tail = [line for line in self.output.splitlines() if line.strip()][-5:]
+        return f"The batch run ended with code {self.returncode} and said nothing. " + " / ".join(
+            tail
+        )
+
+
+def parse_result(output: str) -> dict[str, Any] | None:
+    """The last ``TIK_RESULT`` line of ``output``, decoded."""
+    import json
+
+    found = None
+    for line in output.splitlines():
+        if line.startswith(RESULT_PREFIX):
+            try:
+                found = json.loads(line[len(RESULT_PREFIX) :])
+            except ValueError:
+                continue
+    return found
+
+
+def _executable(name: str, system: str) -> str:
+    return name + (".exe" if system == "windows" else "")
+
+
+def batch_python(
+    dcc: str,
+    dcc_version: str = "",
+    *,
+    python: str | None = None,
+    env: Mapping[str, str] | None = None,
+    detect: Callable[[str], Sequence[Any]] | None = None,
+) -> str:
+    """The batch interpreter for ``dcc``: ``python``, else ``TIK_<DCC>_BATCH``, else the one
+    beside the newest install (the one whose version starts with ``dcc_version`` first)."""
+    key = (dcc or "standalone").lower()
+    env = dict(os.environ) if env is None else env
+    if python:
+        return python
+    override = env.get(f"TIK_{key.upper()}_BATCH")
+    if override:
+        return override
+    if key not in BATCH:
+        raise HeadlessError(
+            f"Tik Manager cannot publish {dcc} headless yet; it runs maya, houdini, nuke, "
+            f"blender and standalone works. Set TIK_{key.upper()}_BATCH to a batch "
+            "interpreter that runs Python files to try another."
+        )
+    style, name = BATCH[key]
+    if key == "standalone":
+        return sys.executable
+    if detect is None:
+        from tik_manager5.integrations.detect import Host, detect_dcc
+
+        host = Host.current()
+
+        def detect(d: str) -> Sequence[Any]:
+            return detect_dcc(host, d)
+
+        system = host.system
+    else:
+        system = "windows" if sys.platform == "win32" else "posix"
+    installs = list(detect(key))
+    if dcc_version:
+        matching = [i for i in installs if str(i.version).startswith(str(dcc_version))]
+        installs = matching + [i for i in installs if i not in matching]
+    for install in installs:
+        if name is None:
+            return str(install.executable)
+        for folder in (Path(install.executable).parent, Path(install.install_dir) / "bin"):
+            candidate = folder / _executable(name, system)
+            if candidate.is_file():
+                return str(candidate)
+    raise HeadlessError(
+        f"no {name or dcc} found for {dcc}{' ' + dcc_version if dcc_version else ''}; "
+        f"install it, or set TIK_{key.upper()}_BATCH (or --python) to its batch interpreter"
+    )
+
+
+def batch_command(
+    dcc: str,
+    args: Sequence[str],
+    python: str,
+    env: Mapping[str, str] | None = None,
+) -> BatchCommand:
+    """The command line running ``tik_bridge.batch <args>`` in ``python`` for ``dcc``, with
+    the engine and the bridge on its ``PYTHONPATH``."""
+    from tik_manager5.integrations.install import engine_path_for_dccs, find_bridge
+
+    key = (dcc or "standalone").lower()
+    style = BATCH.get(key, ("module", None))[0]
+    bridge = find_bridge()
+    paths = [str(bridge)]
+    engine = engine_path_for_dccs()
+    if engine:
+        paths.append(engine)
+    base = dict(os.environ) if env is None else dict(env)
+    if base.get("PYTHONPATH"):
+        paths.append(base["PYTHONPATH"])
+    base["PYTHONPATH"] = os.pathsep.join(paths)
+    script = str(bridge / "tik_bridge" / "batch.py")
+    if style == "nuke":
+        argv = [python, "-t", script, *args]
+    elif style == "blender":
+        argv = [python, "-b", "--python", script, "--", *args]
+    else:
+        argv = [python, "-m", "tik_bridge.batch", *args]
+    return BatchCommand(argv=argv, env=base, dcc=key, python=python)
+
+
+def run_batch(
+    command: BatchCommand,
+    *,
+    echo: Callable[[str], None] | None = None,
+    timeout: float | None = None,
+) -> HeadlessResult:
+    """Run the batch command; every line it prints goes to ``echo`` as it comes."""
+    process = subprocess.Popen(
+        command.argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        env=command.env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    lines = []
+    assert process.stdout is not None
+    for line in process.stdout:
+        lines.append(line)
+        if echo is not None and not line.startswith(RESULT_PREFIX):
+            echo(line.rstrip("\n"))
+    code = process.wait(timeout=timeout)
+    output = "".join(lines)
+    return HeadlessResult(code, parse_result(output) or {}, output)
+
+
+def publish_args(
+    project_root: Path | str,
+    work_version_id: str,
+    dcc: str,
+    *,
+    user: str = "",
+    workflow: str | None = None,
+    notes: str = "",
+    ignore: Mapping[str, str] | None = None,
+    skip: Sequence[str] = (),
+) -> list[str]:
+    """The ``tik_bridge.batch publish`` arguments for one work version."""
+    args = ["publish", "--project", str(project_root), "--work-version", work_version_id]
+    args += ["--dcc", dcc]
+    if user:
+        args += ["--user", user]
+    if workflow:
+        args += ["--workflow", workflow]
+    if notes:
+        args += ["--notes", notes]
+    for plugin, reason in (ignore or {}).items():
+        args += ["--ignore", f"{plugin}={reason}" if reason else plugin]
+    for name in skip:
+        args += ["--skip", name]
+    return args
+
+
+def publish_headless(
+    engine: Any,
+    work_version_id: str,
+    *,
+    workflow: str | None = None,
+    notes: str = "",
+    ignore: Mapping[str, str] | None = None,
+    skip: Sequence[str] = (),
+    python: str | None = None,
+    echo: Callable[[str], None] | None = None,
+    timeout: float | None = None,
+) -> HeadlessResult:
+    """Publish ``work_version_id`` of ``engine``'s project headless, as ``engine``'s
+    principal: the programmatic publish (a farm job, the studio inbox, a sidecar call).
+    ``ignore`` maps a failed check that may be ignored to the reason recorded. Raises
+    :class:`HeadlessError` when it cannot start."""
+    record = engine.get(work_version_id)
+    if record.kind != "work_version":
+        raise HeadlessError(f"{work_version_id} is a {record.kind}, not a work version")
+    work = engine.get(record.parent_id or "")
+    dcc = str(work.body.get("dcc") or "standalone")
+    interpreter = batch_python(dcc, str(record.body.get("dcc_version") or ""), python=python)
+    args = publish_args(
+        engine.project_root,
+        record.id,
+        dcc,
+        user=engine.principal.id,
+        workflow=workflow,
+        notes=notes,
+        ignore=ignore,
+        skip=skip,
+    )
+    return run_batch(batch_command(dcc, args, interpreter), echo=echo, timeout=timeout)

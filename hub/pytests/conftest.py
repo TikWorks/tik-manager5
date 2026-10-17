@@ -51,8 +51,35 @@ def _private_user_settings(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("user-settings") / "settings.json"
     monkeypatch.setenv("TIK_USER_SETTINGS", str(path))
     monkeypatch.delenv("TIK_STUDIO", raising=False)
+    # No installer-given default studio (TM5-172).
+    monkeypatch.setenv("TIK_INSTALL_DEFAULTS", str(path.parent / "defaults.json"))
     monkeypatch.delenv("TIK_PLUGIN_PATH", raising=False)
+    # Tracker sessions in trackers.json, never the real Keychain or keyring (TM5-146).
+    monkeypatch.setenv("TIK_SECRET_STORE", "file")
     monkeypatch.setenv("TIK_USER_TEMPLATES", str(tmp_path_factory.mktemp("user-templates")))
+    # Local work (decision 0014): a Local Cache Folder of our own, never the user's.
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path_factory.mktemp("local-files")))
+
+
+@pytest.fixture(autouse=True)
+def _delete_leftover_widgets():
+    """Delete every window and dialog a test left behind. Closed is not deleted: a settings
+    dialog's combo boxes each keep a top-level popup, and every later ``apply_theme``
+    restyles them all, so a long run slowed to a crawl."""
+    yield
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in QApplication.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 @pytest.fixture(scope="session")
@@ -175,3 +202,13 @@ class DialogDriver:
 @pytest.fixture
 def dialogs(monkeypatch) -> DialogDriver:
     return DialogDriver(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _log_folder(tmp_path_factory, monkeypatch):
+    """Log files (TM5-162) go to a scratch folder, and no test leaves a handler behind."""
+    monkeypatch.setenv("TIK_LOG_DIR", str(tmp_path_factory.mktemp("logs")))
+    yield
+    from tik_manager5.support import logs
+
+    logs.shutdown()

@@ -20,6 +20,7 @@ Inside a folder::
         naming.py                  TM5 plugins for any DCC (each declares its ``dcc``)
         maya/
             frame_range.py         TM5 plugins for Maya
+            extension/tools.py     TM5 extensions for Maya (the hub's Tools menu, TM5-154)
             validation/fps.py      TM4 plugins, as TM4's commons folder lays them out:
             extract/alembic.py       <dcc>/validation, <dcc>/extract, <dcc>/ingest
             ingest/alembic.py
@@ -30,7 +31,9 @@ studio is not in access mode open, so an artist cannot plant a plugin that runs 
 machine. The user's own folders are theirs and load as they are.
 
 Files whose name starts with ``_`` are skipped. A missing folder is not an error; a plugin
-that fails to import is kept in ``PluginRegistry.errors`` with its traceback.
+that fails to import is kept in ``PluginRegistry.errors`` with its traceback. TM4's own
+extensions (``<dcc>/extension``, built on TM4's Qt ``ExtensionCore``) cannot run without Qt
+in the DCC: they are listed in ``PluginRegistry.skipped``, to be ported as ``Extension``.
 
 Python 3.9 syntax: the bridge imports this inside DCCs.
 """
@@ -48,6 +51,7 @@ from tik_manager5.plugins.registry import PluginInfo, PluginRegistry
 __all__ = [
     "PLUGIN_PATH_ENV",
     "SCOPES",
+    "EXTENSION_FOLDER",
     "TM4_FOLDERS",
     "PluginFolder",
     "approved_plugins",
@@ -64,6 +68,8 @@ PLUGIN_PATH_ENV = "TIK_PLUGIN_PATH"
 SCOPES = ("builtin", "studio", "project", "user")
 #: TM4's plugin folders inside ``<dcc>/`` (TM4's own DCC folders say ``validate``).
 TM4_FOLDERS = ("validation", "validate", "extract", "ingest")
+#: TM5 extensions inside ``<dcc>/`` (TM4 kept its extensions there too).
+EXTENSION_FOLDER = "extension"
 
 _PathLike = Union[str, "os.PathLike[str]"]
 
@@ -190,6 +196,39 @@ def load_plugin_folders(
                 loaded.extend(
                     registry.load_directory(tm4, tm4_dcc=dcc, scope=folder.scope, approved=gate)
                 )
+        extensions = _child(sub, EXTENSION_FOLDER)
+        if extensions is not None:
+            loaded.extend(_load_extensions(registry, extensions, folder.scope, gate))
+    return loaded
+
+
+def _load_extensions(
+    registry: PluginRegistry, folder: Path, scope: str, approved=None
+) -> list[PluginInfo]:
+    """TM5 extensions in ``folder``; a TM4 extension (Qt inside the DCC) is skipped."""
+    from tik_manager5.plugins.registry import PluginLoadError
+
+    loaded: list[PluginInfo] = []
+    for path in sorted(folder.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        if "tik_manager4" in text and "ExtensionCore" in text:
+            registry.skipped.append(
+                PluginLoadError(
+                    "file",
+                    str(path),
+                    "a Tik Manager 4 extension (it builds Qt menus inside the DCC): port it "
+                    "as a tik_manager5.plugins.Extension",
+                )
+            )
+            continue
+        if approved is not None and not registry._approved(path, scope, approved):
+            continue  # TM5-125: an unapproved studio or project extension never runs
+        loaded.extend(registry.load_file(path, scope=scope))
     return loaded
 
 

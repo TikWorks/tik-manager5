@@ -236,6 +236,9 @@ class PublishWindow(QDialog):
             sub += " The scene has unsaved changes: they are saved as a work version first."
         if plan.get("details"):
             sub += "\n" + "\n".join(plan["details"])
+        folder = self._folder_text()
+        if folder:
+            sub += "\n" + folder
         self.subheader.setText(sub)
         self.checks = {c["plugin"]: dict(c) for c in plan.get("validations") or []}
         self._fill_checks()
@@ -247,6 +250,17 @@ class PublishWindow(QDialog):
         if self.extracts.rowCount():
             self.extracts.selectRow(0)
         self._update_buttons()
+
+    def _folder_text(self) -> str:
+        """Where the publish version goes (TM5-158), from the engine's dry run."""
+        work_version_id = getattr(self, "work_version_id", None)
+        if not work_version_id:
+            return ""
+        try:
+            found = self.api.call("publish_versions.plan", work_version_id=work_version_id)
+        except Exception:  # noqa: BLE001 - only a preview
+            return ""
+        return f"Writes to {found['abs_folder']}" if found.get("ok") else ""
 
     def validate(self, plugin: str | None = None) -> None:
         names = [plugin] if plugin else list(self.checks)
@@ -597,7 +611,8 @@ class PublishWindow(QDialog):
         self.validate_button.setEnabled(ready and bool(self.checks))
         fixable = any(c["state"] == "failed" and c["fixable"] for c in self.checks.values())
         self.fix_all_button.setEnabled(ready and fixable)
-        self.publish_button.setEnabled(ready and bool(self.notes.toPlainText().strip()))
+        shortest = max(1, int(getattr(self, "notes_min", 0) or 0))  # TM5-158
+        self.publish_button.setEnabled(ready and len(self.notes.toPlainText().strip()) >= shortest)
 
     def done(self, code: int) -> None:  # noqa: D401 - Qt's name
         self._timer.stop()

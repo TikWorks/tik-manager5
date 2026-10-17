@@ -33,6 +33,7 @@ class Code:
     CLAIM_COLLISION = "claim_collision"
     MISSING_PROJECT = "missing_project"
     INVALID_METADATA = "invalid_metadata"
+    LOCALIZED = "localized"
 
 
 @dataclass(frozen=True)

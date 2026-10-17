@@ -101,6 +101,9 @@ def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
+    from tik_manager5.support import logs
+
+    logs.start("sidecar")
     if api is None:
         principal = (
             Principal(args.principal, args.principal_name or args.principal, "user")

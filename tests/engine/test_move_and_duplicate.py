@@ -1,0 +1,111 @@
+"""Move and duplicate subprojects and tasks, and order a task's categories (TM5-171)."""
+
+from __future__ import annotations
+
+import pytest
+
+from tik_manager5.engine.errors import NameCollision, ParentDeleted, WrongKind
+
+
+@pytest.fixture
+def tree(engine, shot):
+    """shot plus SEQ02 next to SEQ01."""
+    seq2 = engine.create_subproject(shot["project"].id, "SEQ02", "sequence")
+    return {**shot, "seq2": seq2}
+
+
+def test_a_moved_subproject_follows_its_new_parent_but_keeps_its_folders(
+    engine, tree, handler, make_engine
+):
+    sh = tree["shot"]
+    engine.move(sh.id, tree["seq2"].id)
+    index = engine.index
+    assert index.parent_of(sh.id) == tree["seq2"].id
+    assert [r.id for r in engine.children(tree["seq2"].id, "subproject")] == [sh.id]
+    assert engine.children(tree["seq"].id, "subproject") == []
+    assert index.lineage(tree["task"].id)[:3] == [tree["task"].id, sh.id, tree["seq2"].id]
+    assert [r.id for r in index.folder_children(tree["seq"].id)] == [sh.id]
+    # Paths come from the names and parents it was created with: nothing moves.
+    wv = engine.new_work_version(tree["work"].id, handler, "after the move")
+    assert wv.body["scene_path"].startswith("SEQ01/SH010/anim/Animation/maya/")
+    assert engine.folder_of(sh.id)["folder"] == "SEQ01/SH010"
+    # Another machine sees the same tree.
+    other = make_engine()
+    assert other.index.parent_of(sh.id) == tree["seq2"].id
+    assert [r.id for r in other.children(tree["seq2"].id, "subproject")] == [sh.id]
+
+
+def test_moving_back_home_and_a_new_child_in_the_old_folder(engine, tree):
+    sh = tree["shot"]
+    engine.move(sh.id, tree["seq2"].id)
+    # SEQ01's folder still holds SH010: a new SH010 there would share it.
+    with pytest.raises(NameCollision, match="uses that folder"):
+        engine.create_subproject(tree["seq"].id, "SH010", "shot")
+    engine.move(sh.id, tree["seq"].id)
+    assert engine.index.parent_of(sh.id) == tree["seq"].id
+    assert engine.index.value(sh.id, "parent") is None
+
+
+def test_a_move_is_refused_into_itself_beside_a_namesake_or_under_a_deleted_record(engine, tree):
+    seq, sh = tree["seq"], tree["shot"]
+    with pytest.raises(ValueError, match="into itself"):
+        engine.move(seq.id, sh.id)
+    with pytest.raises(ValueError, match="already under"):
+        engine.move(sh.id, seq.id)
+    engine.create_subproject(tree["seq2"].id, "SH010", "shot")
+    with pytest.raises(NameCollision):
+        engine.move(sh.id, tree["seq2"].id)
+    with pytest.raises(WrongKind):
+        engine.move(tree["category"].id, tree["seq2"].id)
+    with pytest.raises(WrongKind):
+        engine.move(sh.id, tree["task"].id)
+    gone = engine.create_subproject(tree["project"].id, "OLD", "sequence")
+    engine.delete(gone.id)
+    with pytest.raises(ParentDeleted):
+        engine.move(sh.id, gone.id)
+
+
+def test_a_task_moves_to_the_project_root(engine, tree):
+    task = tree["task"]
+    engine.move(task.id, tree["project"].id)
+    assert task.id in [r.id for r in engine.children(tree["project"].id, "task")]
+    assert engine.children(tree["shot"].id, "task") == []
+
+
+def test_categories_follow_the_task_order(engine, tree):
+    task = engine.create_task(tree["shot"].id, "fx", ["Sim", "Cache", "Render"])
+    sim, cache, render = engine.children(task.id, "category")
+    engine.order_categories(task.id, [render.id, sim.id])
+    assert [c.id for c in engine.children(task.id, "category")] == [render.id, sim.id, cache.id]
+    with pytest.raises(ValueError, match="twice"):
+        engine.order_categories(task.id, [sim.id, sim.id])
+    with pytest.raises(ValueError, match="not a category of this task"):
+        engine.order_categories(task.id, [tree["category"].id])
+    with pytest.raises(WrongKind):
+        engine.order_categories(tree["shot"].id, [])
+
+
+def test_duplicate_copies_structure_and_metadata_never_works(engine, tree):
+    sh = tree["shot"]
+    engine.set_metadata(sh.id, "fps", 30)
+    engine.create_task(sh.id, "comp", ["Comp"])
+    lit = engine.create_task(sh.id, "light", ["Light", "Bake"])
+    light, bake = engine.children(lit.id, "category")
+    engine.order_categories(lit.id, [bake.id, light.id])
+    written = engine.duplicate(sh.id, tree["seq2"].id, "SH020")
+    copy = written[0]
+    assert copy.kind == "subproject" and copy.parent_id == tree["seq2"].id
+    assert copy.body["name"] == "SH020" and copy.body["subproject_type"] == "shot"
+    assert engine.metadata(copy.id).values["fps"] == 30
+    tasks = {engine.label(t.id): t for t in engine.children(copy.id, "task")}
+    assert set(tasks) == {"anim", "comp", "light"}
+    assert [engine.label(c.id) for c in engine.children(tasks["light"].id, "category")] == [
+        "Bake",
+        "Light",
+    ]
+    (animation,) = engine.children(tasks["anim"].id, "category")
+    assert engine.children(animation.id, "work") == []
+    with pytest.raises(NameCollision):
+        engine.duplicate(sh.id, tree["seq2"].id, "SH020")
+    task_copy = engine.duplicate(tree["task"].id, sh.id, "anim_v2")[0]
+    assert task_copy.kind == "task" and engine.label(task_copy.id) == "anim_v2"

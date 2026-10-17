@@ -180,7 +180,8 @@ def test_the_studio_is_a_store_of_its_own_with_one_record(tmp_path):
     first.max_age = 0
     assert first.values("preview") == {"codec": "h264"}
     with pytest.raises(st.InvalidSetting):
-        first.set("viewers", "usd_viewer", "usdview")
+        first.set("general", "user_templates", "/mine")  # the user's own only
+    first.set("viewers", "usd_viewer", "usdview")  # everyone's default viewer (TM5-172)
 
 
 def test_a_project_inherits_the_studio_and_overrides_it(studio_dir, engine, shot):
@@ -262,6 +263,7 @@ def test_resolve_without_a_project(studio_dir):
     assert names == [
         "general",
         "viewers",
+        "projects",
         "paths",
         "preview",
         "checks",
@@ -272,6 +274,11 @@ def test_resolve_without_a_project(studio_dir):
         "roles",
         "plugin_approval",
         "plugins",
+        "launch",
+        "local_cache",
+        "localization",
+        "updates",
+        "help",
     ]
 
 

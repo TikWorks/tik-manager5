@@ -13,6 +13,7 @@ from tik_manager5.core import errors as core
 from tik_manager5.core.settings import InvalidSetting
 from tik_manager5.engine import errors as engine_errors
 from tik_manager5.inbox.submissions import SubmissionError
+from tik_manager5.plugins.api import Veto
 from tik_manager5.seats import errors as seats
 from tik_manager5.trackers import port as trackers
 from tik_manager5.workflows.model import WorkflowError
@@ -87,6 +88,7 @@ WORKFLOW_ERROR = -32018  # a publish workflow cannot be read or would not run; d
 INBOX_ERROR = -32019  # a submission cannot be validated, accepted or rejected (state, files)
 SEAT_ERROR = -32021  # an external seat's gateway refused or could not be reached
 STUDIO_NOT_FOUND = -32022  # the folder holds no studio (decision 0013); data.folder, data.damaged
+HOOK_VETO = -32030  # a save or publish hook said no (TM5-170); data.hook, data.reason
 
 
 class RpcError(Exception):
@@ -135,6 +137,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     engine_errors.NotConflicted: INVALID_VALUE,
     engine_errors.InvalidTemplate: INVALID_VALUE,
     engine_errors.BatchRefused: INVALID_VALUE,
+    engine_errors.NotesRequired: INVALID_VALUE,
     InvalidSetting: INVALID_VALUE,
     core.ClaimCollision: CLAIM_COLLISION,
     core.ClaimNotOwned: CLAIM_NOT_OWNED,
@@ -150,6 +153,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     SubmissionError: INBOX_ERROR,
     seats.SeatError: SEAT_ERROR,
     engine_errors.StudioNotFound: STUDIO_NOT_FOUND,
+    Veto: HOOK_VETO,
     core.TikError: TIK_ERROR,
     # Engine validation (bad field name, bad annotation value) raises ValueError.
     ValueError: INVALID_PARAMS,
@@ -157,6 +161,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
 
 _EXTRA_ATTRS = (
     "reason",
+    "hook",
     "stream_id",
     "number",
     "name",

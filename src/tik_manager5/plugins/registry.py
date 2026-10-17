@@ -123,6 +123,8 @@ class PluginRegistry:
         self.errors: list[PluginLoadError] = []
         self.blocked: list[PluginBlocked] = []
         self.shadowed: list[tuple[PluginInfo, PluginInfo]] = []
+        #: Files left out on purpose (a TM4 extension), with why: not errors.
+        self.skipped: list[PluginLoadError] = []
 
     # -- loading -------------------------------------------------------------
 

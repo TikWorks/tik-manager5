@@ -120,10 +120,13 @@ def test_access_tab_greyed_actions_and_read_only_settings(
     menu = window.tree_panel.build_menu(shots)
     disabled = window.gate_menu(menu, shots)
     assert "New task..." in disabled and "Delete..." in disabled
+    # Moving and duplicating structure follow the same grants (TM5-171).
+    assert "Duplicate..." in disabled
     refused = next(a for a in menu.actions() if a.text() == "New task...")
     assert "needs Lead" in refused.toolTip() and "Ask arda" in refused.toolTip()
     menu = window.tree_panel.build_menu(sq)
-    assert "New task..." not in window.gate_menu(menu, sq)
+    allowed_there = window.gate_menu(menu, sq)
+    assert "New task..." not in allowed_there and "Move to..." not in allowed_there
 
     # Studio and project settings pages are read-only for Anil, naming who manages them.
     dialog = _dialog(qtbot, window, "studio/preview")

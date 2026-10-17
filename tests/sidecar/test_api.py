@@ -52,12 +52,15 @@ def test_describe_covers_every_method(rpc):
     assert set(described) == set(REGISTRY)
     params = {p["name"]: p for p in described["annotations.set"]["params"]}
     assert params["field"]["enum"] == [
+        "category_order",
         "deleted",
         "label",
         "note",
+        "parent",
         "relay",
         "status",
         "subproject_type",
+        "sync_request",
         "tag",
     ]
     json.dumps(described)  # JSON-serializable
