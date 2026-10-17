@@ -105,8 +105,15 @@ _NODE_STATE = (
     lambda rt, node: str(node.transform),
     lambda rt, node: str(node.layer.name),
     lambda rt, node: str(rt.getPolygonCount(node)),
-    lambda rt, node: str([(str(k.time), str(k.value)) for k in node.pos.controller.keys]),
+    lambda rt, node: _transform_at_end(rt, node),  # animation edits
 )
+
+
+def _transform_at_end(rt, node) -> str:
+    import pymxs  # type: ignore[import-not-found]
+
+    with pymxs.attime(rt.animationRange.end):
+        return str(node.transform)
 
 
 def set_options(target, values: Mapping[str, Any]) -> List[str]:
