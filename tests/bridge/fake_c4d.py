@@ -17,6 +17,7 @@ FORMAT_C4DEXPORT, FORMAT_ABCEXPORT, FORMAT_FBX_EXPORT, FORMAT_OBJ2EXPORT = 1, 2,
 FORMAT_USDEXPORT = 5
 ABCEXPORT_SELECTION_ONLY, FBXEXPORT_SELECTION_ONLY = 10, 11
 ABCEXPORT_FRAME_START, ABCEXPORT_FRAME_END = 12, 13
+USDEXPORTER_FILEFORMAT, USDEXPORTER_FILEFORMAT_USDA, USDEXPORTER_FILEFORMAT_USDC = 20, 0, 1
 SAVEDOCUMENTFLAGS_NONE, SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST = 0, 1
 COPYFLAGS_NONE = 0
 SCENEFILTER_OBJECTS, SCENEFILTER_MATERIALS, SCENEFILTER_MERGESCENE = 1, 2, 4
@@ -28,7 +29,7 @@ RENDERFLAGS_EXTERNAL, RENDERRESULT_OK = 2, 0
 FILTER_JPG, IMAGERESULT_OK = 1104, 1
 ASSETDATA_FLAG_NONE = 0
 EVMSG_CHANGE = 604
-C4DPL_BUILDMENU = 1001
+C4DPL_BUILDMENU, C4DPL_PROGRAM_STARTED = 1001, 1002
 MENURESOURCE_SUBTITLE, MENURESOURCE_COMMAND, MENURESOURCE_SUBMENU = 2, 1, 3
 
 
@@ -53,6 +54,11 @@ class BaseContainer:
 
     def InsData(self, key, value):  # noqa: N802
         self.items.append((key, value))
+
+    def GetClone(self, flags=0):  # noqa: N802
+        copy = BaseContainer()
+        copy.data = dict(self.data)
+        return copy
 
     def __getitem__(self, key):
         return self.data.get(key, 0)
@@ -144,17 +150,19 @@ class BaseDocument:
     def GetDocumentName(self):  # noqa: N802
         return self.name
 
-    def SetDocumentPath(self, path):  # noqa: N802
+    def SetDocumentPath(self, path):  # noqa: N802 - like Cinema 4D, renaming marks it changed
         self.path = path
+        self.changed = True
 
     def SetDocumentName(self, name):  # noqa: N802
         self.name = name
+        self.changed = True
 
     def GetChanged(self):  # noqa: N802
         return self.changed
 
-    def SetChanged(self, value=True):  # noqa: N802
-        self.changed = value
+    def SetChanged(self):  # noqa: N802 - Cinema 4D 2025 takes no value: it marks it changed
+        self.changed = True
 
     def GetFps(self):  # noqa: N802
         return self.fps
@@ -187,10 +195,8 @@ class BaseDocument:
             def __setitem__(self, key, value):
                 render[key] = value
 
-            def GetData(self):  # noqa: N802
-                copy = BaseContainer()
-                copy.data = dict(render.data)
-                return copy
+            def GetDataInstance(self):  # noqa: N802
+                return render
 
         return RenderData()
 
@@ -242,9 +248,19 @@ class Documents:
     def SaveDocument(self, doc, path, flags, fmt):  # noqa: N802
         if not os.path.isdir(os.path.dirname(path) or "."):
             return False
+        if fmt == FORMAT_ABCEXPORT:  # like 2025: the frame range is plain frame numbers
+            for key in (ABCEXPORT_FRAME_START, ABCEXPORT_FRAME_END):
+                if isinstance(self.savers[fmt].options.data.get(key, 0), BaseTime):
+                    raise TypeError("__setitem__ expected int or bool, not c4d.BaseTime")
+        if fmt == FORMAT_USDEXPORT:  # like 2025: the extension follows the file format
+            usda = self.savers[fmt].options.data.get(USDEXPORTER_FILEFORMAT)
+            path = os.path.splitext(path)[0] + (
+                ".usda" if usda == USDEXPORTER_FILEFORMAT_USDA else ".usdc"
+            )
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(dict(doc.to_json(), format=fmt), handle)
         self.saved.append((path, fmt, flags))
+        doc.changed = False
         return True
 
     def LoadFile(self, path):  # noqa: N802

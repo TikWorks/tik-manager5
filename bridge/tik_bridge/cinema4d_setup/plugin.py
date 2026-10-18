@@ -1,6 +1,7 @@
 """The Tik Manager plugin inside Cinema 4D: a command per menu action, the Tik Manager
-menu in the main menu bar, and a message hook that runs the hub's requests on the main
-thread and tells an attached hub when the open document changes. ``tik_manager5.pyp``
+menu in the main menu bar, the hub attachment once Cinema 4D has started (when a hub
+launched it), and a message hook that runs the hub's requests on the main thread and
+tells an attached hub when the open document changes. ``tik_manager5.pyp``
 calls :func:`register` and forwards ``PluginMessage``.
 
 The plugin ids are Tik Manager's own (``1066301`` to ``1066304``).
@@ -97,5 +98,9 @@ def plugin_message(id: int, data) -> bool:  # noqa: A002 - Cinema 4D's name
 
     if id == c4d.C4DPL_BUILDMENU:
         build_menu()
+        return True
+    if id == c4d.C4DPL_PROGRAM_STARTED:
+        # Serve the hub that launched this Cinema 4D (TM5-174), as every DCC does.
+        launch.ATTACH.attach_on_start()
         return True
     return False

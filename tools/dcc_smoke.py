@@ -12,6 +12,10 @@ Run it with the DCC's own batch Python, from the checkout::
     Nuke15.1 -t tools/dcc_smoke.py
     3dsmaxbatch tools/dcc_smoke.py
     mayapy tools/dcc_smoke.py
+    c4dpy tools/dcc_smoke.py
+
+c4dpy asks for a license login, so in Cinema 4D run it from the Script Manager instead;
+it then leaves Cinema 4D open.
 
 The DCC is found from the modules its Python has. Each step prints a ``SMOKE`` line; the
 last line is ``SMOKE_RESULT {json}``. The test project is left in a temporary folder
@@ -162,6 +166,48 @@ def _maya_touch(x):
     cmds.setAttr("ball.translateX", x)
 
 
+def _c4d_new(populate):
+    import c4d
+
+    doc = c4d.documents.BaseDocument()
+    c4d.documents.InsertBaseDocument(doc)
+    c4d.documents.SetActiveDocument(doc)
+    if populate:
+        fps = doc.GetFps()
+        crate = c4d.BaseObject(c4d.Ocube)
+        crate.SetName("crate")
+        doc.InsertObject(crate)
+        ball = c4d.BaseObject(c4d.Osphere)
+        ball.SetName("ball")
+        doc.InsertObject(ball)
+        doc.SetMinTime(c4d.BaseTime(1, fps))
+        doc.SetMaxTime(c4d.BaseTime(10, fps))
+        doc.SetLoopMinTime(c4d.BaseTime(1, fps))
+        doc.SetLoopMaxTime(c4d.BaseTime(10, fps))
+        track = c4d.CTrack(
+            ball,
+            c4d.DescID(
+                c4d.DescLevel(c4d.ID_BASEOBJECT_POSITION, c4d.DTYPE_VECTOR, 0),
+                c4d.DescLevel(c4d.VECTOR_Y, c4d.DTYPE_REAL, 0),
+            ),
+        )
+        ball.InsertTrackSorted(track)
+        curve = track.GetCurve()
+        for frame, value in ((1, 0.0), (10, 50.0)):
+            key = curve.AddKey(c4d.BaseTime(frame, fps))["key"]
+            key.SetValue(curve, value)
+    c4d.EventAdd()
+
+
+def _c4d_touch(x):
+    import c4d
+
+    ball = c4d.documents.GetActiveDocument().SearchObject("ball")
+    ball.SetRelPos(c4d.Vector(x * 100, 0, 0))
+    ball.Message(c4d.MSG_UPDATE)
+    c4d.documents.GetActiveDocument().SetChanged()  # Python edits do not mark it changed
+
+
 DCCS = (
     # (handler name, module that proves we are in it, new scene, change the scene)
     ("blender", "bpy", _blender_new, _blender_touch),
@@ -169,6 +215,7 @@ DCCS = (
     ("nuke", "nuke", _nuke_new, _nuke_touch),
     ("3dsmax", "pymxs", _max_new, _max_touch),
     ("maya", "maya.cmds", _maya_new, _maya_touch),
+    ("cinema4d", "c4d", _c4d_new, _c4d_touch),
 )
 
 
@@ -181,7 +228,9 @@ def which_dcc():
         except Exception:
             continue
         return name, new, touch
-    raise SystemExit("dcc_smoke: run me inside a DCC (Blender, Houdini, Nuke, 3ds Max, Maya)")
+    raise SystemExit(
+        "dcc_smoke: run me inside a DCC (Blender, Houdini, Nuke, 3ds Max, Maya, Cinema 4D)"
+    )
 
 
 # -- the loop --------------------------------------------------------------------------
@@ -320,4 +369,7 @@ if __name__ == "__main__":
         import bpy
 
         bpy.ops.wm.quit_blender()
-    sys.exit(code)
+    if "c4d" in sys.modules and "c4dpy" not in os.path.basename(sys.executable).lower():
+        code = None  # Cinema 4D's Script Manager: leave Cinema 4D open
+    if code is not None:
+        sys.exit(code)

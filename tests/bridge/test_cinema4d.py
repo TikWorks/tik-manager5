@@ -57,7 +57,7 @@ def test_handler_basics(c4d, doc, tmp_path):
     assert isinstance(handler, Cinema4dHandler) and handler_for("C4D").name == "cinema4d"
     assert handler.version() == "2025.1.0"
     assert handler.current_scene() is None and not handler.is_modified()
-    doc.SetChanged(True)
+    doc.SetChanged()
     target = tmp_path / "work" / "shot_v001.c4d"
     handler.save_as(str(target))
     assert handler.current_scene() == str(target) and not handler.is_modified()
@@ -65,7 +65,7 @@ def test_handler_basics(c4d, doc, tmp_path):
     handler.save()
 
     copy = tmp_path / "copy.c4d"
-    doc.SetChanged(True)
+    doc.SetChanged()
     handler.save_copy(str(copy))
     assert copy.is_file() and handler.current_scene() == str(target) and handler.is_modified()
     assert c4d.documents.saved[-1][2] == c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST
@@ -90,11 +90,19 @@ def test_handler_basics(c4d, doc, tmp_path):
     }
 
 
+def test_a_failed_save_keeps_the_document_name(c4d, doc, tmp_path, monkeypatch):
+    handler = Cinema4dHandler()
+    monkeypatch.setattr(c4d.documents, "SaveDocument", lambda *_args: False)
+    with pytest.raises(RuntimeError, match="could not write"):
+        handler.save_as(str(tmp_path / "shot_v001.c4d"))
+    assert handler.current_scene() is None and doc.GetDocumentName() == "Untitled 1"
+
+
 def test_open_honours_force_and_closes_the_old_document(c4d, doc, tmp_path):
     handler = Cinema4dHandler()
     saved = tmp_path / "shot_v001.c4d"
     handler.save_as(str(saved))
-    doc.SetChanged(True)
+    doc.SetChanged()
     with pytest.raises(RuntimeError, match="unsaved changes"):
         handler.open(str(saved), force=False)
     handler.open(str(saved))
@@ -224,9 +232,7 @@ def test_extracts(registry, c4d, tmp_path):
     )
     (element,) = extractor.extract(out, context)
     assert element.path.name == "shot.abc" and element.path.is_file()
-    assert (
-        saver[c4d.ABCEXPORT_FRAME_START].frame == 0 and saver[c4d.ABCEXPORT_FRAME_END].frame == 90
-    )
+    assert (saver[c4d.ABCEXPORT_FRAME_START], saver[c4d.ABCEXPORT_FRAME_END]) == (0, 90)
     assert saver[c4d.ABCEXPORT_SELECTION_ONLY] is False
     extractor, context, out = make(
         registry,
@@ -237,11 +243,15 @@ def test_extracts(registry, c4d, tmp_path):
         settings={"selected_only": True},
     )
     extractor.extract(out, context)
-    assert saver[c4d.ABCEXPORT_FRAME_START].frame == 7 and saver[c4d.ABCEXPORT_SELECTION_ONLY]
+    assert saver[c4d.ABCEXPORT_FRAME_START] == 7 and saver[c4d.ABCEXPORT_SELECTION_ONLY]
 
     extractor, context, out = make(registry, "extractor", "fbx", tmp_path)
     (element,) = extractor.extract(out, context)
     assert element.path.name == "shot.fbx"
+    extractor, context, out = make(registry, "extractor", "usd", tmp_path)
+    (element,) = extractor.extract(out, context)
+    assert element.path.name == "shot.usd" and element.path.is_file()
+    assert not (out / "shot.usdc").exists()
     del c4d.documents.savers[c4d.FORMAT_USDEXPORT]
     extractor, context, out = make(registry, "extractor", "usd", tmp_path)
     with pytest.raises(PluginFailure, match="USD failed: this Cinema 4D has no .usd exporter"):
@@ -307,6 +317,9 @@ def test_plugin_registers_the_menu_and_watches_the_document(c4d, doc, monkeypatc
     assert [v[1] for v in commands.values()] == ["Tik Manager", "New Version", "Publish Scene"]
     assert plugin.plugin_message(c4d.C4DPL_BUILDMENU, None)
     assert not plugin.plugin_message(42, None)
+    attached = []
+    monkeypatch.setattr(launch.ATTACH, "attach_on_start", lambda: attached.append(1))
+    assert plugin.plugin_message(c4d.C4DPL_PROGRAM_STARTED, None) and attached == [1]
     (submenu,) = [v for k, v in c4d.menu.items if k == c4d.MENURESOURCE_SUBMENU]
     assert submenu.items[0] == (c4d.MENURESOURCE_SUBTITLE, "Tik Manager")
     assert submenu.items[3] == (c4d.MENURESOURCE_COMMAND, "PLUGIN_CMD_1066304")
@@ -420,3 +433,21 @@ def test_hub_knows_cinema4d_scenes():
     assert dccs.dcc_for_file("/shots/a_v001.c4d") == "cinema4d"
     resolver = dccs.DccResolver(platform="win32", env=lambda k: None, drives=[])
     assert resolver.patterns("cinema4d") == [r"C:\Program Files\Maxon Cinema 4D *\Cinema 4D.exe"]
+
+
+def test_install_before_the_first_start_says_to_start_cinema4d(tmp_path):
+    program_files = tmp_path / "Program Files"
+    folder = program_files / "Maxon Cinema 4D 2025"
+    folder.mkdir(parents=True)
+    (folder / "Cinema 4D.exe").write_text("")
+    appdata = tmp_path / "home" / "AppData" / "Roaming"
+    host = Host(
+        system="windows",
+        home=tmp_path / "home",
+        env={"APPDATA": str(appdata)},
+        program_files=(program_files,),
+        registry=lambda dcc: [],
+    )
+    (found,) = detect(host, ["cinema4d"])
+    (action,) = install(host, ["cinema4d"], [found], BRIDGE, "")
+    assert action.status == "skipped" and "start Cinema 4D once" in action.note
