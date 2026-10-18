@@ -81,6 +81,7 @@ class HubAttach:
         tell: Callable[[str], None],
         flash: Callable[[str], None],
         ask_notes: Callable[[str, str], Optional[str]],
+        wake_hotkey: Optional[str] = None,
     ):
         self.handler_factory = handler_factory
         self.needs = needs
@@ -88,6 +89,7 @@ class HubAttach:
         self.tell = tell
         self.flash = flash
         self.ask_notes = ask_notes
+        self.wake_hotkey = wake_hotkey
         self.started = None
         self.hub = None
 
@@ -102,11 +104,13 @@ class HubAttach:
 
         try:
             handler = self.handler_factory()
+            extra = {"wake_hotkey": self.wake_hotkey} if self.wake_hotkey else {}
             self.started = DccHost(
                 handler,
                 self.call_in_main,
                 runtime_dir=launch_runtime_dir(),
                 window_handle=main_window_handle(handler),
+                **extra,
             ).start()
         except (ImportError, SyntaxError, EngineUnavailable) as exc:
             self.tell("Tik Manager needs %s (Python 3.9+): %s" % (self.needs, exc))

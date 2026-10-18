@@ -166,6 +166,7 @@ class DccHost:
         session_factory: Optional[Callable[[Any, Any], Session]] = None,
         principal=None,
         window_handle: Optional[int] = None,
+        wake_hotkey: Optional[str] = None,
     ):
         self.handler = handler
         self._call_in_main = call_in_main or (lambda fn: fn())
@@ -175,6 +176,9 @@ class DccHost:
         #: The DCC's main window (a Windows HWND): the hub makes it its owner window, so the
         #: hub stays in front of the DCC.
         self.window_handle = window_handle
+        #: For a DCC that runs Python only while a button does (ZBrush): the hotkey the
+        #: hub posts to wake it for each request (``tik_manager5.sidecar.wake``).
+        self.wake_hotkey = wake_hotkey
         self._sessions: Dict[str, Session] = {}
         #: The publish job per project handle (``dcc.publish_start``).
         self._jobs: Dict[str, Dict[str, Any]] = {}
@@ -244,6 +248,8 @@ class DccHost:
             "protocol_version": PROTOCOL_VERSION,
             "dcc": self.handler.name,
         }
+        if self.wake_hotkey:
+            info["wake_hotkey"] = self.wake_hotkey
         try:
             self.discovery = str(write_discovery(self.runtime_dir, info))
         except BaseException:
@@ -302,6 +308,14 @@ class DccHost:
                 self._waiting -= 1
                 self._last_wait = time.monotonic()
         return {"seq": seq, "raise": raised}
+
+    def busy(self) -> bool:
+        """A request other than a held ``dcc.wait`` is being answered."""
+        if self.server is None:
+            return False
+        with self._changed:
+            waiting = self._waiting
+        return self.server.active > waiting
 
     def hub_attached(self) -> bool:
         """A hub is following this DCC: it holds a ``dcc.wait``, or held one in the last

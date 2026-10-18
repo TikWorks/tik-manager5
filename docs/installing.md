@@ -299,7 +299,10 @@ their own. Tik Manager in Cinema 4D needs Cinema 4D 2023 or newer (Python 3.9).
 
 ### ZBrush
 
-**ZPlugin > Tik Manager** has the same three tools. It needs ZBrush 2026 or newer:
+**ZPlugin > Tik Manager** has the same three tools, plus **Hub Sync** (Alt+K). ZBrush runs no
+Python while it is idle, so the hub presses Hub Sync for you whenever it needs ZBrush
+(to save, open or publish); ZBrush is busy only while that request runs. A request
+waits while you hold the mouse button on the canvas or a ZBrush dialog is open. It needs ZBrush 2026 or newer:
 Maxon added Python in ZBrush 2026, and ZBrush 2025 and older cannot run it at all, so
 `tik dcc install` skips them and says why. ZBrush runs the Tik Manager script from its own
 asset folder (**Preferences > Asset Directory**), in `ZStartup\ZPlugs64`, which ZBrush

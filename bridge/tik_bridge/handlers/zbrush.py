@@ -51,11 +51,11 @@ _VERSION = re.compile(r"zbrush[ _]?(\d{4}(?:\.\d+)*)", re.IGNORECASE)
 _STATE: Dict[str, Any] = {"scene": None, "stamps": []}
 
 
-def command(name: str, *args):
+def command(name: str, *args, **kwargs):
     """Call ``zbrush.commands.<name>``."""
     from zbrush import commands
 
-    return getattr(commands, name)(*args)
+    return getattr(commands, name)(*args, **kwargs)
 
 
 def stamps_path(scene: str) -> str:

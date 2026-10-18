@@ -21,6 +21,7 @@ class ZBrush:
         self.messages = []
         self.notes = []
         self.answers = []
+        self.hotkeys = {}
 
     # -- zbrush.commands ----------------------------------------------------------------
 
@@ -59,8 +60,10 @@ class ZBrush:
     def add_subpalette(self, path, title_mode):
         self.palettes.append(path)
 
-    def add_button(self, path, info, callback):
+    def add_button(self, path, info, callback, initially_disabled=False, width=0.0, hotkey=""):
         self.buttons.append((path, callback))
+        if hotkey:
+            self.hotkeys[path] = hotkey
 
     def message_ok(self, text, title):
         self.messages.append(text)

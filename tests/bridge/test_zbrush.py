@@ -205,7 +205,10 @@ def test_menu_and_prompts(zb, monkeypatch):
         "ZPlugin:Tik Manager:Tik Manager",
         "ZPlugin:Tik Manager:New Version",
         "ZPlugin:Tik Manager:Publish Scene",
+        "ZPlugin:Tik Manager:Hub Sync",
     ]
+    # The hub wakes ZBrush with Hub Sync's hotkey (ZBrush runs no Python while idle).
+    assert zb.hotkeys == {"ZPlugin:Tik Manager:Hub Sync": launch.WAKE_HOTKEY}
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
     zb.buttons[2][1]()
@@ -332,3 +335,67 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
         os.path.normcase(os.path.join("tik", "zbrush")) + os.pathsep + "/studio"
     )
     assert maya_env["ZBRUSH_PLUGIN_PATH"] == "/studio"
+
+
+def test_hub_sync_serves_until_the_requests_stop(zb, monkeypatch):
+    """Hub Sync keeps ZBrush's Python running while the hub's requests are answered, and
+    returns once none has run for a moment."""
+    launch.serve_hub()  # no sidecar yet: nothing to serve
+    busy = iter([True, True, False])
+
+    class Host:
+        running = True
+
+        def busy(self):
+            return next(busy, False)
+
+    monkeypatch.setattr(launch.ATTACH, "started", Host())
+    clock = {"now": 0.0}
+    monkeypatch.setattr(launch.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(launch.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
+    launch.serve_hub(quiet=0.1, step=0.02)
+    # two busy steps, then 0.1 s of quiet
+    assert 0.13 < clock["now"] < 0.15
+    clock["now"] = 0.0
+    busy = iter(lambda: True, None)  # a stuck request: served at most ``most`` seconds
+    launch.serve_hub(quiet=0.1, most=1.0, step=0.25)
+    assert clock["now"] == 1.0
+
+
+def test_hub_wakes_zbrush_for_every_request_but_the_held_wait(monkeypatch, tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
+    try:
+        from tik_manager5_hub import api as hub_api
+    finally:
+        sys.path.pop(0)
+    from tik_manager5.sidecar import client as sidecar_client
+    from tik_manager5.sidecar import discovery, wake
+
+    info = {"pid": 4242, "port": 1, "token": "t", "dcc": "zbrush", "wake_hotkey": "ALT+k"}
+    monkeypatch.setattr(discovery, "read_discovery", lambda path=None: info)
+    monkeypatch.setattr(sidecar_client, "read_discovery", lambda path=None: info)
+    calls, posted = [], []
+    monkeypatch.setattr(
+        sidecar_client.SidecarClient, "call", lambda self, m, p=None: calls.append(m) or {}
+    )
+    monkeypatch.setattr(wake, "post_hotkey", lambda pid, hotkey: posted.append((pid, hotkey)))
+    api = hub_api.connect_dcc(str(tmp_path))  # hello: woken
+    api.raw("dcc.wait", since=0, timeout_ms=10)  # held until ZBrush is next awake
+    assert calls == ["engine.hello", "dcc.wait"]
+    assert posted and set(posted) == {(4242, "ALT+k")}
+    count = len(posted)
+    api.raw("dcc.state")
+    assert len(posted) > count
+
+
+def test_wake_messages_are_a_real_key_press():
+    from tik_manager5.sidecar import wake
+
+    assert wake.parse_hotkey("alt+K") == ("ALT", "k")
+    for bad in ("k", "SHIFT+k", "ALT+F12", "ALT+"):
+        with pytest.raises(ValueError):
+            wake.parse_hotkey(bad)
+    messages = [m for m, _w, _l in wake._messages("ALT+k")]
+    assert messages == [0x0104, 0x0104, 0x0106, 0x0105, 0x0101]
+    if sys.platform != "win32":
+        assert wake.post_hotkey(1, "ALT+k") is False

@@ -252,6 +252,12 @@ class SidecarServer:
             self._active -= 1
             self._last_activity = time.monotonic()
 
+    @property
+    def active(self) -> int:
+        """Requests being answered now."""
+        with self._activity_lock:
+            return self._active
+
     def idle_for(self) -> float:
         with self._activity_lock:
             if self._active:

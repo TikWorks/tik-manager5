@@ -29,6 +29,17 @@ def _callback(name: str):
     return clicked
 
 
+#: The button the hub wakes ZBrush with (``launch.serve_hub``).
+SYNC_LABEL = "Hub Sync"
+
+
+def _sync(*_args) -> None:
+    try:
+        launch.serve_hub()
+    except Exception as exc:  # never let a click take ZBrush down
+        print("Tik Manager: Hub Sync failed: %s" % exc)
+
+
 _INSTALLED = {"done": False}
 
 
@@ -47,3 +58,12 @@ def install() -> None:
         command("add_subpalette", PALETTE, 0)  # 0: title and minimise button
     for name, label, _action in launch.MENU_ACTIONS:
         command("add_button", "%s:%s" % (PALETTE, label), label, _callback(name))
+    command(
+        "add_button",
+        "%s:%s" % (PALETTE, SYNC_LABEL),
+        "Lets the hub reach ZBrush. The hub presses it (%s) for you." % launch.WAKE_HOTKEY,
+        _sync,
+        hotkey=launch.WAKE_HOTKEY,
+    )
+    # A ZBrush the hub launched serves that hub from the start (TM5-174).
+    launch.ATTACH.attach_on_start()
