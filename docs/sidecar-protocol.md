@@ -1165,6 +1165,7 @@ TreeNode = {
   assignees?: {id: string, name: string}[]  // live assignment records (decision 0007)
   // On a work (TM5-157), from the index, no file calls:
   version_count?: number, latest_number?: number  // live work versions; 0 when none
+  version_authors?: string[]  // principals who saved its live versions, sorted ("Mine")
 }
 
 TreeTrackerLink = {

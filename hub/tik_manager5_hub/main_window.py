@@ -964,8 +964,15 @@ class MainWindow(
             self.details.show_nothing("")
             return
         self.works_panel.set_message("")
+        project = self.api.project or {}
+        # Records name the person (principal id); the actor adds "@host", so never match it.
+        me = (project.get("principal") or {}).get("id") or str(project.get("actor") or "").rsplit(
+            "@", 1
+        )[0]
         self.works_panel.set_context(
-            str((self.api.project or {}).get("actor") or ""), (self.api.dcc or {}).get("name")
+            str(me),
+            (self.api.dcc or {}).get("name"),
+            assignments=any(n.get("assignees") for n in self.nodes if n["kind"] == "task"),
         )
         self.works_panel.set_works(works, select_work)
         self.apply_local_counts()

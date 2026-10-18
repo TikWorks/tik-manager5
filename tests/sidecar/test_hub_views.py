@@ -60,6 +60,7 @@ def test_project_tree(api, opened):
     assert by_id[opened["task"]["id"]]["assignees"] == []
     work_node = by_id[opened["work"]["id"]]
     assert (work_node["version_count"], work_node["latest_number"]) == (1, 1)
+    assert work_node["version_authors"] == [work_node["created_by"]]
     assert by_id[opened["category"]["id"]]["name"] == "Animation"
     assert by_id[opened["work"]["id"]]["type"] == "maya"
     assert by_id[publish_id]["parent_id"] == opened["work"]["id"]

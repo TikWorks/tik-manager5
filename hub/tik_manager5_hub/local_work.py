@@ -159,20 +159,17 @@ class LocalWorkActions:
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self._input_watch)
-        self.unsent_chip = QPushButton("Not sent")
+        # One more filter in the works' filter menu (a checkable action).
+        self.unsent_chip = panel.filters.add_option(
+            "unsent", "Not sent", "Only works with versions not sent to the studio"
+        )
         self.unsent_chip.setObjectName("unsent_chip")
-        self.unsent_chip.setCheckable(True)
-        set_role(self.unsent_chip, "chip")
-        self.unsent_chip.setToolTip("Only works with versions not sent to the studio")
-        self.unsent_chip.toggled.connect(lambda _on: panel._refilter_works())
-        # In the header, by Send All: the filter row has no room to spare.
-        panel.actions.insertWidget(0, self.unsent_chip)
-        self.unsent_chip.hide()
+        self.unsent_chip.setVisible(False)
         self.legend_button = QPushButton("?")
         self.legend_button.setObjectName("local_legend")
         self.legend_button.setToolTip("What the location badges mean")
         self.legend_button.clicked.connect(self.show_local_legend)
-        panel.actions.insertWidget(1, self.legend_button)
+        panel.actions.insertWidget(0, self.legend_button)
         self.legend_button.hide()
         panel.extra_filter = self._local_filter
         # "Bob asked for v009 [Send]": requests waiting for this person.

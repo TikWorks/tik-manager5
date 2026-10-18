@@ -2146,6 +2146,8 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 versions = index.work_versions(record.id)
                 node["version_count"] = len(versions)
                 node["latest_number"] = int(versions[-1].body.get("number", 0)) if versions else 0
+                # Who saved its versions: "Mine" lists a work you saved to, not only made.
+                node["version_authors"] = sorted({v.created_by for v in versions})
             nodes.append(node)
     return {"nodes": nodes}
 

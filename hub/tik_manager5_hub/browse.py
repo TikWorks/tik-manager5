@@ -7,7 +7,7 @@ and versions a project has (no file is looked at per row).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from tik_manager5.core.dccs import display_name, normalise
@@ -18,6 +18,7 @@ __all__ = [
     "categories_for",
     "filter_versions",
     "filter_works",
+    "is_mine",
     "tree_matches",
 ]
 
@@ -45,9 +46,34 @@ _SORT_KEYS = {
 }
 
 
+def _rank(query: str | Sequence[str], fields: list[str]) -> int | None:
+    """``best_rank`` for one query, or the best over several (filter pills): a row shows
+    when it matches any of them. No terms matches everything."""
+    if isinstance(query, str):
+        return best_rank(query, fields)
+    terms = [t for t in query if str(t or "").strip()]
+    if not terms:
+        return best_rank("", fields)
+    found = [r for r in (best_rank(t, fields) for t in terms) if r is not None]
+    return min(found) if found else None
+
+
+def _has_query(query: str | Sequence[str]) -> bool:
+    if isinstance(query, str):
+        return bool(query.strip())
+    return any(str(t or "").strip() for t in query)
+
+
+def is_mine(work: dict[str, Any], me: str) -> bool:
+    """``me`` made the work or saved a version of it (``version_authors``)."""
+    if not me:
+        return False
+    return str(work.get("created_by") or "") == me or me in (work.get("version_authors") or ())
+
+
 def filter_works(
     works: Iterable[dict[str, Any]],
-    query: str = "",
+    query: str | Sequence[str] = "",
     *,
     mine: bool = False,
     assigned: bool = False,
@@ -57,19 +83,20 @@ def filter_works(
     sort: str = "category",
 ) -> list[dict[str, Any]]:
     """The works to list. ``query`` matches the name, category, DCC and creator (best
-    matches first when there is one); ``mine``: works ``me`` created; ``assigned``: works
+    matches first when there is one); a list of queries (filter pills) shows works that
+    match any. ``mine``: works ``me`` created or saved a version of; ``assigned``: works
     in tasks ``me`` is assigned to (a work's ``task_assignees``); ``this_dcc``: works of
     the DCC the hub is attached to."""
     want_dcc = normalise(dcc) if dcc else None
     out = []
     for work in works:
-        if mine and str(work.get("created_by") or "") != me:
+        if mine and not is_mine(work, me):
             continue
         if assigned and me not in (work.get("task_assignees") or ()):
             continue
         if this_dcc and want_dcc and normalise(work.get("dcc")) != want_dcc:
             continue
-        found = best_rank(
+        found = _rank(
             query,
             [
                 str(work.get("label") or ""),
@@ -82,14 +109,17 @@ def filter_works(
             continue
         out.append((found, work))
     key = _SORT_KEYS.get(sort, _SORT_KEYS["category"])
-    ranked = bool(str(query or "").strip())
+    ranked = _has_query(query)
     out.sort(key=lambda pair: ((pair[0],) if ranked else ()) + key(pair[1]) + (pair[1]["id"],))
     return [work for _rank, work in out]
 
 
-def filter_versions(versions: Iterable[dict[str, Any]], query: str) -> list[dict[str, Any]]:
-    """Versions whose number (``v012``), notes or author match ``query``; the order kept."""
-    if not str(query or "").strip():
+def filter_versions(
+    versions: Iterable[dict[str, Any]], query: str | Sequence[str]
+) -> list[dict[str, Any]]:
+    """Versions whose number (``v012``), notes or author match ``query`` (any of them, for
+    a list); the order kept."""
+    if not _has_query(query):
         return list(versions)
     out = []
     for version in versions:
@@ -100,7 +130,7 @@ def filter_versions(versions: Iterable[dict[str, Any]], query: str) -> list[dict
             str(version.get("notes") or ""),
             str(body.get("author") or record.get("created_by") or ""),
         ]
-        if best_rank(query, fields) is not None:
+        if _rank(query, fields) is not None:
             out.append(version)
     return out
 
