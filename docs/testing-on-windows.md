@@ -23,9 +23,9 @@ with `REM` are notes; you don't need to type them.
      installer is inside.
 2. Double-click `TikManager5-<version>-win-x64-setup.exe`. If Windows says "Windows protected
    your PC", click **More info**, then **Run anyway** (test builds are not signed yet).
-3. Click **Install**, then **Finish**. Leave both boxes ticked: the first adds the
-   Tik Manager menu to every Maya, Houdini, Nuke and Blender on this computer, the second
-   opens the hub. No admin password is needed.
+3. Click **Install**. The next page lists the DCCs found on this computer: leave the ones
+   to test ticked and click **Next** (they get the Tik Manager menu), then **Finish**,
+   which opens the hub. No admin password is needed.
 
 Check it in a **new** Command Prompt:
 

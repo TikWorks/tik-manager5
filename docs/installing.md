@@ -20,15 +20,17 @@ integration and the hub. You do not need to install Python or Qt first.
 | Mac with an Intel processor | `TikManager5-<version>-osx-x64.dmg` |
 | Linux, 64-bit (x86-64) | `tik-manager5-<version>-linux-x64.tar.gz` |
 
-## Windows: two clicks
+## Windows: three clicks
 
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
-2. Click **Finish**. Two boxes are ticked on that page:
-   - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana, Gaffer,
-     Cinema 4D and ZBrush on the computer, the Tik Manager 5 panel to Photoshop and the
-     Tik Manager Affinity launcher for Affinity;
-   - **Open Tik Manager Hub** starts the hub.
+2. **Tik Manager in your DCCs** lists the DCCs found on the computer (Maya, Houdini, Nuke,
+   Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana, Gaffer, Cinema 4D, ZBrush,
+   Photoshop, Affinity), with their versions. Each one that can run Tik Manager is ticked.
+   Untick the ones that should stay as they are, then click **Next**: the ticked ones get
+   the Tik Manager menu (the panel in Photoshop, the launcher for Affinity), and an
+   unticked one that an earlier install set up loses it. `tik dcc list` shows the result
+   later, and `tik dcc install` changes it.
+3. Click **Finish**. **Open Tik Manager Hub** is ticked: it starts the hub.
 
 Start Maya (or another DCC), choose **Tik Manager > Tik Manager** to open the hub attached
 to it and click **Save New Work**: that is your first save. Start the hub later from the Start menu: **Tik Manager Hub**.
@@ -44,7 +46,8 @@ Good to know:
   signed.
 - Silent install for deployment tools:
   `TikManager5-<version>-win-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER`
-  (add `/NODCC` to leave the DCCs alone, `/ALLUSERS` instead of `/CURRENTUSER` for every
+  (it sets up every DCC found; add `/DCCS="maya,houdini"` for those alone or `/NODCC`
+  to leave the DCCs alone, `/ALLUSERS` instead of `/CURRENTUSER` for every
   user, and `/STUDIO="\\server\tik_studio"` to give every person on the computer that
   studio folder until they pick their own).
 - To remove it: **Settings > Apps > Installed apps > Tik Manager 5 > Uninstall**. That also

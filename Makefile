@@ -21,8 +21,8 @@ help: ## Show available commands
 # --------------------------------------------------
 
 .PHONY: dev
-dev: ## Make .venv (or reuse it) and install what is missing
-	$(MAKE_PY) dev
+dev: ## Make .venv, install what is missing, put the checkout into the DCCs (ARGS=--no-dcc skips)
+	$(MAKE_PY) dev $(ARGS)
 
 .PHONY: shell
 shell: ## Open a new shell with .venv active (exit to leave)

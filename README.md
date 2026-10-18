@@ -62,7 +62,7 @@ model, and the command line and sidecar references generated from the code.
 ## Develop
 
 ```
-make dev          # .venv with the engine, dev tools, PySide6 and pytest-qt
+make dev          # .venv (engine, dev tools, PySide6, pytest-qt), then into every DCC found
 make check        # ruff and every test
 make tests --unit # or --integration, --hub (make tests-unit with GNU make)
 make hub          # the hub from this checkout

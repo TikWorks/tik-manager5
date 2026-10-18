@@ -17,6 +17,10 @@ make dev
 
 `make dev` makes `.venv` in the checkout with the engine, ruff, pytest, PySide6 and
 pytest-qt; run again, it reuses `.venv` and installs only what is missing or out of date.
+It then puts this checkout's Tik Manager into every DCC found (`make dcc-install`), so the
+DCCs load the code you are editing; `make dcc-list` shows what went where.
+`make dev --no-dcc` (`make dev ARGS=--no-dcc` with GNU make) leaves the DCCs alone, and
+`make dcc-uninstall` takes it out again.
 Every later job uses that `.venv` on its own, so there is nothing to activate. To use it by
 hand, `make shell` opens a new shell with it active (`exit` leaves it), or activate it
 yourself: `.venv\Scripts\activate.bat` (cmd), `.venv\Scripts\Activate.ps1` (PowerShell),

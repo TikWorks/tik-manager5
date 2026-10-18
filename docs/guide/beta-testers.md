@@ -17,7 +17,7 @@ You get one file for your computer. No admin rights, no Python, no internet need
 
 | Computer | File | What to do |
 |---|---|---|
-| Windows 10 or 11 | `TikManager5-<version>-win-x64-setup.exe` | Double-click, **Install**, **Finish**. |
+| Windows 10 or 11 | `TikManager5-<version>-win-x64-setup.exe` | Double-click, **Install**, tick the DCCs to set up, **Next**, **Finish**. |
 | Mac (Apple silicon) | `TikManager5-<version>-osx-arm64.dmg` | Drag **TikManager** to Applications, then double-click **Install into DCCs.command** in the same window. |
 | Mac (Intel) | `TikManager5-<version>-osx-x64.dmg` | The same. |
 | Linux | `tik-manager5-<version>-linux-x64.tar.gz` | Unpack it and run `install.sh`. |

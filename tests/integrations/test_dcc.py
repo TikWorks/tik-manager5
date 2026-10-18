@@ -340,6 +340,27 @@ def test_cli_list_and_install(tmp_path, capsys):
     assert "Maya: removed" in capsys.readouterr().out
 
 
+def test_cli_list_tsv_is_the_installer_dcc_page(tmp_path, capsys):
+    """One line per DCC found: name, label with its versions, ticked, installed."""
+    host = windows_host(tmp_path)
+    tsv = argparse.Namespace(json=False, tsv=True, output=None)
+    assert dcc_command.run_list(tsv, host) == 0
+    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    assert [row[0] for row in rows] == ["maya", "houdini", "nuke", "blender"]
+    assert all(len(row) == 4 and row[2:] == ["1", "0"] for row in rows)
+    assert rows[0][1].startswith("Maya 2025")
+
+    args = argparse.Namespace(names=["maya"], all=False, uninstall=False, json=True)
+    assert dcc_command.run_install(args, host) == 0
+    capsys.readouterr()
+    out = tmp_path / "dccs.tsv"
+    tsv.output = str(out)
+    assert dcc_command.run_list(tsv, host) == 0
+    assert capsys.readouterr().out == ""
+    rows = {row[0]: row[2:] for row in (line.split("\t") for line in out.read_text().splitlines())}
+    assert rows["maya"] == ["1", "1"] and rows["nuke"] == ["1", "0"]
+
+
 def test_cli_install_errors(tmp_path):
     host = Host(system="linux", home=tmp_path, root=tmp_path / "empty")
     with pytest.raises(dcc_command.CommandError):

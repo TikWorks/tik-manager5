@@ -91,7 +91,7 @@ def test_set_job(hou, monkeypatch, tmp_path):
 
 def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, project):
     calls = []
-    monkeypatch.setattr(loaders, "ensure_assets", lambda: calls.append("assets"))
+    monkeypatch.setattr(loaders, "ensure_assets", lambda build: calls.append("assets"))
     monkeypatch.setattr(loaders, "refresh_scene", lambda: calls.append("refresh") or 0)
     monkeypatch.setattr(launch, "notify", lambda: calls.append("notify"))
     monkeypatch.setattr(startup, "_STATE", {"registered": False})
@@ -117,19 +117,30 @@ def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, p
     assert calls == ["notify"]
 
 
-def test_startup_in_hython_builds_loaders_at_once(hou, monkeypatch):
+def test_startup_in_hython_installs_loaders_without_building(hou, monkeypatch):
+    # hython 20.5 crashes when pythonrc.py builds the asset: it only installs a built one.
     hou.ui_available = False
-    built = []
-    monkeypatch.setattr(loaders, "ensure_assets", lambda: built.append(1))
+    asked = []
+    monkeypatch.setattr(loaders, "ensure_assets", lambda build: asked.append(build))
     monkeypatch.setattr(startup, "_STATE", {"registered": False})
     startup.run()
-    assert built == [1]
+    assert asked == [False]
+
+
+def test_ensure_assets_without_build_skips_a_missing_file(hou, tmp_path):
+    assert loaders.ensure_assets(str(tmp_path / "otls"), build=False) == ""
+    assert hou.installed == []
+    assert loaders.SOP_TYPE not in hou.definitions
+    path = loaders.build_assets(str(tmp_path / "otls"))
+    hou.installed.clear()
+    assert loaders.ensure_assets(str(tmp_path / "otls"), build=False) == path
+    assert hou.installed == [path]
 
 
 def test_startup_survives_a_failing_loader_build(hou, monkeypatch, capsys):
     hou.ui_available = False
 
-    def broken():
+    def broken(build):
         raise RuntimeError("no license")
 
     monkeypatch.setattr(loaders, "ensure_assets", broken)

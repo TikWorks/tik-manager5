@@ -382,9 +382,15 @@ def test_inno_script_runs_what_the_package_has(staged):
     text = ISS.read_text()
     assert r"{app}\python\pythonw.exe" in text and r"{app}\python\python.exe" in text
     assert r'""{app}\hub\run_hub.py""' in text
-    assert '-m tik_manager5.cli dcc install --all"' in text
+    # The DCC page lists what `tik dcc list --tsv` finds and installs the ticked ones; a
+    # silent install takes every DCC found, /DCCS="maya,houdini" or /NODCC.
+    assert "-E -s -m tik_manager5.cli " in text
+    assert "RunTik('dcc list --tsv --output " in text
+    assert "RunTik('dcc install' + Add)" in text
+    assert "RunTik('dcc install --uninstall' + Remove)" in text
+    assert "RunTik('dcc install --all')" in text
     assert "-m tik_manager5.cli dcc install --all --uninstall" in text
-    assert "Install Tik Manager into detected DCCs" in text
+    assert "CreateInputOptionPage(wpInfoAfter," in text
     assert 'Name: "{autoprograms}\\Tik Manager Hub"' in text
     # The staged layout (here the Linux one) has what the installer refers to.
     assert (staged / "src" / "tik_manager5" / "cli.py").is_file() and (staged / "bin").is_dir()
@@ -405,8 +411,17 @@ def test_inno_code_blocks_balance():
             assert depth >= 0
     assert depth == 0
     routines = re.findall(r"^(?:function|procedure)\s+(\w+)", code, re.MULTILINE | re.IGNORECASE)
-    assert {"NoDcc", "AddToPath", "RemoveFromPath", "CurStepChanged"} <= set(routines)
-    assert "Check: not NoDcc" in ISS.read_text()
+    assert {
+        "NoDcc",
+        "AddToPath",
+        "RemoveFromPath",
+        "CurStepChanged",
+        "InitializeWizard",
+        "FindDccs",
+        "ApplyDccs",
+        "ShouldSkipPage",
+        "NextButtonClick",
+    } <= set(routines)
 
 
 def test_workflow_is_valid_yaml():

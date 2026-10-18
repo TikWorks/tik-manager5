@@ -55,11 +55,11 @@ def on_hip_event(event_type) -> None:
     launch.notify()
 
 
-def _ensure_assets() -> None:
+def _ensure_assets(build: bool = True) -> None:
     try:
         from tik_bridge.houdini_setup import loaders
 
-        loaders.ensure_assets()
+        loaders.ensure_assets(build=build)
     except Exception as exc:  # no loaders, but everything else works
         print("Tik Manager: could not install the Tik Import nodes: %s" % exc)
 
@@ -73,7 +73,8 @@ def _attach_on_start() -> None:
 
 def run() -> None:
     """Register the scene callback (once) and set ``$JOB``; build the loaders after the
-    UI is up (at once in hython)."""
+    UI is up. hython only installs loaders already built: building them in
+    ``pythonrc.py`` crashes it."""
     import hou
 
     if not _STATE["registered"]:
@@ -89,4 +90,4 @@ def run() -> None:
         hdefereval.executeDeferred(_ensure_assets)
         hdefereval.executeDeferred(_attach_on_start)
     else:
-        _ensure_assets()
+        _ensure_assets(build=False)

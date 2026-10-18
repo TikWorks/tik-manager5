@@ -19,6 +19,7 @@ import json
 
 from tik_manager5.commands._common import CommandError
 from tik_manager5.integrations import DCCS, Host, detect
+from tik_manager5.integrations.detect import DISPLAY
 from tik_manager5.integrations.install import (
     engine_path_for_dccs,
     find_bridge,
@@ -40,6 +41,15 @@ def register(subparsers) -> None:
 
     listing = sub.add_parser("list", help="show the DCCs found on this computer")
     listing.add_argument("--json", action="store_true", help="print JSON")
+    listing.add_argument(
+        "--tsv",
+        action="store_true",
+        help="one line per DCC: name, label, ticked (1/0), installed (1/0), tab separated "
+        "(the Windows installer's DCC page reads it)",
+    )
+    listing.add_argument(
+        "--output", metavar="FILE", help="write the --json or --tsv output to FILE"
+    )
     listing.set_defaults(func=run_list)
 
     installing = sub.add_parser(
@@ -60,16 +70,50 @@ def _help(parser: argparse.ArgumentParser) -> int:
     return 0
 
 
+def choices(host: Host, found: list) -> list[tuple[str, str, bool, bool]]:
+    """One row per DCC found, for the installer's DCC page: (name, label, ticked,
+    installed). The label lists the versions found. A DCC starts ticked when Tik Manager is
+    already in it or its Python runs Tik Manager."""
+    rows = []
+    for dcc in DCCS:
+        mine = [item for item in found if item.dcc == dcc]
+        if not mine:
+            continue
+        versions = ", ".join(item.version for item in mine if item.version)
+        label = f"{DISPLAY[dcc]} {versions}".strip()
+        runs = any(item.supported is not False for item in mine)
+        if not runs:
+            label = f"{label} (too old for Tik Manager)"
+        installed = any(is_installed(host, item) for item in mine)
+        rows.append((dcc, label, runs or installed, installed))
+    return rows
+
+
+def _emit(args: argparse.Namespace, text: str) -> None:
+    if getattr(args, "output", None):
+        with open(args.output, "w", encoding="utf-8") as stream:
+            stream.write(text)
+    else:
+        print(text, end="")
+
+
 def run_list(args: argparse.Namespace, host: Host | None = None) -> int:
     host = host or Host.current()
     found = detect(host)
+    if getattr(args, "tsv", False):
+        lines = [
+            "\t".join((dcc, label, "1" if ticked else "0", "1" if installed else "0"))
+            for dcc, label, ticked, installed in choices(host, found)
+        ]
+        _emit(args, "".join(f"{line}\n" for line in lines))
+        return 0
     if args.json:
         rows = []
         for item in found:
             row = item.to_json()
             row["integration_installed"] = is_installed(host, item)
             rows.append(row)
-        print(json.dumps({"system": host.system, "dccs": rows}, indent=2))
+        _emit(args, json.dumps({"system": host.system, "dccs": rows}, indent=2) + "\n")
         return 0
     if not found:
         print("No Maya, Houdini, Nuke, Blender, 3ds Max or Photoshop found.")
