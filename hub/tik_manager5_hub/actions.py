@@ -61,7 +61,9 @@ if TYPE_CHECKING:
 
 __all__ = ["DccActions", "StructureActions", "VersionActions", "CategoryPicker"]
 
-SUBPROJECT_TYPES = ("asset", "character", "prop", "sequence", "shot", "episode", "global")
+#: The shipped subproject types offered in New/Edit Subproject. A type typed by hand, or one an
+#: older project already uses (character, prop...), still works and is treated as an asset.
+SUBPROJECT_TYPES = ("global", "asset", "shot", "sequence", "episode")
 ASSET_CATEGORIES = ("Model", "Assembly", "LookDev", "Rig")
 SHOT_CATEGORIES = ("Layout", "Animation", "Lighting", "Fx", "Comp")
 SHOT_TYPES = ("shot", "sequence", "episode", "season")
