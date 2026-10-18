@@ -894,6 +894,7 @@ class MainWindow(
             else:
                 hint = "No tasks here yet."
             self.works = []
+            self.works_panel.set_counts(None)
             self.works_panel.set_message(hint)
             self.details.show_nothing("")
             return
@@ -904,10 +905,16 @@ class MainWindow(
         publishes = {n["parent_id"]: n for n in self.nodes if n["kind"] == "publish"}
         show_omitted = self.tree_panel.show_omitted.isChecked()
         works = []
+        # Both tabs' counts, so publish mode can say how many works it is not showing.
+        counts = [0, 0]
         for n in self.nodes:
             if n["kind"] != "work" or n["parent_id"] not in by_category:
                 continue
             publish = publishes.get(n["id"])
+            if show_omitted or not is_omitted(n):
+                counts[0] += 1
+                if publish is not None and (show_omitted or not publish.get("omitted")):
+                    counts[1] += 1
             if publish_tab and publish is None:
                 continue
             # Omitted (TM5-147): hidden unless Show omitted; on the Publish tab the work's
@@ -939,13 +946,21 @@ class MainWindow(
         for work in works:
             work["open_by"] = self.presence.get(work["id"], [])
         self.works = works
+        self.works_panel.set_counts(*counts)
         self._load_presence([w["id"] for w in works])
         if not works:
-            self.works_panel.set_message(
-                "Nothing published here yet."
-                if publish_tab
-                else "No works here yet. Save New Work from a DCC, or add a Work from File."
-            )
+            if not publish_tab:
+                hint = "No works here yet. Save New Work from a DCC, or add a Work from File."
+            elif counts[0]:
+                n = counts[0]
+                hint = "Nothing published here yet.\n\nThis is the Publish tab. " + (
+                    "1 work is here: switch to the Works tab to see it."
+                    if n == 1
+                    else f"{n} works are here: switch to the Works tab to see them."
+                )
+            else:
+                hint = "Nothing published here yet."
+            self.works_panel.set_message(hint)
             self.details.show_nothing("")
             return
         self.works_panel.set_message("")

@@ -131,6 +131,13 @@ QFrame[role="card"] {{ background: {surface_alt}; border: 1px solid {border};
                       border-radius: 8px; }}
 QFrame[role="banner"] {{ background: {warning_soft}; border: 1px solid {warning};
                         border-radius: 8px; }}
+QFrame[role="publish-mode"] {{ background: {contrast_soft}; border: 1px solid {contrast};
+                              border-radius: 8px; }}
+QLabel[role="publish-mode"] {{ color: {text}; background: transparent; border: none; }}
+QLabel[role="publish-mode-tag"] {{ color: {surface}; background: {contrast}; border: none;
+                                  border-radius: 4px;
+                                  padding: 1px 6px; font-size: 11px; font-weight: 700;
+                                  letter-spacing: 1px; }}
 QFrame[role="error"] {{ background: {danger_soft}; border: 1px solid {danger};
                        border-radius: 8px; }}
 QFrame[role="thumb"], QLabel[role="thumb"] {{ background: {thumb}; border-radius: 8px;
@@ -138,6 +145,8 @@ QFrame[role="thumb"], QLabel[role="thumb"] {{ background: {thumb}; border-radius
 
 QLabel[role="section"] {{ color: {muted}; font-size: 11px; font-weight: 600;
                          letter-spacing: 1px; }}
+QLabel[role="section-publish"] {{ color: {contrast}; font-size: 11px; font-weight: 600;
+                                 letter-spacing: 1px; }}
 QLabel[role="muted"] {{ color: {muted}; }}
 QLabel[role="title"] {{ font-size: 20px; font-weight: 600; }}
 QLabel[role="hero"] {{ font-size: 24px; font-weight: 700; }}
@@ -202,6 +211,11 @@ QPushButton[role="tab"] {{ background: transparent; border: none; border-radius:
                           padding: 6px 4px; margin-right: 14px; color: {muted};
                           font-size: 14px; border-bottom: 2px solid transparent; }}
 QPushButton[role="tab"]:checked {{ color: {text}; border-bottom: 2px solid {accent}; }}
+QPushButton[role="tab-publish"] {{ background: transparent; border: none; border-radius: 0;
+                          padding: 6px 4px; margin-right: 14px; color: {muted};
+                          font-size: 14px; border-bottom: 2px solid transparent; }}
+QPushButton[role="tab-publish"]:checked {{ color: {contrast}; font-weight: 600;
+                                          border-bottom: 2px solid {contrast}; }}
 QPushButton[role="chip"] {{ padding: 3px 10px; border-radius: 11px; color: {muted}; }}
 QPushButton[role="chip"]:checked {{ background: {accent_soft}; color: {text};
                                border: 1px solid {accent}; }}

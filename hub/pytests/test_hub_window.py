@@ -96,6 +96,55 @@ def test_publish_tab_shows_live_and_promoted(window, project):
     assert versions[0]["folder"].endswith("hero.abc")
 
 
+def test_publish_mode_says_so_and_counts_hidden_works(window, project):
+    window.open_project(str(project[0]))
+    window.settle()
+    task = next(
+        n
+        for n in window.nodes
+        if n["kind"] == "task"
+        and n["label"] == "model"
+        and window.breadcrumb(n["id"]).startswith("Assets / Hero")
+    )
+    window.tree_panel.select(task["id"])
+    window.settle()
+    panel = window.works_panel
+    assert panel.publish_bar.isHidden()
+    assert [b.text() for b in panel.tab_buttons] == ["Works  2", "Publish  1"]
+    panel.tab_buttons[WorksPanel.PUBLISH].click()
+    window.settle()
+    assert not panel.publish_bar.isHidden()
+    assert panel.works_title.text() == "PUBLISHED WORKS"
+    assert panel.publish_text.text() == (
+        "Showing only works that have a publish (1 of 2). 1 more work has no publish yet."
+    )
+    assert [w["label"] for w in _items(panel.works)] == ["model_Model_main"]
+    panel.show_works_button.click()
+    window.settle()
+    assert panel.tab == WorksPanel.WORKS and panel.publish_bar.isHidden()
+    assert len(_items(panel.works)) == 2
+
+
+def test_publish_mode_with_nothing_published_points_to_the_works(window, project):
+    window.open_project(str(project[0]))
+    window.settle()
+    rig = next(
+        n
+        for n in window.nodes
+        if n["kind"] == "category" and window.breadcrumb(n["id"]) == "Assets / Hero / rig / Rig"
+    )
+    window.works_panel.set_tab(WorksPanel.PUBLISH, emit=False)
+    window.tree_panel.select(rig["id"])
+    window.settle()
+    panel = window.works_panel
+    assert panel.lists.isHidden()
+    assert "1 work is here: switch to the Works tab" in panel.empty.text()
+    assert panel.publish_text.text() == (
+        "Nothing is published here yet. The work here is on the Works tab."
+    )
+    assert panel.show_works_button.text() == "Show works"
+
+
 def test_search_reveals_a_work(window, project):
     root, info = project
     window.open_project(str(root))
