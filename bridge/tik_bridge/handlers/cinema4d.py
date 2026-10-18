@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
@@ -119,11 +120,19 @@ class Cinema4dHandler(DccHandler):
             raise RuntimeError("Cinema 4D could not write %s" % abs_path)
 
     def _save_as(self, abs_path: str) -> str:
+        """Point the document at ``abs_path``, then save it: ``SaveDocument`` clears the
+        changed flag, and renaming after it would set it again (``SetChanged`` takes no
+        value in Cinema 4D 2025, it only marks the document changed)."""
         doc = self.doc()
-        self._write(doc, abs_path, "FORMAT_C4DEXPORT")
+        before = (doc.GetDocumentPath(), doc.GetDocumentName())
         doc.SetDocumentPath(os.path.dirname(abs_path))
         doc.SetDocumentName(os.path.basename(abs_path))
-        doc.SetChanged(False)
+        try:
+            self._write(doc, abs_path, "FORMAT_C4DEXPORT")
+        except Exception:
+            doc.SetDocumentPath(before[0])
+            doc.SetDocumentName(before[1])
+            raise
         _c4d().EventAdd()
         return abs_path
 
@@ -164,6 +173,11 @@ class Cinema4dHandler(DccHandler):
         if done != c4d.RENDERRESULT_OK:
             return False
         return bitmap.Save(abs_path, c4d.FILTER_JPG) == c4d.IMAGERESULT_OK
+
+    def main_window(self):
+        """Cinema 4D has no Qt window; on Windows its own main window, so the hub stays in
+        front of it."""
+        return _main_window()
 
     # -- frames, fps and resolution ---------------------------------------------------------
 
@@ -402,3 +416,44 @@ class Cinema4dHandler(DccHandler):
         found: List[Dict[str, Any]] = []
         c4d.documents.GetAllAssetsNew(self.doc(), False, "", c4d.ASSETDATA_FLAG_NONE, found)
         return found
+
+
+def _main_window():
+    """Cinema 4D's main window on Windows: the largest visible top-level window of this
+    process that no other window owns (its title names Cinema 4D when one does), wrapped
+    so ``winId()`` gives its HWND; None elsewhere or when it is not found."""
+    if not sys.platform.startswith("win"):
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    pid = os.getpid()
+    found: List[Tuple[bool, int, int]] = []
+
+    def visit(hwnd, _param):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value != pid or not user32.IsWindowVisible(hwnd):
+            return True
+        if user32.GetWindow(hwnd, 4):  # GW_OWNER: a dialog or tool window
+            return True
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        area = (rect.right - rect.left) * (rect.bottom - rect.top)
+        found.append(("cinema 4d" in title.value.lower(), area, int(hwnd)))
+        return True
+
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(visit)
+    user32.EnumWindows(callback, 0)
+    return _Window(max(found)[2]) if found else None
+
+
+class _Window:
+    def __init__(self, hwnd):
+        self.hwnd = hwnd
+
+    def winId(self):  # noqa: N802 - Qt's name, read by hub_attach.main_window_handle
+        return int(self.hwnd)

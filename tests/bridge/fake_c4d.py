@@ -28,7 +28,7 @@ RENDERFLAGS_EXTERNAL, RENDERRESULT_OK = 2, 0
 FILTER_JPG, IMAGERESULT_OK = 1104, 1
 ASSETDATA_FLAG_NONE = 0
 EVMSG_CHANGE = 604
-C4DPL_BUILDMENU = 1001
+C4DPL_BUILDMENU, C4DPL_PROGRAM_STARTED = 1001, 1002
 MENURESOURCE_SUBTITLE, MENURESOURCE_COMMAND, MENURESOURCE_SUBMENU = 2, 1, 3
 
 
@@ -144,17 +144,19 @@ class BaseDocument:
     def GetDocumentName(self):  # noqa: N802
         return self.name
 
-    def SetDocumentPath(self, path):  # noqa: N802
+    def SetDocumentPath(self, path):  # noqa: N802 - like Cinema 4D, renaming marks it changed
         self.path = path
+        self.changed = True
 
     def SetDocumentName(self, name):  # noqa: N802
         self.name = name
+        self.changed = True
 
     def GetChanged(self):  # noqa: N802
         return self.changed
 
-    def SetChanged(self, value=True):  # noqa: N802
-        self.changed = value
+    def SetChanged(self):  # noqa: N802 - Cinema 4D 2025 takes no value: it marks it changed
+        self.changed = True
 
     def GetFps(self):  # noqa: N802
         return self.fps
@@ -245,6 +247,7 @@ class Documents:
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(dict(doc.to_json(), format=fmt), handle)
         self.saved.append((path, fmt, flags))
+        doc.changed = False
         return True
 
     def LoadFile(self, path):  # noqa: N802

@@ -449,9 +449,11 @@ def install(
         _check(dcc)
         found = targets(host, dcc, installs)
         if not found:
-            actions.append(
-                Action(dcc, DISPLAY[dcc], "skipped", note="no version found to install into")
-            )
+            note = "no version found to install into"
+            if dcc == "cinema4d" and any(i.dcc == dcc for i in installs):
+                # Cinema 4D makes its preferences folder (where plugins go) on its first start.
+                note = "start Cinema 4D once so it makes its preferences folder, then install again"
+            actions.append(Action(dcc, DISPLAY[dcc], "skipped", note=note))
             continue
         for target in found:
             actions.append(_install_one(host, target, bridge, engine_path))
