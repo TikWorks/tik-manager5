@@ -30,6 +30,11 @@ def _callback(name: str):
 
 
 def install() -> None:
-    command("add_subpalette", PALETTE)
+    """Add the subpalette and its buttons. Running it again adds nothing: ZBrush may run the
+    script from two folders (its asset folder, and Tik Manager's when the hub starts it)."""
+    if not command("exists", PALETTE):
+        command("add_subpalette", PALETTE)
     for name, label, _action in launch.MENU_ACTIONS:
-        command("add_button", "%s:%s" % (PALETTE, label), label, _callback(name))
+        button = "%s:%s" % (PALETTE, label)
+        if not command("exists", button):
+            command("add_button", button, label, _callback(name))

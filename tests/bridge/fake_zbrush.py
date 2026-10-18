@@ -50,6 +50,9 @@ class ZBrush:
         elif button.startswith("Tool:"):
             self.current = button.split(":", 1)[1]
 
+    def exists(self, path):
+        return path in self.palettes or path in [p for p, _cb in self.buttons]
+
     def add_subpalette(self, path):
         self.palettes.append(path)
 

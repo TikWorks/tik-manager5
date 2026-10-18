@@ -93,7 +93,7 @@ here help the most.
 | Krita | **Tik Manager** menu (and **Tools > Scripts**) | Krita 5.2 or newer |
 | Gaffer | **Tik Manager** menu in every script window | Gaffer 1.3 or newer |
 | Cinema 4D | **Tik Manager** menu (start Cinema 4D once before installing) | Cinema 4D 2023 or newer |
-| ZBrush | **ZPlugin > Tik Manager**; start ZBrush from the hub's **Launch** | ZBrush 2024 or newer |
+| ZBrush | **ZPlugin > Tik Manager**; start ZBrush from the hub's **Launch** | ZBrush 2026 or newer (2025 and older have no Python) |
 | Photoshop | **Plugins > Tik Manager 5** panel: type notes, then **New Version** or **Publish Scene** | Photoshop 2023 (24.4) or newer, Windows or macOS |
 | Affinity | no plugin (Affinity takes none): start **Tik Manager Affinity**, which opens the hub and works on a copy of the file | Affinity 2 or 3 |
 

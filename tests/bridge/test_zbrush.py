@@ -198,6 +198,7 @@ def test_ingestors(registry, zb, tmp_path):
 
 def test_menu_and_prompts(zb, monkeypatch):
     menu.install()
+    menu.install()  # run from two plugin folders: still one subpalette
     assert zb.palettes == ["ZPlugin:Tik Manager"]
     assert [path for path, _cb in zb.buttons] == [
         "ZPlugin:Tik Manager:Tik Manager",
@@ -238,32 +239,62 @@ def test_install_writes_the_startup_script(tmp_path):
     assert zbrush_setup.uninstall(str(tmp_path)) == []
 
 
-def test_detect_and_install_zbrush(tmp_path):
+def _zbrush_host(tmp_path, *folders):
     program_files = tmp_path / "Program Files"
-    for folder in ("Maxon ZBrush 2025", "Pixologic/ZBrush 2022"):
+    for folder in folders:
         (program_files / folder).mkdir(parents=True)
         (program_files / folder / "ZBrush.exe").write_text("")
     home = tmp_path / "home"
-    local = home / "AppData" / "Local"
+    env = {"LOCALAPPDATA": str(home / "AppData" / "Local")}
+    env["APPDATA"] = str(home / "AppData" / "Roaming")
     host = Host(
         system="windows",
         home=home,
-        env={"LOCALAPPDATA": str(local)},
+        env=env,
         program_files=(program_files,),
         registry=lambda dcc: [],
     )
+    return host, Path(env["LOCALAPPDATA"]), Path(env["APPDATA"]) / "Maxon"
+
+
+def test_detect_and_install_zbrush(tmp_path):
+    host, local, maxon = _zbrush_host(tmp_path, "Maxon ZBrush 2026", "Pixologic/ZBrush 2022")
     found = detect(host, ["zbrush"])
     assert [(i.version, i.python, i.supported) for i in found] == [
-        ("2025", "3.11", True),
-        ("2022", None, None),  # ZBrush has Python from 2024
+        ("2026", "3.11", True),
+        ("2022", None, False),  # ZBrush has Python from 2026
     ]
+    # ZBrush keeps its own asset folder on ZBRUSH_PLUGIN_PATH: Tik Manager loads there
+    # without the hub. 2025's has no Python to run it.
+    assets = maxon / "Maxon ZBrush 2026_91EA3DFD"
+    old_assets = maxon / "Maxon ZBrush 2025_1A2B3C4D"
+    assets.mkdir(parents=True)
+    old_assets.mkdir()
     actions = install(host, ["zbrush"], found, BRIDGE, "")
-    assert [a.status for a in actions] == ["installed"]
+    assert [(a.label, a.status) for a in actions] == [
+        ("ZBrush", "installed"),
+        ("ZBrush 2026", "installed"),
+    ]
     assert (local / "Tik" / "zbrush" / "tik_manager5.py").is_file()
+    assert (assets / "tik_manager5.py").is_file()
+    assert not (old_assets / "tik_manager5.py").exists()
     assert zbrush_dir(host) == local / "Tik" / "zbrush"
-    assert is_installed(host, found[0])
+    assert is_installed(host, found[0]) and not is_installed(host, found[1])
     removed = uninstall(host, ["zbrush"], found, BRIDGE)
-    assert [a.status for a in removed] == ["removed"] and not is_installed(host, found[0])
+    assert [a.status for a in removed] == ["removed", "removed"]
+    assert not is_installed(host, found[0])
+
+
+def test_zbrush_without_python_is_skipped(tmp_path):
+    """ZBrush 2025 has no Python: saying "installed" would leave the artist looking for a
+    menu that can never appear."""
+    host, local, _maxon = _zbrush_host(tmp_path, "Maxon ZBrush 2025")
+    found = detect(host, ["zbrush"])
+    assert [(i.version, i.supported) for i in found] == [("2025", False)]
+    (action,) = install(host, ["zbrush"], found, BRIDGE, "")
+    assert action.status == "skipped"
+    assert action.note == "ZBrush 2025 has no Python: Tik Manager needs ZBrush 2026 or newer"
+    assert not (local / "Tik" / "zbrush").exists()
 
 
 def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):

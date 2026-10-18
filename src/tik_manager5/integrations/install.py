@@ -28,9 +28,11 @@ running:
 - Cinema 4D: the ``tik_manager5`` plugin (``tik_manager5.pyp``) in the ``plugins`` folder
   of each version's preferences (``%APPDATA%\\Maxon\\Maxon Cinema 4D 2025_<id>``,
   ``~/Library/Preferences/Maxon/...``); Cinema 4D makes that folder on its first start.
-- ZBrush: ``tik_manager5.py`` in Tik Manager's ZBrush folder (``%LOCALAPPDATA%\\Tik\\zbrush``),
-  which ZBrush runs when ``ZBRUSH_PLUGIN_PATH`` names it (the hub sets it when it starts
-  ZBrush).
+- ZBrush (2026 and newer: 2025 and older have no Python): ``tik_manager5.py`` in each
+  ZBrush asset folder (``%APPDATA%\\Maxon\\Maxon ZBrush 2026_<id>``), which ZBrush keeps on
+  ``ZBRUSH_PLUGIN_PATH`` itself, and in Tik Manager's ZBrush folder
+  (``%LOCALAPPDATA%\\Tik\\zbrush``), which the hub adds when it starts ZBrush (the asset
+  folder appears only once ZBrush has run).
 - Affinity: the "Tik Manager Affinity" launcher in Tik Manager's Affinity folder
   (``%LOCALAPPDATA%\\Tik\\affinity``): Affinity runs no Python and takes no plugins, so
   Tik Manager drives it from outside (``tik_bridge.affinity_setup``).
@@ -59,7 +61,7 @@ from pathlib import Path
 from types import ModuleType
 
 import tik_manager5
-from tik_manager5.integrations.detect import DCCS, DISPLAY, DccInstall, Host
+from tik_manager5.integrations.detect import DCCS, DISPLAY, MIN_ZBRUSH, DccInstall, Host
 
 __all__ = [
     "Action",
@@ -75,6 +77,7 @@ __all__ = [
 _VERSION_DIR = re.compile(r"^\d+\.\d+$")
 _HOUDINI_PREF = re.compile(r"^houdini(\d+\.\d+)$")
 _MAX_PREF = re.compile(r"^(\d{4}) - 64bit$")
+_ZBRUSH_ASSETS = re.compile(r"^(?:Maxon )?ZBrush (\d{4})\S*_[0-9A-Fa-f]{6,}$", re.IGNORECASE)
 _C4D_PREF = re.compile(r"^(?:Maxon )?Cinema 4D (\S+?)_[0-9A-Fa-f]{6,}$", re.IGNORECASE)
 #: The bridge module of each DCC's setup (``3dsmax`` is not a Python name).
 _SETUP_MODULES = {"3dsmax": "max_setup"}
@@ -331,6 +334,18 @@ def zbrush_dir(host: Host) -> Path:
     return tik_app_dir(host, "zbrush")
 
 
+def zbrush_asset_dirs(host: Host) -> list[tuple[str, Path]]:
+    """(year, folder) of every ZBrush asset folder (``Maxon ZBrush 2026_1A2B3C4D``) of a
+    release with Python. ZBrush runs the Python files there when it starts, so Tik Manager
+    loads in a ZBrush the artist starts themselves, not only from the hub."""
+    found = []
+    for path in _dirs(cinema4d_prefs_dir(host)):
+        match = _ZBRUSH_ASSETS.match(path.name)
+        if match and int(match.group(1)) >= MIN_ZBRUSH:
+            found.append((match.group(1), path))
+    return found
+
+
 def affinity_dir(host: Host) -> Path:
     """Tik Manager's Affinity folder: the launcher and the artists' working copies."""
     return tik_app_dir(host, "affinity")
@@ -343,7 +358,8 @@ def trigger3_dir(host: Host) -> Path:
 
 
 def cinema4d_prefs_dir(host: Host) -> Path:
-    """The folder holding one preferences folder per Cinema 4D version."""
+    """Maxon's user folder: one preferences folder per Cinema 4D version and one asset
+    folder per ZBrush version."""
     if host.system == "windows":
         appdata = host.env.get("APPDATA")
         return (Path(appdata) if appdata else host.home / "AppData" / "Roaming") / "Maxon"
@@ -387,7 +403,11 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
     if dcc == "trigger3":
         # Trigger runs inside Maya, so there is nothing to detect: install when asked.
         return [Target(dcc, name, trigger3_dir(host))]
-    if dcc in ("zbrush", "affinity"):
+    if dcc == "zbrush":
+        folder = zbrush_dir(host)
+        own = [Target(dcc, name, folder)] if mine or folder.is_dir() else []
+        return own + [Target(dcc, f"{name} {y}", p) for y, p in zbrush_asset_dirs(host)]
+    if dcc == "affinity":
         folder = tik_app_dir(host, dcc)
         return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
     if dcc == "gaffer":
@@ -448,6 +468,10 @@ def install(
     for dcc in dccs:
         _check(dcc)
         found = targets(host, dcc, installs)
+        old = _without_python(dcc, installs)
+        if old:
+            actions.append(Action(dcc, DISPLAY[dcc], "skipped", note=old))
+            continue
         if not found:
             actions.append(
                 Action(dcc, DISPLAY[dcc], "skipped", note="no version found to install into")
@@ -456,6 +480,17 @@ def install(
         for target in found:
             actions.append(_install_one(host, target, bridge, engine_path))
     return actions
+
+
+def _without_python(dcc: str, installs: Sequence[DccInstall]) -> str:
+    """Why ``dcc`` cannot run Tik Manager when every version found is too old for it, or
+    an empty string. Only ZBrush: its releases before 2026 have no Python at all."""
+    mine = [i for i in installs if i.dcc == dcc]
+    if dcc != "zbrush" or not mine or any(i.supported for i in mine):
+        return ""
+    found = ", ".join(i.label for i in mine)
+    verb = "has" if len(mine) == 1 else "have"
+    return f"{found} {verb} no Python: Tik Manager needs ZBrush {MIN_ZBRUSH} or newer"
 
 
 def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> Action:
@@ -630,7 +665,10 @@ def is_installed(host: Host, install: DccInstall) -> bool:
             (f / "tik_manager5" / "tik_manager5.pyp").is_file() for f in cinema4d_plugin_dirs(host)
         )
     if install.dcc == "zbrush":
-        return (zbrush_dir(host) / "tik_manager5.py").is_file()
+        folders = [zbrush_dir(host)] + [p for _y, p in zbrush_asset_dirs(host)]
+        return install.supported is not False and any(
+            (f / "tik_manager5.py").is_file() for f in folders
+        )
     if install.dcc == "affinity":
         return (affinity_dir(host) / "tik.json").is_file()
     if install.dcc == "trigger3":

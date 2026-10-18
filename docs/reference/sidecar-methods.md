@@ -1357,7 +1357,7 @@ Params:
 - `handle` (string, required): A handle returned by project.open.
 - `record_id` (id, required)
 - `source_path` (string, required)
-- `source` (string, optional, default `"file"`): One of: `viewport`, `screen`, `file`.
+- `source` (string, optional, default `"file"`): One of: `viewport`, `screen`, `file`, `clipboard`.
 
 Result: `{path, abs_path, annotation: Record}`
 
