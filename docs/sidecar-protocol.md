@@ -601,7 +601,7 @@ restored (-32602 saying when and by whom).
 
 #### `records.replace_thumbnail`, `records.thumbnails`
 `records.replace_thumbnail` `{handle, record_id, source_path, source?: "viewport" |
-"screen" | "file" = "file"}` → `{path, abs_path, annotation}`. Makes the image at
+"screen" | "file" | "clipboard" = "file"}` → `{path, abs_path, annotation}`. Makes the image at
 `source_path` (a .jpg, .jpeg, .png, .gif or .webp on this machine) a work or publish
 version's thumbnail (TM5-151): it is copied in beside the original under a new name,
 never over it, and a reserved `thumbnail` annotation `{path, sha256, size, source}` names

@@ -2,10 +2,11 @@
 
 TM4 let an artist replace a work version's thumbnail from the viewport, a screen region
 or an image file, and wrote the new image over the old one. Publish versions could not
-take one. In TM5 a replacement writes a new image beside the original, never over it,
-and a reserved ``thumbnail`` annotation names it: ``{path, sha256, size, source}``. The
-record stays write-once, the latest change wins, and every earlier image stays in the
-history with who captured it and when. Work versions and publish versions both take one.
+take one. TM5 also takes an image pasted from the clipboard. A replacement writes a new
+image beside the original, never over it, and a reserved ``thumbnail`` annotation names
+it: ``{path, sha256, size, source}``. The record stays write-once, the latest change
+wins, and every earlier image stays in the history with who captured it and when. Work
+versions and publish versions both take one.
 
 The version's author replaces it with ``write_work_versions`` (``thumbnail_own``);
 anyone else needs ``review``. The engine copies image files; capturing the viewport is
@@ -36,7 +37,7 @@ __all__ = [
 
 THUMBNAIL = "thumbnail"
 #: Where a replacement came from.
-SOURCES = ("viewport", "screen", "file")
+SOURCES = ("viewport", "screen", "file", "clipboard")
 #: Images a thumbnail may be. GIF and WebP may be animated: the hub plays them on hover.
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 VERSION_KINDS = ("work_version", "publish_version")

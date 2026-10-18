@@ -16,8 +16,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import QItemSelectionModel, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
+from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -48,6 +48,7 @@ from tik_manager5_hub.views.display import (
     version_meta,
 )
 from tik_manager5_hub.views.filter_bar import FilterBar, FilterMenu
+from tik_manager5_hub.views.thumbnail_tools import ANIMATED, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["WorksPanel", "ITEM_ROLE"]
@@ -169,6 +170,8 @@ class _WorkDelegate(_RowDelegate):
 class _VersionDelegate(_RowDelegate):
     #: The thumbnail frame's width: THUMB_H times the project's display ratio (TM5-165).
     thumb_w = THUMB_W
+    #: The animated thumbnail under the mouse, playing: (its path, the movie).
+    playing: tuple[str, QMovie] | None = None
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return QSize(300, THUMB_H + 12)
@@ -183,6 +186,15 @@ class _VersionDelegate(_RowDelegate):
         thumb_rect = QRect(rect.left() + 8, rect.top() + 6, self.thumb_w, THUMB_H)
         source = version.get("thumb", version.get("thumbnail_path"))
         pixmap = thumbnails().get(source, self.thumb_w, THUMB_H, fit=True)
+        if self.playing is not None and source and self.playing[0] == source:
+            frame = self.playing[1].currentPixmap()
+            if not frame.isNull():  # the GIF or WebP under the mouse plays, as TM4's did
+                pixmap = frame.scaled(
+                    self.thumb_w,
+                    THUMB_H,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
         _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
         if pixmap is not None:
             # Letterboxed, never cropped (TM5-151): the whole image, in the middle.
@@ -418,6 +430,10 @@ class WorksPanel(QFrame):
         self.versions.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         right.addWidget(self.versions, 1)
         thumbnails().loaded.connect(self._thumbnail_loaded)
+        # An animated thumbnail plays while the mouse is over its row.
+        self.versions.setMouseTracking(True)
+        self.versions.viewport().installEventFilter(self)
+        self._animated: dict[str, bool] = {}
         columns.addLayout(left, 1)
         columns.addLayout(right, 1)
         layout.addWidget(self.lists, 1)
@@ -718,6 +734,40 @@ class WorksPanel(QFrame):
 
     def _thumbnail_loaded(self, _path: str) -> None:
         self.versions.viewport().update()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt's name
+        if watched is self.versions.viewport():
+            if event.type() == QEvent.Type.MouseMove:
+                item = self.versions.itemAt(event.position().toPoint())
+                version = (item.data(ITEM_ROLE) if item is not None else None) or {}
+                self.play_thumbnail(version.get("thumb", version.get("thumbnail_path")))
+            elif event.type() == QEvent.Type.Leave:
+                self.play_thumbnail(None)
+        return super().eventFilter(watched, event)
+
+    def play_thumbnail(self, path: str | None) -> None:
+        """Play the animated thumbnail at ``path`` in its row; None stops it. Only a .gif
+        or .webp is looked at, once per path, and only when the mouse reaches it."""
+        delegate = self.versions.itemDelegate()
+        if not isinstance(delegate, _VersionDelegate):
+            return
+        playing = delegate.playing
+        if playing is not None and playing[0] == path:
+            return
+        if playing is not None:
+            playing[1].stop()
+            playing[1].deleteLater()
+            delegate.playing = None
+            self.versions.viewport().update()
+        if not path or not path.lower().endswith(ANIMATED):
+            return
+        if path not in self._animated:
+            self._animated[path] = is_animated(path)
+        if self._animated[path]:
+            movie = QMovie(path, parent=self)
+            movie.frameChanged.connect(lambda _n: self.versions.viewport().update())
+            delegate.playing = (path, movie)
+            movie.start()
 
     def update_rows(self, view: QListWidget, change) -> None:
         """Replace each row's item with ``change(item)`` in place: no selection change,
