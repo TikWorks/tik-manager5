@@ -96,6 +96,60 @@ def test_overlapping_uvs(cmds, registry, context):
     cmds.polyForceUV("body.f[*]", unitize=True)
     result = check(registry, context, "overlapping_uvs")
     assert not result.passed
+    result.select()
+    assert cmds.ls(selection=True) and all(".f[" in s for s in cmds.ls(selection=True))
+
+
+def planes(cmds, *offsets):
+    """A mesh of 4x4 planes whose UVs (each 0..1) are moved by ``offsets``."""
+    pieces = []
+    for i, (u, v) in enumerate(offsets):
+        plane = cmds.polyPlane(name=f"piece{i}", subdivisionsX=4, subdivisionsY=4)[0]
+        cmds.polyEditUV(plane + ".map[*]", uValue=u, vValue=v)
+        pieces.append(plane)
+    if len(pieces) == 1:
+        return pieces[0]
+    return cmds.polyUnite(*pieces, name="body", constructionHistory=False)[0]
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        [(0, 0), (1, 0)],  # shells laid edge to edge
+        [(0, 0), (1, 1)],  # shells meeting at a corner
+        [(0, 0), (1, 0), (0, 1), (3, 2)],  # UDIM tiles
+    ],
+    ids=["touching-edge", "touching-corner", "udim-tiles"],
+)
+def test_touching_shells_are_not_overlapping(cmds, registry, context, offsets):
+    planes(cmds, *offsets)
+    result = check(registry, context, "overlapping_uvs")
+    assert result.passed, result.message
+
+
+def test_clean_uvs_pass_overlapping_uvs(cmds, registry, context):
+    edge = cmds.polyPlane(name="cut", subdivisionsX=2, subdivisionsY=1)[0]
+    cmds.polyMapCut(edge + ".e[*]")  # every face its own shell, borders still shared
+    sphere = cmds.polySphere(name="ball", subdivisionsX=40, subdivisionsY=30)[0]
+    cmds.polyAutoProjection(sphere + ".f[*]", layoutMethod=1, percentageSpace=0.0)
+    for primitive in ("polyCube", "polySphere", "polyCylinder", "polyTorus", "polyPipe"):
+        getattr(cmds, primitive)(name=primitive)
+    hidden = cmds.polyCube(name="hidden")[0]
+    cmds.setAttr(hidden + ".visibility", 0)
+    cmds.instance(hidden, name="hidden_instance")
+    # A second UV set may overlap on purpose (a lightmap): the current set is checked.
+    cmds.polyUVSet(hidden, copy=True, uvSet="map1", newUVSet="lightmap")
+    cmds.polyUVSet(hidden, currentUVSet=True, uvSet="lightmap")
+    cmds.polyForceUV(hidden + ".f[*]", unitize=True)
+    cmds.polyUVSet(hidden, currentUVSet=True, uvSet="map1")
+    result = check(registry, context, "overlapping_uvs")
+    assert result.passed, (result.message, result.items)
+
+
+def test_half_overlapping_shells_fail(cmds, registry, context):
+    planes(cmds, (0, 0), (0.5, 0))
+    result = check(registry, context, "overlapping_uvs")
+    assert not result.passed
 
 
 def test_shape_names(cmds, registry, context):
