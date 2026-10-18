@@ -27,7 +27,7 @@ integration and the hub. You do not need to install Python or Qt first.
    Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana, Gaffer, Cinema 4D, ZBrush,
    Photoshop, Affinity), each with a box. The ones that can run Tik Manager are ticked;
    untick any you want left alone and click **Next**. The Tik Manager menu goes into the
-   ticked ones only. If one fails, the installer shows why (the full log is
+   ticked ones, and an unticked one that an earlier install set up loses it. If one fails, the installer shows why (the full log is
    `dcc-install.log` in the install folder).
 3. Click **Finish**. **Open Tik Manager Hub** starts the hub.
 

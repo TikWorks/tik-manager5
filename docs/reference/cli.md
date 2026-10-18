@@ -202,7 +202,8 @@ show the DCCs found on this computer
 Options:
 
 - `--json`: print JSON
-- `--brief`: one line per DCC: its name, what was found and yes or no for runs Tik (installers)
+- `--tsv`: one line per DCC: name, label, ticked (1/0), installed (1/0), tab separated (the Windows installer's DCC page reads it)
+- `--output FILE`: write the --json or --tsv output to FILE
 
 ### `tik dcc install`
 

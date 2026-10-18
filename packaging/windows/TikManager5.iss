@@ -8,8 +8,8 @@
 ; Per-user by default: no admin rights, installs to %LOCALAPPDATA%\Programs\TikManager5,
 ; puts bin\ (tik.cmd, tik-hub.cmd) on the user's PATH and adds "Tik Manager Hub" to the Start menu.
 ; /ALLUSERS installs for everyone (needs admin). Install, then a page lists the DCCs found on
-; this computer with a box each (ticked when it can run Tik Manager): only the ticked ones get
-; the Tik Manager menu. Then Finish (which opens the hub). Silent:
+; this computer with a box each (ticked when it can run Tik Manager): the ticked ones get the Tik
+; Manager menu, an unticked one that had it loses it. Then Finish (which opens the hub). Silent:
 ;   TikManager5-<version>-win-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER
 ; installs into every DCC found; /DCC=maya,houdini only into those, /NODCC into none. /STUDIO="\\server\tik_studio" sets
 ; the studio folder every person on this computer starts with (TM5-172; written to
@@ -160,20 +160,23 @@ begin
 end;
 
 // The DCCs ------------------------------------------------------------------------
-// After the files are in, a page lists what `tik dcc list --brief` found (one
-// "name|label|yes or no" line per DCC) with a box each; Next installs into the ticked ones.
+// After the files are in, a page lists what `tik dcc list --tsv` found (one line per DCC:
+// name, label, ticked, installed; tab separated) with a box each. Next installs into the
+// ticked ones and takes Tik Manager out of an unticked one an earlier install set up.
 
 var
   DccPage: TInputOptionWizardPage;
   DccNames: TArrayOfString;
+  DccInstalled: array of Boolean;
   DccLoaded: Boolean;
 
 procedure InitializeWizard;
 begin
   DccPage := CreateInputOptionPage(wpInfoAfter, 'Install into your DCCs',
     'Choose the applications that get the Tik Manager menu.',
-    'These were found on this computer. Untick any you want to leave alone. ' +
-    'You can change it later with "tik dcc install --pick" in a Command Prompt.',
+    'These were found on this computer. Untick any you want to leave alone; an unticked ' +
+    'one that already has Tik Manager loses it. You can change it later with ' +
+    '"tik dcc install --pick" in a Command Prompt.',
     False, False);
 end;
 
@@ -186,33 +189,45 @@ begin
     ' > "' + OutFile + '" 2>&1"', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+function NextField(var Line: String): String;
+var
+  P: Integer;
+begin
+  P := Pos(#9, Line);
+  if P = 0 then
+  begin
+    Result := Line;
+    Line := '';
+  end
+  else
+  begin
+    Result := Copy(Line, 1, P - 1);
+    Delete(Line, 1, P);
+  end;
+end;
+
 procedure LoadDccs;
 var
   Lines: TArrayOfString;
-  Line, Name, Rest, Caption: String;
-  I, P, Index, Code: Integer;
+  Line, ListFile: String;
+  I, N, Code: Integer;
 begin
   DccLoaded := True;
-  RunTik('dcc list --brief', ExpandConstant('{tmp}\dccs.txt'), Code);
-  if LoadStringsFromFile(ExpandConstant('{tmp}\dccs.txt'), Lines) then
+  ListFile := ExpandConstant('{tmp}\dccs.tsv');
+  RunTik('dcc list --tsv --output "' + ListFile + '"', ExpandConstant('{tmp}\dccs.log'), Code);
+  if LoadStringsFromFile(ListFile, Lines) then
     for I := 0 to GetArrayLength(Lines) - 1 do
     begin
-      Line := Lines[I];
-      P := Pos('|', Line);
-      if P = 0 then
+      Line := Trim(Lines[I]);
+      if Line = '' then
         continue;
-      Name := Copy(Line, 1, P - 1);
-      Rest := Copy(Line, P + 1, Length(Line));
-      P := Pos('|', Rest);
-      if P = 0 then
-        continue;
-      Caption := Copy(Rest, 1, P - 1);
-      if Copy(Rest, P + 1, Length(Rest)) <> 'yes' then
-        Caption := Caption + ' (too old for Tik Manager)';
-      Index := DccPage.Add(Caption);
-      DccPage.Values[Index] := Copy(Rest, P + 1, Length(Rest)) = 'yes';
-      SetArrayLength(DccNames, GetArrayLength(DccNames) + 1);
-      DccNames[GetArrayLength(DccNames) - 1] := Name;
+      N := GetArrayLength(DccNames);
+      SetArrayLength(DccNames, N + 1);
+      SetArrayLength(DccInstalled, N + 1);
+      DccNames[N] := NextField(Line);
+      DccPage.Add(NextField(Line));
+      DccPage.Values[N] := NextField(Line) = '1';
+      DccInstalled[N] := NextField(Line) = '1';
     end;
   if GetArrayLength(DccNames) = 0 then
     DccPage.SubCaptionLabel.Caption := 'No DCCs were found on this computer. If one is ' +
@@ -249,16 +264,21 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   I: Integer;
-  Args: String;
+  Add, Remove: String;
 begin
   Result := True;
   if CurPageID <> DccPage.ID then
     exit;
-  Args := '';
+  Add := '';
+  Remove := '';
   for I := 0 to GetArrayLength(DccNames) - 1 do
     if DccPage.Values[I] then
-      Args := Args + ' ' + DccNames[I];
-  InstallDccs(Trim(Args));
+      Add := Add + ' ' + DccNames[I]
+    else if DccInstalled[I] then
+      Remove := Remove + ' ' + DccNames[I];
+  if Remove <> '' then
+    InstallDccs('--uninstall' + Remove);
+  InstallDccs(Trim(Add));
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

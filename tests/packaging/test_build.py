@@ -383,10 +383,11 @@ def test_inno_script_runs_what_the_package_has(staged):
     assert r"{app}\python\pythonw.exe" in text and r"{app}\python\python.exe" in text
     assert r'""{app}\hub\run_hub.py""' in text
     assert "-m tik_manager5.cli dcc install --all --uninstall" in text
-    # The DCC page lists what dcc list --brief found and installs into the ticked ones;
+    # The DCC page lists what dcc list --tsv found and installs into the ticked ones;
     # silent installs take every DCC found, or the ones /DCC= names.
-    assert "RunTik('dcc list --brief'" in text and "RunTik('dcc install ' + Args" in text
+    assert "RunTik('dcc list --tsv --output" in text and "RunTik('dcc install ' + Args" in text
     assert "InstallDccs('--all')" in text and "{param:DCC|}" in text
+    assert "InstallDccs('--uninstall' + Remove)" in text  # unticked loses it
     assert 'Name: "{autoprograms}\\Tik Manager Hub"' in text
     # The staged layout (here the Linux one) has what the installer refers to.
     assert (staged / "src" / "tik_manager5" / "cli.py").is_file() and (staged / "bin").is_dir()
