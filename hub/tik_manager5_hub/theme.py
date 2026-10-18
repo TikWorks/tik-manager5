@@ -2,7 +2,8 @@
 
 The colours are TikWorks': orange (``BRAND_ORANGE``) is the primary accent (primary buttons,
 the selected tab, selection, the logo), and cyan (``BRAND_CYAN``) is the contrast (focus
-rings, badges).
+rings, badges). Bright yellow (``filtered``) means one thing only: a list is filtered, so
+what is shown is not everything.
 
 Widgets opt into a look with a ``role`` property (``primary``, ``ghost``, ``danger``,
 ``panel``, ``section``, ``muted``, ``title``...); the style sheet does the rest, so no widget
@@ -61,6 +62,10 @@ DARK = Palette(
     promoted_soft="#3A3020",
     warning="#F0A22E",
     warning_soft="#3B2D17",
+    filtered="#FFD60A",
+    filtered_text="#FFD60A",
+    filtered_soft="#3A3412",
+    on_filtered="#1A1500",
 )
 
 LIGHT = Palette(
@@ -88,6 +93,11 @@ LIGHT = Palette(
     promoted_soft="#FFF3D6",
     warning="#C77700",
     warning_soft="#FFF0D9",
+    # Yellow on white needs a deeper shade to read; it stays unmistakably yellow.
+    filtered="#E0B400",
+    filtered_text="#8A6D00",
+    filtered_soft="#FFF6C7",
+    on_filtered="#1A1500",
 )
 
 _current = {"palette": DARK, "name": "dark"}
@@ -243,6 +253,25 @@ QDoubleSpinBox:focus {{ border: 1px solid {contrast}; }}
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
     color: {muted}; background: {surface}; font-style: italic; }}
 QLineEdit[role="search"] {{ border-radius: 8px; padding: 6px 10px; }}
+QLineEdit[role="filter"] {{ border-radius: 8px; padding: 5px 10px; }}
+QLineEdit[role="filter-active"] {{ border-radius: 8px; padding: 5px 10px;
+                                  border: 1px solid {filtered}; }}
+QFrame[role="pill"] {{ background: {filtered_soft}; border: 1px solid {filtered};
+                      border-radius: 10px; }}
+QLabel[role="pill"] {{ color: {text}; background: transparent; border: none;
+                      font-size: 12px; }}
+QToolButton[role="pill-close"] {{ background: transparent; border: none; color: {muted};
+                                 padding: 0 2px; font-size: 11px; }}
+QToolButton[role="pill-close"]:hover {{ color: {text}; }}
+QToolButton[role="filter-menu"] {{ background: {surface_alt}; border: 1px solid {border};
+                                  border-radius: 6px; padding: 3px 6px; }}
+QToolButton[role="filter-menu"]:hover {{ background: {hover}; }}
+QToolButton[role="filter-menu-active"] {{ background: {filtered}; color: {on_filtered};
+    border: 1px solid {filtered}; border-radius: 6px; padding: 3px 6px; font-weight: 600; }}
+QToolButton[role="filter-menu"]::menu-indicator,
+QToolButton[role="filter-menu-active"]::menu-indicator {{ image: none; width: 0; }}
+QLabel[role="section-filtered"] {{ color: {filtered_text}; font-size: 11px; font-weight: 700;
+                                  letter-spacing: 1px; }}
 QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border};
                               selection-background-color: {accent_soft};
                               selection-color: {text}; }}

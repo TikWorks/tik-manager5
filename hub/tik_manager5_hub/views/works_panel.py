@@ -5,8 +5,10 @@ publish versions made from each work. Rows are drawn by delegates so a version s
 thumbnail, number, badges (published, live, open by...), author, time and notes at a glance.
 
 TM5-157: a filter over the works (name, category, DCC, creator) and one over the versions
-(number, notes, author), chips for Mine, Assigned to me and This DCC, and a sort menu. All
-of it works on rows already in memory: no file is looked at per row.
+(number, notes, author), each keeping words as pills (any pill matches); a funnel menu with
+Mine, Assigned to me and This DCC; and a sort menu. Whatever filters turns bright yellow
+and the list's title says how many rows of how many are shown. All of it works on rows
+already in memory: no file is looked at per row.
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -46,6 +47,7 @@ from tik_manager5_hub.views.display import (
     resized,
     version_meta,
 )
+from tik_manager5_hub.views.filter_bar import FilterBar, FilterMenu
 from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["WorksPanel", "ITEM_ROLE"]
@@ -291,10 +293,12 @@ class WorksPanel(QFrame):
     browse_changed = Signal()
 
     CHIPS = (
-        ("mine", "Mine", "Works you created"),
+        ("mine", "Mine", "Works you created or saved a version of"),
         ("assigned", "Assigned to me", "Works in tasks you are assigned to"),
         ("this_dcc", "This DCC", "Works of the application this hub is attached to"),
     )
+    #: "Assigned to me" while no one in the project is assigned to a task.
+    NO_ASSIGNMENTS = "No one is assigned to tasks in this project yet"
 
     WORKS, PUBLISH = 0, 1
 
@@ -369,24 +373,22 @@ class WorksPanel(QFrame):
         self._all_versions: list[dict[str, Any]] = []
         tools = QHBoxLayout()
         tools.setSpacing(6)
-        self.work_filter = QLineEdit()
-        self.work_filter.setPlaceholderText("Filter works: name, category, DCC, creator")
-        self.work_filter.setClearButtonEnabled(True)
-        self.work_filter.textChanged.connect(lambda _t: self._refilter_works())
+        tools.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.work_filter = FilterBar("Filter works", "Name, category, DCC or creator.")
+        self.work_filter.changed.connect(self._refilter_works)
         tools.addWidget(self.work_filter, 1)
-        self.chips: dict[str, QPushButton] = {}
+        # Mine, Assigned to me, This DCC (and "Not sent" with local work) in one menu.
+        self.filters = FilterMenu()
         for key, text, tip in self.CHIPS:
-            chip = QPushButton(text)
-            chip.setCheckable(True)
-            chip.setToolTip(tip)
-            set_role(chip, "chip")
-            chip.toggled.connect(lambda _on: self._browse_changed())
-            tools.addWidget(chip)
-            self.chips[key] = chip
+            self.filters.add_option(key, text, tip)
+        self.filters.changed.connect(self._browse_changed)
+        #: The menu's filters by key (QActions: checkable, can be disabled or hidden).
+        self.chips = self.filters.options
+        tools.addWidget(self.filters, 0, Qt.AlignmentFlag.AlignTop)
         self.sort_button = QPushButton("")
         set_role(self.sort_button, "small")
         self.sort_button.clicked.connect(self._sort_menu)
-        tools.addWidget(self.sort_button)
+        tools.addWidget(self.sort_button, 0, Qt.AlignmentFlag.AlignTop)
         self._show_sort()
         layout.addLayout(tools)
         self.tools = tools
@@ -407,10 +409,8 @@ class WorksPanel(QFrame):
         self.versions_title = QLabel("VERSIONS")
         set_role(self.versions_title, "section")
         right.addWidget(self.versions_title)
-        self.version_filter = QLineEdit()
-        self.version_filter.setPlaceholderText("Filter versions: v012, notes, author")
-        self.version_filter.setClearButtonEnabled(True)
-        self.version_filter.textChanged.connect(lambda _t: self._refilter_versions())
+        self.version_filter = FilterBar("Filter versions", "Number (v012), notes or author.")
+        self.version_filter.changed.connect(self._refilter_versions)
         right.addWidget(self.version_filter)
         self.versions = _list(_VersionDelegate())
         self.versions.setUniformItemSizes(True)
@@ -472,11 +472,7 @@ class WorksPanel(QFrame):
 
     def set_tab(self, tab: int, emit: bool = True) -> None:
         self.tab_buttons[tab].setChecked(True)
-        works = tab == self.WORKS
-        self.works_title.setText("WORKS" if works else "PUBLISHED WORKS")
-        self.versions_title.setText("VERSIONS" if works else "PUBLISH VERSIONS")
-        for label in (self.works_title, self.versions_title):
-            set_role(label, "section" if works else "section-publish")
+        self._show_titles()
         self._show_mode()
         if emit:
             self.tab_changed.emit(tab)
@@ -544,26 +540,36 @@ class WorksPanel(QFrame):
             delegate.thumb_w = width
             self.versions.viewport().update()
 
-    def set_context(self, me: str, dcc: str | None) -> None:
-        """Who "Mine" and "Assigned to me" mean, and the DCC "This DCC" means (None:
-        the hub runs on its own, so the chip is off)."""
+    def set_context(self, me: str, dcc: str | None, assignments: bool = True) -> None:
+        """Who "Mine" and "Assigned to me" mean (the person's id), and the DCC "This DCC"
+        means (None: the hub runs on its own, so it is off). ``assignments``: anyone in
+        the project is assigned to a task; without, "Assigned to me" is off."""
         self.me = str(me or "")
         self.dcc = dcc or None
         chip = self.chips["this_dcc"]
         chip.setEnabled(self.dcc is not None)
+        chip.setText(f"This DCC ({display_name(self.dcc)})" if self.dcc else "This DCC")
         chip.setToolTip(
             f"Only {display_name(self.dcc)} works" if self.dcc else "Open the hub from a DCC"
         )
+        assigned = self.chips["assigned"]
+        assigned.setEnabled(bool(assignments))
+        assigned.setToolTip(
+            "Works in tasks you are assigned to" if assignments else self.NO_ASSIGNMENTS
+        )
+        self.filters.restyle()
 
     def browse_state(self) -> dict[str, Any]:
-        return {"sort": self.sort, **{k: c.isChecked() for k, c in self.chips.items()}}
+        return {"sort": self.sort, **{k: self.chips[k].isChecked() for k, _t, _tip in self.CHIPS}}
 
     def set_browse_state(self, state: dict[str, Any]) -> None:
         self.sort = state.get("sort") if state.get("sort") in SORTS else "category"
-        for key, chip in self.chips.items():
+        for key, _text, _tip in self.CHIPS:
+            chip = self.chips[key]
             chip.blockSignals(True)
             chip.setChecked(bool(state.get(key)))
             chip.blockSignals(False)
+        self.filters.restyle()
         self._show_sort()
 
     def set_sort(self, sort: str) -> None:
@@ -587,10 +593,11 @@ class WorksPanel(QFrame):
         self.browse_changed.emit()
 
     def shown_works(self) -> list[dict[str, Any]]:
-        chips = {k: c.isChecked() and c.isEnabled() for k, c in self.chips.items()}
+        on = set(self.filters.active())
+        chips = {k: k in on for k, _text, _tip in self.CHIPS}
         works = filter_works(
             self._all_works,
-            self.work_filter.text(),
+            self.work_filter.terms(),
             me=self.me,
             dcc=self.dcc,
             sort=self.sort,
@@ -600,14 +607,49 @@ class WorksPanel(QFrame):
             works = [w for w in works if self.extra_filter(w)]
         return works
 
+    def works_filtered(self) -> bool:
+        """The works list may be hiding works: a filter word or a menu filter is on."""
+        return self.work_filter.is_active() or bool(self.filters.active())
+
     def _refilter_works(self) -> None:
         self._fill_works(self.shown_works(), (self.selected_work() or {}).get("id"))
 
     def _refilter_versions(self) -> None:
         self._fill_versions(
-            filter_versions(self._all_versions, self.version_filter.text()),
+            filter_versions(self._all_versions, self.version_filter.terms()),
             (self.selected_version() or {}).get("id"),
         )
+
+    def _show_titles(self) -> None:
+        """WORKS and VERSIONS, cyan in publish mode; yellow, with "shown / all", while a
+        filter hides rows, so a filtered list never passes for everything."""
+        works = self.tab == self.WORKS
+        mode = "section" if works else "section-publish"
+        for label, name, filtered, shown, total in (
+            (
+                self.works_title,
+                "WORKS" if works else "PUBLISHED WORKS",
+                self.works_filtered(),
+                self.works.count(),
+                len(self._all_works),
+            ),
+            (
+                self.versions_title,
+                "VERSIONS" if works else "PUBLISH VERSIONS",
+                self.version_filter.is_active(),
+                self.versions.count(),
+                len(self._all_versions),
+            ),
+        ):
+            label.setText(f"{name}   {shown} / {total}" if filtered else name)
+            label.setToolTip(
+                f"Filtered: showing {shown} of {total}. Clear the filters to see all."
+                if filtered
+                else ""
+            )
+            role = "section-filtered" if filtered else mode
+            if label.property("role") != role:
+                set_role(label, role)
 
     def set_works(self, works: list[dict[str, Any]], select: str | None = None) -> None:
         """Every work of the selection; the filter, chips and sort pick what is listed."""
@@ -620,14 +662,9 @@ class WorksPanel(QFrame):
         self._fill_works(shown, select)
 
     def clear_filters(self) -> None:
-        """Clear the works' filter text and chips (the sort stays)."""
-        self.work_filter.blockSignals(True)
-        self.work_filter.clear()
-        self.work_filter.blockSignals(False)
-        for chip in self.chips.values():
-            chip.blockSignals(True)
-            chip.setChecked(False)
-            chip.blockSignals(False)
+        """Clear the works' filter words and menu filters (the sort stays)."""
+        self.work_filter.clear(emit=False)
+        self.filters.clear(emit=False)
 
     def _fill_works(self, works: list[dict[str, Any]], select: str | None = None) -> None:
         current = select or (self.selected_work() or {}).get("id")
@@ -644,6 +681,7 @@ class WorksPanel(QFrame):
         self.works.blockSignals(False)
         if chosen is None and self.works.count():
             chosen = self.works.item(0)
+        self._show_titles()
         if chosen is not None:
             self.works.setCurrentItem(chosen)
         else:
@@ -651,7 +689,7 @@ class WorksPanel(QFrame):
 
     def set_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
         self._all_versions = list(versions)
-        self._fill_versions(filter_versions(versions, self.version_filter.text()), select)
+        self._fill_versions(filter_versions(versions, self.version_filter.terms()), select)
 
     def _fill_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
         current = select or (self.selected_version() or {}).get("id")
@@ -669,6 +707,7 @@ class WorksPanel(QFrame):
             if version["id"] == current:
                 chosen = item
         self.versions.blockSignals(False)
+        self._show_titles()
         if chosen is None and self.versions.count():
             chosen = self.versions.item(0)
         if chosen is not None:
