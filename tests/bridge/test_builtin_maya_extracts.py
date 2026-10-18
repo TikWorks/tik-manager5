@@ -31,7 +31,7 @@ EXTRACT_DIR = (
 
 EXPECTED = {
     # name: (role, extensions, top-level setting keys)
-    "source": ("source", (".mb", ".ma"), {"file_type"}),
+    "source": ("source", (".mb",), set()),
     "alembic": ("alembic", (".abc",), {"Animation", "Fx", "Layout", "Lighting"}),
     "fbx": ("fbx", (".fbx",), {"Animation", "Layout", "Fx", "Lighting"}),
     "usd": ("usd", (".usd",), {"Animation", "Layout", "Fx", "Lighting"}),
@@ -610,21 +610,28 @@ def test_usd_unknown_category_uses_maya_usd_defaults(registry, maya, tmp_path):
 # -- source --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("file_type", "maya_type"), [(".mb", "mayaBinary"), (".ma", "mayaAscii")])
-def test_source_saves_a_copy_and_restores_the_scene(registry, maya, tmp_path, file_type, maya_type):
+def test_source_publishes_an_ma_work_as_mb_and_restores_the_scene(registry, maya, tmp_path):
     cmds, _ = maya
-    plugin, context, out = make(
-        registry, "source", tmp_path, category="Model", settings={"file_type": file_type}
-    )
+    plugin, context, out = make(registry, "source", tmp_path, category="Model")
     outcome = extract_with(plugin, out, context)
     assert outcome.state == "ok", outcome.message
-    target = out / ("hero" + file_type)
+    target = out / "hero.mb"
     assert outcome.elements[0].path == target
-    assert target.read_text() == "//Maya " + maya_type
-    # The artist's scene keeps its name, its type and its unsaved changes.
+    assert target.read_text() == "//Maya mayaBinary"
+    # The artist's .ma scene keeps its name, its type and its unsaved changes.
     assert cmds.scene == "/work/hero_v003.ma"
     assert cmds.scene_type == "mayaAscii"
     assert cmds.modified is True
+
+
+def test_source_ignores_an_old_ma_file_type_setting(registry, maya, tmp_path):
+    plugin, context, out = make(
+        registry, "source", tmp_path, category="Model", settings={"file_type": ".ma"}
+    )
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    assert [e.path for e in outcome.elements] == [out / "hero.mb"]
+    assert not (out / "hero.ma").exists()
 
 
 def test_source_of_an_untitled_scene_exports(registry, maya, tmp_path):

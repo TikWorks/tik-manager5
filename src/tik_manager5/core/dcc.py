@@ -28,7 +28,7 @@ class SceneHandler(Protocol):
 
     ``name`` is the DCC id (``"maya"``), matched case-insensitively against
     ``work.body.dcc`` and plugins' ``dcc``. ``formats`` lists the scene
-    extensions it saves, preferred first (``[".ma", ".mb"]``).
+    extensions it saves, preferred first (``[".mb", ".ma"]``).
     """
 
     name: str

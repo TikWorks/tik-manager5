@@ -52,7 +52,7 @@ DCC_SPECS: tuple[DccSpec, ...] = (
     DccSpec(
         "maya",
         "Maya",
-        (".ma", ".mb"),
+        (".mb", ".ma"),
         handler="tik_bridge.handlers.maya:MayaHandler",
     ),
     DccSpec(

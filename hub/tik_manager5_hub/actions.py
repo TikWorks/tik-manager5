@@ -1679,9 +1679,11 @@ class DccActions:
         self.ingest_button.setToolTip(tip)
         self.new_work_button.setEnabled(bool(category))
 
-    def _formats(self: MainWindow) -> tuple[list[str], str]:
+    def _formats(self: MainWindow, new_work: bool = False) -> tuple[list[str], str]:
+        """The DCC's formats and the one picked first: the open work's format for its next
+        version, the DCC's preferred format (Maya: .mb) for a new work."""
         formats = list((self.api.dcc or {}).get("formats") or [])
-        ctx = (self.dcc_state or {}).get("context") or {}
+        ctx = {} if new_work else (self.dcc_state or {}).get("context") or {}
         default = ctx.get("file_format") or (formats[0] if formats else "")
         return formats, default
 
@@ -1907,7 +1909,7 @@ class DccActions:
         dialog.add_name(
             "name", "Name", placeholder="main, blocking, proxy...", what="work name", optional=True
         )
-        formats, default = self._formats()
+        formats, default = self._formats(new_work=True)
         if len(formats) > 1:
             dialog.add_choice("format", "File format", [(f, f) for f in formats], default)
         else:
