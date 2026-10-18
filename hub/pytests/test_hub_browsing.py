@@ -62,7 +62,7 @@ def test_subprojects_list_their_tasks_works_and_everything_below(window, project
     assert len(_labels(window.works_panel.works)) == 7
 
 
-def test_filter_chips_and_sort(window, project):
+def test_filter_chips_and_sort(window, project, tmp_path):
     window.open_project(str(project[0]))
     window.settle()
     window.tree_panel.everything_below.setChecked(True)
@@ -76,24 +76,83 @@ def test_filter_chips_and_sort(window, project):
     panel.work_filter.clear()
     panel.set_sort("versions")
     assert _labels(panel.works)[0] == "anim_Animation_main"  # six versions
+    assert panel.works_title.text() == "WORKS"
+    assert panel.filters.property("role") == "filter-menu"
     panel.chips["mine"].setChecked(True)
-    me = window.api.project["actor"]
-    assert panel.me == me
-    mine = [w for w in panel._all_works if w["created_by"] == me]
-    assert len(_labels(panel.works)) == len(mine)  # the sample's works are Arda's
+    # Records name the person; the actor is "<person>@<host>" and must never be matched.
+    me = window.api.project["principal"]["id"]
+    assert panel.me == me and "@" not in me
+    assert _labels(panel.works) == []  # the sample's works are Arda's, not this user's
+    # Filtering shows in yellow: the menu with how many are on, the title with a count.
+    assert panel.filters.property("role") == "filter-menu-active"
+    assert panel.filters.text() == "1"
+    assert panel.works_title.property("role") == "section-filtered"
+    assert panel.works_title.text().endswith("0 / 9")
+    # Save a version of Arda's anim work and make a work of one's own: both are Mine.
+    light = _node(window, "work", "light_Lighting_main")
+    anim = _node(window, "work", "anim_Animation_main")
+    source = tmp_path / "anim.ma"
+    source.write_text("mine")
+    window.api.call(
+        "works.create_from_file",
+        category_id=anim["parent_id"],
+        name="main",
+        file_path=str(source),
+    )
+    source = tmp_path / "extra.ma"
+    source.write_text("mine too")
+    window.api.call(
+        "works.create_from_file",
+        category_id=light["parent_id"],
+        name="extra",
+        file_path=str(source),
+    )
+    window.reload()
+    window.settle()
+    _pick(window, _node(window, "subproject", "Assets"), _node(window, "subproject", "Sequences"))
+    assert sorted(_labels(panel.works)) == ["anim_Animation_main", "light_Lighting_extra"]
+    assert panel.works_title.text().endswith("2 / 10")
     assert not panel.chips["this_dcc"].isEnabled()  # the hub runs on its own
+    assert not panel.chips["assigned"].isEnabled()  # no one is assigned to a task
+    assert panel.chips["assigned"].toolTip() == panel.NO_ASSIGNMENTS
     # The sort and chips are remembered per project.
     window.remember_selection()
     saved = window.settings.selection_for(window.api.project_root)["browse"]
     assert saved["sort"] == "versions" and saved["mine"] and saved["everything_below"]
+
+    panel.filters.clear()
+    assert panel.works_title.text() == "WORKS"
+
+    # Pills: Enter keeps a word; a work shows when it matches any kept word.
+    panel.work_filter.setText("nuke")
+    panel.work_filter.commit()
+    assert panel.work_filter.keywords == ["nuke"] and panel.work_filter.text() == ""
+    assert panel.work_filter.field.property("role") == "filter-active"
+    panel.work_filter.setText("rig")
+    panel.work_filter.commit()
+    assert sorted(_labels(panel.works)) == sorted(
+        ["comp_Comp_main"] + [w["label"] for w in panel._all_works if "rig" in w["label"]]
+    )
+    panel.work_filter.field.backspace_on_empty.emit()  # Backspace drops the newest pill
+    assert panel.work_filter.keywords == ["nuke"]
+    assert _labels(panel.works) == ["comp_Comp_main"]
+    panel.clear_filters()
+    panel._refilter_works()
+    assert len(_labels(panel.works)) == 10
+    assert panel.work_filter.field.property("role") == "filter"
 
     anim = _node(window, "work", "anim_Animation_main")
     window.reveal(anim["parent_id"], anim["id"])
     window.settle()
     panel.version_filter.setText("silhouette")
     assert _rows(panel.versions, "number") == [2]  # "Refined silhouette, fixed the collar"
+    panel.version_filter.commit()
+    panel.version_filter.setText("v005")
+    assert _rows(panel.versions, "number") == [5, 2]
+    assert panel.versions_title.property("role") == "section-filtered"
     panel.version_filter.clear()
-    assert _rows(panel.versions, "number") == [6, 5, 4, 3, 2, 1]
+    assert _rows(panel.versions, "number") == [7, 6, 5, 4, 3, 2, 1]
+    assert panel.versions_title.text() == "VERSIONS"
 
 
 def test_tree_filter_keeps_parents_and_task_kinds(window, project):
@@ -162,6 +221,15 @@ def test_browse_functions_without_a_window():
         {"id": "2", "label": "b", "created_by": "anil", "dcc": "Nuke", "task_assignees": ["arda"]},
     ]
     assert [w["id"] for w in filter_works(works, mine=True, me="arda")] == ["1"]
+    # Saving a version of someone else's work makes it yours too.
+    works[1]["version_authors"] = ["anil", "arda"]
+    assert [w["id"] for w in filter_works(works, mine=True, me="arda")] == ["1", "2"]
+    assert filter_works(works, mine=True, me="") == []
+    del works[1]["version_authors"]
+    # Several queries (pills): any of them matches.
+    assert [w["id"] for w in filter_works(works, ["a", "nuke"])] == ["1", "2"]
+    assert [w["id"] for w in filter_works(works, ["nuke"])] == ["2"]
+    assert len(filter_works(works, [])) == 2
     assert [w["id"] for w in filter_works(works, assigned=True, me="arda")] == ["2"]
     assert [w["id"] for w in filter_works(works, this_dcc=True, dcc="nuke")] == ["2"]
     assert [w["id"] for w in filter_works(works, sort="creator")] == ["2", "1"]
