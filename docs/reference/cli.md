@@ -185,11 +185,12 @@ Options:
 found, its version, the Python it embeds, whether that Python is new enough, where it was
 found and whether the integration is installed.
 
-``tik dcc install --all`` installs into every DCC found; ``tik dcc install maya nuke`` into
-the ones named (even when they were not found, for Maya and Nuke whose user folders do not
-depend on a version). ``--uninstall`` removes what it wrote; with ``--all`` it cleans every
-DCC's user folders. Running it twice changes nothing. No network, no admin rights: only
-the current user's DCC settings folders are written.
+``tik dcc install --all`` installs into every DCC found; ``tik dcc install --pick`` lists
+them and asks which; ``tik dcc install maya nuke`` installs into the ones named (even when
+they were not found, for Maya and Nuke whose user folders do not depend on a version).
+``--uninstall`` removes what it wrote; with ``--all`` it cleans every DCC's user folders.
+Running it twice changes nothing. No network, no admin rights: only the current user's DCC
+settings folders are written.
 ```
 
 Subcommands: `list`, `install`.
@@ -201,6 +202,8 @@ show the DCCs found on this computer
 Options:
 
 - `--json`: print JSON
+- `--tsv`: one line per DCC: name, label, ticked (1/0), installed (1/0), tab separated (the Windows installer's DCC page reads it)
+- `--output FILE`: write the --json or --tsv output to FILE
 
 ### `tik dcc install`
 
@@ -213,6 +216,7 @@ Arguments:
 Options:
 
 - `--all`: every DCC found
+- `--pick`: list the DCCs found and ask which to install into
 - `--uninstall`: remove the integration instead
 - `--json`: print JSON
 

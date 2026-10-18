@@ -62,7 +62,7 @@ model, and the command line and sidecar references generated from the code.
 ## Develop
 
 ```
-make dev          # .venv with the engine, dev tools, PySide6 and pytest-qt
+make dev          # .venv with the engine, dev tools, PySide6 and pytest-qt, then the DCCs
 make check        # ruff and every test
 make tests --unit # or --integration, --hub (make tests-unit with GNU make)
 make hub          # the hub from this checkout
@@ -81,7 +81,8 @@ the source checkout second).
 
 ```
 tik dcc list                  # Maya, Houdini, Nuke, Blender found; their Python; installed?
-tik dcc install --all         # add the Tik Manager menu to each (--uninstall removes it)
+tik dcc install --pick        # choose which get the Tik Manager menu (--all for every one,
+                              # --uninstall removes it)
 ```
 
 ## Set up a project

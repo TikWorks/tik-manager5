@@ -482,9 +482,10 @@ def user_otls_dir() -> str:
     return os.path.join(pref, "otls")
 
 
-def ensure_assets(otls_dir: Optional[str] = None) -> str:
+def ensure_assets(otls_dir: Optional[str] = None, build: bool = True) -> str:
     """Install the loader definitions, building them first when they are missing or
-    older than this file's ``ASSET_VERSION``. Returns the file's path."""
+    older than this file's ``ASSET_VERSION``. Returns the file's path, or "" when they
+    are missing and ``build`` is false."""
     hou = _hou()
     folder = otls_dir or user_otls_dir()
     path = os.path.join(folder, ASSET_FILE).replace("\\", "/")
@@ -493,4 +494,6 @@ def ensure_assets(otls_dir: Optional[str] = None) -> str:
         if SOP_TYPE in names and LOP_TYPE in names:
             hou.hda.installFile(path)
             return path
+    if not build:
+        return ""
     return build_assets(folder)

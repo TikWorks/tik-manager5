@@ -29,7 +29,7 @@ what you may not do and says whose role it needs.
 
 - Select a task and click **Launch** (or right-click the task). The DCC starts through the
   project's launch profile and attaches to the hub by itself.
-- Or open the DCC yourself: the Tik Manager menu is there once `tik dcc install --all` ran
+- Or open the DCC yourself: the Tik Manager menu is there once `tik dcc install` ran
   (the Windows installer runs it for you).
 
 ### Save

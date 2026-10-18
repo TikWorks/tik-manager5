@@ -3,8 +3,9 @@
 #
 #   ./install.sh                 install to ~/.local/share/tik-manager5, add `tik` and
 #                                `tik-hub` to ~/.local/bin, a "Tik Manager Hub" menu entry,
-#                                and the integration into every Maya, Houdini, Nuke and
-#                                Blender found
+#                                then lists the DCCs found and asks which get the Tik
+#                                Manager menu (every one found when nobody can answer)
+#   ./install.sh --dcc maya,nuke only these DCCs, without asking
 #   ./install.sh --no-dcc        the same without touching the DCCs
 #   ./install.sh --uninstall     remove all of it (DCC integrations included)
 #   --prefix DIR, --bin-dir DIR  install somewhere else (also TIK_PREFIX, TIK_BIN_DIR)
@@ -15,6 +16,7 @@ PREFIX="${TIK_PREFIX:-$HOME/.local/share/tik-manager5}"
 BIN_DIR="${TIK_BIN_DIR:-$HOME/.local/bin}"
 APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 DCC=1
+DCC_NAMES=""
 UNINSTALL=0
 STUDIO=""
 
@@ -23,9 +25,10 @@ while [ $# -gt 0 ]; do
         --prefix) PREFIX="$2"; shift 2 ;;
         --bin-dir) BIN_DIR="$2"; shift 2 ;;
         --no-dcc) DCC=0; shift ;;
+        --dcc) DCC_NAMES=$(printf '%s' "$2" | tr ',' ' '); shift 2 ;;
         --studio) STUDIO="$2"; shift 2 ;;
         --uninstall) UNINSTALL=1; shift ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
         *) echo "install.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -81,7 +84,14 @@ if [ -n "$STUDIO" ]; then
     "$PREFIX/bin/tik" defaults set --studio "$STUDIO"
 fi
 if [ "$DCC" = 1 ]; then
-    "$PREFIX/bin/tik" dcc install --all || echo "Some DCCs could not be set up; see above."
+    if [ -n "$DCC_NAMES" ]; then
+        # shellcheck disable=SC2086
+        "$PREFIX/bin/tik" dcc install $DCC_NAMES || echo "Some DCCs could not be set up; see above."
+    elif [ -t 0 ]; then
+        "$PREFIX/bin/tik" dcc install --pick || echo "Some DCCs could not be set up; see above."
+    else
+        "$PREFIX/bin/tik" dcc install --all || echo "Some DCCs could not be set up; see above."
+    fi
 fi
 
 case ":$PATH:" in

@@ -15,9 +15,10 @@ import sys
 from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QWidget
 
-__all__ = ["set_owner"]
+__all__ = ["clear_owner", "set_owner"]
 
 _GWLP_HWNDPARENT = -8
+_GA_ROOT = 2
 _SWP_NOSIZE = 0x0001
 _SWP_NOMOVE = 0x0002
 _SWP_NOACTIVATE = 0x0010
@@ -44,6 +45,18 @@ def set_owner(widget: QWidget, owner: int | None) -> bool:
     return True
 
 
+def clear_owner(widget: QWidget) -> None:
+    """Undo :func:`set_owner`: the hub stands on its own again (the DCC it launched has
+    closed)."""
+    if sys.platform == "win32":
+        _set_owner_windows(int(widget.winId()), 0)
+        return
+    handle = widget.windowHandle()
+    if handle is not None:
+        handle.setTransientParent(None)
+    widget._tik_owner_window = None
+
+
 def _set_owner_windows(hwnd: int, owner: int) -> bool:
     import ctypes
     from ctypes import wintypes
@@ -51,8 +64,16 @@ def _set_owner_windows(hwnd: int, owner: int) -> bool:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.IsWindow.argtypes = [wintypes.HWND]
     user32.IsWindow.restype = wintypes.BOOL
-    if not hwnd or not user32.IsWindow(owner):
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    if not hwnd:
         return False
+    if owner:
+        if not user32.IsWindow(owner):
+            return False
+        # Own by the DCC's top-level window: a handle inside it (Houdini's main window can
+        # sit in a native frame) would leave the hub behind the frame.
+        owner = user32.GetAncestor(owner, _GA_ROOT) or owner
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         setter = user32.SetWindowLongPtrW
         setter.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
