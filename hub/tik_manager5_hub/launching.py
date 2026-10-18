@@ -248,8 +248,10 @@ class LaunchActions:
         self._launched = process
         self.attach_dcc()
         # Its windows own the hub, as they do a hub opened from its menu: the hub stays in
-        # front of the DCC however the artist clicks around it.
-        self.own_by_dcc()
+        # front of the DCC however the artist clicks around it. An owned window outlives an
+        # owner in another process, so the hub stays when the DCC closes.
+        if self.own_by_dcc():
+            self.bring_to_front()
         if root:
             self.open_project(root)
         self.set_status(f"Attached to {name}")
