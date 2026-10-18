@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QMovie, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
@@ -31,7 +31,7 @@ from tik_manager5_hub.dccs import display_name, has_scene_for, normalise_dcc
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.access_gate import live_action_text
 from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
-from tik_manager5_hub.views.thumbnail_tools import is_animated
+from tik_manager5_hub.views.thumbnail_tools import PICKABLE, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["DetailsPanel", "ThumbPreview", "issue_badge", "parse_ratio"]
@@ -50,9 +50,18 @@ def parse_ratio(text: Any) -> float | None:
 
 class ThumbPreview(QLabel):
     """The big thumbnail: letterboxed in a frame of the project's display ratio (TM5-151),
-    an animated GIF or WebP plays while the mouse is over it, a click opens the lightbox."""
+    an animated GIF or WebP plays while the mouse is over it, a click opens the lightbox.
+
+    TM4 kept its thumbnail options on the image itself; so does this. While the mouse is
+    over it, buttons along its bottom edge re-take it from the DCC's view, snapshot a
+    screen region or use a file; right-click gives the same and more; an image, GIF or
+    WebP file dropped on it becomes the thumbnail."""
 
     clicked = Signal()
+    #: Right-click, at this global position.
+    menu_requested = Signal(QPoint)
+    #: Replace the thumbnail: (source, path); path is a dropped file, else "".
+    replace_requested = Signal(str, str)
 
     def __init__(self, path: str | None, fallback: str, ratio: float | None):
         super().__init__(fallback)
@@ -73,8 +82,45 @@ class ThumbPreview(QLabel):
             self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(1)  # the image scales down with a narrow panel
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Click or press Space for the full view")
+        self.setToolTip("Click or press Space for the full view. Right-click to replace it.")
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(
+            lambda pos: self.menu_requested.emit(self.mapToGlobal(pos))
+        )
         set_role(self, "thumb")
+        #: The buttons shown while the mouse is over it; empty when it cannot be replaced.
+        self.tools = QWidget(self)
+        self.tools.setObjectName("thumbTools")
+        self.tools.setStyleSheet(TOOL_STYLE)
+        row = QHBoxLayout(self.tools)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.buttons: dict[str, QPushButton] = {}
+        self.tools.hide()
+
+    def set_replace_tools(self, tools: list[tuple[str, str, str]]) -> None:
+        """The hover buttons, as ``(source, text, tooltip)``; none turns replacing off
+        here, drops included."""
+        row = self.tools.layout()
+        for source, text, tip in tools:
+            button = QPushButton(text, self.tools)
+            button.setToolTip(tip)
+            button.setCursor(Qt.CursorShape.ArrowCursor)
+            button.clicked.connect(lambda _c=False, s=source: self.replace_requested.emit(s, ""))
+            row.addWidget(button)
+            self.buttons[source] = button
+        self.tools.adjustSize()
+        self.setAcceptDrops(bool(tools))
+        self._place_tools()
+
+    def _place_tools(self) -> None:
+        hint = self.tools.sizeHint()
+        self.tools.resize(hint)
+        self.tools.move(self.width() - hint.width() - 8, self.height() - hint.height() - 8)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._place_tools()
 
     def set_image(self, pixmap) -> None:
         if pixmap is not None:
@@ -113,6 +159,10 @@ class ThumbPreview(QLabel):
 
     def enterEvent(self, event) -> None:  # noqa: N802
         super().enterEvent(event)
+        if self.buttons:
+            self._place_tools()
+            self.tools.show()
+            self.tools.raise_()
         if self.movie is None and is_animated(self.path):
             self.movie = QMovie(self.path, parent=self)
             self.movie.frameChanged.connect(lambda _n: self.update())
@@ -120,6 +170,7 @@ class ThumbPreview(QLabel):
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
+        self.tools.hide()
         if self.movie is not None:
             self.movie.stop()
             self.movie.deleteLater()
@@ -129,6 +180,44 @@ class ThumbPreview(QLabel):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
+
+    # -- drops: an image file becomes the thumbnail --------------------------------------
+
+    @staticmethod
+    def dropped_image(mime) -> str:
+        """The one local image file in a drag, else ""."""
+        urls = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] if mime.hasUrls() else []
+        if len(urls) == 1 and urls[0].lower().endswith(PICKABLE):
+            return urls[0]
+        return ""
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if self.dropped_image(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        path = self.dropped_image(event.mimeData())
+        if not path:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.replace_requested.emit("file", path)
+
+
+#: The hover buttons: pills that read on any image, light or dark.
+TOOL_STYLE = """
+#thumbTools QPushButton {
+    background: rgba(12, 14, 18, 200); color: white; border: 1px solid rgba(255,255,255,50);
+    border-radius: 11px; padding: 4px 11px; margin: 0; min-width: 0; min-height: 0;
+    font-size: 12px;
+}
+#thumbTools QPushButton:hover { background: rgba(12, 14, 18, 235); border-color: #ff8a00; }
+"""
 
 
 def _breakable_path(path: str) -> str:
@@ -195,6 +284,10 @@ class DetailsPanel(QFrame):
     view_requested = Signal(str)
     #: The lightbox on the shown version's thumbnail (TM5-151).
     thumbnail_requested = Signal(object)
+    #: The thumbnail's right-click menu: (version, global position).
+    thumbnail_menu_requested = Signal(object, QPoint)
+    #: Replace the shown version's thumbnail: (version, source, dropped file or "").
+    thumbnail_replace_requested = Signal(object, str, str)
     #: Fix or Select a quick check's finding in the attached DCC: (version, plugin,
     #: "fix" or "select") (TM5-108).
     check_requested = Signal(object, str, str)
@@ -247,10 +340,27 @@ class DetailsPanel(QFrame):
             fallback = f"{version['card']}\n{fallback}"
         preview = ThumbPreview(path, fallback, self.display_ratio)
         preview.clicked.connect(lambda: self.thumbnail_requested.emit(version))
+        preview.menu_requested.connect(lambda pos: self.thumbnail_menu_requested.emit(version, pos))
+        if not version.get("deleted"):
+            preview.set_replace_tools(self.thumbnail_tools())
+        preview.replace_requested.connect(
+            lambda source, path: self.thumbnail_replace_requested.emit(version, source, path)
+        )
         self._preview_label, self._preview_path = preview, path
         self._set_preview(thumbnails().get(path, PREVIEW_W * 2, PREVIEW_H * 2, fit=True))
         self.body.addWidget(preview)
         self.body.addSpacing(8)
+
+    def thumbnail_tools(self) -> list[tuple[str, str, str]]:
+        """The thumbnail's hover buttons: re-take from the attached DCC's view when it has
+        one, a screen region, a file."""
+        tools = []
+        if (self.dcc or {}).get("can_capture_thumbnail"):
+            name = display_name(self.dcc.get("name"))
+            tools.append(("viewport", "Re-take", f"Re-take the thumbnail from the {name} view"))
+        tools.append(("screen", "Region", "Snapshot a region of the screen"))
+        tools.append(("file", "File", "Use an image, GIF or WebP file (or drop one here)"))
+        return tools
 
     def _set_preview(self, pixmap) -> None:
         if pixmap is not None and self._preview_label is not None:

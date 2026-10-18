@@ -7,9 +7,11 @@ device pixel ratio, so a HiDPI screen gives a sharp image. ``prepare_image`` tur
 image Qt reads into what a thumbnail is: animated GIF and WebP stay as they are, the rest
 becomes a real JPEG no larger than ``MAX_SIDE`` (TM4 wrote PNG bytes into ``.jpg`` files).
 
-``Lightbox`` is the full view on Space or a click: aspect ratio kept, the mouse wheel
-zooms, dragging pans, the arrow keys step through the versions, Esc or a click closes
-it. GIF and WebP play. A caption says which version, who captured the image and when.
+``Lightbox`` is the full view on Space or a click: borderless and full-frame as TM4's,
+over the screen the hub is on, the image fitted with its aspect ratio kept. The mouse
+wheel zooms, dragging pans, the arrow keys step through the versions, Esc or a click
+closes it. GIF and WebP play. A caption says which version, who captured the image and
+when.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QEventLoop, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEventLoop, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -37,15 +39,25 @@ from PySide6.QtWidgets import (
     QGraphicsPixmapItem,
     QGraphicsScene,
     QGraphicsView,
+    QHBoxLayout,
     QLabel,
     QVBoxLayout,
     QWidget,
 )
 
-from tik_manager5_hub.theme import set_role
+__all__ = [
+    "PICKABLE",
+    "Lightbox",
+    "RegionGrabber",
+    "clipboard_file",
+    "clipboard_image",
+    "grab_region",
+    "is_animated",
+    "prepare_image",
+]
 
-__all__ = ["Lightbox", "RegionGrabber", "grab_region", "is_animated", "prepare_image"]
-
+#: Image files a thumbnail can be made from: anything else Qt reads becomes a JPEG.
+PICKABLE = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".tga")
 #: Animated formats kept as they are (the hub plays them on hover and in the lightbox).
 ANIMATED = (".gif", ".webp")
 #: A thumbnail made from a big image is scaled to fit this square.
@@ -57,6 +69,18 @@ def is_animated(path: str | None) -> bool:
         return False
     reader = QImageReader(path)
     return reader.supportsAnimation() and reader.imageCount() != 1
+
+
+def clipboard_file() -> str:
+    """The one image file copied to the clipboard (a GIF stays animated), else ""."""
+    mime = QGuiApplication.clipboard().mimeData()
+    files = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] if mime else []
+    return files[0] if len(files) == 1 and files[0].lower().endswith(PICKABLE) else ""
+
+
+def clipboard_image() -> QImage:
+    """The picture on the clipboard (a null image when there is none)."""
+    return QGuiApplication.clipboard().image()
 
 
 def save_jpeg(image: QImage, folder: str | None = None, size: tuple[int, int] | None = None) -> str:
@@ -214,7 +238,10 @@ class _View(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setStyleSheet("background: #0b0b0d; border: none;")
+        self.setFrameShape(QGraphicsView.Shape.NoFrame)
+        # The lightbox paints the backdrop; the view only draws the image over it.
+        self.setStyleSheet("background: transparent; border: none;")
+        self.viewport().setAutoFillBackground(False)
         self.zoom = 1.0
         self._pressed: QPoint | None = None
 
@@ -236,9 +263,19 @@ class _View(QGraphicsView):
                 self.clicked.emit()
 
 
+#: The share of the screen a fitted image fills, as TM4's lightbox.
+FILL = 0.9
+#: The dimmed backdrop behind the image.
+BACKDROP = QColor(6, 7, 9, 232)
+
+
 class Lightbox(QDialog):
     """The full view of one thumbnail among ``items`` (``{path, title}``); ``describe(item)``
-    gives the caption (who captured it and when), read when an item is shown."""
+    gives the caption (who captured it and when), read when an item is shown.
+
+    Borderless and full-frame, as TM4's: it covers the screen the hub is on with a dimmed
+    backdrop and the image fitted in the middle, scaled up when the thumbnail is small.
+    It is a child of the hub's window, so it stays above the DCC the hub is parented to."""
 
     def __init__(
         self,
@@ -247,16 +284,26 @@ class Lightbox(QDialog):
         describe: Callable[[dict[str, Any]], str] | None = None,
         parent: QWidget | None = None,
     ):
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setModal(True)
         self.setWindowTitle("Thumbnail")
         self.items = items
         self.index = max(0, min(index, len(items) - 1))
         self.describe = describe
         self.movie: QMovie | None = None
-        self.resize(1100, 720)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(28, 18, 28, 22)
+        layout.setSpacing(10)
+        top = QHBoxLayout()
+        self.title = QLabel("")
+        self.title.setStyleSheet("color: white; font-size: 15px; font-weight: 600;")
+        top.addWidget(self.title)
+        top.addStretch(1)
+        self.hint = QLabel("")
+        self.hint.setStyleSheet("color: rgba(255, 255, 255, 150);")
+        top.addWidget(self.hint)
+        layout.addLayout(top)
         self.scene = QGraphicsScene(self)
         self.view = _View(self.scene)
         self.view.clicked.connect(self.accept)
@@ -266,10 +313,23 @@ class Lightbox(QDialog):
         layout.addWidget(self.view, 1)
         self.caption = QLabel("")
         self.caption.setWordWrap(True)
-        self.caption.setContentsMargins(14, 8, 14, 10)
-        set_role(self.caption, "muted")
+        self.caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.caption.setStyleSheet("color: rgba(255, 255, 255, 190);")
         layout.addWidget(self.caption)
+        self.setGeometry(self._screen_rect(parent))
         self.show_item(self.index)
+
+    @staticmethod
+    def _screen_rect(parent: QWidget | None) -> QRect:
+        """The whole screen the hub is on (else the one under the cursor)."""
+        screen = parent.window().screen() if parent is not None else None
+        screen = screen or QGuiApplication.screenAt(QCursor.pos())
+        screen = screen or QGuiApplication.primaryScreen()
+        return screen.geometry() if screen is not None else QRect(0, 0, 1280, 800)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt's name
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), BACKDROP)
 
     def current(self) -> dict[str, Any]:
         return self.items[self.index]
@@ -293,11 +353,11 @@ class Lightbox(QDialog):
             pixmap = QPixmap(path)
         self.item.setPixmap(pixmap)
         self.scene.setSceneRect(self.item.boundingRect())
-        self.view.resetTransform()
         self.view.zoom = 1.0
         self._fit()
         title = str(item.get("title") or "")
         where = f"  ({self.index + 1} of {len(self.items)})" if len(self.items) > 1 else ""
+        self.title.setText(title + where)
         about = ""
         if self.describe is not None:
             try:
@@ -308,18 +368,38 @@ class Lightbox(QDialog):
             about = "No thumbnail." + (f" {about}" if about else "")
         size = f"{pixmap.width()} x {pixmap.height()}" if not pixmap.isNull() else ""
         self.caption.setText("  ·  ".join(t for t in (title + where, about, size) if t))
+        steps = "  ·  ← → versions" if len(self.items) > 1 else ""
+        self.hint.setText(f"Click or Esc to close{steps}  ·  wheel zooms")
         self.setWindowTitle(title or "Thumbnail")
 
     def _fit(self) -> None:
-        if not self.item.pixmap().isNull():
-            self.view.fitInView(self.item, Qt.AspectRatioMode.KeepAspectRatio)
-            if self.view.transform().m11() > 1.0:  # never blow a small image up
-                self.view.resetTransform()
+        """The whole image in the middle, filling ``FILL`` of the view: a small thumbnail
+        is scaled up, as TM4's lightbox did."""
+        self.view.resetTransform()
+        if self.item.pixmap().isNull():
+            return
+        size = self.item.boundingRect().size()
+        room = self.view.viewport().size()
+        if size.width() <= 0 or size.height() <= 0 or room.width() <= 1:
+            return
+        scale = FILL * min(room.width() / size.width(), room.height() / size.height())
+        self.view.scale(scale, scale)
+        self.view.centerOn(self.item)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         if self.view.zoom == 1.0:
             self._fit()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.activateWindow()
+        self.setFocus()
+        self._fit()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - a click on the backdrop
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.accept()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         key = event.key()
@@ -327,10 +407,7 @@ class Lightbox(QDialog):
             self.show_item(self.index + 1)
         elif key in (Qt.Key.Key_Left, Qt.Key.Key_Up):
             self.show_item(self.index - 1)
-        elif key in (Qt.Key.Key_Space, Qt.Key.Key_Escape):
+        elif key in (Qt.Key.Key_Space, Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.accept()
         else:
             super().keyPressEvent(event)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(1100, 720)

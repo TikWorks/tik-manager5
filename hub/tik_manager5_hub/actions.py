@@ -13,7 +13,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QPoint, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -52,7 +52,15 @@ from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.preflight_dialog import PreflightDialog, run_preflight
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.publish_window import PublishWindow
-from tik_manager5_hub.views.thumbnail_tools import Lightbox, grab_region, prepare_image, save_jpeg
+from tik_manager5_hub.views.thumbnail_tools import (
+    PICKABLE,
+    Lightbox,
+    clipboard_file,
+    clipboard_image,
+    grab_region,
+    prepare_image,
+    save_jpeg,
+)
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
 from tik_manager5_hub.workers import POLL_MS, Poller
 
@@ -900,15 +908,41 @@ class VersionActions:
         menu.addAction("View Thumbnail", lambda: self.view_thumbnail(version))
         replace = menu.addMenu("Replace Thumbnail")
         replace.setEnabled(not version.get("deleted"))
+        self.add_replace_thumbnail(replace, version)
+
+    def add_replace_thumbnail(self: MainWindow, menu: QMenu, version: dict[str, Any]) -> None:
+        """Every way to replace a thumbnail. Re-take shows even without a DCC, greyed,
+        so the artist learns it is there."""
+        menu.setToolTipsVisible(True)
         if self.can_capture_thumbnail():
             name = display_name(self.api.dcc.get("name"))
-            replace.addAction(
-                f"From the {name} View", lambda: self.replace_thumbnail(version, "viewport")
+            menu.addAction(
+                f"Re-take from the {name} View", lambda: self.replace_thumbnail(version, "viewport")
             )
-        replace.addAction(
-            "From a Screen Region...", lambda: self.replace_thumbnail(version, "screen")
+        else:
+            retake = menu.addAction("Re-take from the DCC View")
+            retake.setEnabled(False)
+            retake.setToolTip("Open the hub from Maya, Houdini or another DCC to capture its view")
+        menu.addAction(
+            "Snapshot a Screen Region...", lambda: self.replace_thumbnail(version, "screen")
         )
-        replace.addAction("From a File...", lambda: self.replace_thumbnail(version, "file"))
+        menu.addAction(
+            "Use an Image or GIF File...", lambda: self.replace_thumbnail(version, "file")
+        )
+        paste = menu.addAction("Paste Image", lambda: self.replace_thumbnail(version, "clipboard"))
+        paste.setEnabled(bool(clipboard_file()) or not clipboard_image().isNull())
+
+    def thumbnail_menu(self: MainWindow, version: dict[str, Any]) -> QMenu:
+        """The right-click menu on the details' thumbnail."""
+        menu = QMenu(self)
+        menu.addAction("View Full Frame", lambda: self.view_thumbnail(version))
+        if not version.get("deleted"):
+            menu.addSeparator()
+            self.add_replace_thumbnail(menu, version)
+        return menu
+
+    def show_thumbnail_menu(self: MainWindow, version: dict[str, Any], at: QPoint) -> None:
+        self.thumbnail_menu(version).exec(at)
 
     def thumbnail_caption(self: MainWindow, version: dict[str, Any]) -> str:
         """Who captured the shown thumbnail, when and how."""
@@ -918,6 +952,7 @@ class VersionActions:
             "viewport": "from the view",
             "screen": "from a screen region",
             "file": "from a file",
+            "clipboard": "pasted",
         }
         try:
             found = self.api.call("records.thumbnails", record_id=version["id"])["thumbnails"]
@@ -957,30 +992,38 @@ class VersionActions:
         box.exec()
         return box
 
-    def replace_thumbnail(self: MainWindow, version: dict[str, Any], source: str) -> bool:
-        """TM4's Replace Thumbnail: from the DCC's view, a screen region or a file. The old
-        image is kept; the new one is copied in beside it."""
+    def replace_thumbnail(
+        self: MainWindow, version: dict[str, Any], source: str, path: str = ""
+    ) -> bool:
+        """TM4's Replace Thumbnail: from the DCC's view, a screen region, a file (``path``
+        when one was dropped, else picked) or the clipboard. The old image is kept; the
+        new one is copied in beside it."""
         temporary = None
+        if source == "clipboard" and clipboard_file():
+            path = clipboard_file()  # a copied file, kept as it is (an animated GIF plays)
         try:
             if source == "viewport":
                 _ok(self.api.call("dcc.capture_thumbnail", record_id=version["id"]))
             else:
-                if source == "screen":
-                    image = grab_region(self.window())
+                if source == "screen" or (source == "clipboard" and not path):
+                    image = grab_region(self.window()) if source == "screen" else clipboard_image()
                     if image is None or image.isNull():
+                        if source == "clipboard":
+                            self.set_status("There is no image on the clipboard", error=True)
                         return False
                     path = temporary = save_jpeg(image, size=self.thumbnail_size)
                 else:
-                    chosen, _filter = QFileDialog.getOpenFileName(
-                        self,
-                        "Replace the thumbnail with",
-                        "",
-                        "Images (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.tif *.tiff *.tga)",
-                    )
-                    if not chosen:
+                    if not path:
+                        path, _filter = QFileDialog.getOpenFileName(
+                            self,
+                            "Replace the thumbnail with",
+                            "",
+                            "Images and GIFs (" + " ".join(f"*{ext}" for ext in PICKABLE) + ")",
+                        )
+                    if not path:
                         return False
                     try:
-                        path, made = prepare_image(chosen, self.thumbnail_size)
+                        path, made = prepare_image(path, self.thumbnail_size)
                     except ValueError as exc:
                         self.set_status(str(exc), error=True)
                         return False

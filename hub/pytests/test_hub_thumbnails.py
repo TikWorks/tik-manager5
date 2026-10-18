@@ -18,6 +18,19 @@ def _png(path, width=320, height=100, color="red"):
     return str(path)
 
 
+def _gif(path):
+    """A 1 x 1 animated GIF of two frames (Qt cannot write GIFs)."""
+    head = b"GIF89a" + bytes([1, 0, 1, 0, 0x80, 0, 0]) + bytes([0, 0, 0, 255, 255, 255])
+    loop = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"
+
+    def frame(data):
+        image = b"\x2c" + bytes([0, 0, 0, 0, 1, 0, 1, 0, 0]) + bytes([2, 2]) + data + b"\x00"
+        return b"\x21\xf9\x04\x00\x0a\x00\x00\x00" + image
+
+    path.write_bytes(head + loop + frame(b"\x44\x01") + frame(b"\x4c\x01") + b"\x3b")
+    return str(path)
+
+
 def _show_anim(window, info):
     window.reveal(info["anim_category_id"], info["anim_work_id"])
     window.settle()
@@ -34,7 +47,14 @@ def test_replace_from_a_file_and_a_screen_region(window, project, monkeypatch, t
     menu = _actions(window.build_version_menu(version))
     assert "View Thumbnail" in menu
     replace = _actions(menu["Replace Thumbnail"].menu())
-    assert list(replace) == ["From a Screen Region...", "From a File..."]  # no DCC here
+    assert list(replace) == [
+        "Re-take from the DCC View",
+        "Snapshot a Screen Region...",
+        "Use an Image or GIF File...",
+        "Paste Image",
+    ]
+    # No DCC here: re-take shows, greyed, so the artist knows it exists.
+    assert not replace["Re-take from the DCC View"].isEnabled()
 
     picked = _png(tmp_path / "board.bmp")
     monkeypatch.setattr(actions.QFileDialog, "getOpenFileName", lambda *a, **k: (picked, ""))
@@ -134,3 +154,102 @@ def test_file_works_show_their_image_or_a_type_card(window, project, dialogs, tm
     brief = window.works_panel.selected_version()
     assert brief["thumb"] is None and brief["card"] == "TXT"
     assert window.details._preview_label.text() == "TXT\nv001"
+
+
+def test_the_details_thumbnail_carries_its_own_options(window, project, monkeypatch, tmp_path):
+    """TM4 kept the options on the thumbnail: hover buttons, a right-click menu, drops."""
+    from PySide6.QtCore import QMimeData, QUrl
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    version = _show_anim(window, info)
+    preview = window.details._preview_label
+    assert list(preview.buttons) == ["screen", "file"]  # no DCC: no Re-take button
+    assert preview.acceptDrops()
+    menu = _actions(window.thumbnail_menu(version))
+    assert list(menu)[0] == "View Full Frame"
+    assert "Snapshot a Screen Region..." in menu and "Use an Image or GIF File..." in menu
+
+    # An animated GIF dropped on it becomes the thumbnail, as it is.
+    gif = _gif(tmp_path / "turntable.gif")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(gif)])
+    assert preview.dropped_image(mime) == gif
+    mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "notes.txt"))])
+    assert preview.dropped_image(mime) == ""
+    preview.replace_requested.emit("file", gif)
+    window.settle()
+    version = window.works_panel.selected_version()
+    assert version["thumb"].endswith(".gif")
+    assert window.thumbnail_caption(version).startswith("from a file, by ")
+
+    # It plays while the mouse is over its row in the versions list.
+    panel = window.works_panel
+    panel.play_thumbnail(version["thumb"])
+    playing = panel.versions.itemDelegate().playing
+    assert playing is not None and playing[0] == version["thumb"]
+    panel.play_thumbnail(None)
+    assert panel.versions.itemDelegate().playing is None
+    panel.play_thumbnail(_png(tmp_path / "still.png"))  # a still image never plays
+    assert panel.versions.itemDelegate().playing is None
+
+    # A deleted version shows its thumbnail but offers no way to replace it.
+    window.details._preview({**version, "deleted": True})
+    assert window.details._preview_label.buttons == {}
+
+
+def test_paste_an_image_from_the_clipboard(window, project, tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QGuiApplication
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    version = _show_anim(window, info)
+    picture = QImage(64, 32, QImage.Format.Format_RGB32)
+    picture.fill(QColor("orange"))
+    QGuiApplication.clipboard().setImage(picture)
+    assert _actions(window.thumbnail_menu(version))["Paste Image"].isEnabled()
+    assert window.replace_thumbnail(version, "clipboard")
+    window.settle()
+    version = window.works_panel.selected_version()
+    assert QImage(version["thumb"]).width() == 64
+    assert window.thumbnail_caption(version).startswith("pasted, by ")
+
+    # A copied GIF file is pasted as it is, still animated.
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(_gif(tmp_path / "loop.gif"))])
+    QGuiApplication.clipboard().setMimeData(mime)
+    assert window.replace_thumbnail(version, "clipboard")
+    window.settle()
+    assert window.works_panel.selected_version()["thumb"].endswith(".gif")
+
+    QGuiApplication.clipboard().clear()
+    assert not _actions(window.thumbnail_menu(version))["Paste Image"].isEnabled()
+    assert not window.replace_thumbnail(version, "clipboard")
+
+
+def test_the_lightbox_is_borderless_and_full_frame(window, project, monkeypatch):
+    from tik_manager5_hub.views.thumbnail_tools import FILL, Lightbox
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    version = _show_anim(window, info)
+    monkeypatch.setattr(Lightbox, "exec", lambda self: 0)
+    box = window.view_thumbnail(version)
+    assert box.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert box.parent() is window  # stays above the DCC the hub is parented to
+    assert box.geometry() == window.screen().geometry()
+    box.show()
+    box._fit()
+    # A small thumbnail is scaled up to fill the frame, aspect ratio kept.
+    room = box.view.viewport().size()
+    shown = box.view.mapFromScene(box.item.boundingRect()).boundingRect()
+    assert shown.width() >= FILL * room.width() - 2 or shown.height() >= FILL * room.height() - 2
+    assert "Esc" in box.hint.text()
+    box.keyPressEvent(
+        QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    )
+    assert box.result() == box.DialogCode.Accepted

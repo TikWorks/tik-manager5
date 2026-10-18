@@ -147,9 +147,12 @@ def test_replace_a_thumbnail_from_the_maya_view(maya_window, dialogs):
     version = window.works_panel.selected_version()
     menu = {a.text(): a for a in window.build_version_menu(version).actions() if a.text()}
     replace = [a.text() for a in menu["Replace Thumbnail"].menu().actions()]
-    assert replace[0] == "From the Maya View"
+    assert replace[0] == "Re-take from the Maya View"
+    # The thumbnail itself offers Re-take while the mouse is over it.
+    preview = window.details._preview_label
+    assert list(preview.buttons) == ["viewport", "screen", "file"]
     before = version["thumb"]
-    assert window.replace_thumbnail(version, "viewport")
+    preview.buttons["viewport"].click()
     window.settle()
     after = window.works_panel.selected_version()["thumb"]
     assert after != before and "_thumbnail_" in after

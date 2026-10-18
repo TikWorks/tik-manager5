@@ -404,6 +404,8 @@ class MainWindow(
         self.details.snapshot_requested.connect(self.publish_snapshot)
         self.details.view_requested.connect(self.view_file)
         self.details.thumbnail_requested.connect(self.view_thumbnail)
+        self.details.thumbnail_menu_requested.connect(self.show_thumbnail_menu)
+        self.details.thumbnail_replace_requested.connect(self.replace_thumbnail)
         self.details.check_requested.connect(self.run_quick_check)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.
         space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
