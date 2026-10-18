@@ -75,7 +75,9 @@ def clipboard_file() -> str:
     """The one image file copied to the clipboard (a GIF stays animated), else ""."""
     mime = QGuiApplication.clipboard().mimeData()
     files = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] if mime else []
-    return files[0] if len(files) == 1 and files[0].lower().endswith(PICKABLE) else ""
+    if len(files) == 1 and files[0].lower().endswith(PICKABLE):
+        return os.path.normpath(files[0])
+    return ""
 
 
 def clipboard_image() -> QImage:
@@ -206,24 +208,38 @@ class RegionGrabber(QWidget):
 
 
 def grab_region(window: QWidget | None = None) -> QImage | None:
-    """TM4's screen region snapshot. The hub's window steps aside while the screen under
-    the cursor is captured, then the artist drags over the frozen image."""
+    """TM4's screen region snapshot, on every monitor: the hub's window steps aside, each
+    screen is frozen and dimmed, and the artist drags over whichever one holds the shot.
+    The hub comes back to the front afterwards."""
     if window is not None:
         window.hide()
     loop = QEventLoop()
     QTimer.singleShot(250, loop.quit)  # let the window manager redraw what was under it
     loop.exec()
-    screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-    shot = screen.grabWindow(0)
-    grabber = RegionGrabber(shot, screen.geometry())
-    grabber.finished.connect(loop.quit)
-    grabber.show()
-    grabber.activateWindow()
+    screens = QGuiApplication.screens() or [QGuiApplication.primaryScreen()]
+    grabbers = [RegionGrabber(s.grabWindow(0), s.geometry()) for s in screens if s is not None]
+    chosen: list[QImage | None] = [None]
+
+    def done(grabber: RegionGrabber) -> None:
+        chosen[0] = grabber.chosen
+        loop.quit()
+
+    for grabber in grabbers:
+        grabber.finished.connect(lambda g=grabber: done(g))
+        grabber.show()
+    under = QGuiApplication.screenAt(QCursor.pos())
+    first = next((g for g, s in zip(grabbers, screens) if s is under), grabbers[0])
+    first.activateWindow()
     loop.exec()
+    for grabber in grabbers:
+        grabber.blockSignals(True)
+        grabber.close()
+        grabber.deleteLater()
     if window is not None:
         window.show()
         window.raise_()
-    return grabber.chosen
+        window.activateWindow()
+    return chosen[0]
 
 
 class _View(QGraphicsView):

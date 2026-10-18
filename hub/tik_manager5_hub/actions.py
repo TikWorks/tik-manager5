@@ -13,7 +13,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QPoint, Qt, QUrl
+from PySide6.QtCore import QPoint, QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -992,6 +992,14 @@ class VersionActions:
         box.exec()
         return box
 
+    def thumbnail_folder(self: MainWindow) -> str:
+        """Where the file picker opens: the folder last picked from, else Pictures. Never
+        the hub's working folder, which inside a DCC is the DCC's install folder."""
+        if self._thumbnail_folder:
+            return self._thumbnail_folder
+        pictures = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+        return pictures or os.path.expanduser("~")
+
     def replace_thumbnail(
         self: MainWindow, version: dict[str, Any], source: str, path: str = ""
     ) -> bool:
@@ -1017,11 +1025,12 @@ class VersionActions:
                         path, _filter = QFileDialog.getOpenFileName(
                             self,
                             "Replace the thumbnail with",
-                            "",
+                            self.thumbnail_folder(),
                             "Images and GIFs (" + " ".join(f"*{ext}" for ext in PICKABLE) + ")",
                         )
                     if not path:
                         return False
+                    self._thumbnail_folder = os.path.dirname(path)
                     try:
                         path, made = prepare_image(path, self.thumbnail_size)
                     except ValueError as exc:

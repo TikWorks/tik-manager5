@@ -142,6 +142,8 @@ class MainWindow(
         install_wheel_guard()  # TM5-165: the wheel never changes an unfocused field
         #: Settings > Preview > Thumbnail resolution: a replaced thumbnail fits in it.
         self.thumbnail_size: tuple[int, int] | None = None
+        #: The folder a thumbnail file was last picked from, where the picker opens next.
+        self._thumbnail_folder = ""
         self.api = api
         self.settings = settings
         self.background = background or Background()

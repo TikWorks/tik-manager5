@@ -3,6 +3,8 @@ letterboxing, and type cards for file works."""
 
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QPixmap
 
@@ -57,8 +59,16 @@ def test_replace_from_a_file_and_a_screen_region(window, project, monkeypatch, t
     assert not replace["Re-take from the DCC View"].isEnabled()
 
     picked = _png(tmp_path / "board.bmp")
-    monkeypatch.setattr(actions.QFileDialog, "getOpenFileName", lambda *a, **k: (picked, ""))
+    started = []
+
+    def pick(_parent, _title, folder, _filter):
+        started.append(folder)
+        return picked, ""
+
+    monkeypatch.setattr(actions.QFileDialog, "getOpenFileName", pick)
     assert window.replace_thumbnail(version, "file")
+    # The next pick starts where this one was found, never in the DCC's install folder.
+    assert window.thumbnail_folder() == str(tmp_path)
     window.settle()
     version = window.works_panel.selected_version()
     assert version["thumb"].endswith(".jpg") and "_thumbnail_" in version["thumb"]
@@ -175,7 +185,7 @@ def test_the_details_thumbnail_carries_its_own_options(window, project, monkeypa
     gif = _gif(tmp_path / "turntable.gif")
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(gif)])
-    assert preview.dropped_image(mime) == gif
+    assert preview.dropped_image(mime) == os.path.normpath(gif)  # backslashes on Windows
     mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "notes.txt"))])
     assert preview.dropped_image(mime) == ""
     preview.replace_requested.emit("file", gif)
@@ -253,3 +263,28 @@ def test_the_lightbox_is_borderless_and_full_frame(window, project, monkeypatch)
         QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
     )
     assert box.result() == box.DialogCode.Accepted
+
+
+def test_grab_region_offers_every_screen_and_returns_the_hub(qtbot, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QWidget
+
+    from tik_manager5_hub.views import thumbnail_tools
+    from tik_manager5_hub.views.thumbnail_tools import RegionGrabber, grab_region
+
+    shown = []
+    region = QImage(30, 20, QImage.Format.Format_RGB32)
+
+    def show(self):
+        shown.append(self)
+        if len(shown) == 1:  # the artist drags on the first screen
+            QTimer.singleShot(0, lambda: self.finish(region))
+
+    monkeypatch.setattr(RegionGrabber, "show", show)
+    hub = QWidget()
+    qtbot.addWidget(hub)
+    hub.show()
+    image = grab_region(hub)
+    assert image is region
+    assert len(shown) == len(thumbnail_tools.QGuiApplication.screens())
+    assert hub.isVisible()

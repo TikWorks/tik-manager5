@@ -188,7 +188,7 @@ class ThumbPreview(QLabel):
         """The one local image file in a drag, else ""."""
         urls = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] if mime.hasUrls() else []
         if len(urls) == 1 and urls[0].lower().endswith(PICKABLE):
-            return urls[0]
+            return os.path.normpath(urls[0])
         return ""
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
