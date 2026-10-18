@@ -1,7 +1,7 @@
 #!/bin/sh
 # Double-click after dragging Tik Manager to Applications (or run it in Terminal):
-# installs the Tik Manager menu into every Maya, Houdini, Nuke and Blender found, and puts
-# `tik` in ~/.local/bin. No network, no admin rights.
+# lists the DCCs found and asks which get the Tik Manager menu, and puts `tik` in
+# ~/.local/bin. No network, no admin rights.
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 TIK=""
 for candidate in \
@@ -20,6 +20,6 @@ fi
 mkdir -p "$HOME/.local/bin"
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$TIK" > "$HOME/.local/bin/tik"
 chmod 755 "$HOME/.local/bin/tik"
-"$TIK" dcc install --all
+"$TIK" dcc install --pick
 echo
 echo "Done. Restart your DCCs to see the Tik Manager menu. You can close this window."

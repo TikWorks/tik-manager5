@@ -20,15 +20,18 @@ integration and the hub. You do not need to install Python or Qt first.
 | Mac with an Intel processor | `TikManager5-<version>-osx-x64.dmg` |
 | Linux, 64-bit (x86-64) | `tik-manager5-<version>-linux-x64.tar.gz` |
 
-## Windows: two clicks
+## Windows: three clicks
 
 1. Double-click `TikManager5-<version>-win-x64-setup.exe` and click **Install**.
-2. Click **Finish**. Two boxes are ticked on that page:
-   - **Install Tik Manager into detected DCCs** adds the Tik Manager menu to every Maya,
-     Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana, Gaffer,
-     Cinema 4D and ZBrush on the computer, the Tik Manager 5 panel to Photoshop and the
-     Tik Manager Affinity launcher for Affinity;
-   - **Open Tik Manager Hub** starts the hub.
+2. **Install into your DCCs** lists every DCC found on the computer (Maya, Houdini, Nuke,
+   Blender, 3ds Max, Krita, Substance 3D Painter, Mari, Katana, Gaffer, Cinema 4D, ZBrush,
+   Photoshop, Affinity), each with a box. The ones that can run Tik Manager are ticked;
+   untick any you want left alone and click **Next**. The Tik Manager menu goes into the
+   ticked ones only. If one fails, the installer shows why (the full log is
+   `dcc-install.log` in the install folder).
+3. Click **Finish**. **Open Tik Manager Hub** starts the hub.
+
+To change the choice later, run `tik dcc install --pick` in a new Command Prompt.
 
 Start Maya (or another DCC), choose **Tik Manager > Tik Manager** to open the hub attached
 to it and click **Save New Work**: that is your first save. Start the hub later from the Start menu: **Tik Manager Hub**.
@@ -44,7 +47,8 @@ Good to know:
   signed.
 - Silent install for deployment tools:
   `TikManager5-<version>-win-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER`
-  (add `/NODCC` to leave the DCCs alone, `/ALLUSERS` instead of `/CURRENTUSER` for every
+  installs into every DCC found (add `/DCC=maya,houdini` for only those, `/NODCC` to leave
+  the DCCs alone, `/ALLUSERS` instead of `/CURRENTUSER` for every
   user, and `/STUDIO="\\server\tik_studio"` to give every person on the computer that
   studio folder until they pick their own).
 - To remove it: **Settings > Apps > Installed apps > Tik Manager 5 > Uninstall**. That also
@@ -53,8 +57,9 @@ Good to know:
 ## macOS
 
 1. Double-click the `.dmg` and drag **TikManager** onto **Applications**.
-2. In the same window, double-click **Install into DCCs.command**. It adds the Tik Manager
-   menu to your DCCs and puts `tik` in `~/.local/bin`.
+2. In the same window, double-click **Install into DCCs.command**. It lists the DCCs it
+   found and asks which to add the Tik Manager menu to (Enter for all, `none` for none),
+   and puts `tik` in `~/.local/bin`.
 
 Start **TikManager** from Applications. If the build is not notarized, macOS refuses the
 first start: right-click TikManager in Applications, choose **Open**, then **Open** again
@@ -69,8 +74,9 @@ tik-manager5-<version>-linux-x64/install.sh
 ```
 
 It installs to `~/.local/share/tik-manager5`, adds `tik` and `tik-hub` to `~/.local/bin`, adds
-**Tik Manager Hub** to your applications menu and installs into the DCCs it finds
-(`--no-dcc` skips that; `--studio /mnt/tik_studio` sets the studio folder this install
+**Tik Manager Hub** to your applications menu and asks which of the DCCs it finds to install
+into (`--dcc maya,nuke` names them instead, `--no-dcc` skips that; without a terminal it
+installs into all of them; `--studio /mnt/tik_studio` sets the studio folder this install
 starts with). `install.sh --uninstall` removes all of it.
 
 ## The default studio
@@ -94,7 +100,8 @@ and whether the integration is installed.
 
 ```
 tik dcc list
-tik dcc install --all          # every DCC found (the installers run this)
+tik dcc install --pick         # list the DCCs found and ask which
+tik dcc install --all          # every DCC found
 tik dcc install maya nuke      # only these
 tik dcc install --all --uninstall
 ```

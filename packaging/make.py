@@ -4,8 +4,10 @@
 
 Development (a ``.venv`` at the repository root, made by ``dev``):
 
-    dev              make .venv (or reuse it) and install what is missing: the engine, the
-                     dev tools, PySide6 and pytest-qt; every job below then uses it
+    dev [DCC...]     make .venv (or reuse it) and install what is missing: the engine, the
+                     dev tools, PySide6 and pytest-qt; every job below then uses it. Then
+                     this checkout goes into every DCC found, or only the ones named
+                     (make dev maya houdini); make dev --no-dcc leaves the DCCs alone
     shell            open a new shell with .venv active (exit to leave; cmd on Windows)
     check            lint, format check and every test: what to run before a commit
     lint             ruff check and ruff format --check
@@ -103,8 +105,9 @@ To use it by hand (make jobs use it on their own):
 or "make shell" opens a new shell with it active."""
 
 
-def dev() -> None:
-    """Make .venv, or reuse it, and install whatever is missing or out of date."""
+def dev(*dccs: str) -> None:
+    """Make .venv, or reuse it, and install whatever is missing or out of date; then put this
+    checkout into the DCCs found (or the ones named), unless ``--no-dcc``."""
     if VENV.exists() and not Path(dev_python()).is_file():
         print(f"{VENV} has no Python (it was moved or its Python removed); making it again")
         shutil.rmtree(VENV)
@@ -116,6 +119,12 @@ def dev() -> None:
         print(f"using {VENV}")
     run(dev_python(), "-m", "pip", "install", "--quiet", "--upgrade", "pip")
     run(dev_python(), "-m", "pip", "install", "-e", ".[dev]", "PySide6", "pytest-qt")
+    if "--no-dcc" not in dccs and "none" not in dccs:
+        print()
+        try:
+            tik("dcc", "install", *[d for c in dccs for d in c.split(",") if d] or ["--all"])
+        except SystemExit:
+            print("Some DCCs could not be set up (see above); the .venv is ready all the same.")
     print(f"\nready: {dev_python()}" + ACTIVATE)
 
 
@@ -309,7 +318,7 @@ def clean() -> None:
 # Command line -------------------------------------------------------------------------
 
 JOBS = {
-    "dev": lambda *a: dev(),
+    "dev": lambda *a: dev(*a),
     "shell": lambda *a: shell(),
     "check": lambda *a: (lint(), tests()),
     "lint": lambda *a: lint(),

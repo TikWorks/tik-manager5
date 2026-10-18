@@ -22,8 +22,10 @@ You get one file for your computer. No admin rights, no Python, no internet need
 | Mac (Intel) | `TikManager5-<version>-osx-x64.dmg` | The same. |
 | Linux | `tik-manager5-<version>-linux-x64.tar.gz` | Unpack it and run `install.sh`. |
 
-The installer adds the Tik Manager menu to every DCC it finds on the computer. Close your
-DCCs before you install, or restart them afterwards.
+The installer lists the DCCs it finds and asks which ones get the Tik Manager menu: on
+Windows a page of ticked boxes (untick the ones to leave alone), on a Mac and on Linux a
+numbered list (Enter for all). Close your DCCs before you install, or restart them
+afterwards.
 
 Beta builds are not signed yet, so your computer warns you once:
 
@@ -98,8 +100,9 @@ here help the most.
 Unreal is not available yet.
 
 If a DCC has no Tik Manager menu, run `tik dcc list` in a new terminal. It lists each DCC
-it found and whether Tik Manager is in it. `tik dcc install --all` installs into every DCC
-found, and `tik dcc install maya` into one. A DCC installed in an unusual folder is found
+it found and whether Tik Manager is in it. `tik dcc install --pick` asks which to install
+into, `tik dcc install --all` installs into every DCC found, and `tik dcc install maya`
+into one. A DCC installed in an unusual folder is found
 through `TIK_MAYA_EXE` (or `TIK_HOUDINI_EXE`, `TIK_NUKE_EXE` and so on) set to its
 executable.
 

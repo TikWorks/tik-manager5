@@ -21,8 +21,9 @@ help: ## Show available commands
 # --------------------------------------------------
 
 .PHONY: dev
-dev: ## Make .venv (or reuse it) and install what is missing
-	$(MAKE_PY) dev
+# DCC=maya,houdini puts the checkout into those DCCs only; DCC=none into none.
+dev: ## Make .venv (or reuse it), install what is missing, then the DCCs (DCC=...)
+	$(MAKE_PY) dev $(DCC)
 
 .PHONY: shell
 shell: ## Open a new shell with .venv active (exit to leave)

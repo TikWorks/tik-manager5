@@ -91,7 +91,7 @@ def test_set_job(hou, monkeypatch, tmp_path):
 
 def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, project):
     calls = []
-    monkeypatch.setattr(loaders, "ensure_assets", lambda: calls.append("assets"))
+    monkeypatch.setattr(loaders, "ensure_assets", lambda build=True: calls.append("assets"))
     monkeypatch.setattr(loaders, "refresh_scene", lambda: calls.append("refresh") or 0)
     monkeypatch.setattr(launch, "notify", lambda: calls.append("notify"))
     monkeypatch.setattr(startup, "_STATE", {"registered": False})
@@ -117,19 +117,21 @@ def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, p
     assert calls == ["notify"]
 
 
-def test_startup_in_hython_builds_loaders_at_once(hou, monkeypatch):
+def test_startup_in_hython_never_builds_loaders(hou, monkeypatch, capsys):
+    # Building the asset inside pythonrc.py segfaults hython 20.5: install only.
     hou.ui_available = False
     built = []
-    monkeypatch.setattr(loaders, "ensure_assets", lambda: built.append(1))
+    monkeypatch.setattr(loaders, "ensure_assets", lambda build=True: built.append(build))
     monkeypatch.setattr(startup, "_STATE", {"registered": False})
     startup.run()
-    assert built == [1]
+    assert built == [False]
+    assert "built on the first start of Houdini" in capsys.readouterr().out
 
 
 def test_startup_survives_a_failing_loader_build(hou, monkeypatch, capsys):
     hou.ui_available = False
 
-    def broken():
+    def broken(build=True):
         raise RuntimeError("no license")
 
     monkeypatch.setattr(loaders, "ensure_assets", broken)
@@ -413,6 +415,9 @@ def test_build_assets_defines_both_loaders(hou, tmp_path):
     hou.installed.clear()
     assert loaders.ensure_assets(str(tmp_path / "otls")) == path
     assert hou.installed == [path]
+    # Missing and not to be built (hython): nothing happens.
+    assert loaders.ensure_assets(str(tmp_path / "elsewhere"), build=False) == ""
+    assert not (tmp_path / "elsewhere").exists()
 
 
 def test_geo_object_helper(hou):

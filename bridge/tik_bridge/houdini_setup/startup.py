@@ -6,8 +6,10 @@
   Project).
 * An attached hub hears about every open, save and new scene (``launch.notify``).
 * Tik Import loaders that follow LIVE or PROMOTED re-resolve when a scene opens.
-* The Tik Import loader definitions are built and installed on first start
-  (``loaders.ensure_assets``), so there is no installer step.
+* The Tik Import loader definitions are built and installed on the first start of
+  Houdini with a UI (``loaders.ensure_assets``), so there is no installer step. hython
+  only installs them when they exist: building them inside ``pythonrc.py`` crashes
+  hython 20.5.
 
 Nothing here imports the engine: a Houdini whose Python cannot run it still starts.
 
@@ -55,11 +57,12 @@ def on_hip_event(event_type) -> None:
     launch.notify()
 
 
-def _ensure_assets() -> None:
+def _ensure_assets(build: bool = True) -> None:
     try:
         from tik_bridge.houdini_setup import loaders
 
-        loaders.ensure_assets()
+        if not loaders.ensure_assets(build=build):
+            print("Tik Manager: Tik Import nodes are built on the first start of Houdini")
     except Exception as exc:  # no loaders, but everything else works
         print("Tik Manager: could not install the Tik Import nodes: %s" % exc)
 
@@ -73,7 +76,7 @@ def _attach_on_start() -> None:
 
 def run() -> None:
     """Register the scene callback (once) and set ``$JOB``; build the loaders after the
-    UI is up (at once in hython)."""
+    UI is up (in hython only install them when they were built before)."""
     import hou
 
     if not _STATE["registered"]:
@@ -89,4 +92,4 @@ def run() -> None:
         hdefereval.executeDeferred(_ensure_assets)
         hdefereval.executeDeferred(_attach_on_start)
     else:
-        _ensure_assets()
+        _ensure_assets(build=False)

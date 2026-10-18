@@ -340,6 +340,27 @@ def test_cli_list_and_install(tmp_path, capsys):
     assert "Maya: removed" in capsys.readouterr().out
 
 
+def test_cli_brief_and_pick(tmp_path, capsys):
+    host = windows_host(tmp_path)
+    assert dcc_command.run_list(argparse.Namespace(json=False, brief=True), host) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split("|")[0] for line in lines] == ["maya", "houdini", "nuke", "blender"]
+    assert lines[0].startswith("maya|Maya 2025") and lines[0].endswith("|yes")
+
+    def args():
+        return argparse.Namespace(names=[], all=False, pick=True, uninstall=False, json=True)
+
+    answers = iter(["7", "2, 4"])  # out of range first: asked again
+    assert dcc_command.run_install(args(), host, ask=lambda _prompt: next(answers)) == 0
+    out = capsys.readouterr().out
+    assert "Type numbers from 1 to 4" in out
+    actions = json.loads(out[out.index("{") :])["actions"]
+    assert {a["dcc"] for a in actions} == {"houdini", "blender"}
+
+    assert dcc_command.run_install(args(), host, ask=lambda _prompt: "none") == 0
+    assert "Nothing installed" in capsys.readouterr().out
+
+
 def test_cli_install_errors(tmp_path):
     host = Host(system="linux", home=tmp_path, root=tmp_path / "empty")
     with pytest.raises(dcc_command.CommandError):

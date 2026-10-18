@@ -17,6 +17,10 @@ make dev
 
 `make dev` makes `.venv` in the checkout with the engine, ruff, pytest, PySide6 and
 pytest-qt; run again, it reuses `.venv` and installs only what is missing or out of date.
+Then it installs this checkout's Tik Manager into every DCC found, as `make dcc-install`
+does: `make dev maya houdini` takes only those, `make dev --no-dcc` leaves the DCCs alone
+(with the Makefile, `make dev DCC=maya,houdini` and `make dev DCC=none`). A DCC that fails
+is reported and the `.venv` is ready all the same.
 Every later job uses that `.venv` on its own, so there is nothing to activate. To use it by
 hand, `make shell` opens a new shell with it active (`exit` leaves it), or activate it
 yourself: `.venv\Scripts\activate.bat` (cmd), `.venv\Scripts\Activate.ps1` (PowerShell),
@@ -70,7 +74,7 @@ ad hoc; notarizing stays in the CI workflow. Code signing is tracked as TM5-53.
 
 | Job | What it does |
 |---|---|
-| `dev` | `.venv` with the engine (editable), dev tools, PySide6 and pytest-qt |
+| `dev` | `.venv` with the engine (editable), dev tools, PySide6 and pytest-qt, then the DCCs (`make dev maya`, `make dev --no-dcc`) |
 | `shell` | a new shell with `.venv` active |
 | `check` | `lint` then `tests` |
 | `lint` | `ruff check .` and `ruff format --check .` |
@@ -92,8 +96,7 @@ ad hoc; notarizing stays in the CI workflow. Code signing is tracked as TM5-53.
 `dcc-install` from a checkout points the DCCs at the checkout, which is handy for
 development; testers use the installer instead. Houdini and Nuke ship no PySide6, so their
 hub needs another Python: the installer's own Python is found by itself, and from a
-checkout `tik dcc install` records the `.venv` Python once the "Testing TM5 on other DCCs"
-work (PR #14) is merged.
+checkout `tik dcc install` records the `.venv` Python.
 
 ## In CI
 
