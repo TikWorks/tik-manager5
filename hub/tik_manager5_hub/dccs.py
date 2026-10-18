@@ -348,14 +348,20 @@ def launch_env(
         current = env.get(PLUGIN_PATH_ENV, "")
         env[PLUGIN_PATH_ENV] = os.pathsep.join(folders + ([current] if current else []))
     if dcc == "zbrush":
-        from tik_manager5.integrations.detect import Host
-        from tik_manager5.integrations.install import zbrush_dir
-
-        folder = str(zbrush_dir(Host.current()))
-        current = [p for p in env.get("ZBRUSH_PLUGIN_PATH", "").split(os.pathsep) if p]
-        if folder not in current:
-            env["ZBRUSH_PLUGIN_PATH"] = os.pathsep.join([folder] + current)
+        _add_zbrush_plugin_folder(env)
     return env
+
+
+def _add_zbrush_plugin_folder(env: dict[str, str]) -> None:
+    """Put Tik Manager's ZBrush folder first on ``ZBRUSH_PLUGIN_PATH``: ZBrush runs the Tik
+    Manager script from it (TM5-98)."""
+    from tik_manager5.integrations.detect import Host
+    from tik_manager5.integrations.install import zbrush_dir
+
+    folder = str(zbrush_dir(Host.current()))
+    current = [p for p in env.get("ZBRUSH_PLUGIN_PATH", "").split(os.pathsep) if p]
+    if folder not in current:
+        env["ZBRUSH_PLUGIN_PATH"] = os.pathsep.join([folder] + current)
 
 
 def open_in_dcc(
@@ -394,6 +400,8 @@ def launch_dcc(
         runtime_dir=runtime_dir,
         plugin_dirs=plugin_dirs,
     )
+    if exe.dcc == "zbrush":
+        _add_zbrush_plugin_folder(env)
     args = [exe.path, *(getattr(profile, "args", ()) or ())]
     if scene:
         args += open_arguments(exe.dcc, scene)

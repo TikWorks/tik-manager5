@@ -127,7 +127,7 @@ What it writes, all in your own user folders:
 | Katana | a marked block in `~/.katana/init.py` (the rest of the file is left alone) and the `Shelves/tik_manager5` shelf |
 | Gaffer | `gui/tik_manager5.py` in `~/gaffer/startup`, which every Gaffer version reads |
 | Cinema 4D | the `tik_manager5` plugin (`tik_manager5.pyp`) in the `plugins` folder of each version's preferences (`%APPDATA%\Maxon\Maxon Cinema 4D 2025_<id>`, macOS `~/Library/Preferences/Maxon/...`); start Cinema 4D once first, so that folder exists |
-| ZBrush | 2026 and newer only (2025 and older have no Python, so the install is skipped and says so): `tik_manager5.py` in ZBrush's asset folder `%APPDATA%\Maxon\Maxon ZBrush 2026_<id>` (ZBrush runs it on every start) and in `%LOCALAPPDATA%\Tik\zbrush` (macOS `~/Library/Application Support/Tik/zbrush`), which the hub adds to `ZBRUSH_PLUGIN_PATH` when it starts ZBrush |
+| ZBrush | 2026 and newer only (2025 and older have no Python, so the install is skipped and says so): `tik_manager5.py` in `ZStartup\ZPlugs64` of ZBrush's asset folder `%APPDATA%\Maxon\Maxon ZBrush 2026_<id>` (ZBrush runs it on every start) and in `%LOCALAPPDATA%\Tik\zbrush` (macOS `~/Library/Application Support/Tik/zbrush`), which the hub adds to `ZBRUSH_PLUGIN_PATH` when it starts ZBrush |
 | Affinity | nothing in Affinity (it takes no plugins): the **Tik Manager Affinity** launcher in `%LOCALAPPDATA%\Tik\affinity` (macOS `~/Library/Application Support/Tik/affinity`) |
 | Trigger | only when named (`tik dcc install trigger3`): the `tik_manager` provider and `tik_publish` action under `plugins` in `%LOCALAPPDATA%\Tik\trigger3` (macOS `~/Library/Application Support/Tik/trigger3`, Linux `~/.local/share/tik/trigger3`); put that `plugins` folder on `TRIGGER_PLUGIN_PATH` |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
@@ -302,8 +302,8 @@ their own. Tik Manager in Cinema 4D needs Cinema 4D 2023 or newer (Python 3.9).
 **ZPlugin > Tik Manager** has the same three tools. It needs ZBrush 2026 or newer:
 Maxon added Python in ZBrush 2026, and ZBrush 2025 and older cannot run it at all, so
 `tik dcc install` skips them and says why. ZBrush runs the Tik Manager script from its own
-asset folder (**Preferences > Asset Directory**), which is on `ZBRUSH_PLUGIN_PATH` by
-default, so the menu is there however you start ZBrush. That folder only appears once
+asset folder (**Preferences > Asset Directory**), in `ZStartup\ZPlugs64`, which ZBrush
+puts on `ZBRUSH_PLUGIN_PATH` itself, so the menu is there however you start ZBrush. That folder only appears once
 ZBrush has run: if you installed Tik Manager before ever starting ZBrush 2026, start it
 once and run `tik dcc install zbrush` again (until then the hub's **Launch** still loads
 it, from `%LOCALAPPDATA%\Tik\zbrush`).

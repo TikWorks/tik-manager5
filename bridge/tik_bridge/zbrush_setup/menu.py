@@ -33,7 +33,7 @@ def install() -> None:
     """Add the subpalette and its buttons. Running it again adds nothing: ZBrush may run the
     script from two folders (its asset folder, and Tik Manager's when the hub starts it)."""
     if not command("exists", PALETTE):
-        command("add_subpalette", PALETTE)
+        command("add_subpalette", PALETTE, 0)  # 0: title and minimise button
     for name, label, _action in launch.MENU_ACTIONS:
         button = "%s:%s" % (PALETTE, label)
         if not command("exists", button):

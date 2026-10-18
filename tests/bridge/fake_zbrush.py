@@ -53,7 +53,7 @@ class ZBrush:
     def exists(self, path):
         return path in self.palettes or path in [p for p, _cb in self.buttons]
 
-    def add_subpalette(self, path):
+    def add_subpalette(self, path, title_mode):
         self.palettes.append(path)
 
     def add_button(self, path, info, callback):
