@@ -126,7 +126,8 @@ def test_export_selection_as_work(maya_window, dialogs):
     window.settle()
     assert window.new_work_button.isEnabled()
     menu = {a.text(): a for a in window.build_works_menu().actions()}
-    assert menu["Export Selection as Work..."].isEnabled()
+    new_work = {a.text(): a for a in menu["New Work"].menu().actions()}
+    assert new_work["from Selection..."].isEnabled()
 
     dialogs.answers = [{"name": "props", "notes": "Just the props"}]
     window.export_selection_as_work()
@@ -658,7 +659,7 @@ def test_works_menus_follow_the_tab_and_the_dcc(maya_window):
     window.reveal(info["anim_category_id"], info["anim_work_id"])
     window.settle()
     blank = [a.text() for a in window.build_works_menu().actions()]
-    assert blank[0] == "Save New Work (the open Maya scene)..."
+    assert blank[0] == "Save New Work..."
     work = window.works_panel.selected_work()
     texts = [a.text() for a in window.build_work_menu(work).actions()]
     assert any(t.startswith("Ingest Version") for t in texts)

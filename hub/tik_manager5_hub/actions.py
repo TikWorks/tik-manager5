@@ -1098,16 +1098,8 @@ class VersionActions:
         if work.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict(work))
             menu.addSeparator()
-        if (
-            self.api.dcc
-            and not work.get("deleted")
-            and self.works_panel.tab == WorksPanel.WORKS  # a scene goes into a work, not a publish
-        ):
-            menu.addAction(
-                f"Ingest Version (the open {display_name(self.api.dcc.get('name'))} scene)",
-                self.ingest_version,
-            )
-            menu.addSeparator()
+        if not work.get("deleted"):
+            self.add_save_items(menu, self.category_of(work), work)
         menu.addAction("Rename...", lambda: self.rename_work(work))
         if work.get("parent_id"):
             self.add_tracker_menu(menu, work["parent_id"], "the Category ")
@@ -1186,6 +1178,9 @@ class VersionActions:
                 "Continue from This Version...", lambda: self.continue_from(version)
             )
             go_on.setEnabled(not deleted and version.get("scene_exists") is not False)
+            if work and not deleted and not work.get("deleted"):  # the version's work
+                menu.addSeparator()
+                self.add_save_items(menu, self.category_of(work), work)
         else:
             if self.api.dcc:
                 menu.addAction("Import", lambda: self.import_publish(version, False))
@@ -1231,31 +1226,82 @@ class VersionActions:
         return menu
 
     def build_works_menu(self: MainWindow) -> QMenu:
-        """The works list's empty-area menu."""
+        """The works list's empty-area menu: TM4's blank-area menu, Save New Work first."""
         menu = QMenu(self)
-        has_category = self.selected_category() is not None
-        if self.api.dcc:  # TM4's blank-area menu starts with Save New Work (TM5-158)
-            name = display_name(self.api.dcc.get("name"))
-            menu.addAction(
-                f"Save New Work (the open {name} scene)...", lambda: self.save_new_work()
-            ).setEnabled(has_category)
-            menu.addSeparator()
-        menu.addAction("New Work from File...", lambda: self.work_from_file()).setEnabled(
-            has_category
-        )
-        menu.addAction("New Work from Template...", lambda: self.work_from_template()).setEnabled(
-            has_category
-        )
-        if self.can_save_selection():
-            menu.addAction(
-                "Export Selection as Work...", lambda: self.export_selection_as_work()
-            ).setEnabled(has_category)
+        self.add_save_items(menu, self.selected_category())
         return menu
 
-    def work_from_template(self: MainWindow) -> dict[str, Any] | None:
+    def build_new_work_menu(
+        self: MainWindow, category: dict[str, Any] | None, parent: QMenu | None = None
+    ) -> QMenu:
+        """New Work's ways in: from a file or folder, from a scene template, or from the
+        attached DCC's selection. Each says why when it cannot run here."""
+        menu = QMenu("New Work", parent or self)
+        menu.setToolTipsVisible(True)
+        usable = bool(category) and not (category or {}).get("deleted")
+        where = self.breadcrumb(category["id"]) if category else ""
+        pick = "Pick a category to start the work in."
+        entries = (
+            ("from File...", lambda: self.work_from_file(category=category)),
+            ("from Template...", lambda: self.work_from_template(category=category)),
+        )
+        for text, run in entries:
+            action = menu.addAction(text, run)
+            action.setEnabled(usable)
+            action.setToolTip(where if usable else pick)
+        action = menu.addAction(
+            "from Selection...", lambda: self.export_selection_as_work(category=category)
+        )
+        action.setEnabled(usable and self.can_save_selection())
+        action.setToolTip(selection_tip(self.api.dcc, self.can_save_selection(), usable))
+        return menu
+
+    def add_save_items(
+        self: MainWindow,
+        menu: QMenu,
+        category: dict[str, Any] | None,
+        work: dict[str, Any] | None = None,
+    ) -> QMenu:
+        """TM4's right-click saving, anywhere a work can go: Save New Work, Ingest Version
+        on a work (the open scene as its next version) and New Work's other ways in. Items
+        that need a DCC stay listed when none is attached, greyed, saying why. Returns the
+        New Work submenu."""
+        menu.setToolTipsVisible(True)
+        dcc = self.api.dcc
+        usable = bool(category) and not (category or {}).get("deleted")
+        save = menu.addAction("Save New Work...", lambda: self.save_new_work(category=category))
+        save.setEnabled(bool(dcc) and usable)
+        if not dcc:
+            save.setToolTip(NO_DCC_TIP)
+        elif not usable:
+            save.setToolTip("Pick a category to save the scene into.")
+        else:
+            save.setToolTip(
+                f"Save the open {display_name(dcc.get('name'))} scene as v001 of a new work "
+                f"in {self.breadcrumb(category['id'])}."
+            )
+        if work is not None and self.works_panel.tab == WorksPanel.WORKS:
+            # A scene goes into a work, not a publish: the Publish tab leaves it out.
+            ingest = menu.addAction("Ingest Version...", lambda: self.ingest_version(work))
+            problem = ingest_problem(work, dcc)
+            ingest.setEnabled(not problem)
+            ingest.setToolTip(
+                problem
+                or f"Save the open {display_name(dcc.get('name'))} scene as the next version "
+                f"of {work.get('label', 'this work')}."
+            )
+        new_work = self.build_new_work_menu(category, menu)
+        menu.addMenu(new_work)
+        menu.addSeparator()
+        return new_work
+
+    def work_from_template(
+        self: MainWindow, category: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         """TM4's Create Work from Template (TM5-149): pick a scene template from the
-        project's, the studio's or your own, and start a work from it."""
-        category = self.selected_category()
+        project's, the studio's or your own, and start a work from it in ``category`` (the
+        selected one unless given)."""
+        category = category or self.selected_category()
         if category is None:
             self.set_status("Pick a category first.", error=True)
             return None
@@ -1328,12 +1374,16 @@ class VersionActions:
         self.set_status(f"Started {work.get('body', {}).get('name', 'the work')} from a template")
         return result
 
-    def work_from_file(self: MainWindow, paths: list[str] | None = None) -> None:
+    def work_from_file(
+        self: MainWindow,
+        paths: list[str] | None = None,
+        category: dict[str, Any] | None = None,
+    ) -> None:
         """TM4's Save File as Work, Save Folder as Work and Direct Publish (TM5-107): one
         dialog for a picked path or for every file and folder dropped on the works. Each
         is copied in (verified by sha256) as its own work, one after the other in the
         background; with Publish it now, each becomes a snapshot publish too."""
-        category = self.selected_category()
+        category = category or self.selected_category()
         if category is None:
             self.set_status("Pick a category first.", error=True)
             return
@@ -1494,6 +1544,43 @@ def work_name_for(path: str) -> str:
     stem = base if os.path.isdir(path) else os.path.splitext(base)[0]
     name = re.sub(r"[^A-Za-z0-9]+", "_", stem).strip("_")
     return name or "file"
+
+
+#: Why a saving entry is greyed out when no DCC is attached.
+NO_DCC_TIP = (
+    "Needs a DCC: open the hub from Maya, Houdini, Blender, 3ds Max or Nuke (its Tik "
+    "Manager menu) to save its scene here."
+)
+
+
+def ingest_problem(work: dict[str, Any], dcc: dict[str, Any] | None) -> str:
+    """Why the open scene cannot go into ``work`` as its next version, or ""."""
+    if not dcc:
+        return NO_DCC_TIP
+    if work.get("deleted"):
+        return "This work is deleted: restore it first."
+    if normalise_dcc(work.get("dcc")) != normalise_dcc(dcc.get("name")):
+        # The engine's DccMismatch (TM5-155): a work keeps one application.
+        return (
+            f"{work.get('label', 'This work')} is a "
+            f"{display_name(normalise_dcc(work.get('dcc')))} work; pick a "
+            f"{display_name(dcc.get('name'))} work, or Save New Work."
+        )
+    return ""
+
+
+def selection_tip(dcc: dict[str, Any] | None, can_save: bool, usable: bool) -> str:
+    """The tooltip of New Work > from Selection."""
+    if not dcc:
+        return NO_DCC_TIP.replace("save its scene", "export its selection")
+    if not can_save:
+        return f"{display_name(dcc.get('name'))} cannot export its selection as a work yet."
+    if not usable:
+        return "Pick a category to start the work in."
+    return (
+        f"Export what is selected in {display_name(dcc.get('name'))} as v001 of a new work; "
+        "the open scene stays as it is."
+    )
 
 
 def dcc_gone(api: Any, failures: int) -> bool:
@@ -1657,21 +1744,10 @@ class DccActions:
             if category
             else "Pick a category to save the scene into."
         )
-        # A work of another DCC cannot take this scene (the engine's DccMismatch, TM5-155).
-        other_dcc = bool(
-            work
-            and attached
-            and normalise_dcc(work.get("dcc")) != normalise_dcc(self.api.dcc.get("name"))
-        )
-        self.ingest_button.setEnabled(
-            bool(work) and on_works and not (work or {}).get("deleted") and not other_dcc
-        )
-        if other_dcc:
-            tip = (
-                f"{work.get('label', 'This work')} is a "
-                f"{display_name(normalise_dcc(work.get('dcc')))} work; pick a "
-                f"{display_name(self.api.dcc.get('name'))} work, or Save New Work."
-            )
+        problem = ingest_problem(work, self.api.dcc) if work else ""
+        self.ingest_button.setEnabled(bool(work) and on_works and not problem)
+        if problem:
+            tip = problem
         elif work:
             tip = "Save the open scene as the next version of the selected work."
         else:
@@ -1879,14 +1955,17 @@ class DccActions:
         """The attached DCC can export its selection (TM5-150): only then is it offered."""
         return bool((self.api.dcc or {}).get("can_save_selection"))
 
-    def export_selection_as_work(self: MainWindow) -> None:
+    def export_selection_as_work(self: MainWindow, category: dict[str, Any] | None = None) -> None:
         """TM4's Export Selection as Work: what is selected becomes a new work here."""
-        self.save_new_work(selection=True)
+        self.save_new_work(selection=True, category=category)
 
-    def save_new_work(self: MainWindow, selection: bool = False) -> None:
+    def save_new_work(
+        self: MainWindow, selection: bool = False, category: dict[str, Any] | None = None
+    ) -> None:
         """TM4's Save New Work, with the subproject, task and category picked in the dialog
-        and the full folder and file name shown as the name is typed (TM5-158)."""
-        category = self.selected_category()
+        (starting at ``category``, else the selected one) and the full folder and file name
+        shown as the name is typed (TM5-158)."""
+        category = category or self.selected_category()
         if category is None or not self.api.dcc:
             return
         if selection and not self.can_save_selection():
@@ -2003,8 +2082,10 @@ class DccActions:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._after_scene_action(dialog.result_value or {}, "Saved the next version")
 
-    def ingest_version(self: MainWindow) -> None:
-        work = self.works_panel.selected_work()
+    def ingest_version(self: MainWindow, work: dict[str, Any] | None = None) -> None:
+        """Save the open scene as the next version of ``work`` (the selected one unless
+        given): TM4's Ingest Here."""
+        work = work or self.works_panel.selected_work()
         if work is None or not self.api.dcc:
             return
         if not run_preflight(self, "ingest", work["id"]):
