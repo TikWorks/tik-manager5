@@ -7,8 +7,10 @@ through :func:`command`, so a renamed function is fixed in one place.
 
 The scene is the project (``.zpr``); a work may also be a single tool (``.ztl``). ZBrush
 cannot say whether the project changed since it was saved, so :meth:`is_modified` says
-yes whenever a project is open: a publish then always saves a new work version first, and
-nothing sculpted since the last save is ever left out.
+yes whenever a project is open, except right after Tik Manager saved or opened it and
+before the artist had ZBrush back (:func:`mark_dirty`, at the end of a Hub Sync or a
+menu button). A publish from the hub then saves a new work version first, so nothing
+sculpted since the last save is left out, but no second one for the same request.
 
 ZBrush keeps no metadata Tik Manager can write, so the input stamps of a project live in
 ``<project>.zpr.tik.json`` beside it, written with every save and read on open.
@@ -37,6 +39,7 @@ __all__ = [
     "STAMPS_SUFFIX",
     "ZBrushHandler",
     "command",
+    "mark_dirty",
     "stamps_path",
 ]
 
@@ -48,7 +51,12 @@ _VERSION = re.compile(r"zbrush[ _]?(\d{4}(?:\.\d+)*)", re.IGNORECASE)
 
 #: The open project and its stamps, shared by every handler instance (the hub attachment
 #: makes a new one per request).
-_STATE: Dict[str, Any] = {"scene": None, "stamps": []}
+_STATE: Dict[str, Any] = {"scene": None, "stamps": [], "clean": False}
+
+
+def mark_dirty() -> None:
+    """The artist has ZBrush again: the open project may change from now on."""
+    _STATE["clean"] = False
 
 
 def command(name: str, *args, **kwargs):
@@ -86,11 +94,13 @@ class ZBrushHandler(DccHandler):
         return _STATE["scene"]
 
     def is_modified(self) -> bool:
-        """ZBrush cannot tell: an open project always counts as changed."""
-        return _STATE["scene"] is not None
+        """ZBrush cannot tell: an open project counts as changed unless Tik Manager has
+        just saved or opened it."""
+        return _STATE["scene"] is not None and not _STATE["clean"]
 
     def _remember(self, path: str) -> None:
         _STATE["scene"] = os.path.normpath(path)
+        _STATE["clean"] = True
         self._write_stamps()
 
     def _save_as(self, abs_path: str) -> str:
@@ -135,6 +145,7 @@ class ZBrushHandler(DccHandler):
         _press_with_file("Tool:Load Tool" if ext == ".ztl" else "File:Open", target)
         _STATE["scene"] = os.path.normpath(target)
         _STATE["stamps"] = self._read_stamps(target)
+        _STATE["clean"] = True
 
     # -- inputs -------------------------------------------------------------------------------
 

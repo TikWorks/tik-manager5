@@ -10,8 +10,10 @@ that hotkey to a button that serves the hub for as long as requests keep coming
 waits for an answer (:class:`Waker`).
 
 A posted hotkey is dropped while the artist holds the mouse button on the canvas or a
-ZBrush dialog is open, so it is posted again every :data:`REPOST_SECONDS` until the
-answer comes. Windows only: elsewhere nothing is posted.
+ZBrush dialog is open, and one press serves for a few seconds at most, so it is posted
+again every :data:`REPOST_SECONDS` until the answer comes. Not more often: every press
+left over once the answer came still runs the button briefly. Windows only: elsewhere
+nothing is posted.
 
 Standard library only (``ctypes``).
 """
@@ -26,7 +28,7 @@ from typing import Any
 __all__ = ["REPOST_SECONDS", "Waker", "parse_hotkey", "post_hotkey"]
 
 #: How often the hotkey is posted again while a request waits for its answer.
-REPOST_SECONDS = 0.2
+REPOST_SECONDS = 1.0
 
 _MODIFIERS = {"ALT": 0x12, "CTRL": 0x11}  # VK_MENU, VK_CONTROL
 _WM_KEYDOWN, _WM_KEYUP, _WM_CHAR = 0x0100, 0x0101, 0x0102

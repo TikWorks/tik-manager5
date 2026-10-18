@@ -17,12 +17,13 @@ Python 3.9 syntax.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any, Callable, Optional
 
 from tik_bridge.actions import SHELF_ACTIONS
-from tik_bridge.handlers.zbrush import ZBrushHandler, command
+from tik_bridge.handlers.zbrush import ZBrushHandler, command, mark_dirty
 from tik_bridge.hub_attach import HubAttach
 
 __all__ = [
@@ -39,9 +40,21 @@ __all__ = [
 #: lowercase character is all ZBrush takes).
 WAKE_HOTKEY = "ALT+k"
 #: How long :func:`serve_hub` keeps serving after the last request ended, for the next
-#: one of a burst (opening a project is several), and the most it ever serves at once.
+#: one of a burst (opening a project is several), and the most it serves in one press.
+#: The hub posts the hotkey again while a request waits, so a request longer than
+#: ``MOST_SECONDS`` (a big publish) is served by the next press and ZBrush is never held
+#: longer than that if a request hangs.
 QUIET_SECONDS = 0.3
-MOST_SECONDS = 600.0
+MOST_SECONDS = 2.0
+#: How long a press waits for a first request: one the hub posted for has arrived by
+#: then, and a press left over from an answered request costs no more.
+FIRST_SECONDS = 0.1
+#: After a button of the subpalette, long enough for a hub that holds a ``dcc.wait`` to
+#: hear of it (the raise of "Tik Manager", a save from the menu).
+TELL_HUB_SECONDS = 0.5
+#: The serve log in the sidecar's runtime folder, kept under ``_LOG_BYTES``.
+SERVE_LOG = "zbrush_serve.log"
+_LOG_BYTES = 256 * 1024
 
 _ONE_AT_A_TIME = threading.RLock()
 
@@ -90,22 +103,48 @@ ATTACH = HubAttach(
 )
 
 
+_SERVING = {"now": False}
+
+
+def _log(host: Any, line: str) -> None:
+    """One line in the serve log; never fails the button."""
+    try:
+        path = os.path.join(host.runtime_dir, SERVE_LOG)
+        mode = "w" if os.path.isfile(path) and os.path.getsize(path) > _LOG_BYTES else "a"
+        with open(path, mode, encoding="utf-8") as handle:
+            handle.write("%s %s\n" % (time.strftime("%H:%M:%S"), line))
+    except Exception:
+        pass
+
+
 def serve_hub(quiet: float = QUIET_SECONDS, most: float = MOST_SECONDS, step: float = 0.02) -> None:
     """The Hub Sync button: let the sidecar answer the hub until no request has run for
-    ``quiet`` seconds. ZBrush is busy meanwhile, as for any button."""
+    ``quiet`` seconds, and never longer than ``most``. ZBrush is busy meanwhile, as for
+    any button. When it ends quiet the artist has ZBrush again, so the open project counts
+    as changed from then on."""
     host = ATTACH.started
-    if host is None or not host.running:
+    if host is None or not host.running or _SERVING["now"]:
         return
+    _SERVING["now"] = True
     start = last = time.monotonic()
-    while True:
-        time.sleep(step)  # the server thread runs while this one sleeps
-        now = time.monotonic()
-        if now - start >= most:
-            return
-        if host.busy():
-            last = now
-        elif now - last >= quiet:
-            return
+    served = False
+    ending = "capped"
+    try:
+        while True:
+            time.sleep(step)  # the server thread runs while this one sleeps
+            now = time.monotonic()
+            if now - start >= most:
+                break
+            if host.busy():
+                last, served = now, True
+            elif now - last >= (quiet if served else min(quiet, FIRST_SECONDS)):
+                ending = "quiet"
+                mark_dirty()
+                break
+    finally:
+        _SERVING["now"] = False
+        if served or ending == "capped":
+            _log(host, "served %.2f s, %s" % (time.monotonic() - start, ending))
 
 
 #: The subpalette's buttons: (name, label, what HubAttach runs), from the one actions table.
@@ -120,5 +159,5 @@ def menu_action(name: str):
     action = {n: run for n, _label, run in MENU_ACTIONS}[name]
     result = ATTACH.run_action(action)
     notify()
-    serve_hub()  # a following hub hears of it now, not at its next request
+    serve_hub(most=TELL_HUB_SECONDS)  # a following hub hears of it now
     return result

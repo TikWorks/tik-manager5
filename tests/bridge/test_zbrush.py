@@ -15,7 +15,7 @@ import pytest
 from tik_bridge import zbrush_setup
 from tik_bridge.handlers import handler_for
 from tik_bridge.handlers import zbrush as zbrush_handler
-from tik_bridge.handlers.zbrush import ZBrushHandler, stamps_path
+from tik_bridge.handlers.zbrush import ZBrushHandler, mark_dirty, stamps_path
 from tik_bridge.plugins import builtin_folders
 from tik_bridge.session import Session
 from tik_bridge.zbrush_setup import launch, menu
@@ -38,7 +38,7 @@ BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 
 @pytest.fixture
 def zb(monkeypatch):
-    monkeypatch.setattr(zbrush_handler, "_STATE", {"scene": None, "stamps": []})
+    monkeypatch.setattr(zbrush_handler, "_STATE", {"scene": None, "stamps": [], "clean": False})
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
     monkeypatch.setitem(menu._INSTALLED, "done", False)
     return fake_zbrush.install(monkeypatch)
@@ -61,7 +61,9 @@ def test_handler_basics(zb, tmp_path, monkeypatch):
     target = tmp_path / "work" / "head_v001.zpr"
     handler.save_as(str(target))
     assert zb.pressed[-1] == ("File:Save As", target.as_posix())
-    assert handler.current_scene() == str(target) and handler.is_modified()  # ZBrush can't say
+    assert handler.current_scene() == str(target) and not handler.is_modified()  # just saved
+    mark_dirty()  # the artist has ZBrush again: ZBrush can't say what changed
+    assert handler.is_modified()
     tool = tmp_path / "head_v002.ztl"
     handler.save_as(str(tool))
     assert zb.pressed[-1][0] == "Tool:Save As"
@@ -337,7 +339,7 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
     assert maya_env["ZBRUSH_PLUGIN_PATH"] == "/studio"
 
 
-def test_hub_sync_serves_until_the_requests_stop(zb, monkeypatch):
+def test_hub_sync_serves_until_the_requests_stop(zb, monkeypatch, tmp_path):
     """Hub Sync keeps ZBrush's Python running while the hub's requests are answered, and
     returns once none has run for a moment."""
     launch.serve_hub()  # no sidecar yet: nothing to serve
@@ -345,6 +347,7 @@ def test_hub_sync_serves_until_the_requests_stop(zb, monkeypatch):
 
     class Host:
         running = True
+        runtime_dir = str(tmp_path)
 
         def busy(self):
             return next(busy, False)
@@ -353,13 +356,38 @@ def test_hub_sync_serves_until_the_requests_stop(zb, monkeypatch):
     clock = {"now": 0.0}
     monkeypatch.setattr(launch.time, "monotonic", lambda: clock["now"])
     monkeypatch.setattr(launch.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
+    zbrush_handler._STATE.update(scene="head_v001.zpr", clean=True)  # the hub just saved
     launch.serve_hub(quiet=0.1, step=0.02)
-    # two busy steps, then 0.1 s of quiet
+    # two busy steps, then 0.1 s of quiet; the artist has ZBrush again
     assert 0.13 < clock["now"] < 0.15
+    assert ZBrushHandler().is_modified()
     clock["now"] = 0.0
-    busy = iter(lambda: True, None)  # a stuck request: served at most ``most`` seconds
-    launch.serve_hub(quiet=0.1, most=1.0, step=0.25)
-    assert clock["now"] == 1.0
+    zbrush_handler._STATE["clean"] = True
+    busy = iter(lambda: True, None)  # a long or stuck request: never more than ``most``
+    launch.serve_hub(quiet=0.1, step=0.25)
+    assert clock["now"] == launch.MOST_SECONDS
+    assert not ZBrushHandler().is_modified()  # still mid-request: the next press goes on
+    assert "capped" in (tmp_path / launch.SERVE_LOG).read_text()
+    clock["now"] = 0.0
+    busy = iter([])  # a press left over from an answered request
+    launch.serve_hub(step=0.02)
+    assert clock["now"] < 0.13
+
+
+def test_hub_sync_never_runs_inside_itself(zb, monkeypatch):
+    slept = []
+
+    class Host:
+        running = True
+
+        def busy(self):
+            return False
+
+    monkeypatch.setattr(launch.ATTACH, "started", Host())
+    monkeypatch.setitem(launch._SERVING, "now", True)
+    monkeypatch.setattr(launch.time, "sleep", slept.append)
+    launch.serve_hub()
+    assert slept == []
 
 
 def test_hub_wakes_zbrush_for_every_request_but_the_held_wait(monkeypatch, tmp_path):
