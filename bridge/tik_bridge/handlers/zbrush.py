@@ -1,4 +1,4 @@
-"""ZBrush (new in TM5, TM5-98), through ``zbrush.commands`` (ZBrush 2024 or newer).
+"""ZBrush (new in TM5, TM5-98), through ``zbrush.commands`` (ZBrush 2026 or newer).
 
 ZBrush's Python drives its interface the way ZScript does: a file dialog is answered in
 advance with ``set_next_filename`` and the button is pressed (``File:Save As``,

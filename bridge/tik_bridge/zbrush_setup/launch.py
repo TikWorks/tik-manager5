@@ -56,7 +56,7 @@ def _ask_notes(title: str, button: str) -> Optional[str]:
 
 ATTACH = HubAttach(
     ZBrushHandler,
-    "ZBrush 2024 or newer",
+    "ZBrush 2026 or newer",
     call_in_main=call_in_main,
     tell=_tell,
     flash=_flash,

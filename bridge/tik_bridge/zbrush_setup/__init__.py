@@ -1,10 +1,11 @@
 """ZBrush setup (new in TM5, TM5-98).
 
-:func:`install` (run by ``tik dcc install zbrush``) writes ``tik_manager5.py`` into Tik
+:func:`install` (run by ``tik dcc install zbrush``) writes ``tik_manager5.py`` into a
+folder, with the bridge (and engine) paths filled in: each ZBrush asset folder and Tik
 Manager's ZBrush folder (``%LOCALAPPDATA%\\Tik\\zbrush``, ``~/Library/Application
-Support/Tik/zbrush``), with the bridge (and engine) paths filled in. ZBrush 2024 and newer
-run the Python files of the folders ``ZBRUSH_PLUGIN_PATH`` names when they start; the hub
-adds this folder to it whenever it starts ZBrush. The script adds the Tik Manager
+Support/Tik/zbrush``). ZBrush 2026 and newer run the Python files of the folders
+``ZBRUSH_PLUGIN_PATH`` names when they start; their asset folder is on it by default, and
+the hub adds Tik Manager's folder whenever it starts ZBrush. The script adds the Tik Manager
 subpalette to the ZPlugin menu (``tik_bridge.zbrush_setup.menu``).
 
 Python 3.9 syntax. Nothing here imports ``zbrush``.

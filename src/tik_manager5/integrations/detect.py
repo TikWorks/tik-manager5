@@ -34,7 +34,7 @@ files do not say, taken from the vendor's published version for that release.
 Photoshop embeds no Python: its Tik Manager panel (UXP) talks to Tik Manager's own
 Python, so what matters is that the release runs the panel (Photoshop 2023 or newer).
 Affinity runs no Python and no plugins: Tik Manager drives it from its own Python, so
-every Affinity release is supported. ZBrush runs Python from ZBrush 2024.
+every Affinity release is supported. ZBrush runs Python from ZBrush 2026.
 """
 
 from __future__ import annotations
@@ -48,7 +48,16 @@ from pathlib import Path, PurePosixPath
 
 from tik_manager5.core import dccs
 
-__all__ = ["DCCS", "DISPLAY", "MIN_PYTHON", "DccInstall", "Host", "detect", "detect_dcc"]
+__all__ = [
+    "DCCS",
+    "DISPLAY",
+    "MIN_PYTHON",
+    "MIN_ZBRUSH",
+    "DccInstall",
+    "Host",
+    "detect",
+    "detect_dcc",
+]
 
 DCCS = dccs.dcc_ids()
 DISPLAY = {spec.id: spec.display for spec in dccs.DCC_SPECS}
@@ -56,6 +65,8 @@ DISPLAY = {spec.id: spec.display for spec in dccs.DCC_SPECS}
 MIN_PYTHON = (3, 9)
 #: The oldest Photoshop that runs the Tik Manager panel (UXP manifest v5, 24.4).
 MIN_PHOTOSHOP = 2023
+#: The first ZBrush with Python.
+MIN_ZBRUSH = 2026
 
 # Ancestor folder names that carry the DCC version.
 _VERSION_DIR = {
@@ -98,8 +109,8 @@ _CINEMA4D_PYTHON = {
     "2025": "3.11",
     "2026": "3.11",
 }
-#: ZBrush runs Python from 2024 on; earlier releases have none.
-_ZBRUSH_PYTHON = {"2024": "3.11", "2025": "3.11", "2026": "3.11"}
+#: ZBrush runs Python from 2026 on (2026.0 bundles 3.11); 2025 and earlier have none.
+_ZBRUSH_PYTHON = {"2026": "3.11"}
 _KATANA_PYTHON = {"5.0": "3.7", "6.0": "3.9", "6.5": "3.9", "7.0": "3.10", "8.0": "3.11"}
 _MAX_PYTHON = {"2022": "3.7", "2023": "3.9", "2024": "3.10", "2025": "3.11", "2026": "3.11"}
 _BLENDER_PYTHON = {
@@ -207,6 +218,9 @@ class DccInstall:
             return int(self.version) >= MIN_PHOTOSHOP if self.version.isdigit() else None
         if self.dcc == "affinity":
             return True  # driven from Tik Manager's own Python
+        if self.dcc == "zbrush":
+            year = self.version[:4]
+            return int(year) >= MIN_ZBRUSH if year.isdigit() else None
         if not self.python:
             return None
         major, _, minor = self.python.partition(".")
