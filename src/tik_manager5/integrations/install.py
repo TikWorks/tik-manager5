@@ -29,7 +29,8 @@ running:
   of each version's preferences (``%APPDATA%\\Maxon\\Maxon Cinema 4D 2025_<id>``,
   ``~/Library/Preferences/Maxon/...``); Cinema 4D makes that folder on its first start.
 - ZBrush (2026 and newer: 2025 and older have no Python): ``tik_manager5.py`` in each
-  ZBrush asset folder (``%APPDATA%\\Maxon\\Maxon ZBrush 2026_<id>``), which ZBrush keeps on
+  ZBrush asset folder's ``ZStartup\\ZPlugs64``
+  (``%APPDATA%\\Maxon\\Maxon ZBrush 2026_<id>``), which ZBrush keeps on
   ``ZBRUSH_PLUGIN_PATH`` itself, and in Tik Manager's ZBrush folder
   (``%LOCALAPPDATA%\\Tik\\zbrush``), which the hub adds when it starts ZBrush (the asset
   folder appears only once ZBrush has run).
@@ -335,14 +336,16 @@ def zbrush_dir(host: Host) -> Path:
 
 
 def zbrush_asset_dirs(host: Host) -> list[tuple[str, Path]]:
-    """(year, folder) of every ZBrush asset folder (``Maxon ZBrush 2026_1A2B3C4D``) of a
-    release with Python. ZBrush runs the Python files there when it starts, so Tik Manager
-    loads in a ZBrush the artist starts themselves, not only from the hub."""
+    """(year, plugin folder) of every ZBrush asset folder (``Maxon ZBrush 2026_1A2B3C4D``)
+    of a release with Python: its ``ZStartup/ZPlugs64``, which ZBrush puts on
+    ``ZBRUSH_PLUGIN_PATH`` itself and runs the Python files of when it starts (not the
+    asset folder itself). So Tik Manager loads in a ZBrush the artist starts themselves,
+    not only from the hub."""
     found = []
     for path in _dirs(cinema4d_prefs_dir(host)):
         match = _ZBRUSH_ASSETS.match(path.name)
         if match and int(match.group(1)) >= MIN_ZBRUSH:
-            found.append((match.group(1), path))
+            found.append((match.group(1), path / "ZStartup" / "ZPlugs64"))
     return found
 
 
@@ -495,6 +498,14 @@ def _without_python(dcc: str, installs: Sequence[DccInstall]) -> str:
     return f"{found} {verb} no Python: Tik Manager needs ZBrush {MIN_ZBRUSH} or newer"
 
 
+def _drop_zbrush_asset_root_copy(setup: ModuleType, folder: Path) -> list[str]:
+    """Remove the copy an earlier install left in the asset folder itself, where ZBrush
+    never looks (it runs ``ZStartup/ZPlugs64``)."""
+    if folder.parts[-2:] != ("ZStartup", "ZPlugs64"):
+        return []
+    return list(setup.uninstall(str(folder.parent.parent)))
+
+
 def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> Action:
     folder = str(target.folder)
     try:
@@ -519,6 +530,8 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
             "trigger3",
         ):
             paths = setup.install(folder, str(bridge), engine_path)
+            if target.dcc == "zbrush":
+                _drop_zbrush_asset_root_copy(setup, target.folder)
         elif target.dcc == "affinity":
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "photoshop":
@@ -617,7 +630,10 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
         elif target.dcc in ("cinema4d", "zbrush", "affinity", "trigger3"):
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
-            removed = list(_setup_module(bridge, target.dcc).uninstall(str(folder)))
+            setup = _setup_module(bridge, target.dcc)
+            removed = list(setup.uninstall(str(folder)))
+            if target.dcc == "zbrush":
+                removed += _drop_zbrush_asset_root_copy(setup, folder)
         elif target.dcc == "katana":
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")

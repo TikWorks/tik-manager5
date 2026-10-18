@@ -270,13 +270,17 @@ def test_detect_and_install_zbrush(tmp_path):
     old_assets = maxon / "Maxon ZBrush 2025_1A2B3C4D"
     assets.mkdir(parents=True)
     old_assets.mkdir()
+    (assets / "tik_manager5.py").write_text(zbrush_setup.startup_text(str(BRIDGE)))
     actions = install(host, ["zbrush"], found, BRIDGE, "")
     assert [(a.label, a.status) for a in actions] == [
         ("ZBrush", "installed"),
         ("ZBrush 2026", "installed"),
     ]
     assert (local / "Tik" / "zbrush" / "tik_manager5.py").is_file()
-    assert (assets / "tik_manager5.py").is_file()
+    # ZBrush runs its asset folder's ZStartup/ZPlugs64, not the asset folder itself; an
+    # earlier install's copy there is taken out.
+    assert (assets / "ZStartup" / "ZPlugs64" / "tik_manager5.py").is_file()
+    assert not (assets / "tik_manager5.py").exists()
     assert not (old_assets / "tik_manager5.py").exists()
     assert zbrush_dir(host) == local / "Tik" / "zbrush"
     assert is_installed(host, found[0]) and not is_installed(host, found[1])
@@ -315,3 +319,15 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
     again = dccs.launch_env("/proj", base=env, dcc="zbrush")
     assert again["ZBRUSH_PLUGIN_PATH"] == env["ZBRUSH_PLUGIN_PATH"]
     assert "ZBRUSH_PLUGIN_PATH" not in dccs.launch_env("/proj", base={}, dcc="maya")
+    # The hub's Launch goes through launch_dcc: ZBrush must get the folder there too.
+    monkeypatch.setenv("ZBRUSH_PLUGIN_PATH", "/studio")
+    started = []
+    for dcc in ("zbrush", "maya"):
+        exe = dccs.DccExecutable(dcc, "/apps/" + dcc, "test")
+        dccs.launch_dcc(exe, str(tmp_path), popen=lambda args, **kw: started.append(kw["env"]))
+    zbrush_env, maya_env = started
+    assert zbrush_env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)[1:] == ["/studio"]
+    assert os.path.normcase(zbrush_env["ZBRUSH_PLUGIN_PATH"]).endswith(
+        os.path.normcase(os.path.join("tik", "zbrush")) + os.pathsep + "/studio"
+    )
+    assert maya_env["ZBRUSH_PLUGIN_PATH"] == "/studio"
