@@ -302,7 +302,7 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     editor.validations.move(-1)
     editor.extracts.add_choice("alembic")
     editor.label.setText("Rigging")
-    assert "Rig in Maya runs 3 validators and produces source (.mb, .ma), alembic (.abc)" in (
+    assert "Rig in Maya runs 3 validators and produces source (.mb), alembic (.abc)" in (
         editor.preview.text()
     )
     value = editor.value()

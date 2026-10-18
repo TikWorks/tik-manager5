@@ -69,7 +69,8 @@ def file_type_for(path: str) -> str:
 
 class MayaHandler(DccHandler):
     name = "maya"
-    formats = [".ma", ".mb"]
+    #: New works save as Maya Binary; an .ma work keeps saving as .ma.
+    formats = [".mb", ".ma"]
     #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
     CAPABILITIES = frozenset(
         {

@@ -1,9 +1,9 @@
 """Source: the Maya scene itself, saved as a copy (TM4's ``extract/source.py``).
 
 Fixed from TM4: the scene's modified flag is put back (TM4's save-as-and-rename-back left
-an unsaved scene looking saved, and an ``.ma`` scene set to save as Maya Binary), an
-untitled scene is exported instead of being renamed to nothing, and the file type (``.mb``
-or ``.ma``) is a setting.
+an unsaved scene looking saved, and an ``.ma`` scene set to save as Maya Binary), and
+an untitled scene is exported instead of being renamed to nothing. A publish is always Maya
+Binary (``.mb``); an ``.ma`` work still publishes as ``.mb``.
 
 Python 3.9 syntax: this runs inside Maya.
 """
@@ -15,10 +15,6 @@ from typing import List
 
 from tik_bridge.plugins.maya import _extract, _maya
 from tik_manager5.plugins.api import ExtractedElement, Extractor, PluginContext
-from tik_manager5.plugins.settings import Setting
-
-#: Extension -> ``cmds.file(type=...)``.
-FILE_TYPES = {".mb": "mayaBinary", ".ma": "mayaAscii"}
 
 
 class Source(Extractor):
@@ -28,25 +24,12 @@ class Source(Extractor):
     label = "Source Scene"
     dcc = "maya"
     role = "source"
-    extensions = (".mb", ".ma")
+    extensions = (".mb",)
     uses_publish_version = False
-    settings = {
-        "file_type": Setting(
-            ".mb",
-            type="str",
-            label="File Type",
-            choices=(".mb", ".ma"),
-            help="Maya Binary (.mb, TM4's choice) or Maya ASCII (.ma).",
-        ),
-    }
 
     def extract(self, output_dir: Path, context: PluginContext) -> List[ExtractedElement]:
-        values = _extract.category_settings(self, context)
-        extension = values.get("file_type") or ".mb"
-        if extension not in FILE_TYPES:
-            extension = ".mb"
-        target = _extract.output_file(self, output_dir, context, extension)
-        save_copy(str(target.as_posix()), FILE_TYPES[extension])
+        target = _extract.output_file(self, output_dir, context, ".mb")
+        save_copy(str(target.as_posix()), "mayaBinary")
         return [self.element(target)]
 
 

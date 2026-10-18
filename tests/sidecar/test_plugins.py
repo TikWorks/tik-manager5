@@ -62,7 +62,7 @@ def test_the_catalog_names_every_plugin_and_its_dccs(rpc, tmp_path, monkeypatch)
     source = plugins[("extractor", "source")]
     assert source["dccs"] == ["maya", "houdini"]
     assert source["dcc_extensions"] == {
-        "maya": [".mb", ".ma"],
+        "maya": [".mb"],
         "houdini": [".hip", ".hiplc", ".hipnc"],
     }
     assert plugins[("validator", "missing_files")]["dccs"] == ["houdini"]

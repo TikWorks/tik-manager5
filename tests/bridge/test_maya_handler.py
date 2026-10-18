@@ -243,7 +243,7 @@ def maya(monkeypatch):
 def test_module_imports_without_maya():
     handler = handler_for("Maya")
     assert isinstance(handler, MayaHandler)
-    assert handler.file_formats == [".ma", ".mb"]
+    assert handler.file_formats == [".mb", ".ma"]
 
 
 @pytest.mark.parametrize(("ext", "maya_type"), [(".ma", "mayaAscii"), (".mb", "mayaBinary")])
@@ -420,8 +420,20 @@ def test_session_over_maya_handler(maya, project):
     work_version = result.work_version
     assert work_version.body["dcc_version"] == "2025"
     assert work_version.body["thumbnail"]
-    assert Path(cmds.scene).name == "anim_Animation_main_v001.ma"
+    assert Path(cmds.scene).name == "anim_Animation_main_v001.mb"
     assert session.context().label == "anim / Animation / v001, yours"
+
+
+def test_an_ma_work_keeps_saving_as_ma(maya, project):
+    cmds, _ = maya
+    session = Session(project["engine"], MayaHandler())
+    result = session.new_work(project["category"].id, "main", "ascii", file_format=".ma")
+    assert result.ok, result.message
+    assert Path(cmds.scene).name == "anim_Animation_main_v001.ma"
+    result = session.increment_version("next")
+    assert result.ok, result.message
+    assert Path(cmds.scene).name == "anim_Animation_main_v002.ma"
+    assert result.work_version.body["file_format"] == ".ma"
 
 
 def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
