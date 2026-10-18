@@ -51,6 +51,9 @@ class ZBrush:
             self.current = button.split(":", 1)[1]
 
     def exists(self, path):
+        # ZBrush says yes for "<palette>:<label>" when the label is the subpalette's name.
+        if any(path == p + ":" + p.rsplit(":", 1)[1] for p in self.palettes):
+            return True
         return path in self.palettes or path in [p for p, _cb in self.buttons]
 
     def add_subpalette(self, path, title_mode):
@@ -62,7 +65,8 @@ class ZBrush:
     def message_ok(self, text, title):
         self.messages.append(text)
 
-    def show_note(self, text):
+    def show_note(self, text, item_path="", display_duration=0.0):
+        assert display_duration > 0, "a note without a duration blocks ZBrush until clicked"
         self.notes.append(text)
 
     def ask_string(self, initial, title):

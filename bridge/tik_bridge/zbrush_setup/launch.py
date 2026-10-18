@@ -38,9 +38,14 @@ def _tell(message: str) -> None:
         print("Tik Manager: " + message)
 
 
+#: How long a status note stays up. With no duration ZBrush keeps it until clicked and runs
+#: no Python meanwhile, and it can sit hidden behind the hub.
+NOTE_SECONDS = 2.0
+
+
 def _flash(message: str) -> None:
     try:
-        command("show_note", "Tik Manager: " + message)
+        command("show_note", "Tik Manager: " + message, "", NOTE_SECONDS)
     except (ImportError, AttributeError):
         print("Tik Manager: " + message)
 

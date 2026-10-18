@@ -40,6 +40,7 @@ BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 def zb(monkeypatch):
     monkeypatch.setattr(zbrush_handler, "_STATE", {"scene": None, "stamps": []})
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
+    monkeypatch.setitem(menu._INSTALLED, "done", False)
     return fake_zbrush.install(monkeypatch)
 
 
