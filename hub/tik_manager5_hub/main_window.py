@@ -353,13 +353,13 @@ class MainWindow(
         # or from the DCC's selection (the same entries as the works list's menu).
         self.new_work_button = self.works_panel.add_action(QPushButton("+ New Work \u25be"))
         self.save_new_work_button.clicked.connect(lambda: self.save_new_work())
-        self.ingest_button.clicked.connect(self.ingest_version)
+        self.ingest_button.clicked.connect(lambda: self.ingest_version())
         self.new_work_button.setToolTip(
             "Start a work from a file or folder, from a scene template, or from the "
             "DCC's selection (or drop files and folders on the works)"
         )
         self.new_work_button.clicked.connect(
-            lambda: self.build_works_menu().exec(
+            lambda: self.build_new_work_menu(self.selected_category()).exec(
                 self.new_work_button.mapToGlobal(self.new_work_button.rect().bottomLeft())
             )
         )
@@ -372,6 +372,7 @@ class MainWindow(
         )
         self.launch_button.clicked.connect(self.show_launch_menu)
         self.tree_panel.menu_extender = self.add_launch_menu
+        self.tree_panel.save_extender = self.add_tree_save_items
         self.works_panel.paths_dropped.connect(self.work_from_file)
 
         self.tree_panel.node_selected.connect(self.on_node_selected)
@@ -1444,6 +1445,37 @@ class MainWindow(
         if work is not None:  # a task, subprojects or several nodes: the work's category
             return next((n for n in self.nodes if n["id"] == work["parent_id"]), None)
         return None
+
+    def category_of(self, work: dict[str, Any]) -> dict[str, Any] | None:
+        """The category node ``work`` lives in."""
+        return next((n for n in self.nodes if n["id"] == work.get("parent_id")), None)
+
+    def add_tree_save_items(self, menu, node: dict[str, Any]) -> None:
+        """Save New Work and New Work on a category, or on a task for each of its
+        categories (TM4's right-click save, in the tree)."""
+        if node.get("deleted"):
+            return
+        if node["kind"] == "category":
+            self.add_save_items(menu, node)
+            return
+        categories = [
+            n
+            for n in self.nodes
+            if n["kind"] == "category"
+            and n.get("parent_id") == node["id"]
+            and not n.get("deleted")
+            and n.get("status") != "omitted"
+        ]
+        if not categories:
+            return
+        # The dialog's pickers move it anywhere; it starts at the task's first category.
+        new_work = self.add_save_items(menu, categories[0])
+        if len(categories) > 1:
+            new_work.clear()
+            for category in categories:
+                sub = self.build_new_work_menu(category, new_work)
+                sub.setTitle(str(category.get("label", "")))
+                new_work.addMenu(sub)
 
     def breadcrumb(self, node_id: str | None) -> str:
         return " / ".join(str(n.get("label", "")) for n in self.tree_panel.path_of(node_id))

@@ -570,6 +570,9 @@ class TreePanel(QFrame):
 
     #: ``extender(menu, node)`` adds the window's own entries to a task's menu.
     menu_extender = None
+    #: ``save_extender(menu, node)`` puts Save New Work and New Work first on a task's or a
+    #: category's menu.
+    save_extender = None
 
     def build_menu(self, node: dict[str, Any] | None) -> QMenu:
         """The right-click menu for ``node``, or for the empty space under the tree."""
@@ -578,6 +581,8 @@ class TreePanel(QFrame):
         if node is not None and node.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict.emit(node))
             menu.addSeparator()
+        if kind in ("task", "category") and self.save_extender is not None:
+            self.save_extender(menu, node)
         owner = self.structure_owner()
         locked = str((node or {}).get("locked_by") or "")
         if node is None or kind == "subproject":
