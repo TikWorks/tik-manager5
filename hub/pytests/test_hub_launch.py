@@ -153,8 +153,13 @@ def test_open_uses_the_dccs_profile(opened):
     assert started["env"]["TIK_TASK_ID"] == info["anim_task_id"]
 
 
-def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbot):
+def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbot, monkeypatch):
     window, info = opened
+    from tik_manager5_hub import actions
+
+    owners = []
+    monkeypatch.setattr(actions, "set_owner", lambda widget, handle: owners.append(handle))
+    monkeypatch.setattr(actions, "clear_owner", lambda widget: owners.append("cleared"))
     window.reveal(info["anim_category_id"])
     window.settle()
     processes = []
@@ -180,6 +185,8 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
         assert window.api is not local and window.api.remote
         assert window.dcc_bar.isVisibleTo(window)
         assert "Maya" in window.windowTitle()
+        # Owned by the launched DCC's window, like a hub opened from the DCC's menu.
+        assert owners == [4242]  # the stand-in Maya's main window
         qtbot.waitUntil(lambda: window.api.is_open, timeout=10000)
         window.settle()
         assert window.save_new_work_button.isVisibleTo(window)
@@ -196,6 +203,7 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
     qtbot.waitUntil(lambda: window.api.is_open, timeout=10000)
     assert not window.dcc_bar.isVisibleTo(window)
     assert not window.api.remote and "Maya" not in window.windowTitle()
+    assert owners[-1] == "cleared"
 
 
 def test_profile_text_round_trips():

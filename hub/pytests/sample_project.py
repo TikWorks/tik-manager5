@@ -824,7 +824,9 @@ def maya(runtime_dir: Path) -> None:
         encoding="utf-8",
     )
     os.environ["TIK_PLUGIN_PATH"] = str(runtime_dir / "plugins")
-    host = DccHost(FakeMaya(), runtime_dir=str(runtime_dir), principal=ARDA).start()
+    host = DccHost(
+        FakeMaya(), runtime_dir=str(runtime_dir), principal=ARDA, window_handle=4242
+    ).start()
     print(json.dumps({"discovery": host.discovery, "runtime_dir": str(runtime_dir)}), flush=True)
     try:
         while sys.stdin.read(4096):
