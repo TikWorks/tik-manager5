@@ -35,6 +35,7 @@ from tik_bridge.handlers.base import DccHandler, FrameRanges
 
 __all__ = [
     "ALEMBIC_PATH_PARAM",
+    "USD_EXTENSIONS",
     "Cinema4dHandler",
     "MERGE_EXTENSIONS",
     "STAMP_ID",
@@ -46,6 +47,8 @@ STAMP_ID = 1066300
 ALEMBIC_PATH_PARAM = "ALEMBIC_PATH"
 #: The parameter that holds an XRef's file.
 XREF_PATH_PARAM = "ID_CA_XREF_FILE"
+#: USD extensions: Cinema 4D's USD saver writes ``.usdc`` or ``.usda`` whatever was asked.
+USD_EXTENSIONS = (".usd", ".usda", ".usdc")
 #: What ingest merges into the document.
 MERGE_EXTENSIONS = (".c4d", ".abc", ".fbx", ".usd", ".usda", ".usdc", ".usdz", ".obj")
 #: Scene savers, by extension: (``c4d`` format constant, selection-only setting).
@@ -163,7 +166,7 @@ class Cinema4dHandler(DccHandler):
         """A hardware preview render of the active view at ``width`` x ``height``."""
         c4d = _c4d()
         doc = self.doc()
-        settings = doc.GetActiveRenderData().GetData()
+        settings = doc.GetActiveRenderData().GetDataInstance().GetClone(_const("COPYFLAGS_NONE"))
         settings[c4d.RDATA_XRES] = float(width)
         settings[c4d.RDATA_YRES] = float(height)
         settings[c4d.RDATA_RENDERENGINE] = c4d.RDATA_RENDERENGINE_PREVIEWHARDWARE
@@ -249,11 +252,16 @@ class Cinema4dHandler(DccHandler):
         if options is not None:
             if selection_key and getattr(c4d, selection_key, None) is not None:
                 options[getattr(c4d, selection_key)] = bool(selection_only)
-            if frames is not None and ext == ".abc":
-                fps = self.doc().GetFps()
-                options[c4d.ABCEXPORT_FRAME_START] = c4d.BaseTime(int(frames[0]), fps)
-                options[c4d.ABCEXPORT_FRAME_END] = c4d.BaseTime(int(frames[1]), fps)
+            if frames is not None and ext == ".abc":  # plain frame numbers, not BaseTime
+                options[c4d.ABCEXPORT_FRAME_START] = int(frames[0])
+                options[c4d.ABCEXPORT_FRAME_END] = int(frames[1])
+            if ext in USD_EXTENSIONS:
+                kind = "USDEXPORTER_FILEFORMAT_" + ("USDA" if ext == ".usda" else "USDC")
+                if getattr(c4d, "USDEXPORTER_FILEFORMAT", None) is not None and hasattr(c4d, kind):
+                    options[c4d.USDEXPORTER_FILEFORMAT] = getattr(c4d, kind)
         self._write(self.doc(), abs_path, fmt, "SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST")
+        if ext in USD_EXTENSIONS:
+            _usd_written_as(abs_path)
         return abs_path
 
     def selection_count(self) -> Optional[int]:
@@ -416,6 +424,19 @@ class Cinema4dHandler(DccHandler):
         found: List[Dict[str, Any]] = []
         c4d.documents.GetAllAssetsNew(self.doc(), False, "", c4d.ASSETDATA_FLAG_NONE, found)
         return found
+
+
+def _usd_written_as(abs_path: str) -> None:
+    """Move what Cinema 4D's USD saver wrote (``<base>.usdc`` or ``<base>.usda``, by its
+    file format setting) to ``abs_path``."""
+    if os.path.isfile(abs_path):
+        return
+    base = os.path.splitext(abs_path)[0]
+    for ext in (".usdc", ".usda", ".usd"):
+        if os.path.isfile(base + ext):
+            os.replace(base + ext, abs_path)
+            return
+    raise RuntimeError("Cinema 4D did not write %s" % abs_path)
 
 
 def _main_window():

@@ -232,9 +232,7 @@ def test_extracts(registry, c4d, tmp_path):
     )
     (element,) = extractor.extract(out, context)
     assert element.path.name == "shot.abc" and element.path.is_file()
-    assert (
-        saver[c4d.ABCEXPORT_FRAME_START].frame == 0 and saver[c4d.ABCEXPORT_FRAME_END].frame == 90
-    )
+    assert (saver[c4d.ABCEXPORT_FRAME_START], saver[c4d.ABCEXPORT_FRAME_END]) == (0, 90)
     assert saver[c4d.ABCEXPORT_SELECTION_ONLY] is False
     extractor, context, out = make(
         registry,
@@ -245,11 +243,15 @@ def test_extracts(registry, c4d, tmp_path):
         settings={"selected_only": True},
     )
     extractor.extract(out, context)
-    assert saver[c4d.ABCEXPORT_FRAME_START].frame == 7 and saver[c4d.ABCEXPORT_SELECTION_ONLY]
+    assert saver[c4d.ABCEXPORT_FRAME_START] == 7 and saver[c4d.ABCEXPORT_SELECTION_ONLY]
 
     extractor, context, out = make(registry, "extractor", "fbx", tmp_path)
     (element,) = extractor.extract(out, context)
     assert element.path.name == "shot.fbx"
+    extractor, context, out = make(registry, "extractor", "usd", tmp_path)
+    (element,) = extractor.extract(out, context)
+    assert element.path.name == "shot.usd" and element.path.is_file()
+    assert not (out / "shot.usdc").exists()
     del c4d.documents.savers[c4d.FORMAT_USDEXPORT]
     extractor, context, out = make(registry, "extractor", "usd", tmp_path)
     with pytest.raises(PluginFailure, match="USD failed: this Cinema 4D has no .usd exporter"):

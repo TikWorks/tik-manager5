@@ -205,6 +205,7 @@ def _c4d_touch(x):
     ball = c4d.documents.GetActiveDocument().SearchObject("ball")
     ball.SetRelPos(c4d.Vector(x * 100, 0, 0))
     ball.Message(c4d.MSG_UPDATE)
+    c4d.documents.GetActiveDocument().SetChanged()  # Python edits do not mark it changed
 
 
 DCCS = (
