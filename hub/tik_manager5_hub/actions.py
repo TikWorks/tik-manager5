@@ -40,7 +40,7 @@ from tik_manager5_hub.dccs import (
     open_with_viewer,
     reveal,
 )
-from tik_manager5_hub.owner import set_owner
+from tik_manager5_hub.owner import clear_owner, set_owner
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.access_gate import live_action_text
 from tik_manager5_hub.views.bundle_dialog import BundleDialog
@@ -1577,6 +1577,10 @@ class DccActions:
         """Make the DCC's main window this window's owner (call once the window exists)."""
         handle = (self.api.dcc or {}).get("window_handle")
         return set_owner(self, handle) if handle else False
+
+    def release_dcc_owner(self: MainWindow) -> bool:
+        """The hub is a free window again (the DCC it launched closed)."""
+        return clear_owner(self)
 
     def bring_to_front(self: MainWindow) -> None:
         if self.isMinimized():

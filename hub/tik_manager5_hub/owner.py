@@ -1,4 +1,4 @@
-"""Keeping the hub in front of the DCC that opened it.
+"""Keeping the hub in front of the DCC it follows: the one that opened it, or one it launched.
 
 The DCC host reports its main window's native handle (``dcc.window_handle``: a Windows
 HWND, or an X11 window id). On Windows the hub becomes an *owned* window of it, the same
@@ -15,7 +15,7 @@ import sys
 from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QWidget
 
-__all__ = ["set_owner"]
+__all__ = ["clear_owner", "set_owner"]
 
 _GWLP_HWNDPARENT = -8
 _SWP_NOSIZE = 0x0001
@@ -44,14 +44,31 @@ def set_owner(widget: QWidget, owner: int | None) -> bool:
     return True
 
 
+def clear_owner(widget: QWidget) -> bool:
+    """Let ``widget``'s window go: a free window again, as when the DCC that a hub launched
+    closes (Windows has already dropped an owner that is gone; this also covers one still
+    running). True when it worked."""
+    if sys.platform == "win32":
+        return _set_owner_windows(int(widget.winId()), 0)
+    if sys.platform == "darwin":
+        return False
+    handle = widget.windowHandle()
+    if handle is None:
+        return False
+    handle.setTransientParent(None)
+    widget._tik_owner_window = None
+    return True
+
+
 def _set_owner_windows(hwnd: int, owner: int) -> bool:
+    """``owner`` 0 makes ``hwnd`` an unowned window again."""
     import ctypes
     from ctypes import wintypes
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.IsWindow.argtypes = [wintypes.HWND]
     user32.IsWindow.restype = wintypes.BOOL
-    if not hwnd or not user32.IsWindow(owner):
+    if not hwnd or (owner and not user32.IsWindow(owner)):
         return False
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         setter = user32.SetWindowLongPtrW

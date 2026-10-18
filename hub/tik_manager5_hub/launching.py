@@ -247,6 +247,11 @@ class LaunchActions:
         self.api = api
         self._launched = process
         self.attach_dcc()
+        # In front of the DCC from now on, as when the DCC's menu opens the hub: owned by its
+        # main window. An owned window outlives an owner in another process, so the hub
+        # stays when the DCC closes.
+        if self.own_by_dcc():
+            self.bring_to_front()
         if root:
             self.open_project(root)
         self.set_status(f"Attached to {name}")
@@ -272,6 +277,7 @@ class LaunchActions:
         name = display_name((self.api.dcc or {}).get("name"))
         root = self.api.project_root if self.api.is_open else ""
         self.stop_dcc()
+        self.release_dcc_owner()
         if self.api.is_open:
             self.close_project()
         self.api, self._own_api, self._launched = own, None, None

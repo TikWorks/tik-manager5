@@ -172,11 +172,17 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
         return process
 
     window.popen = popen
+    # The hub stays in front of the DCC it launched (owned by its main window) and is a
+    # free window again once the DCC closes.
+    owner = []
+    window.own_by_dcc = lambda: owner.append("own") or False
+    window.release_dcc_owner = lambda: owner.append("release") or True
     local = window.api
     assert window.launch(info["anim_task_id"], dcc="maya") is not None
     try:
         qtbot.waitUntil(lambda: bool(window.api.dcc), timeout=30000)
         window.settle()
+        assert owner == ["own"]
         assert window.api is not local and window.api.remote
         assert window.dcc_bar.isVisibleTo(window)
         assert "Maya" in window.windowTitle()
@@ -196,6 +202,7 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
     qtbot.waitUntil(lambda: window.api.is_open, timeout=10000)
     assert not window.dcc_bar.isVisibleTo(window)
     assert not window.api.remote and "Maya" not in window.windowTitle()
+    assert owner == ["own", "release"]
 
 
 def test_profile_text_round_trips():
