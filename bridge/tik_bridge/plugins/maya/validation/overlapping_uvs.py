@@ -46,7 +46,8 @@ def _uv_triangles(mesh, faces):
             yield face, tuple((us[uv], vs[uv]) for uv in uvs)
 
 
-def overlapping_faces(mesh):
+def overlapping_faces(mesh, first=False):
+    """The faces of ``mesh`` whose UVs overlap another face's; with ``first``, stop at one pair."""
     c = cmds()
     if not c.polyEvaluate(mesh, uvcoord=True):
         return []  # no UVs: missing_uv says so
@@ -55,7 +56,7 @@ def overlapping_faces(mesh):
     )
     if not candidates:
         return []
-    faces = _uv_overlap.overlapping(_uv_triangles(mesh, candidates))
+    faces = _uv_overlap.overlapping(_uv_triangles(mesh, candidates), first)
     return ["%s.f[%d]" % (mesh, face) for face in sorted(faces)]
 
 
@@ -65,7 +66,7 @@ class OverlappingUvs(Validator):
     dcc = "maya"
 
     def check(self, context):
-        bad = [m for m in _checks.own_meshes() if overlapping_faces(m)]
+        bad = [m for m in _checks.own_meshes() if overlapping_faces(m, first=True)]
         if not bad:
             return ValidationResult.ok("No overlapping UVs.")
         return ValidationResult.failed(

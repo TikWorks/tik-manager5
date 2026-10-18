@@ -86,11 +86,13 @@ def _boxes_meet(a, b) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
-def overlapping(triangles: Iterable[Tuple[int, Triangle]]) -> Set[int]:
+def overlapping(triangles: Iterable[Tuple[int, Triangle]], first: bool = False) -> Set[int]:
     """The faces (ids paired with their UV triangles) whose triangles overlap another face's.
 
     Triangles of one face never count against each other. A grid sized to the triangles
-    keeps this near linear: only triangles sharing a cell are compared.
+    keeps this near linear: only triangles sharing a cell are compared, and a face stops
+    looking once it is found, so a stack of faces costs one comparison each. ``first``
+    stops at the first overlapping pair (a yes or no is all a check needs).
     """
     items = [(face, t, _box(t)) for face, t in triangles]
     if len(items) < 2:
@@ -108,18 +110,21 @@ def overlapping(triangles: Iterable[Tuple[int, Triangle]]) -> Set[int]:
                 grid.setdefault((gx, gy), []).append(index)
     found: Set[int] = set()
     for (gx, gy), members in grid.items():
-        for i, first in enumerate(members):
-            face_a, tri_a, box_a = items[first]
-            for second in members[i + 1 :]:
-                face_b, tri_b, box_b = items[second]
+        for one in members:
+            face_a, tri_a, box_a = items[one]
+            if face_a in found:
+                continue
+            for other in members:
+                face_b, tri_b, box_b = items[other]
                 if face_a == face_b or not _boxes_meet(box_a, box_b):
                     continue
-                if face_a in found and face_b in found:
-                    continue
-                # Compare each pair once: in the cell holding their shared box's corner.
+                # Compare a pair in one cell only: the one holding their shared box's corner.
                 low_x, low_y = max(box_a[0], box_b[0]), max(box_a[1], box_b[1])
                 if int(low_x // cell) != gx or int(low_y // cell) != gy:
                     continue
                 if overlaps(tri_a, tri_b):
                     found.update((face_a, face_b))
+                    if first:
+                        return found
+                    break
     return found

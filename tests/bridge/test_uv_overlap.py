@@ -64,3 +64,19 @@ def test_shared_area():
     assert abs(uv.shared_area(a, a) - 0.5) < 1e-12
     assert abs(uv.shared_area(a, (a[0], a[2], a[1])) - 0.5) < 1e-12
     assert uv.shared_area(a, ((1.0, 0.0), (1.0, 1.0), (0.0, 1.0))) < 1e-12
+
+
+def test_first_stops_at_one_pair():
+    stack = [t for face in range(5) for t in quad(face, 0, 0)]
+    assert len(uv.overlapping(stack, first=True)) == 2
+    assert uv.overlapping(stack) == set(range(5))
+
+
+def test_a_big_stack_stays_quick():
+    """40,000 faces all on top of each other: each face is found by its first comparison."""
+    import time
+
+    stack = [t for face in range(40000) for t in quad(face, 0, 0)]
+    started = time.perf_counter()
+    assert len(uv.overlapping(stack)) == 40000
+    assert time.perf_counter() - started < 20
