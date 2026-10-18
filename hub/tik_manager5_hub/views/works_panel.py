@@ -328,7 +328,8 @@ class WorksPanel(QFrame):
         for i, text in enumerate(("Works", "Publish")):
             button = QPushButton(text)
             button.setCheckable(True)
-            set_role(button, "tab")
+            # Publish is cyan when picked, Works orange: the mode shows at a glance.
+            set_role(button, "tab" if i == self.WORKS else "tab-publish")
             self.tab_group.addButton(button, i)
             tabs.addWidget(button)
             self.tab_buttons.append(button)
@@ -336,6 +337,29 @@ class WorksPanel(QFrame):
         tabs.addStretch(1)
         self.tab_group.idClicked.connect(self._on_tab)
         layout.addLayout(tabs)
+
+        # Publish mode says so in a band (the Works tab has none): an artist who missed
+        # the tab must not read "no works here" from a list that only shows publishes.
+        self.publish_bar = QFrame()
+        set_role(self.publish_bar, "publish-mode")
+        bar = QHBoxLayout(self.publish_bar)
+        bar.setContentsMargins(10, 6, 6, 6)
+        bar.setSpacing(10)
+        tag = QLabel("PUBLISH MODE")
+        set_role(tag, "publish-mode-tag")
+        bar.addWidget(tag)
+        self.publish_text = QLabel("")
+        self.publish_text.setWordWrap(True)
+        set_role(self.publish_text, "publish-mode")
+        bar.addWidget(self.publish_text, 1)
+        self.show_works_button = QPushButton("Show works")
+        set_role(self.show_works_button, "small")
+        self.show_works_button.setToolTip("Back to the Works tab: every work and its versions")
+        self.show_works_button.clicked.connect(lambda: self.set_tab(self.WORKS))
+        bar.addWidget(self.show_works_button)
+        layout.addWidget(self.publish_bar)
+        self.publish_bar.hide()
+        self._counts: tuple[int, int] | None = None
 
         # The works' filter, chips and sort (TM5-157).
         self.me = ""
@@ -374,9 +398,9 @@ class WorksPanel(QFrame):
         columns.setContentsMargins(0, 4, 0, 0)
         columns.setSpacing(12)
         left = QVBoxLayout()
-        works_title = QLabel("WORKS")
-        set_role(works_title, "section")
-        left.addWidget(works_title)
+        self.works_title = QLabel("WORKS")
+        set_role(self.works_title, "section")
+        left.addWidget(self.works_title)
         self.works = _list(_WorkDelegate())
         left.addWidget(self.works, 1)
         right = QVBoxLayout()
@@ -448,9 +472,49 @@ class WorksPanel(QFrame):
 
     def set_tab(self, tab: int, emit: bool = True) -> None:
         self.tab_buttons[tab].setChecked(True)
-        self.versions_title.setText("VERSIONS" if tab == self.WORKS else "PUBLISH VERSIONS")
+        works = tab == self.WORKS
+        self.works_title.setText("WORKS" if works else "PUBLISHED WORKS")
+        self.versions_title.setText("VERSIONS" if works else "PUBLISH VERSIONS")
+        for label in (self.works_title, self.versions_title):
+            set_role(label, "section" if works else "section-publish")
+        self._show_mode()
         if emit:
             self.tab_changed.emit(tab)
+
+    def set_counts(self, works: int | None, published: int = 0) -> None:
+        """How many works the selection has and how many of them have a publish, shown
+        on the tabs and in the publish band; None when nothing is selected."""
+        self._counts = None if works is None else (works, published)
+        names = ("Works", "Publish")
+        for i, button in enumerate(self.tab_buttons):
+            count = None if works is None else (works, published)[i]
+            button.setText(names[i] if count is None else f"{names[i]}  {count}")
+        self._show_mode()
+
+    def _show_mode(self) -> None:
+        publish = self.tab == self.PUBLISH
+        self.publish_bar.setVisible(publish)
+        if not publish:
+            return
+        works, published = self._counts or (0, 0)
+        hidden = works - published
+        if self._counts is None or not works:
+            text = "Showing publishes, not works."
+        elif not published:
+            text = "Nothing is published here yet. " + (
+                "The work here is on the Works tab."
+                if works == 1
+                else f"The {_works(works)} here are on the Works tab."
+            )
+        elif hidden:
+            text = (
+                f"Showing only works that have a publish ({published} of {works}). "
+                f"{_works(hidden, 'more')} {'has' if hidden == 1 else 'have'} no publish yet."
+            )
+        else:
+            text = f"Showing the publishes of all {_works(works)}."
+        self.publish_text.setText(text)
+        self.show_works_button.setText("Show works" if works < 2 else f"Show all {_works(works)}")
 
     def _on_tab(self, tab: int) -> None:
         self.set_tab(tab)
@@ -654,6 +718,12 @@ class WorksPanel(QFrame):
         else:  # keep a multiple selection for a batch action
             view.setCurrentItem(item, QItemSelectionModel.SelectionFlag.NoUpdate)
         signal.emit(item.data(ITEM_ROLE), view.viewport().mapToGlobal(pos))
+
+
+def _works(count: int, word: str = "") -> str:
+    """``3 works``, ``1 work``; with ``word``: ``2 more works``."""
+    noun = "work" if count == 1 else "works"
+    return " ".join(str(p) for p in (count, word, noun) if p != "")
 
 
 def creator_text(work: dict[str, Any]) -> str:
