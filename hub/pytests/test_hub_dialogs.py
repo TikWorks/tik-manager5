@@ -154,3 +154,35 @@ def test_make_this_folder_a_project(qtbot, window, tmp_path, monkeypatch):
     assert window.api.project_root == str(folder)
     assert (folder / "plates" / "a.exr").read_bytes() == b"exr"
     assert any(n["kind"] == "task" for n in window.nodes)
+
+
+def test_subproject_types_offered_are_the_shipped_ones(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    shipped = ["global", "asset", "shot", "sequence", "episode"]
+    seen = {}
+
+    def items(dialog):
+        combo = dialog.fields["type"]
+        return [combo.itemText(i) for i in range(combo.count())]
+
+    def look_new(dialog):
+        seen["new"] = items(dialog)
+
+    dialogs.answers = [{"name": "Unused", "_before": look_new}]
+    window.new_subproject(None)
+    assert seen["new"] == shipped
+
+    # A subproject an older project typed "character" still opens in Edit with its type kept.
+    hero = _node(window, "subproject", "Hero")
+    assert hero["type"] == "character"
+
+    def look_edit(dialog):
+        seen["edit"] = items(dialog)
+        seen["edit_text"] = dialog.fields["type"].currentText()
+
+    dialogs.answers = [{"_before": look_edit}]
+    window.edit_node(hero)
+    window.settle()
+    assert seen["edit"] == shipped and seen["edit_text"] == "character"
+    assert _node(window, "subproject", "Hero")["type"] == "character"
