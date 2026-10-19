@@ -94,7 +94,10 @@ def _answerer_python() -> Optional[str]:
     from tik_bridge.session import find_hub_python
 
     home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-    return find_hub_python(os.path.abspath(home))
+    python = find_hub_python(os.path.abspath(home))
+    # pythonw: a venv's python.exe starts the base Python with a console of its own
+    quiet = os.path.join(os.path.dirname(python or ""), "pythonw.exe")
+    return quiet if python and os.path.isfile(quiet) else python
 
 
 def export(

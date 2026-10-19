@@ -91,14 +91,24 @@ def _press_with_file(button: str, path: str) -> None:
     command("press", button)
 
 
-def _edit_mode() -> None:
+def _edit_mode() -> bool:
     """Edit mode on: ZBrush's Alembic and FBX export writes nothing without it ("No Mesh
-    in Edit mode"). ``get_status`` says True when it is off, so read the button's value."""
+    in Edit mode"). ``get_status`` says True when it is off, so read the button's value.
+    False when it stays off: no tool is drawn on the canvas, and Edit is disabled."""
     try:
         if not command("get", "Transform:Edit"):
             command("press", "Transform:Edit")
+            return bool(command("get", "Transform:Edit"))
     except (AttributeError, RuntimeError, ValueError):
         pass  # an older ZBrush without ``get``: export as it stands
+    return True
+
+
+#: What ZBrush says when a tool is loaded but not drawn.
+NOT_DRAWN = (
+    "Draw the tool on the canvas first: ZBrush exports %s only in Edit mode, and Edit is "
+    "off until the tool is drawn."
+)
 
 
 class ZBrushHandler(DccHandler):
@@ -166,8 +176,15 @@ class ZBrushHandler(DccHandler):
         never writes the file once it is answered."""
         from tik_bridge.handlers import zbrush_options
 
+        ext = os.path.splitext(abs_path)[1].lower()
+
+        def on_main() -> None:
+            if not _edit_mode() and ext in zbrush_options.FORMATS:
+                raise RuntimeError(NOT_DRAWN % ext[1:].upper())
+            _press_with_file("Tool:Export", abs_path)
+
         def press() -> None:
-            _on_main(lambda: (_edit_mode(), _press_with_file("Tool:Export", abs_path)))
+            _on_main(on_main)
 
         zbrush_options.export(abs_path, press)
         return self._written(abs_path)

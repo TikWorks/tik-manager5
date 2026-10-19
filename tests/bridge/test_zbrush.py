@@ -791,3 +791,39 @@ def test_export_turns_edit_mode_on_first(zb, tmp_path):
     assert [b for b, _p in zb.pressed] == ["Transform:Edit", "Tool:Export"]
     ZBrushHandler().export_mesh(str(tmp_path / "head2.obj"))  # on already: left on
     assert [b for b, _p in zb.pressed][2:] == ["Tool:Export"]
+
+
+def test_export_of_a_tool_not_drawn_says_so(zb, tmp_path, registry):
+    """Loaded but not drawn: ZBrush keeps Edit disabled and its Alembic export writes
+    nothing, so the extract fails at once with what to do."""
+    zb.values["Transform:Edit"] = 0.0
+    zb.press_ignored = {"Transform:Edit"}
+    real_press = zb.press
+
+    def press(button):
+        if button in zb.press_ignored:
+            zb.pressed.append((button, None))
+            return
+        real_press(button)
+
+    import tik_bridge.handlers.zbrush as handler_module
+
+    calls = []
+    real_command = handler_module.command
+
+    def command(name, *args, **kwargs):
+        calls.append(name)
+        if name == "press":
+            return press(*args)
+        return real_command(name, *args, **kwargs)
+
+    from _pytest.monkeypatch import MonkeyPatch
+
+    with MonkeyPatch.context() as patch:
+        patch.setattr(handler_module, "command", command)
+        extractor, context, out = make(registry, "extractor", "alembic", tmp_path)
+        with pytest.raises(PluginFailure, match="Draw the tool on the canvas first"):
+            extractor.extract(out, context)
+        assert ("Tool:Export", None) not in [(b, None) for b, _p in zb.pressed]
+        ZBrushHandler().export_mesh(str(tmp_path / "head.obj"))  # OBJ needs no Edit mode
+    assert (tmp_path / "head.obj").is_file()
