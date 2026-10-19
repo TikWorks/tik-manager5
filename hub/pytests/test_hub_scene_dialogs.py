@@ -96,6 +96,8 @@ def test_dialogs_come_up_owned_by_the_dcc(qtbot, maya_api, monkeypatch):
     dialog.show()
     other = QDialog()
     other.show()
+    assert owned == []  # not while showing: Qt would make the host its owner again
+    qtbot.waitUntil(lambda: owned == [(dialog, 4242)])
     QApplication.processEvents()
     assert owned == [(dialog, 4242)]
     dialog.close()

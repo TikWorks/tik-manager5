@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject
+from PySide6.QtCore import QEvent, QObject, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
 from tik_manager5_hub.actions import DccActions
@@ -31,7 +31,9 @@ DIALOGS = {"publish": "publish_scene", "increment": "increment_version"}
 
 class _OwnDialogs(QObject):
     """Make the DCC's main window own every dialog the host opens (TM5-155), so each comes
-    up in front of the DCC as the hub itself does."""
+    up in front of the DCC as the hub itself does. The owner is set once the dialog is
+    shown: while showing it, Qt makes the dialog's Qt parent (the hidden host) its owner
+    again (Maya 2027 on Windows)."""
 
     def __init__(self, host: QWidget, handle: int):
         super().__init__(host)
@@ -47,10 +49,16 @@ class _OwnDialogs(QObject):
             and id(watched) not in self.owned
         ):
             self.owned.add(id(watched))
-            set_owner(watched, self.handle)
-            watched.raise_()
-            watched.activateWindow()
+            QTimer.singleShot(0, lambda dialog=watched: self._own(dialog))
         return False
+
+    def _own(self, dialog: QDialog) -> None:
+        try:
+            set_owner(dialog, self.handle)
+            dialog.raise_()
+            dialog.activateWindow()
+        except RuntimeError:  # closed before it was owned
+            pass
 
 
 class SceneDialogs(QWidget, DccActions):
