@@ -296,7 +296,7 @@ def _ingest(registry, name, request, handler, category="", settings=None):
 
 
 EXPECTED = {
-    "source": (("source", "maya"), (".ma", ".mb"), ("import", "reference")),
+    "source": (("source",), (".ma", ".mb"), ("import", "reference")),
     "alembic": (("alembic",), (".abc",), ("import", "reference")),
     "fbx": (("fbx",), (".fbx",), ("import", "reference")),
     "usd": (("usd",), (".usd", ".usda", ".usdc"), ("import", "reference")),
