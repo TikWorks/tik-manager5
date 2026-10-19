@@ -691,7 +691,10 @@ def test_export_waits_for_the_file_zbrush_writes_after_the_press(
         clock.ticks.append(
             lambda now: now > 0.4 and not target.exists() and target.write_bytes(b"abc" * 100)
         )
-        raise ValueError("Unknown Script Error")  # ZBrush's own second export
+        # ZBrush's own second export; from the main thread it arrives as a SystemError
+        raise SystemError("error return without exception set") from ValueError(
+            "Unknown Script Error"
+        )
 
     assert zbrush_options.export(str(target), press, start, clock, clock.sleep) == str(target)
     (answerer,) = started
@@ -708,7 +711,7 @@ def test_export_raises_zbrush_error_when_nothing_is_written(zbrush_install, tmp_
     def press():
         raise ValueError("Unknown Script Error")
 
-    with pytest.raises(ValueError, match="Unknown Script Error"):
+    with pytest.raises(RuntimeError, match="ZBrush: Unknown Script Error"):
         zbrush_options.export(str(tmp_path / "head.fbx"), press, _Answerer, clock, clock.sleep)
     assert clock.now >= zbrush_options.EXPORT_SECONDS
 

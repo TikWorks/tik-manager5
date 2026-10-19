@@ -117,10 +117,11 @@ def export(
         try:
             press()
             error = None
-        except ValueError as exc:  # ZBrush's own second export ends Python's press
+        except (ValueError, SystemError) as exc:  # ZBrush's own second export ends the press
             error = exc
         if (asks or error is not None) and not _finished(abs_path, clock, sleep) and error:
-            raise error
+            cause = error.__cause__ or error
+            raise RuntimeError("ZBrush: %s" % (str(cause) or type(cause).__name__)) from error
     finally:
         stop = getattr(answerer, "kill", None)
         if stop is not None and answerer.poll() is None:
