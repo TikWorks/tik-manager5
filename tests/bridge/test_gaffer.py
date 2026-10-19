@@ -287,12 +287,16 @@ def test_menu_and_signals(app, script, monkeypatch):
     assert notified == [1, 1]
 
 
-def test_new_version_from_the_menu(app, project, monkeypatch):
+def test_new_version_from_the_menu(app, project, monkeypatch, hubs):
     session = Session(project["engine"], GafferHandler())
     assert session.new_work(project["category"].id, "look", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
-    result = launch.menu_action("new_version")
+    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert hubs.dialogs() == ["increment"]
+    no_hub = types.SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.menu_action("new_version")  # no hub: the notes prompt still saves
     assert result.ok and GafferHandler().current_scene().endswith("_v002.gfr")
 
 

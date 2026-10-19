@@ -324,20 +324,25 @@ def test_site_folder_for_nuke_path(tmp_path):
 # -- the launcher ----------------------------------------------------------------------------
 
 
-def test_new_version_from_the_menu(nuke, monkeypatch, project):
+def test_new_version_from_the_menu(nuke, monkeypatch, project, hubs):
     session = Session(project["engine"], NukeHandler())
     assert session.new_work(project["category"].id, "comp", "first").ok
     nuke.root_node.modified = True
     nuke.input_reply = "from the menu"
     monkeypatch.setattr(launch.ATTACH, "started", None)
-    result = launch.run_action("increment_version")
+    monkeypatch.setattr(launch.ATTACH, "host", lambda: types.SimpleNamespace(runtime_dir="run"))
+    assert launch.run_action("publish").ok  # the hub's Publish window
+    assert hubs.dialogs() == ["publish"]
+    no_hub = types.SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.run_action("increment_version")  # no hub: Nuke's prompt still saves
     assert result.ok, result.message
     assert result.work_version.body["notes"] == "from the menu"
     nuke.input_reply = None
     assert launch.run_action("publish") is None  # cancelled
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
     NukeHandler().save_as("/tmp/elsewhere.nk")
-    assert launch.run_action("publish") == "hub"
+    assert launch.run_action("publish") is None  # the warning only, no hub
     assert "not a Tik Manager work version" in nuke.messages[-1]
     assert launch._call_in_main(lambda: 7) == 7 and ("main",) in nuke.calls
 

@@ -507,3 +507,28 @@ def test_export_selection_keeps_the_open_scene(maya, tmp_path, monkeypatch):
     assert call[1] == (str(target),) and call[2]["exportSelected"] is True
     assert call[2]["type"] == "mayaBinary" and call[2]["preserveReferences"] is True
     assert cmds.scene == str(tmp_path / "open.ma")  # not renamed
+
+
+def test_shelf_new_version_and_publish_open_the_hubs_dialog(maya, project, monkeypatch, hubs):
+    """The shelf's New Version and Publish Scene open only the hub's dialog in front of
+    Maya; batch Maya, or notes given, runs them here."""
+    from tik_bridge.maya_setup import launch
+
+    cmds, _ = maya
+    monkeypatch.setitem(launch._STATE, "dialog", None)
+    monkeypatch.setattr(launch, "host", lambda: types.SimpleNamespace(runtime_dir="rt"))
+    monkeypatch.setattr(launch, "_flash", lambda message: None)
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    session = Session(project["engine"], MayaHandler())
+    assert session.new_work(project["category"].id, "main", "first").ok
+    assert launch.run_action("publish").ok
+    assert hubs.started[-1][0][-4:] == ["--runtime-dir", "rt", "--dialog", "publish"]
+    assert launch.run_action("increment_version") is None  # one dialog at a time
+    hubs.running = False
+    assert launch.run_action("increment_version").ok
+    assert hubs.dialogs() == ["publish", "increment"]
+    result = launch.run_action("increment_version", "scripted")
+    assert result.ok and result.work_version.body["notes"] == "scripted"
+    cmds.batch = True
+    result = launch.run_action("increment_version")  # batch: no dialog, empty notes
+    assert result.ok and len(hubs.started) == 2

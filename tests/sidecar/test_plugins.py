@@ -93,3 +93,42 @@ def test_the_overview_and_a_new_plugin_for_the_hub(rpc, tmp_path, monkeypatch):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "plugins.new", "params": params})
     error = json.loads(rpc.handle_bytes(body.encode()))["error"]
     assert error["code"] == -32602 and "exists" in error["message"]
+
+
+CATALOG_OUTSIDE_A_DCC = """
+import json, sys
+from tik_manager5.sidecar.plugins import _plugins_catalog
+got = _plugins_catalog(None, {"handle": None, "dccs": None, "entry_points": False})
+print(json.dumps(got))
+"""
+
+
+def test_the_catalog_in_the_standalone_hub_lists_every_dcc(tmp_path):
+    """The standalone hub's sidecar has only the engine on sys.path: Tik Manager's own
+    plugins still load, and every DCC that ships plugins is listed (ZBrush too)."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[2] / "src"
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "TIK_BRIDGE_PATH")}
+    env["PYTHONPATH"] = str(src)
+    env["TIK_USER_SETTINGS"] = str(tmp_path / "settings.json")
+    env.pop("TIK_STUDIO", None)
+    out = subprocess.run(
+        [sys.executable, "-c", CATALOG_OUTSIDE_A_DCC],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    got = json.loads(out)
+    assert got["errors"] == []
+    assert got["dccs"][:5] == ["maya", "3dsmax", "houdini", "blender", "nuke"]
+    assert "zbrush" in got["dccs"] and "cinema4d" in got["dccs"]
+    plugins = {(p["kind"], p["name"]): p for p in got["plugins"]}
+    assert "zbrush" in plugins[("extractor", "alembic")]["dccs"]
+    assert plugins[("extractor", "obj")]["dccs"] == ["zbrush"]
+    assert "maya" in plugins[("validator", "ngons")]["dccs"]

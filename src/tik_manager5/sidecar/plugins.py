@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
 from tik_manager5.plugins import (
@@ -21,10 +20,12 @@ from tik_manager5.plugins import (
     default_plugin_folders,
     load_plugins,
 )
+from tik_manager5.plugins.overview import builtin_dccs, builtin_plugin_folder
 from tik_manager5.sidecar.api import Param, SidecarApi, method
 from tik_manager5.sidecar.settings import OPTIONAL_HANDLE
 
-#: The DCCs ``plugins.catalog`` looks at when not told: TM5's primary DCCs.
+#: The DCCs ``plugins.catalog`` lists first when not told; every other DCC Tik Manager
+#: ships plugins for (ZBrush, Cinema 4D...) follows.
 CATALOG_DCCS = ("maya", "3dsmax", "houdini", "blender", "nuke")
 
 
@@ -67,13 +68,7 @@ def _plugins_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 def builtin_folder() -> PluginFolder | None:
     """The plugins Tik Manager ships (``tik_bridge/plugins``), for listing them outside
     the DCC: their files import the DCC's module only when they run."""
-    from tik_manager5.integrations.install import find_bridge
-
-    try:
-        path = Path(find_bridge()) / "tik_bridge" / "plugins"
-    except LookupError:
-        return None
-    return PluginFolder("builtin", path) if path.is_dir() else None
+    return builtin_plugin_folder()
 
 
 def describe(cls: type) -> str:
@@ -143,7 +138,7 @@ def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     root = api.project(p["handle"]).engine.project_root if p.get("handle") else None
     builtin = builtin_folder()
     folders = ([builtin] if builtin else []) + default_plugin_folders(root)
-    dccs = [str(d).lower() for d in (p.get("dccs") or CATALOG_DCCS)]
+    dccs = [str(d).lower() for d in (p.get("dccs") or builtin_dccs(CATALOG_DCCS))]
     found: dict[tuple[str, str], dict[str, Any]] = {}
     errors: dict[str, dict[str, Any]] = {}
     for dcc in dccs:

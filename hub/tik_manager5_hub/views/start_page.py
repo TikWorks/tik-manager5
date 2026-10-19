@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -90,16 +89,6 @@ class StartPage(QWidget):
             lambda item: self.open_recent_requested.emit(item.data(Qt.ItemDataRole.UserRole))
         )
         layout.addWidget(self.recent)
-        self.opening = QLabel("")
-        set_role(self.opening, "muted")
-        self.opening.hide()
-        layout.addWidget(self.opening)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)  # busy, no percentage
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(4)
-        self.progress.hide()
-        layout.addWidget(self.progress)
         self.problem = QLabel("")
         self.problem.setWordWrap(True)
         set_role(self.problem, "danger")
@@ -133,13 +122,3 @@ class StartPage(QWidget):
         self.problem.setVisible(bool(text))
         self._missing = missing if text else ""
         self.locate_button.setVisible(bool(self._missing))
-
-    def set_opening(self, text: str) -> None:
-        """Show that a project is being read (empty text: done)."""
-        self.opening.setText(text)
-        self.opening.setVisible(bool(text))
-        self.progress.setVisible(bool(text))
-        self.open_button.setEnabled(not text)
-        self.new_button.setEnabled(not text)
-        self.import_button.setEnabled(not text)
-        self.recent.setEnabled(not text)

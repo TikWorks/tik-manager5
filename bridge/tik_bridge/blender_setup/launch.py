@@ -1,8 +1,8 @@
 """What Blender's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this Blender (on Windows owned by Blender's main
-window, so it stays in front of it); TM4's "New Version" and "Publish Scene" take their
-notes in a Blender dialog and run without the hub when the open file is a work version.
+window, so it stays in front of it); TM4's "New Version" and "Publish Scene" open only the
+hub's Increment Version dialog or Publish window when the open file is a work version.
 
 The hub's requests arrive on the sidecar's server thread, and ``bpy`` may only be used on
 Blender's main thread. Blender has no "run this on the main thread" call, so a timer
@@ -82,7 +82,13 @@ def _flash(message: str) -> None:
 
 
 def _ask_notes(title: str, button: str) -> Optional[str]:
-    return ""  # the operators ask in their own dialog and pass the notes in
+    return ""  # background Blender, or no hub: the operators' notes, if any, came in
+
+
+def _has_ui() -> bool:
+    import bpy
+
+    return not bpy.app.background
 
 
 class _Attach(HubAttach):
@@ -100,6 +106,7 @@ ATTACH = _Attach(
     tell=_tell,
     flash=_flash,
     ask_notes=_ask_notes,
+    has_ui=_has_ui,
 )
 
 

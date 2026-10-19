@@ -343,14 +343,18 @@ def test_extension_menu_and_events(krita, monkeypatch):
     assert notified == [1]
 
 
-def test_new_version_from_the_menu(krita, project, monkeypatch):
+def test_new_version_from_the_menu(krita, project, monkeypatch, hubs):
     krita.new_document()
     session = Session(project["engine"], KritaHandler())
     assert session.new_work(project["category"].id, "paint", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     flashed = []
     monkeypatch.setattr(launch.ATTACH, "flash", flashed.append)
-    result = launch.menu_action("new_version")
+    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert hubs.dialogs() == ["increment"]
+    no_hub = types.SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.menu_action("new_version")  # no hub: the notes prompt still saves
     assert result.ok and Path(KritaHandler().current_scene()).name.endswith("_v002.kra")
     assert flashed
     assert launch.call_in_main(lambda: 42) == 42

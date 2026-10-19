@@ -7,8 +7,10 @@ through :func:`command`, so a renamed function is fixed in one place.
 
 The scene is the project (``.zpr``); a work may also be a single tool (``.ztl``). ZBrush
 cannot say whether the project changed since it was saved, so :meth:`is_modified` says
-yes whenever a project is open: a publish then always saves a new work version first, and
-nothing sculpted since the last save is ever left out.
+yes whenever a project is open, except right after Tik Manager saved or opened it and
+before the artist had ZBrush back (:func:`mark_dirty`, at the end of a Hub Sync or a
+menu button). A publish from the hub then saves a new work version first, so nothing
+sculpted since the last save is left out, but no second one for the same request.
 
 ZBrush keeps no metadata Tik Manager can write, so the input stamps of a project live in
 ``<project>.zpr.tik.json`` beside it, written with every save and read on open.
@@ -28,15 +30,18 @@ import os
 import re
 import shutil
 import sys
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler
+from tik_bridge.native_window import process_main_window
 
 __all__ = [
     "MESH_EXTENSIONS",
     "STAMPS_SUFFIX",
     "ZBrushHandler",
     "command",
+    "mark_dirty",
+    "on_main_thread",
     "stamps_path",
 ]
 
@@ -48,14 +53,33 @@ _VERSION = re.compile(r"zbrush[ _]?(\d{4}(?:\.\d+)*)", re.IGNORECASE)
 
 #: The open project and its stamps, shared by every handler instance (the hub attachment
 #: makes a new one per request).
-_STATE: Dict[str, Any] = {"scene": None, "stamps": []}
+_STATE: Dict[str, Any] = {"scene": None, "stamps": [], "clean": False}
 
 
-def command(name: str, *args):
+def mark_dirty() -> None:
+    """The artist has ZBrush again: the open project may change from now on."""
+    _STATE["clean"] = False
+
+
+#: How a press that needs ZBrush's main thread gets there (``zbrush_setup.launch``).
+_MAIN: Dict[str, Optional[Callable[[Callable[[], Any]], Any]]] = {"run": None}
+
+
+def on_main_thread(run: Optional[Callable[[Callable[[], Any]], Any]]) -> None:
+    """Set how :meth:`ZBrushHandler.export_mesh` runs its press on ZBrush's main thread."""
+    _MAIN["run"] = run
+
+
+def _on_main(fn: Callable[[], Any]) -> Any:
+    run = _MAIN["run"]
+    return run(fn) if run is not None else fn()
+
+
+def command(name: str, *args, **kwargs):
     """Call ``zbrush.commands.<name>``."""
     from zbrush import commands
 
-    return getattr(commands, name)(*args)
+    return getattr(commands, name)(*args, **kwargs)
 
 
 def stamps_path(scene: str) -> str:
@@ -65,6 +89,26 @@ def stamps_path(scene: str) -> str:
 def _press_with_file(button: str, path: str) -> None:
     command("set_next_filename", path.replace("\\", "/"))
     command("press", button)
+
+
+def _edit_mode() -> bool:
+    """Edit mode on: ZBrush's Alembic and FBX export writes nothing without it ("No Mesh
+    in Edit mode"). ``get_status`` says True when it is off, so read the button's value.
+    False when it stays off: no tool is drawn on the canvas, and Edit is disabled."""
+    try:
+        if not command("get", "Transform:Edit"):
+            command("press", "Transform:Edit")
+            return bool(command("get", "Transform:Edit"))
+    except (AttributeError, RuntimeError, ValueError):
+        pass  # an older ZBrush without ``get``: export as it stands
+    return True
+
+
+#: What ZBrush says when a tool is loaded but not drawn.
+NOT_DRAWN = (
+    "Draw the tool on the canvas first: ZBrush exports %s only in Edit mode, and Edit is "
+    "off until the tool is drawn."
+)
 
 
 class ZBrushHandler(DccHandler):
@@ -82,15 +126,22 @@ class ZBrushHandler(DccHandler):
         found = _VERSION.search(sys.executable or "")
         return found.group(1) if found else ""
 
+    def main_window(self):
+        """ZBrush has no Qt window; on Windows its own main window, so the hub and its
+        dialogs are owned by ZBrush and stay in front of it."""
+        return process_main_window("zbrush")
+
     def current_scene(self) -> Optional[str]:
         return _STATE["scene"]
 
     def is_modified(self) -> bool:
-        """ZBrush cannot tell: an open project always counts as changed."""
-        return _STATE["scene"] is not None
+        """ZBrush cannot tell: an open project counts as changed unless Tik Manager has
+        just saved or opened it."""
+        return _STATE["scene"] is not None and not _STATE["clean"]
 
     def _remember(self, path: str) -> None:
         _STATE["scene"] = os.path.normpath(path)
+        _STATE["clean"] = True
         self._write_stamps()
 
     def _save_as(self, abs_path: str) -> str:
@@ -118,8 +169,24 @@ class ZBrushHandler(DccHandler):
         return self._written(abs_path)
 
     def export_mesh(self, abs_path: str) -> str:
-        """The OBJ extract: the current subtool, exported."""
-        _press_with_file("Tool:Export", abs_path)
+        """The OBJ, Alembic and FBX extracts: the current subtool, exported by ZBrush (the
+        extension picks the format); Alembic and FBX through its options window
+        (:mod:`tik_bridge.handlers.zbrush_options`). The press runs on ZBrush's main
+        thread: pressed from the sidecar's thread, ZBrush starts no options window and
+        never writes the file once it is answered."""
+        from tik_bridge.handlers import zbrush_options
+
+        ext = os.path.splitext(abs_path)[1].lower()
+
+        def on_main() -> None:
+            if not _edit_mode() and ext in zbrush_options.FORMATS:
+                raise RuntimeError(NOT_DRAWN % ext[1:].upper())
+            _press_with_file("Tool:Export", abs_path)
+
+        def press() -> None:
+            _on_main(on_main)
+
+        zbrush_options.export(abs_path, press)
         return self._written(abs_path)
 
     @staticmethod
@@ -135,6 +202,7 @@ class ZBrushHandler(DccHandler):
         _press_with_file("Tool:Load Tool" if ext == ".ztl" else "File:Open", target)
         _STATE["scene"] = os.path.normpath(target)
         _STATE["stamps"] = self._read_stamps(target)
+        _STATE["clean"] = True
 
     # -- inputs -------------------------------------------------------------------------------
 

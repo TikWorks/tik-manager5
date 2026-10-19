@@ -7,8 +7,7 @@
  *   node uxp_harness.js <plugin folder> <log file>
  *
  * Every batchPlay descriptor, status line and alert goes to the log (one JSON per line).
- * Commands on stdin: "doc <name>", "group", "click <button id>", "notes <text>",
- * "event <name>".
+ * Commands on stdin: "doc <name>", "group", "click <button id>", "event <name>".
  */
 
 const fs = require("fs");
@@ -231,7 +230,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     group.layers = [new Layer("chair")];
     app.activeDocument.layers.push(group);
   }
-  if (command === "notes") element("notes").value = arg;
   if (command === "click") element(arg).handlers.forEach((fn) => fn());
   if (command === "event") listeners.forEach((l) => l.events.includes(arg) && l.fn(arg, {}));
   log({ done: line });

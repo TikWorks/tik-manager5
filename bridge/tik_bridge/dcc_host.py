@@ -23,7 +23,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from tik_bridge.session import ActionResult, Session
 
@@ -165,7 +165,8 @@ class DccHost:
         runtime_dir: Optional[str] = None,
         session_factory: Optional[Callable[[Any, Any], Session]] = None,
         principal=None,
-        window_handle: Optional[int] = None,
+        window_handle: Union[int, Callable[[], Optional[int]], None] = None,
+        wake_hotkey: Optional[str] = None,
     ):
         self.handler = handler
         self._call_in_main = call_in_main or (lambda fn: fn())
@@ -173,8 +174,12 @@ class DccHost:
         self._session_factory = session_factory or (lambda engine, h: Session(engine, h))
         self._principal = principal
         #: The DCC's main window (a Windows HWND): the hub makes it its owner window, so the
-        #: hub stays in front of the DCC.
+        #: hub stays in front of the DCC. A callable finds it on each hello (ZBrush, whose
+        #: window may not be shown yet when its startup script starts the host).
         self.window_handle = window_handle
+        #: For a DCC that runs Python only while a button does (ZBrush): the hotkey the
+        #: hub posts to wake it for each request (``tik_manager5.sidecar.wake``).
+        self.wake_hotkey = wake_hotkey
         self._sessions: Dict[str, Session] = {}
         #: The publish job per project handle (``dcc.publish_start``).
         self._jobs: Dict[str, Dict[str, Any]] = {}
@@ -187,6 +192,16 @@ class DccHost:
         #: Hubs holding a ``dcc.wait`` now, and when the last one returned (TM5-155).
         self._waiting = 0
         self._last_wait = None
+        #: Waits that began before :meth:`forget_hubs` are a gone hub's: the generation
+        #: of each held wait, and of the last one that returned.
+        self._hub_gen = 0
+        self._held_gens: List[int] = []
+        self._last_wait_gen = 0
+        #: Hub ``events.poll`` long polls held now: not work either (:meth:`busy`).
+        self._polling = 0
+        #: The newest ``since`` a hub has waited with: a hub that heard a change waits
+        #: from it next (:meth:`heard`).
+        self._latest_since = 0
         self.api = None
         self.server = None
         self.discovery = None
@@ -244,6 +259,8 @@ class DccHost:
             "protocol_version": PROTOCOL_VERSION,
             "dcc": self.handler.name,
         }
+        if self.wake_hotkey:
+            info["wake_hotkey"] = self.wake_hotkey
         try:
             self.discovery = str(write_discovery(self.runtime_dir, info))
         except BaseException:
@@ -283,35 +300,63 @@ class DccHost:
             self._seq += 1
             self._changed.notify_all()
 
-    def request_raise(self) -> None:
-        """Ask the attached hub to come to the front (the shelf's Tik Manager button)."""
+    def request_raise(self) -> int:
+        """Ask the attached hub to come to the front (the shelf's Tik Manager button).
+        Returns the change's number, for :meth:`heard`."""
         with self._changed:
             self._seq += 1
             self._raise_seq = self._seq
             self._changed.notify_all()
+            return self._seq
+
+    def heard(self, seq: int) -> bool:
+        """A hub has waited again since change ``seq``: it heard it and is alive."""
+        with self._changed:
+            return self._latest_since >= seq
 
     def wait(self, since: int, timeout_ms: int) -> Dict[str, Any]:
         timeout = max(0, min(int(timeout_ms), MAX_WAIT_MS)) / 1000.0
         with self._changed:
             self._waiting += 1
+            gen = self._hub_gen
+            self._held_gens.append(gen)
+            self._latest_since = max(self._latest_since, int(since))
             try:
                 if self._seq <= since and self.server is not None:
                     self._changed.wait(timeout)
                 seq, raised = self._seq, self._raise_seq > since
             finally:
                 self._waiting -= 1
+                self._held_gens.remove(gen)
                 self._last_wait = time.monotonic()
+                self._last_wait_gen = gen
         return {"seq": seq, "raise": raised}
+
+    def busy(self) -> bool:
+        """A request other than a held long poll (``dcc.wait``, ``events.poll``) is being
+        answered."""
+        if self.server is None:
+            return False
+        with self._changed:
+            held = self._waiting + self._polling
+        return self.server.active > held
 
     def hub_attached(self) -> bool:
         """A hub is following this DCC: it holds a ``dcc.wait``, or held one in the last
         few seconds (between two polls). The Tik Manager button then raises that hub
         instead of starting a second one (TM5-155)."""
         with self._changed:
-            if self._waiting:
+            if self._hub_gen in self._held_gens:
                 return True
-            last = self._last_wait
+            last = self._last_wait if self._last_wait_gen == self._hub_gen else None
         return last is not None and time.monotonic() - last < HUB_GONE_AFTER_S
+
+    def forget_hubs(self) -> None:
+        """The hubs waiting so far are gone (a raise went unheard): their waits, held or
+        just returned, no longer count as a hub attached, so the hub opened next does not
+        take them for one and close itself."""
+        with self._changed:
+            self._hub_gen += 1
 
     # -- state ---------------------------------------------------------------------------
 
@@ -359,7 +404,9 @@ class DccHost:
             "can_save_selection": bool(getattr(handler, "can_save_selection", False)),
             "can_capture_thumbnail": bool(getattr(handler, "thumbnails_enabled", False)),
             "can_preview": "preview" in caps,
-            "window_handle": self.window_handle,
+            "window_handle": (
+                self.window_handle() if callable(self.window_handle) else self.window_handle
+            ),
             "hub_attached": self.hub_attached(),
         }
 
@@ -560,6 +607,22 @@ class DccHost:
         def add(name: str, summary: str, func, params=(), result="DccResult"):
             registry[name] = Method(name, func, tuple(params), result, summary)
 
+        poll = registry["events.poll"]
+
+        def held_poll(api, p):
+            # the hub's live updates: held like dcc.wait, so not work (busy)
+            with host._changed:
+                host._polling += 1
+            try:
+                return poll.func(api, p)
+            finally:
+                with host._changed:
+                    host._polling -= 1
+
+        registry["events.poll"] = Method(
+            poll.name, held_poll, poll.params, poll.result, poll.summary
+        )
+
         add("engine.hello", sidecar.REGISTRY["engine.hello"].summary, hello, result="Hello & {dcc}")
         add(
             "dcc.state",
@@ -583,7 +646,7 @@ class DccHost:
             "dcc.raise_hub",
             "Bring the hub already attached to this DCC to the front: a second hub started "
             "for this DCC asks this, then closes (one hub per DCC, TM5-155).",
-            lambda api, p: host.request_raise() or {"ok": True},
+            lambda api, p: host.request_raise() and {"ok": True},
             (),
             "{ok}",
         )

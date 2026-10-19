@@ -4,8 +4,10 @@ the DCCs after them; Maya's ``maya_setup/launch.py`` came first and keeps its ow
 "Tik Manager" starts the sidecar inside the DCC (``tik_bridge.dcc_host``) and opens the
 hub attached to it, owned by the DCC's main window, so the hub's Save New Work,
 Increment Version, Publish and Load / Import / Reference act on this DCC. A second click
-brings the open hub to the front. TM4's "New Version" and "Publish Scene" ask for notes
-in the DCC's own dialog and run without the hub when the open scene is a work version.
+brings the open hub to the front. TM4's "New Version" and "Publish Scene" open only the
+hub's Increment Version dialog or Publish window for the open work version, in front of
+the DCC (``tik-hub --dialog``), as TM4's shelf opened its publish window. Without a UI
+(a batch DCC), or when the hub cannot start, they ask for notes in the DCC and run here.
 
 Each DCC gives :class:`HubAttach` its handler and how to talk in it: run on the main
 thread, show a message, flash a status line, ask for notes.
@@ -17,14 +19,17 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from typing import Any, Callable, Optional
 
 from tik_bridge import session as _session
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
 __all__ = [
+    "DIALOGS",
     "LAUNCH_RUNTIME_ENV",
     "HubAttach",
+    "hub_heard",
     "launch_focus",
     "launch_runtime_dir",
     "main_window_handle",
@@ -33,6 +38,9 @@ __all__ = [
 #: Set by the hub that launched this DCC (``tik_manager5.engine.launch.RUNTIME_ENV``,
 #: TM5-174): the folder it watches for this DCC's sidecar.
 LAUNCH_RUNTIME_ENV = "TIK_HUB_RUNTIME_DIR"
+
+#: The menu actions that open a hub dialog -> ``tik-hub --dialog``'s name for it.
+DIALOGS = {"increment_version": "increment", "publish": "publish"}
 
 NOT_A_WORK_VERSION = (
     "This scene is not a Tik Manager work version yet. Use Save New Work in Tik Manager to "
@@ -54,6 +62,22 @@ def main_window_handle(handler) -> Optional[int]:
         return None
 
 
+#: How long the Tik Manager button waits for the attached hub to answer its raise.
+CONFIRM_SECONDS = 0.5
+
+
+def hub_heard(host: Any, seq: int, most: float = CONFIRM_SECONDS, step: float = 0.02) -> bool:
+    """Whether a live hub took the raise ``seq``. A hub that has just closed still looks
+    attached: its long poll stays held in the sidecar until it times out, and its process
+    may still be exiting. A live hub answers within milliseconds by waiting again."""
+    start = time.monotonic()
+    while time.monotonic() - start < most:
+        if host.heard(seq):
+            return True
+        time.sleep(step)  # the sidecar's threads run meanwhile
+    return host.heard(seq)
+
+
 def launch_runtime_dir() -> Optional[str]:
     """The folder the hub that launched this DCC watches, taken once: a DCC or farm job
     this one starts must not answer the same hub. None when the artist started the DCC."""
@@ -70,7 +94,14 @@ class HubAttach:
 
     ``needs`` finishes "Tik Manager needs ..." when the DCC's Python cannot run the
     engine (``"Houdini 20 or newer"``). ``ask_notes(title, button)`` returns the notes,
-    or None when the artist cancels.
+    or None when the artist cancels. ``confirm_raise(host, seq)``: a hub that closed a
+    moment ago still counts as attached, and its process may still be exiting, so the Tik
+    Manager button asks the hub to come forward and opens a new one unless this returns
+    True (:func:`hub_heard`; ZBrush, which runs no Python while idle, waits longer).
+    ``has_ui()`` is False in a batch DCC (hython, ``nuke -t``): New Version and Publish
+    Scene then run without the hub's dialogs. ``find_window_late`` looks for the DCC's
+    main window on each hub connection, off its main thread, for a DCC whose window is a
+    native one that may not be shown yet when the host starts (ZBrush).
     """
 
     def __init__(
@@ -81,6 +112,10 @@ class HubAttach:
         tell: Callable[[str], None],
         flash: Callable[[str], None],
         ask_notes: Callable[[str, str], Optional[str]],
+        wake_hotkey: Optional[str] = None,
+        confirm_raise: Optional[Callable[[Any, int], bool]] = None,
+        has_ui: Optional[Callable[[], bool]] = None,
+        find_window_late: bool = False,
     ):
         self.handler_factory = handler_factory
         self.needs = needs
@@ -88,8 +123,13 @@ class HubAttach:
         self.tell = tell
         self.flash = flash
         self.ask_notes = ask_notes
+        self.wake_hotkey = wake_hotkey
+        self.confirm_raise = confirm_raise or hub_heard
+        self.has_ui = has_ui or (lambda: True)
+        self.find_window_late = find_window_late
         self.started = None
         self.hub = None
+        self.dialog = None
 
     # -- the sidecar and the hub ---------------------------------------------------------
 
@@ -102,11 +142,16 @@ class HubAttach:
 
         try:
             handler = self.handler_factory()
+            extra = {"wake_hotkey": self.wake_hotkey} if self.wake_hotkey else {}
+            window: Any = main_window_handle(handler)
+            if self.find_window_late:
+                window = self._window_finder(handler, window)
             self.started = DccHost(
                 handler,
                 self.call_in_main,
                 runtime_dir=launch_runtime_dir(),
-                window_handle=main_window_handle(handler),
+                window_handle=window,
+                **extra,
             ).start()
         except (ImportError, SyntaxError, EngineUnavailable) as exc:
             self.tell("Tik Manager needs %s (Python 3.9+): %s" % (self.needs, exc))
@@ -124,6 +169,18 @@ class HubAttach:
             print("Tik Manager: could not attach to the hub: %s" % exc)
             return None
 
+    @staticmethod
+    def _window_finder(handler, found: Optional[int]) -> Callable[[], Optional[int]]:
+        """The DCC's main window, looked for until it is found once, then kept."""
+        seen = {"hwnd": found}
+
+        def find() -> Optional[int]:
+            if not seen["hwnd"]:
+                seen["hwnd"] = main_window_handle(handler)
+            return seen["hwnd"]
+
+        return find
+
     def notify(self) -> None:
         """Tell an attached hub the scene changed (the scene callbacks call this)."""
         if self.started is not None:
@@ -134,6 +191,12 @@ class HubAttach:
 
     def _launch(self, args, env) -> None:
         self.hub = _session.spawn_hub(args, env)
+
+    def dialog_running(self) -> bool:
+        return self.dialog is not None and self.dialog.poll() is None
+
+    def _launch_dialog(self, args, env) -> None:
+        self.dialog = _session.spawn_hub(args, env)
 
     def project_root(self) -> Optional[str]:
         return os.environ.get("TIK_PROJECT_ROOT") or find_project_root(
@@ -146,8 +209,14 @@ class HubAttach:
         if started is None:
             return None
         if self.hub_running() or started.hub_attached():  # one hub per DCC
-            started.request_raise()
-            return None
+            seq = started.request_raise()
+            if self.confirm_raise(started, seq):
+                return None
+            # nobody heard it: the hub that seemed attached has closed, or is still
+            # closing (its process lives on for a moment)
+            forget = getattr(started, "forget_hubs", None)
+            if forget is not None:
+                forget()
         result = _session.launch_hub(
             self.project_root(),
             focus_id=launch_focus(self.handler_factory().current_scene()),
@@ -158,6 +227,25 @@ class HubAttach:
             self.flash("Opening Tik Manager...")
         else:
             self.tell(result.message)
+        return result
+
+    def show_dialog(self, action: str):
+        """New Version or Publish Scene: the hub's own dialog for the open scene, alone and
+        in front of the DCC. None while one is still open; else the launch's result."""
+        started = self.host()
+        if started is None:
+            return None
+        if self.dialog_running():
+            self.flash("Tik Manager is already showing a dialog.")
+            return None
+        result = _session.launch_hub(
+            self.project_root(),
+            runtime_dir=started.runtime_dir,
+            launcher=self._launch_dialog,
+            dialog=DIALOGS[action],
+        )
+        if result.ok:
+            self.flash("Opening Tik Manager...")
         return result
 
     # -- TM4's shelf actions ----------------------------------------------------------------
@@ -174,8 +262,8 @@ class HubAttach:
             return None
 
     def run_action(self, action: str, notes: Optional[str] = None):
-        """TM4's New Version and Publish Scene (and ``open_hub``). ``notes`` skips the
-        dialog."""
+        """TM4's New Version and Publish Scene (and ``open_hub``): the hub's dialog for the
+        open work version. ``notes`` (or a DCC without a UI) runs it here, with no dialog."""
         if action in ("open_hub", "show_hub", "panel"):
             return self.show_hub()
         if action == "save":  # earlier builds' Save: TM4 has none; New Version saves
@@ -185,8 +273,15 @@ class HubAttach:
         session = self.session()
         ctx = session.context() if session is not None else None
         if ctx is None:
-            self.tell(NOT_A_WORK_VERSION)
-            return self.show_hub()
+            self.tell(NOT_A_WORK_VERSION)  # only the warning, as TM4: no hub after it
+            return None
+        if notes is None and self.has_ui():
+            launched = self.show_dialog(action)
+            if launched is None or launched.ok:
+                session.close()
+                return launched
+            # no hub to show it: the DCC's own notes prompt still saves or publishes
+            print("Tik Manager: " + launched.message)
         title, button = (
             ("New Version", "Save")
             if action == "increment_version"

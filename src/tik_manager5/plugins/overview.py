@@ -17,6 +17,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import os
 import sys
@@ -32,7 +33,7 @@ from tik_manager5.plugins.folders import (
 )
 from tik_manager5.plugins.registry import PluginRegistry
 
-__all__ = ["OVERVIEW_DCCS", "builtin_plugin_folder", "plugin_overview"]
+__all__ = ["OVERVIEW_DCCS", "builtin_dccs", "builtin_plugin_folder", "plugin_overview"]
 
 #: The DCCs looked at when not told: TM5's DCCs with plugins, and plugins for none.
 OVERVIEW_DCCS = ("maya", "houdini", "nuke", "blender", "3dsmax", "standalone")
@@ -42,14 +43,41 @@ _DCC_MODULES = ("maya", "pymel", "hou", "nuke", "bpy", "pymxs", "MaxPlus", "subs
 
 
 def builtin_plugin_folder() -> PluginFolder | None:
-    """The plugins Tik Manager ships (``tik_bridge/plugins``)."""
+    """The plugins Tik Manager ships (``tik_bridge/plugins``).
+
+    Their files import ``tik_bridge`` (``from tik_bridge.plugins import _frames``), so the
+    bridge goes on ``sys.path`` when this Python cannot import it: the standalone hub's
+    sidecar has only the engine there, and every one of them failed to load.
+    """
     from tik_manager5.integrations.install import find_bridge
 
     try:
-        path = Path(find_bridge()) / "tik_bridge" / "plugins"
+        bridge = Path(find_bridge())
     except LookupError:
         return None
-    return PluginFolder("builtin", path) if path.is_dir() else None
+    path = bridge / "tik_bridge" / "plugins"
+    if not path.is_dir():
+        return None
+    if importlib.util.find_spec("tik_bridge") is None:
+        sys.path.append(str(bridge))
+    return PluginFolder("builtin", path)
+
+
+def builtin_dccs(first: Iterable[str] = ()) -> list[str]:
+    """The DCCs Tik Manager ships plugins for (a folder each in ``tik_bridge/plugins``),
+    ``first`` leading in its order, then the rest by name."""
+    found = builtin_plugin_folder()
+    shipped = sorted(
+        entry.name
+        for entry in (found.path.iterdir() if found else ())
+        if entry.is_dir() and not entry.name.startswith(("_", ".")) and _has_plugins(entry)
+    )
+    lead = [d for d in first if d in shipped or not found]
+    return lead + [d for d in shipped if d not in lead]
+
+
+def _has_plugins(folder: Path) -> bool:
+    return any((folder / sub).is_dir() for sub in ("validation", "extract", "ingest"))
 
 
 def _description(cls: type) -> str:
@@ -87,7 +115,7 @@ def plugin_overview(
 ) -> dict[str, Any]:
     """``{dccs, folders, plugins, errors}``: every plugin once per (kind, name, scope),
     in load order, with the DCCs it runs in."""
-    dccs = [str(d).lower() for d in (dccs or OVERVIEW_DCCS)]
+    dccs = [str(d).lower() for d in (dccs or builtin_dccs(OVERVIEW_DCCS))]
     if folders is None:
         found = builtin_plugin_folder() if builtin else None
         folders = ([found] if found else []) + default_plugin_folders(project_root)

@@ -45,6 +45,9 @@ class HubApi:
         self.dcc: dict[str, Any] | None = None
         #: The process id of the DCC serving this API (0: not a DCC, or not known).
         self.dcc_pid = 0
+        #: Each request wakes the DCC (ZBrush, which runs no Python while idle): the hub
+        #: then skips its periodic background reads, each of which would stall the DCC.
+        self.wakes_dcc = False
         self._lock = threading.Lock()
 
     # -- calls ---------------------------------------------------------------------------
@@ -119,6 +122,23 @@ def local_api(principal=None, cache_dir=None) -> HubApi:
     return HubApi(transport)
 
 
+#: Long polls a DCC that must be woken answers when it is next awake (ZBrush).
+_HELD_POLLS = frozenset({"dcc.wait", "events.poll"})
+
+
+def _waker(pid: int, hotkey: Any):
+    """The :class:`~tik_manager5.sidecar.wake.Waker` for a DCC that names a wake hotkey."""
+    if not pid or not hotkey:
+        return None
+    from tik_manager5.sidecar.wake import Waker, parse_hotkey, post_hotkey
+
+    try:
+        parse_hotkey(str(hotkey))
+    except ValueError:
+        return None
+    return Waker(lambda: post_hotkey(pid, str(hotkey)))
+
+
 def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
     """The sidecar a DCC serves, found through the discovery file in ``runtime_dir``."""
     from tik_manager5.sidecar.client import SidecarClient, SidecarRpcError, SidecarTransportError
@@ -126,13 +146,23 @@ def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
 
     client = SidecarClient.from_discovery(runtime_dir, timeout=timeout)
     try:
-        pid = int(read_discovery(runtime_dir).get("pid") or 0)
+        info = read_discovery(runtime_dir)
+        pid = int(info.get("pid") or 0)
     except (OSError, ValueError, TypeError):
-        pid = 0
+        info, pid = {}, 0
+    waker = _waker(pid, info.get("wake_hotkey"))
+
+    def send(method: str, params: dict[str, Any]) -> Any:
+        # ZBrush runs Python only while a button does: wake it for every request but the
+        # held long polls, which it answers whenever it is next awake. Waking it for
+        # those would keep it busy for as long as the hub is open.
+        if waker is None or method in _HELD_POLLS:
+            return client.call(method, params)
+        return waker.call(lambda: client.call(method, params))
 
     def transport(method: str, params: dict[str, Any]) -> Any:
         try:
-            return client.call(method, params)
+            return send(method, params)
         except SidecarRpcError as exc:
             raise HubError(exc.message, exc.type, exc.data) from exc
         except SidecarTransportError as exc:
@@ -140,5 +170,6 @@ def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
 
     api = HubApi(transport, remote=True)
     api.dcc_pid = pid  # to tell a DCC that is gone from one that is busy (TM5-44)
+    api.wakes_dcc = waker is not None
     api.hello()
     return api

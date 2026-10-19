@@ -8,6 +8,7 @@ import ast
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -335,13 +336,17 @@ def test_menu_and_signals(mari, monkeypatch):
     assert notified == [1]
 
 
-def test_new_version_from_the_menu(mari, project, tmp_path, monkeypatch):
+def test_new_version_from_the_menu(mari, project, tmp_path, monkeypatch, hubs):
     new_project(tmp_path)
     session = Session(project["engine"], MariHandler())
     assert session.new_work(project["category"].id, "body", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
-    result = launch.menu_action("new_version")
+    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert hubs.dialogs() == ["increment"]
+    no_hub = SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.menu_action("new_version")  # no hub: the notes prompt still saves
     assert result.ok and MariHandler().current_scene().endswith("_body_v002.mri")
 
 

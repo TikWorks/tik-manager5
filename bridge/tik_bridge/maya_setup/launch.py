@@ -6,8 +6,10 @@ Save New Work, Increment Version, Publish and Load / Import / Reference act on t
 second click brings the open hub to the front. Nothing needs a scene or
 ``TIK_PROJECT_ROOT``: the hub opens its last project, or its project picker.
 
-"New Version" and "Publish Scene" are TM4's shelf shortcuts: they ask for notes in a Maya
-dialog and run without the hub when the open scene is a work version.
+"New Version" and "Publish Scene" are TM4's shelf shortcuts: they open only the hub's
+Increment Version dialog or Publish window for the open work version, in front of Maya
+(``tik-hub --dialog``), as TM4's shelf opened its publish window. Batch Maya, or a Maya
+without the hub, asks for the notes here and runs them without it.
 
 Python 3.9 syntax.
 """
@@ -28,7 +30,7 @@ from tik_bridge.session import (
 
 __all__ = ["attach_on_start", "host", "show_hub", "show_panel", "run_action"]
 
-_STATE = {"host": None, "hub": None, "callbacks": []}
+_STATE = {"host": None, "hub": None, "dialog": None, "callbacks": []}
 
 
 def _tell(message: str, title: str = "Tik Manager") -> None:
@@ -127,10 +129,15 @@ def show_hub():
     started = host()
     if started is None:
         return None
+    from tik_bridge.hub_attach import hub_heard, launch_focus
+
     if _hub_running() or started.hub_attached():  # one hub per Maya
-        started.request_raise()
-        return None
-    from tik_bridge.hub_attach import launch_focus
+        if hub_heard(started, started.request_raise()):
+            return None
+        # nobody heard it: the hub that seemed attached has closed (its long poll is still
+        # held, or its process is still exiting); forget it, or the new hub would take it
+        # for a live one and close itself
+        started.forget_hubs()
 
     scene = MayaHandler().current_scene()
     root = os.environ.get("TIK_PROJECT_ROOT") or find_project_root(scene)
@@ -141,6 +148,32 @@ def show_hub():
         _flash("Opening Tik Manager...")
     else:
         _tell(result.message)
+    return result
+
+
+def _launch_dialog(args, env) -> None:
+    from tik_bridge.session import spawn_hub
+
+    _STATE["dialog"] = spawn_hub(args, env)
+
+
+def show_dialog(action: str):
+    """New Version or Publish Scene: the hub's own dialog for the open scene, alone and in
+    front of Maya. None while one is still open; else the launch's result."""
+    from tik_bridge.hub_attach import DIALOGS
+
+    started = host()
+    if started is None:
+        return None
+    if _STATE["dialog"] is not None and _STATE["dialog"].poll() is None:
+        _flash("Tik Manager is already showing a dialog.")
+        return None
+    root = os.environ.get("TIK_PROJECT_ROOT") or find_project_root(MayaHandler().current_scene())
+    result = launch_hub(
+        root, runtime_dir=started.runtime_dir, launcher=_launch_dialog, dialog=DIALOGS[action]
+    )
+    if result.ok:
+        _flash("Opening Tik Manager...")
     return result
 
 
@@ -180,8 +213,9 @@ def _ask_notes(title: str, button: str):
     return cmds.promptDialog(query=True, text=True)
 
 
-def run_action(action: str, notes: str = ""):
-    """TM4's New Version and Publish Scene shelf buttons (and ``open_hub``)."""
+def run_action(action: str, notes=None):
+    """TM4's New Version and Publish Scene shelf buttons (and ``open_hub``): the hub's
+    dialog for the open work version. ``notes`` (or batch Maya) runs it here, with none."""
     if action in ("open_hub", "show_hub"):
         return show_hub()
     if action == "save":  # earlier builds' Save: TM4 has none; New Version saves
@@ -195,11 +229,21 @@ def run_action(action: str, notes: str = ""):
             "This scene is not a Tik Manager work version yet. Use Save New Work in Tik "
             "Manager to save it into a category, or Ingest Version to add it to a work."
         )
-        return show_hub()
+        return None  # only the warning, as TM4: no hub after it
+    from maya import cmds
+
+    if notes is None and not cmds.about(batch=True):
+        launched = show_dialog(action)
+        if launched is None or launched.ok:
+            session.close()
+            return launched
+        # no hub to show it: Maya's own notes prompt still saves or publishes
+        print("Tik Manager: " + launched.message)
     title, button = (
         ("New Version", "Save") if action == "increment_version" else ("Publish Scene", "Publish")
     )
-    notes = _ask_notes("%s: %s v%03d" % (title, ctx.work_name, ctx.number), button)
+    if notes is None:
+        notes = _ask_notes("%s: %s v%03d" % (title, ctx.work_name, ctx.number), button)
     if notes is None:
         return None
     if action == "increment_version":

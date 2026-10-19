@@ -525,3 +525,41 @@ def test_moving_live_back_is_called_a_rollback():
     assert live_action_text(newer) == "Make v006 live"
     assert action_for("Roll back to v003") == "set_live_publish_version"
     assert action_for("Make v006 live") == "set_live_publish_version"
+
+
+def test_opening_a_project_never_shows_the_start_page(window, project, tmp_path):
+    root, _info = project
+    window.show_opening(str(root))  # as the hub starts: straight into the last project
+    assert window.stack.currentWidget() is window.opening_page
+    assert window.open_project(str(root))
+    assert window.stack.currentWidget() is window.opening_page
+    assert window.opening_page.label.text() == f"Opening {root.name}..."
+    window.settle()
+    assert window.stack.currentIndex() == 1
+    window.close_project()
+    assert window.stack.currentWidget() is window.start_page
+
+
+def test_a_last_project_that_cannot_be_opened_shows_the_start_page(window, tmp_path):
+    gone = str(tmp_path / "gone")
+    window.show_opening(gone)
+    assert not window.open_project(gone)
+    assert window.stack.currentWidget() is window.start_page
+    assert "Cannot reach" in window.start_page.problem.text()
+
+
+def test_a_failed_read_shows_the_start_page_with_why(window, project, monkeypatch):
+    from tik_manager5_hub.api import HubError
+
+    root, _info = project
+
+    def broken(_root):
+        raise HubError("the project's events cannot be read", "Corrupt")
+
+    monkeypatch.setattr(window.api, "open_project", broken)
+    monkeypatch.setattr(window, "fail", lambda *a, **k: None)
+    window.show_opening(str(root))
+    assert window.open_project(str(root))
+    window.settle()
+    assert window.stack.currentWidget() is window.start_page
+    assert "cannot be read" in window.start_page.problem.text()

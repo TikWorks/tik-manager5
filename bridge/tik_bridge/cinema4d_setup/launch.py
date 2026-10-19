@@ -1,8 +1,8 @@
 """What Cinema 4D's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
-"Tik Manager" opens the hub attached to this Cinema 4D; "New Version" and "Publish Scene"
-ask for notes in a Cinema 4D dialog and run without the hub when the open document is a
-work version.
+"Tik Manager" opens the hub attached to this Cinema 4D; "New Version" and "Publish
+Scene" open only the hub's Increment Version dialog or Publish window for the open
+document, in front of it (``tik-hub --dialog``).
 
 Cinema 4D has no Qt, and its documents may only be changed on the main thread. The hub's
 requests arrive on the sidecar's server thread, so :class:`C4dMainThread` queues them and

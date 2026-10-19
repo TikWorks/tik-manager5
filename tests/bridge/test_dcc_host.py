@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -158,6 +159,54 @@ def test_wait_wakes_on_scene_change_and_raise(host):
     assert raised["raise"] is True
 
 
+def test_held_long_polls_are_not_work(host, project):
+    """ZBrush serves the hub while requests run: the hub's held live-updates poll must
+    not keep it busy for as long as a project is open."""
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    cursor = client.call("events.poll", handle=handle, after={}, wait_ms=0)["cursor"]
+    held = threading.Thread(
+        target=lambda: _client(host).call("events.poll", handle=handle, after=cursor, wait_ms=1500),
+        daemon=True,
+    )
+    held.start()
+    time.sleep(0.5)
+    assert host.server.active == 1 and not host.busy()
+    assert not host.hub_attached()  # live updates alone are not a hub following the DCC
+    held.join()
+
+
+def test_forgotten_hubs_no_longer_count_as_attached(host):
+    """A raise nobody heard: the waits of the gone hub, held or just returned, must not
+    make the next hub think another one is attached and close itself."""
+    client = _client(host)
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    held = threading.Thread(
+        target=lambda: _client(host).call("dcc.wait", since=seq, timeout_ms=1000),
+        daemon=True,
+    )
+    held.start()
+    time.sleep(0.3)
+    assert host.hub_attached()
+    host.forget_hubs()
+    assert not host.hub_attached()  # held, but a gone hub's
+    held.join()
+    assert not host.hub_attached()  # and just returned
+    client.call("dcc.wait", since=seq, timeout_ms=0)  # a new hub polls
+    assert host.hub_attached()
+
+
+def test_a_live_hub_is_heard_waiting_again_after_a_raise(host):
+    client = _client(host)
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    raised = host.request_raise()
+    assert raised > seq and not host.heard(raised)
+    client.call("dcc.wait", since=seq, timeout_ms=0)  # a hub gone since: an old ``since``
+    assert not host.heard(raised)
+    client.call("dcc.wait", since=raised, timeout_ms=0)
+    assert host.heard(raised)
+
+
 def test_bad_params_are_refused(host):
     with pytest.raises(SidecarRpcError):
         _client(host).call("dcc.save_new_work", handle="nope")
@@ -292,6 +341,52 @@ def test_a_dcc_the_hub_launched_serves_it_from_the_launch_folder(tmp_path, handl
     assert launch_focus("/shots/a.ma") is None  # a scene says where it is itself
 
 
+def test_new_version_and_publish_open_the_hubs_own_dialog(project, handler, monkeypatch, hubs):
+    """TM4's shelf opened its publish window: a DCC menu's New Version and Publish Scene
+    open only the hub's dialog for the open work version (``tik-hub --dialog``)."""
+    import types
+
+    from tik_bridge.hub_attach import NOT_A_WORK_VERSION, HubAttach
+
+    told, flashed, asked = [], [], []
+    ui = {"on": True}
+    attach = HubAttach(
+        lambda: handler,
+        "Maya 2023 or newer",
+        call_in_main=lambda fn: fn(),
+        tell=told.append,
+        flash=flashed.append,
+        ask_notes=lambda title, button: asked.append(title) or "by hand",
+        has_ui=lambda: ui["on"],
+    )
+    attach.started = types.SimpleNamespace(runtime_dir="rt", notify=lambda: None)
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    opened = []
+    monkeypatch.setattr(attach, "show_hub", lambda: opened.append(1))
+    assert attach.run_action("publish") is None and opened == []  # untitled: the warning only
+    assert told == [NOT_A_WORK_VERSION] and hubs.started == []
+
+    session = Session(project["engine"], handler)
+    assert session.new_work(project["category"].id, "main", "first").ok
+    assert attach.run_action("publish").ok
+    args, env = hubs.started[-1]
+    assert args[-4:] == ["--runtime-dir", "rt", "--dialog", "publish"]
+    assert env["TIK_PROJECT_ROOT"] == str(project["root"]) and asked == []
+    assert attach.run_action("increment_version") is None  # one dialog at a time
+    assert flashed == ["Opening Tik Manager...", "Tik Manager is already showing a dialog."]
+    hubs.running = False
+    assert attach.run_action("increment_version").ok
+    assert hubs.dialogs() == ["publish", "increment"] and asked == []
+
+    ui["on"] = False  # a batch DCC: no dialog, the notes come from ask_notes
+    result = attach.run_action("increment_version")
+    assert result.ok and result.work_version.body["notes"] == "by hand" and len(asked) == 1
+    ui["on"] = True
+    result = attach.run_action("increment_version", "scripted")  # notes given: no dialog
+    assert result.ok and result.work_version.body["notes"] == "scripted"
+    assert len(hubs.started) == 2
+
+
 def test_runtime_folders_of_dead_dccs_are_pruned(tmp_path, handler, monkeypatch):
     import os
     import subprocess
@@ -383,3 +478,66 @@ def test_the_state_never_waits_for_a_running_publish(host, project):
             break
         threading.Event().wait(0.05)
     assert client.call("dcc.state", handle=handle)["publishing"] is False
+
+
+def test_tik_manager_after_closing_the_hub_opens_a_new_one(host, handler, monkeypatch):
+    """A closed hub's long poll stays held in the sidecar until it times out, so the hub
+    still looked attached and each click only raised the gone hub (Maya): the click opens
+    a new hub unless a live one answers the raise."""
+    import types
+
+    from tik_bridge import hub_attach
+    from tik_bridge.maya_setup import launch as maya_launch
+
+    seq = _client(host).call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    closed = threading.Thread(  # the hub closed while this poll was held
+        target=lambda: _client(host).call("dcc.wait", since=seq, timeout_ms=3000),
+        daemon=True,
+    )
+    closed.start()
+    time.sleep(0.2)
+    assert host.hub_attached()
+
+    launched = []
+
+    def fake_launch_hub(*args, **kwargs):
+        launched.append(kwargs)
+        return types.SimpleNamespace(ok=True, message="")
+
+    monkeypatch.setattr(hub_attach._session, "launch_hub", fake_launch_hub)
+    attach = hub_attach.HubAttach(
+        lambda: handler,
+        "a test DCC",
+        call_in_main=lambda fn: fn(),
+        tell=lambda m: None,
+        flash=lambda m: None,
+        ask_notes=lambda t, b: None,
+    )
+    attach.started = host
+    monkeypatch.setattr(attach, "project_root", lambda: None)
+    attach.show_hub()
+    assert len(launched) == 1 and not host.hub_attached()
+
+    # Maya's own copy of the button
+    monkeypatch.setattr(maya_launch, "host", lambda: host)
+    monkeypatch.setattr(maya_launch, "launch_hub", fake_launch_hub)
+    monkeypatch.setattr(maya_launch, "_flash", lambda m: None)
+    monkeypatch.setattr(maya_launch, "MayaHandler", lambda: handler)
+    monkeypatch.setitem(maya_launch._STATE, "hub", types.SimpleNamespace(poll=lambda: None))
+    maya_launch.show_hub()  # its process is still exiting, and nobody answers
+    assert len(launched) == 2
+
+    stop = threading.Event()
+
+    def live_hub():  # waits again as soon as a poll returns
+        client, since = _client(host), seq
+        while not stop.is_set():
+            since = client.call("dcc.wait", since=since, timeout_ms=300)["seq"]
+
+    threading.Thread(target=live_hub, daemon=True).start()
+    time.sleep(0.2)
+    attach.show_hub()
+    maya_launch.show_hub()
+    assert len(launched) == 2  # a live hub only comes forward
+    stop.set()
+    closed.join()

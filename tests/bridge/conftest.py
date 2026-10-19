@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -105,6 +106,37 @@ class FakeHandler(DccHandler):
         self.repathed.append((str(node), os.path.basename(abs_path)))
         self.repathed_to.append(str(abs_path))
         return True
+
+
+class FakeHubs:
+    """The hubs a test's DCC menu started (``session.spawn_hub``), never real processes:
+    a machine with PySide6 would otherwise open real hub windows mid-test."""
+
+    def __init__(self):
+        self.started: list[tuple[list, dict]] = []
+        self.running = True
+
+    def spawn(self, args, env):
+        self.started.append((list(args), dict(env)))
+        return SimpleNamespace(poll=lambda: None if self.running else 0)
+
+    def dialogs(self) -> list[str]:
+        """The ``--dialog`` of each hub started."""
+        return [a[a.index("--dialog") + 1] for a, _env in self.started if "--dialog" in a]
+
+
+@pytest.fixture(autouse=True)
+def hubs(request, monkeypatch):
+    if request.module.__name__.endswith("test_session"):  # tests the real spawn
+        yield None
+        return
+    from tik_bridge import session as session_module
+
+    fake = FakeHubs()
+    monkeypatch.setattr(session_module, "spawn_hub", fake.spawn)
+    monkeypatch.setattr(session_module, "find_hub_command", lambda: ["tik-hub"])
+    monkeypatch.delenv("TIK_HUB_COMMAND", raising=False)
+    yield fake
 
 
 @pytest.fixture

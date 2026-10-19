@@ -1,8 +1,9 @@
 """What 3ds Max's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this 3ds Max, owned by its main window (it stays
-in front of 3ds Max); TM4's "New Version" and "Publish Scene" ask for notes in a 3ds Max
-dialog and run without the hub when the open scene is a work version.
+in front of 3ds Max); TM4's "New Version" and "Publish Scene" open only the hub's
+Increment Version dialog or Publish window for the open scene, in front of it
+(``tik-hub --dialog``).
 
 ``pymxs`` may only be used on 3ds Max's main thread, and the hub's requests arrive on
 the sidecar's server thread. 3ds Max runs Qt, so a queued Qt signal carries each request

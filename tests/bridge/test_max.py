@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -429,7 +430,7 @@ def test_menu_on_2024_uses_menu_man(monkeypatch):
     assert not [c for c in rt.callback_scripts if c[0] == "cuiRegisterMenus"]
 
 
-def test_scene_events_and_menu_actions(rt, monkeypatch, project):
+def test_scene_events_and_menu_actions(rt, monkeypatch, project, hubs):
     calls = []
     monkeypatch.setattr(
         launch.ATTACH, "started", type("S", (), {"notify": lambda s: calls.append(1)})()
@@ -442,7 +443,12 @@ def test_scene_events_and_menu_actions(rt, monkeypatch, project):
     assert session.new_work(project["category"].id, "hero", "first").ok
     monkeypatch.setattr(launch, "_ask_notes", lambda title, button: "from the menu")
     monkeypatch.setattr(launch.ATTACH, "ask_notes", launch._ask_notes)
-    result = launch.menu_action("new_version")
+    monkeypatch.setattr(launch.ATTACH, "host", lambda: types.SimpleNamespace(runtime_dir="run"))
+    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert hubs.dialogs() == ["increment"]
+    no_hub = types.SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.menu_action("new_version")  # no hub: 3ds Max's prompt still saves
     assert result.ok, result.message
     assert result.work_version.body["notes"] == "from the menu"
     assert rt.prompts[-1].startswith("Tik Manager: ")
@@ -450,7 +456,7 @@ def test_scene_events_and_menu_actions(rt, monkeypatch, project):
     assert launch.menu_action("publish") is None  # cancelled
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
     MaxHandler().save_as(str(Path(project["root"]).parent / "elsewhere.max"))
-    assert launch.menu_action("publish") == "hub"
+    assert launch.menu_action("publish") is None  # the warning only, no hub
     assert "not a Tik Manager work version" in rt.messages[-1]
     assert launch.call_in_main(lambda: 7) == 7  # the main thread runs it directly
 

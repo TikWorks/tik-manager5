@@ -1,9 +1,9 @@
 """What Gaffer's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this Gaffer, owned by the script's window; TM4's
-"New Version" and "Publish" ask for notes in a dialog and run without the hub when the
-script is a work version. TM4 loaded its Qt UI into Gaffer; here the hub is its own
-program.
+"New Version" and "Publish" open only the hub's Increment Version dialog or Publish
+window for the script, in front of it (``tik-hub --dialog``). TM4 loaded its Qt UI into
+Gaffer; here the hub is its own program.
 
 The hub's requests arrive on the sidecar's server thread and Gaffer's graph may only be
 changed on the UI thread, so they go through :class:`QtMainThread`.

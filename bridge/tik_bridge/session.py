@@ -271,10 +271,13 @@ def launch_hub(
     hub_finder: Optional[Callable[[], Optional[List[str]]]] = None,
     launcher: Optional[Callable[[List[str], dict], None]] = None,
     runtime_dir: Optional[str] = None,
+    dialog: Optional[str] = None,
 ) -> ActionResult:
     """Start the hub, on ``project_root`` when given (focused on ``focus_id``), else on its
     own project picker. ``TIK_HUB_COMMAND`` (or ``hub_command``) wins over ``hub_finder``.
-    ``runtime_dir`` is where a DCC host's discovery file is: the hub attaches to that DCC."""
+    ``runtime_dir`` is where a DCC host's discovery file is: the hub attaches to that DCC.
+    ``dialog`` (``publish``, ``increment``) shows only that dialog of the hub for the DCC's
+    open scene (``tik-hub --dialog``)."""
     command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
     if command:
         args = shlex.split(command, posix=not sys.platform.startswith("win"))
@@ -282,6 +285,8 @@ def launch_hub(
         args = (hub_finder or find_hub_command)() or []
     if args and runtime_dir:
         args = list(args) + ["--runtime-dir", runtime_dir]
+    if args and dialog:
+        args = list(args) + ["--dialog", dialog]
     if not args:
         message = (
             "Could not find the Tik Manager hub. It needs Python 3.11+ with PySide6: install "

@@ -327,7 +327,6 @@ async function onMessage(ws, data) {
   if (msg.type === "message") show(msg.text, msg.level === "error");
   if (msg.type === "done") {
     if (msg.message) show(msg.message, !msg.ok);
-    if (msg.ok && msg.action !== "open_hub") document.getElementById("notes").value = "";
   }
 }
 
@@ -401,9 +400,9 @@ async function connect(launch) {
 
 async function run(name) {
   if (!(await connect(true))) return;
-  const notes = name === "open_hub" ? "" : document.getElementById("notes").value || "";
-  show(name === "open_hub" ? "Opening Tik Manager..." : "Working...");
-  send({ type: "action", action: name, notes });
+  // New Version and Publish Scene open the hub's own dialog for them.
+  show("Opening Tik Manager...");
+  send({ type: "action", action: name });
 }
 
 document.getElementById("hub").addEventListener("click", () => run("open_hub"));

@@ -126,7 +126,9 @@ class StatusActions:
             self.update_chips()
 
         self.background.run(work, done, lambda _exc: None)
-        if self.live_updates and not self._chip_timer.isActive():
+        # Not every half minute in ZBrush: each read would wake it and stall it a moment.
+        wakes = getattr(self.api, "wakes_dcc", False)
+        if self.live_updates and not wakes and not self._chip_timer.isActive():
             self._chip_timer.start()
 
     # -- clicks --------------------------------------------------------------------------

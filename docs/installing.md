@@ -134,11 +134,18 @@ What it writes, all in your own user folders:
 
 Restart the DCC afterwards.
 
+In every DCC, **New Version** and **Publish Scene** (**Publish** in some) open only the hub's
+own Increment Version dialog or Publish window (validators, extract settings and notes) for
+the open work version, in front of the DCC, as Tik Manager 4's shelf did; the rest of the hub
+stays closed, and so does the dialog's hub once the dialog closes. When the open scene is not
+a work version yet, they only say so; Save New Work in the hub saves it into a category. A DCC running without a UI (batch Maya,
+hython, `nuke -t`, `blender -b`) runs them with no dialog.
+
 ### Houdini
 
 The **Tik Manager** menu and shelf have three tools, as in Tik Manager 4: **Tik Manager**
 opens the hub attached to this Houdini (in front of its main window), **New Version** and
-**Publish Scene** run on the open work version without the hub. On every start, open and
+**Publish Scene** open the hub's dialog for the open work version. On every start, open and
 save, `$JOB` is set to the project the scene is in (or `TIK_PROJECT_ROOT`), so file paths
 written as `$JOB/...` work on every machine.
 
@@ -152,8 +159,8 @@ needs a Houdini whose Python runs Tik Manager (Houdini 20 or newer).
 ### Nuke
 
 The **Tik Manager** menu and toolbar have the same three tools: **Tik Manager** opens the
-hub attached to this Nuke, **New Version** and **Publish Scene** ask for notes in Nuke's
-own dialog and run without the hub. When a script opens or saves, the script's project
+hub attached to this Nuke, **New Version** and **Publish Scene** open the hub's dialog for
+them. When a script opens or saves, the script's project
 directory is set to its Tik Manager project, so Read and Write paths can stay relative,
 and an attached hub refreshes.
 
@@ -170,7 +177,7 @@ Nuke 15 or newer.
 
 The **Tik Manager** menu in the top bar, and the **Tik** tab of the 3D View sidebar, have
 the same three tools; the sidebar also shows where the open file sits in the project.
-**New Version** and **Publish Scene** ask for notes in a Blender dialog. Blender's Python
+**New Version** and **Publish Scene** open the hub's dialog for them. Blender's Python
 needs no PySide: the hub is its own program, and its requests run on Blender's main
 thread through a timer, so the hub drives Blender while you keep working. On Windows the
 hub stays in front of Blender's window.
@@ -187,8 +194,8 @@ Manager in Blender needs Blender 3.1 or newer.
 The **Tik Manager** menu in the main menu bar has the same three tools (3ds Max 2025 and
 newer build it through the new menu system, 2024 through the old one); each is also a
 macro in the **Tik Manager** category of **Customize User Interface**, so it can go on a
-toolbar or a hotkey. **New Version** and **Publish Scene** ask for notes in a 3ds Max
-dialog. The hub's requests run on 3ds Max's main thread, and the hub stays in front of
+toolbar or a hotkey. **New Version** and **Publish Scene** open the hub's dialog for
+them. The hub's requests run on 3ds Max's main thread, and the hub stays in front of
 its window. Opening, saving, resetting or starting a new scene refreshes an attached hub.
 
 Publishing writes the source `.max` (as a copy), Alembic, FBX, USD and an STL bundle of
@@ -201,8 +208,8 @@ Alembic caches update in place from the scene inventory. Tik Manager in 3ds Max 
 ### Krita
 
 The **Tik Manager** menu in Krita's menu bar (also under **Tools > Scripts**, where
-shortcuts can be set) has the same three tools; **New Version** and **Publish Scene** ask
-for notes in a Krita dialog. The plugin is switched on by the installer, so there is
+shortcuts can be set) has the same three tools; **New Version** and **Publish Scene** open
+the hub's dialog for them. The plugin is switched on by the installer, so there is
 nothing to tick in the Python Plugin Manager. No Tik Manager window runs inside Krita:
 the hub is its own program, in front of Krita's window.
 
@@ -217,7 +224,7 @@ files. Tik Manager in Krita needs Krita 5.2 or newer.
 ### Substance 3D Painter
 
 The **Tik Manager** menu in Substance Painter's menu bar has the same three tools; **New
-Version** and **Publish** ask for notes in a Substance Painter dialog. Unlike Tik Manager
+Version** and **Publish** open the hub's dialog for them. Unlike Tik Manager
 4, no Tik Manager window loads inside Substance Painter, and there is no path to edit by
 hand: the installer writes the startup script with the paths filled in.
 
@@ -236,7 +243,7 @@ on the shelf. Tik Manager in Substance Painter needs one whose Python is 3.9 or 
 ### Mari
 
 The **Tik Manager** menu in Mari's menu bar has the same three tools; **New Version** and
-**Publish** ask for notes in a Mari dialog. Mari keeps projects in its own cache and has
+**Publish** open the hub's dialog for them. Mari keeps projects in its own cache and has
 no Save As, so a work version is a Mari **backup** in the work folder, named after the
 version (`Project-<work>_v003.mri`, with Mari's data beside it). The project remembers
 which backup it was saved to, so Tik Manager always knows the open work version (Tik
@@ -255,7 +262,7 @@ meshes lost their files. Tik Manager in Mari needs Mari 7 or newer.
 ### Katana
 
 The **tik_manager5** shelf (the Shelf Actions button) has the same three tools; **New
-Version** and **Publish** ask for notes in a Katana dialog. Tik Manager 4's setup had you
+Version** and **Publish** open the hub's dialog for them. Tik Manager 4's setup had you
 edit `init.py`, copy a shelf and fix icon paths by hand; the installer does it, and
 leaves anything else in `init.py` (Tik Manager 4's block included) as it was.
 
@@ -269,7 +276,7 @@ lost their files. Tik Manager in Katana needs Katana 6 or newer (Python 3.9).
 ### Gaffer
 
 The **Tik Manager** menu in every script window has the same three tools; **New Version**
-and **Publish** ask for notes in a dialog and work on the script of the window you used.
+and **Publish** open the hub's dialog for the script of the window you used.
 Tik Manager 4 had you copy a file into Gaffer's install folder (lost with every Gaffer
 upgrade); the installer writes it into your own startup folder instead.
 
@@ -283,7 +290,7 @@ Gaffer needs Gaffer 1.3 or newer (Python 3.10).
 ### Cinema 4D
 
 The **Tik Manager** menu in the main menu bar has the same three tools; **New Version**
-and **Publish Scene** ask for notes in a Cinema 4D dialog. The hub's requests run on
+and **Publish Scene** open the hub's dialog for them. The hub's requests run on
 Cinema 4D's main thread.
 
 Publishing writes the source `.c4d` (a clone of the document: it keeps its name and its
@@ -299,7 +306,10 @@ their own. Tik Manager in Cinema 4D needs Cinema 4D 2023 or newer (Python 3.9).
 
 ### ZBrush
 
-**ZPlugin > Tik Manager** has the same three tools. It needs ZBrush 2026 or newer:
+**ZPlugin > Tik Manager** has the same three tools, plus **Hub Sync** (Alt+K). ZBrush runs no
+Python while it is idle, so the hub presses Hub Sync for you whenever it needs ZBrush
+(to save, open or publish); ZBrush is busy only while that request runs. A request
+waits while you hold the mouse button on the canvas or a ZBrush dialog is open. It needs ZBrush 2026 or newer:
 Maxon added Python in ZBrush 2026, and ZBrush 2025 and older cannot run it at all, so
 `tik dcc install` skips them and says why. ZBrush runs the Tik Manager script from its own
 asset folder (**Preferences > Asset Directory**), in `ZStartup\ZPlugs64`, which ZBrush
@@ -373,8 +383,8 @@ fitting file inside). **Use** prints the choice as one JSON line (`id`, `kind`, 
 ### Photoshop
 
 Photoshop has no Python, so Tik Manager does not run inside it. **Plugins > Tik Manager 5**
-opens a small panel (a UXP plugin) with the same three tools and a notes box: type the
-notes, then click **New Version** or **Publish Scene**. The first click starts Tik
+opens a small panel (a UXP plugin) with the same three tools; **New Version** and
+**Publish Scene** open the hub's dialog for them. The first click starts Tik
 Manager's Photoshop host in the background (Photoshop asks once whether the panel may
 start it); the panel and the host talk over a connection only this computer can open,
 with a key that changes every time the host starts. **Tik Manager** opens the hub

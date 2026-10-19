@@ -1,7 +1,8 @@
 """Tik Manager 5 for Blender: a top-bar menu and a sidebar panel, from TM4's ``tik_4_init.py``.
 
 TM4's three tools: **Tik Manager** opens the hub attached to this Blender, **New
-Version** and **Publish Scene** take notes in a dialog and run without the hub. The
+Version** and **Publish Scene** open only the hub's Increment Version dialog or Publish
+window for the open file (a script can pass ``notes`` to run them without it). The
 panel (3D View sidebar, "Tik" tab) also shows where the open file sits in the project.
 
 Install with ``tik_bridge.blender_setup.install_addon()`` (it fills in
@@ -82,16 +83,15 @@ def _notes():
 
 
 class _NotesOperator:
-    """New Version and Publish Scene: notes in a dialog, then run without the hub."""
+    """New Version and Publish Scene: the hub's dialog for them; given ``notes`` (from a
+    script), they run without it."""
 
     action = ""
 
-    def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=420)
-
     def execute(self, context):
         launch = _launch()
-        result = _report(self, launch.report(lambda: launch.run_action(self.action, self.notes)))
+        notes = self.notes or None
+        result = _report(self, launch.report(lambda: launch.run_action(self.action, notes)))
         _actions().refresh()
         return result
 
