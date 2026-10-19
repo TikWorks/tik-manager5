@@ -134,8 +134,7 @@ class ZBrushHandler(DccHandler):
         return self._written(abs_path)
 
     def export_mesh(self, abs_path: str) -> str:
-        """The OBJ, Alembic and USD extracts: the current subtool, exported by ZBrush's
-        Tool:Export in the format the file's extension names (no conversion after)."""
+        """The OBJ extract: the current subtool, exported."""
         _press_with_file("Tool:Export", abs_path)
         return self._written(abs_path)
 
