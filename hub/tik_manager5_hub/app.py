@@ -188,12 +188,14 @@ def main(argv: list[str] | None = None) -> int:
         api.hello()
 
     window = MainWindow(api, settings)
+    root = project or (settings.recent_projects[0] if settings.recent_projects else None)
+    if root:
+        window.show_opening(root)  # straight into the project, no start page first
     window.show()
     window.attach_dcc()
     if window.own_by_dcc():
         # Opened from a DCC's menu: come up in front of it, not behind (3ds Max).
         window.bring_to_front()
-    root = project or (settings.recent_projects[0] if settings.recent_projects else None)
     if root:
         # A failed open shows why on the start page and keeps the project in the recent
         # list: a network drive that is not connected yet must not cost the project.

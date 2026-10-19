@@ -55,6 +55,7 @@ from tik_manager5_hub.version_info import VersionInfoActions
 from tik_manager5_hub.views.dcc_bar import DccBar
 from tik_manager5_hub.views.details_panel import DetailsPanel, issue_badge
 from tik_manager5_hub.views.display import author_name
+from tik_manager5_hub.views.opening_page import OpeningPage
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
 from tik_manager5_hub.views.thumbs import is_image
@@ -160,6 +161,7 @@ class MainWindow(
         self.presence: dict[str, list[dict[str, Any]]] = {}
         self._versions_token = 0
         self._open_token = 0
+        self._opening = ""  # the project being opened, by name
         self._tree_token = 0
         self.last_problem = ""
         #: Where the project being opened was before (``locate_project``, path roots).
@@ -204,6 +206,9 @@ class MainWindow(
         self.start_page = StartPage()
         self.stack.addWidget(self.start_page)
         self.stack.addWidget(self._build_body())
+        # While a project is being read (no start page flashing first).
+        self.opening_page = OpeningPage()
+        self.stack.addWidget(self.opening_page)
 
         self.status_dot = QLabel("●")
         set_role(self.status_dot, "live")
@@ -617,9 +622,12 @@ class MainWindow(
             self.last_problem = problem
             self.start_page.set_problem(problem, missing="" if reachable else root)
             self.set_status(problem, error=True)
+            if self._opening:
+                self._opening = ""
+                self._update_project_ui()
             return False
         # Opening reads the project's new events (all of them the first time on this
-        # machine), so it runs off the UI thread; the start page says what is happening.
+        # machine), so it runs off the UI thread; the opening page says what is happening.
         self.stop_live_updates()
         if self.api.is_open:
             self.close_project()
@@ -629,7 +637,7 @@ class MainWindow(
         name = os.path.basename(os.path.normpath(root)) or root
         self.last_problem = ""
         self.start_page.set_problem("")
-        self.start_page.set_opening(f"Opening {name}...")
+        self.show_opening(root)
         self.set_status(f"Opening {name}...")
         include_deleted = self.tree_panel.show_deleted.isChecked()
 
@@ -641,14 +649,15 @@ class MainWindow(
         def done(result):
             if token != self._open_token:
                 return
-            self.start_page.set_opening("")
+            self._opening = ""
             self._show_opened(root, focus, *result)
 
         def failed(exc):
             if token != self._open_token:
                 return
             self._moved_from = ""
-            self.start_page.set_opening("")
+            self._opening = ""
+            self._update_project_ui()
             message = exc.message if isinstance(exc, HubError) else str(exc)
             self.last_problem = message
             self.start_page.set_problem(message)
@@ -656,6 +665,13 @@ class MainWindow(
 
         self.background.run(work, done, failed)
         return True
+
+    def show_opening(self, root: str) -> None:
+        """Show that ``root`` is being opened instead of the start page, so the hub comes
+        up straight into the project; the start page shows only if opening fails."""
+        self._opening = os.path.basename(os.path.normpath(root)) or root
+        self.opening_page.set_project(self._opening)
+        self._update_project_ui()
 
     def _localized(self, root: str) -> str | None:
         """``root`` through the path roots (another OS's drive, an old mount), when that
@@ -779,7 +795,10 @@ class MainWindow(
 
     def _update_project_ui(self) -> None:
         is_open = self.api.is_open
-        self.stack.setCurrentIndex(1 if is_open else 0)
+        if is_open:
+            self.stack.setCurrentIndex(1)
+        else:
+            self.stack.setCurrentWidget(self.opening_page if self._opening else self.start_page)
         self.project_label.setText(self._project_name if is_open else "")
         self.refresh_button.setEnabled(is_open)
         self.search.setEnabled(is_open)
