@@ -139,7 +139,8 @@ def test_session_over_the_zbrush_handler(zb, project):
 
 
 def test_every_plugin_loads(registry):
-    assert {i.name for i in registry.plugins("extractor", "zbrush")} >= {"source", "tool", "obj"}
+    extractors = {i.name for i in registry.plugins("extractor", "zbrush")}
+    assert extractors >= {"source", "tool", "obj", "maya", "stl"}
     assert {i.name for i in registry.plugins("ingestor", "zbrush")} >= {"tool", "mesh"}
 
 
@@ -169,7 +170,12 @@ def test_extracts(registry, zb, tmp_path):
     ZBrushHandler().save_as(str(tmp_path / "head_v002.ztl"))
     (element,) = extractor.extract(out, context)
     assert element.path.name == "head.ztl"
-    for name, file_name in (("tool", "head.ztl"), ("obj", "head.obj")):
+    for name, file_name in (
+        ("tool", "head.ztl"),
+        ("obj", "head.obj"),
+        ("maya", "head.ma"),
+        ("stl", "head.stl"),
+    ):
         extractor, context, out = make(registry, "extractor", name, tmp_path)
         (element,) = extractor.extract(out, context)
         assert element.path.name == file_name and element.path.is_file()
@@ -185,7 +191,8 @@ def test_runner_publishes_every_extract(registry, zb, tmp_path):
     outcomes = runner.extract(
         tmp_path / "v001", runner.context(category="Model", name="head", publish_version=1)
     )
-    assert {o.plugin: o.state for o in outcomes} == {"source": "ok", "tool": "ok", "obj": "ok"}
+    states = {o.plugin: o.state for o in outcomes}
+    assert states == dict.fromkeys(("source", "tool", "obj", "maya", "stl"), "ok")
 
 
 def test_ingestors(registry, zb, tmp_path):

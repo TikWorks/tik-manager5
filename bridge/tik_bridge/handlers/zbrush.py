@@ -134,7 +134,10 @@ class ZBrushHandler(DccHandler):
         return self._written(abs_path)
 
     def export_mesh(self, abs_path: str) -> str:
-        """The OBJ extract: the current subtool, exported."""
+        """The OBJ, Maya ASCII and STL extracts: the current subtool, exported by ZBrush's
+        Tool:Export in the format the file's extension names. Only formats Tool:Export
+        writes without its options window (Alembic, FBX and the other ZData/3DFileFormats
+        exporters wait for that window, which does not open while Python runs)."""
         _press_with_file("Tool:Export", abs_path)
         return self._written(abs_path)
 

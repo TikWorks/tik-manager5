@@ -24,7 +24,7 @@ class Source(Ingestor):
     name = "source"
     label = "Ingest Source Scene"
     dcc = "maya"
-    roles = ("source",)
+    roles = ("source", "maya")  # "maya": a .ma another DCC wrote (ZBrush)
     extensions = (".ma", ".mb")
     modes = ("import", "reference")
 
