@@ -134,8 +134,12 @@ class ZBrushHandler(DccHandler):
         return self._written(abs_path)
 
     def export_mesh(self, abs_path: str) -> str:
-        """The OBJ extract: the current subtool, exported."""
-        _press_with_file("Tool:Export", abs_path)
+        """The OBJ, Alembic and FBX extracts: the current subtool, exported by ZBrush (the
+        extension picks the format); Alembic and FBX through its options window
+        (:mod:`tik_bridge.handlers.zbrush_options`)."""
+        from tik_bridge.handlers import zbrush_options
+
+        zbrush_options.export(abs_path, lambda: _press_with_file("Tool:Export", abs_path))
         return self._written(abs_path)
 
     @staticmethod

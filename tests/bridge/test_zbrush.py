@@ -139,7 +139,13 @@ def test_session_over_the_zbrush_handler(zb, project):
 
 
 def test_every_plugin_loads(registry):
-    assert {i.name for i in registry.plugins("extractor", "zbrush")} >= {"source", "tool", "obj"}
+    assert {i.name for i in registry.plugins("extractor", "zbrush")} >= {
+        "source",
+        "tool",
+        "obj",
+        "alembic",
+        "fbx",
+    }
     assert {i.name for i in registry.plugins("ingestor", "zbrush")} >= {"tool", "mesh"}
 
 
@@ -169,7 +175,12 @@ def test_extracts(registry, zb, tmp_path):
     ZBrushHandler().save_as(str(tmp_path / "head_v002.ztl"))
     (element,) = extractor.extract(out, context)
     assert element.path.name == "head.ztl"
-    for name, file_name in (("tool", "head.ztl"), ("obj", "head.obj")):
+    for name, file_name in (
+        ("tool", "head.ztl"),
+        ("obj", "head.obj"),
+        ("alembic", "head.abc"),
+        ("fbx", "head.fbx"),
+    ):
         extractor, context, out = make(registry, "extractor", name, tmp_path)
         (element,) = extractor.extract(out, context)
         assert element.path.name == file_name and element.path.is_file()
@@ -185,7 +196,8 @@ def test_runner_publishes_every_extract(registry, zb, tmp_path):
     outcomes = runner.extract(
         tmp_path / "v001", runner.context(category="Model", name="head", publish_version=1)
     )
-    assert {o.plugin: o.state for o in outcomes} == {"source": "ok", "tool": "ok", "obj": "ok"}
+    states = {o.plugin: o.state for o in outcomes}
+    assert states == dict.fromkeys(("source", "tool", "obj", "alembic", "fbx"), "ok")
 
 
 def test_ingestors(registry, zb, tmp_path):
@@ -527,3 +539,187 @@ def test_zbrushs_window_is_looked_for_until_found(monkeypatch):
     assert find() is None
     assert find() == 77 and find() == 77  # found once: kept, never looked for again
     assert answers == [88]
+
+
+# -- ZBrush's export options window (zbrush_options) ---------------------------------------
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+        self.ticks = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        for tick in list(self.ticks):
+            tick(self.now)
+
+
+@pytest.fixture
+def zbrush_install(tmp_path, monkeypatch):
+    install = tmp_path / "Program Files" / "Maxon ZBrush 2027"
+    program = install / "ZData" / "ZPlugs64" / "ExportImportData" / "ExportImport.exe"
+    program.parent.mkdir(parents=True)
+    program.write_text("exe")
+    appdata = tmp_path / "AppData"
+    folder = appdata / "Maxon" / "Maxon ZBrush 2027_2E8D1E7C" / "ExportImport"
+    folder.mkdir(parents=True)
+    (appdata / "Maxon" / "Maxon ZBrush 2026_11111111").mkdir()
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setattr(sys, "executable", str(install / "ZBrush.exe"))
+    return SimpleNamespace(install=install, program=program, folder=folder)
+
+
+def test_options_command_names_the_format(zbrush_install):
+    from tik_bridge.handlers import zbrush_options
+
+    assert zbrush_options.options_folder() == str(zbrush_install.folder)
+    command = zbrush_options.answer_command(".ABC", "py")
+    assert command[:5] == [
+        "py",
+        "-I",
+        zbrush_options.__file__,
+        str(zbrush_install.folder),
+        str(zbrush_install.program),
+    ]
+    style, index, zero, script, settings = command[5:]
+    assert style.endswith("ExportImport/style.zxt") and "\\" not in style
+    assert (index, zero) == ("13", "0")
+    assert script.endswith("3DFileFormats/EXP_Alembic ZBC_abc.zsc")
+    assert settings.endswith("ExportImport/ABC_ExpSettings.dat")
+    assert zbrush_options.answer_command(".fbx", "py")[6] == "0"
+    assert zbrush_options.answer_command(".obj", "py") is None  # OBJ asks nothing
+    zbrush_install.program.unlink()
+    assert zbrush_options.answer_command(".abc", "py") is None
+
+
+def _lock(folder, on=True):
+    lock = folder / "lock.bin"
+    if on:
+        lock.write_bytes(b"processing" + b"\0" * 500)
+    elif lock.exists():
+        lock.unlink()
+
+
+def test_answerer_presses_return_in_the_window_zbrush_started(tmp_path):
+    from tik_bridge.handlers.zbrush_options import answer
+
+    clock, pressed, launched = _Clock(), [], []
+    _lock(tmp_path)
+    shown = [7]
+
+    def press_return(hwnd):
+        pressed.append(hwnd)
+        shown.clear()
+        _lock(tmp_path, on=False)  # OK: the program deletes the lock
+
+    done = answer(
+        str(tmp_path),
+        ["exe"],
+        lambda: list(shown),
+        press_return,
+        lambda cmd, cwd: launched.append(cmd),
+        clock,
+        clock.sleep,
+    )
+    assert done == 0 and pressed == [7] and launched == []
+
+
+def test_answerer_starts_the_program_when_zbrush_does_not(tmp_path):
+    """ZBrush's Home Page open: the lock waits and no options window comes."""
+    from tik_bridge.handlers.zbrush_options import LAUNCH_AFTER, answer
+
+    clock, shown, launched = _Clock(), [], []
+    clock.ticks.append(
+        lambda now: (
+            now > 0.5 and not (tmp_path / "lock.bin").exists() and not launched and _lock(tmp_path)
+        )
+    )
+
+    def launch(cmd, cwd):
+        launched.append((list(cmd), cwd, clock.now))
+        shown.append(9)
+
+    def press_return(hwnd):
+        shown.clear()
+        _lock(tmp_path, on=False)
+
+    done = answer(
+        str(tmp_path), ["exe", "a"], lambda: list(shown), press_return, launch, clock, clock.sleep
+    )
+    assert done == 0
+    ((cmd, cwd, when),) = launched
+    assert cmd == ["exe", "a"] and cwd == str(tmp_path) and when >= 0.5 + LAUNCH_AFTER
+
+
+def test_answerer_gives_up_when_no_export_asks(tmp_path):
+    from tik_bridge.handlers.zbrush_options import answer
+
+    clock = _Clock()
+    assert answer(str(tmp_path), ["exe"], list, None, None, clock, clock.sleep, most=1.0) == 1
+
+
+class _Answerer:
+    def __init__(self, command):
+        self.command, self.killed = command, False
+
+    def poll(self):
+        return None
+
+    def kill(self):
+        self.killed = True
+
+
+def test_export_waits_for_the_file_zbrush_writes_after_the_press(
+    zbrush_install, tmp_path, monkeypatch
+):
+    from tik_bridge.handlers import zbrush_options
+
+    monkeypatch.setattr(zbrush_options, "_answerer_python", lambda: "py")
+    target = tmp_path / "out" / "head.abc"
+    target.parent.mkdir()
+    clock, started = _Clock(), []
+
+    def start(command):
+        started.append(_Answerer(command))
+        return started[-1]
+
+    def press():
+        clock.ticks.append(
+            lambda now: now > 0.4 and not target.exists() and target.write_bytes(b"abc" * 100)
+        )
+        raise ValueError("Unknown Script Error")  # ZBrush's own second export
+
+    assert zbrush_options.export(str(target), press, start, clock, clock.sleep) == str(target)
+    (answerer,) = started
+    assert answerer.command[6] == "13" and answerer.killed
+    assert clock.now >= 0.4 + zbrush_options.SETTLE_SECONDS
+
+
+def test_export_raises_zbrush_error_when_nothing_is_written(zbrush_install, tmp_path, monkeypatch):
+    from tik_bridge.handlers import zbrush_options
+
+    monkeypatch.setattr(zbrush_options, "_answerer_python", lambda: "py")
+    clock = _Clock()
+
+    def press():
+        raise ValueError("Unknown Script Error")
+
+    with pytest.raises(ValueError, match="Unknown Script Error"):
+        zbrush_options.export(str(tmp_path / "head.fbx"), press, _Answerer, clock, clock.sleep)
+    assert clock.now >= zbrush_options.EXPORT_SECONDS
+
+
+def test_answerer_script_imports_only_the_standard_library():
+    """It runs with ``python -I`` in a Python of its own."""
+    from tik_bridge.handlers import zbrush_options
+
+    tree = ast.parse(Path(zbrush_options.__file__).read_text(encoding="utf-8"))
+    top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    names = {a.name.split(".")[0] for n in top for a in n.names} | {
+        (n.module or "").split(".")[0] for n in top if isinstance(n, ast.ImportFrom)
+    }
+    assert not names & {"tik_bridge", "tik_manager5", "zbrush"}
