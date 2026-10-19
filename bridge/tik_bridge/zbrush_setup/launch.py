@@ -18,12 +18,13 @@ Python 3.9 syntax.
 from __future__ import annotations
 
 import os
+import queue
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from tik_bridge.actions import SHELF_ACTIONS
-from tik_bridge.handlers.zbrush import ZBrushHandler, command, mark_dirty
+from tik_bridge.handlers.zbrush import ZBrushHandler, command, mark_dirty, on_main_thread
 from tik_bridge.hub_attach import HubAttach
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "call_in_main",
     "menu_action",
     "notify",
+    "run_on_main",
     "serve_hub",
 ]
 
@@ -65,6 +67,50 @@ _ONE_AT_A_TIME = threading.RLock()
 def call_in_main(fn: Callable[[], Any]) -> Any:
     with _ONE_AT_A_TIME:
         return fn()
+
+
+#: What the sidecar's thread hands to ZBrush's main thread: Hub Sync runs it.
+_MAIN_JOBS: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+#: The most a job waits for a Hub Sync press to run it (the hub presses again each second
+#: while a request waits).
+MAIN_JOB_SECONDS = 120.0
+
+
+def run_on_main(fn: Callable[[], Any], most: float = MAIN_JOB_SECONDS) -> Any:
+    """``fn()`` on ZBrush's main thread, in :func:`serve_hub`. A ``Tool:Export`` whose
+    format asks for options must be pressed there (``zbrush_options``)."""
+    if threading.current_thread() is threading.main_thread():
+        return fn()
+    job: Dict[str, Any] = {"fn": fn, "done": threading.Event(), "dropped": False}
+    _MAIN_JOBS.put(job)
+    if not job["done"].wait(most):
+        job["dropped"] = True
+        raise RuntimeError("ZBrush did not get to the request in %d s" % most)
+    if "error" in job:
+        raise job["error"]
+    return job.get("result")
+
+
+def _run_main_jobs() -> bool:
+    """Run what the sidecar's thread handed over; True when something ran."""
+    ran = False
+    while True:
+        try:
+            job = _MAIN_JOBS.get_nowait()
+        except queue.Empty:
+            return ran
+        if job["dropped"]:
+            continue
+        ran = True
+        try:
+            job["result"] = job["fn"]()
+        except BaseException as exc:  # handed back to the waiting thread
+            job["error"] = exc
+        finally:
+            job["done"].set()
+
+
+on_main_thread(run_on_main)
 
 
 def _tell(message: str) -> None:
@@ -149,10 +195,11 @@ def serve_hub(quiet: float = QUIET_SECONDS, most: float = MOST_SECONDS, step: fl
     try:
         while True:
             time.sleep(step)  # the server thread runs while this one sleeps
+            ran = _run_main_jobs()
             now = time.monotonic()
             if now - start >= most:
                 break
-            if host.busy():
+            if ran or host.busy():
                 last, served = now, True
             elif now - last >= (quiet if served else min(quiet, FIRST_SECONDS)):
                 ending = "quiet"

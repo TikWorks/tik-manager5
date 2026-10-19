@@ -30,7 +30,7 @@ import os
 import re
 import shutil
 import sys
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler
 from tik_bridge.native_window import process_main_window
@@ -41,6 +41,7 @@ __all__ = [
     "ZBrushHandler",
     "command",
     "mark_dirty",
+    "on_main_thread",
     "stamps_path",
 ]
 
@@ -58,6 +59,20 @@ _STATE: Dict[str, Any] = {"scene": None, "stamps": [], "clean": False}
 def mark_dirty() -> None:
     """The artist has ZBrush again: the open project may change from now on."""
     _STATE["clean"] = False
+
+
+#: How a press that needs ZBrush's main thread gets there (``zbrush_setup.launch``).
+_MAIN: Dict[str, Optional[Callable[[Callable[[], Any]], Any]]] = {"run": None}
+
+
+def on_main_thread(run: Optional[Callable[[Callable[[], Any]], Any]]) -> None:
+    """Set how :meth:`ZBrushHandler.export_mesh` runs its press on ZBrush's main thread."""
+    _MAIN["run"] = run
+
+
+def _on_main(fn: Callable[[], Any]) -> Any:
+    run = _MAIN["run"]
+    return run(fn) if run is not None else fn()
 
 
 def command(name: str, *args, **kwargs):
@@ -136,10 +151,15 @@ class ZBrushHandler(DccHandler):
     def export_mesh(self, abs_path: str) -> str:
         """The OBJ, Alembic and FBX extracts: the current subtool, exported by ZBrush (the
         extension picks the format); Alembic and FBX through its options window
-        (:mod:`tik_bridge.handlers.zbrush_options`)."""
+        (:mod:`tik_bridge.handlers.zbrush_options`). The press runs on ZBrush's main
+        thread: pressed from the sidecar's thread, ZBrush starts no options window and
+        never writes the file once it is answered."""
         from tik_bridge.handlers import zbrush_options
 
-        zbrush_options.export(abs_path, lambda: _press_with_file("Tool:Export", abs_path))
+        def press() -> None:
+            _on_main(lambda: _press_with_file("Tool:Export", abs_path))
+
+        zbrush_options.export(abs_path, press)
         return self._written(abs_path)
 
     @staticmethod

@@ -723,3 +723,55 @@ def test_answerer_script_imports_only_the_standard_library():
         (n.module or "").split(".")[0] for n in top if isinstance(n, ast.ImportFrom)
     }
     assert not names & {"tik_bridge", "tik_manager5", "zbrush"}
+
+
+def test_export_presses_on_the_main_thread_in_hub_sync(zb, monkeypatch, tmp_path):
+    """From the sidecar's thread, Tool:Export waits for Hub Sync to press it on ZBrush's
+    main thread; ZBrush answers its options window only there."""
+    import threading
+
+    class Host:
+        running = True
+        runtime_dir = str(tmp_path)
+
+        def busy(self):
+            return worker.is_alive()
+
+    monkeypatch.setattr(launch.ATTACH, "started", Host())
+    threads = []
+    real_press = zbrush_handler._press_with_file
+
+    def press(button, path):
+        threads.append(threading.current_thread())
+        real_press(button, path)
+
+    monkeypatch.setattr(zbrush_handler, "_press_with_file", press)
+    target = tmp_path / "head.abc"
+    done = {}
+    worker = threading.Thread(
+        target=lambda: done.update(path=ZBrushHandler().export_mesh(str(target)))
+    )
+    worker.start()
+    while worker.is_alive():
+        launch.serve_hub(quiet=0.05, most=0.5, step=0.01)
+    assert done["path"] == str(target) and target.is_file()
+    assert threads == [threading.main_thread()]
+
+
+def test_a_main_thread_job_nobody_runs_gives_up(monkeypatch):
+    import threading
+
+    box = {}
+
+    def call():
+        try:
+            launch.run_on_main(lambda: 1, most=0.05)
+        except RuntimeError as exc:
+            box["error"] = str(exc)
+
+    worker = threading.Thread(target=call)
+    worker.start()
+    worker.join()
+    assert "did not get to the request" in box["error"]
+    assert not launch._run_main_jobs()  # the dropped job never runs later
+    assert launch.run_on_main(lambda: 2) == 2  # on the main thread: at once
