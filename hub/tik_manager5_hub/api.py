@@ -45,6 +45,9 @@ class HubApi:
         self.dcc: dict[str, Any] | None = None
         #: The process id of the DCC serving this API (0: not a DCC, or not known).
         self.dcc_pid = 0
+        #: Each request wakes the DCC (ZBrush, which runs no Python while idle): the hub
+        #: then skips its periodic background reads, each of which would stall the DCC.
+        self.wakes_dcc = False
         self._lock = threading.Lock()
 
     # -- calls ---------------------------------------------------------------------------
@@ -167,5 +170,6 @@ def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
 
     api = HubApi(transport, remote=True)
     api.dcc_pid = pid  # to tell a DCC that is gone from one that is busy (TM5-44)
+    api.wakes_dcc = waker is not None
     api.hello()
     return api

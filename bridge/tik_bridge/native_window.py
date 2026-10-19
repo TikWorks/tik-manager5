@@ -28,7 +28,8 @@ class NativeWindow:
 def process_main_window(title_hint: str, pid: Optional[int] = None) -> Optional[NativeWindow]:
     """This process's main window on Windows: the largest visible top-level window that no
     other window owns, one whose title contains ``title_hint`` (any case) first. None
-    elsewhere or when there is none."""
+    elsewhere or when there is none. Safe off the DCC's main thread: it sends no window
+    messages."""
     if not sys.platform.startswith("win"):
         return None
     import ctypes
@@ -49,7 +50,9 @@ def process_main_window(title_hint: str, pid: Optional[int] = None) -> Optional[
         rect = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
         title = ctypes.create_unicode_buffer(256)
-        user32.GetWindowTextW(hwnd, title, 256)
+        # Never GetWindowTextW: on this process's own windows it sends WM_GETTEXT to their
+        # thread, the DCC's main thread, which may be busy (ZBrush serving the hub).
+        user32.InternalGetWindowText(hwnd, title, 256)
         area = (rect.right - rect.left) * (rect.bottom - rect.top)
         found.append((hint in title.value.lower(), area, int(hwnd)))
         return True

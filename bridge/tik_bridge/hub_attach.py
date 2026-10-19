@@ -127,7 +127,7 @@ class HubAttach:
             extra = {"wake_hotkey": self.wake_hotkey} if self.wake_hotkey else {}
             window: Any = main_window_handle(handler)
             if self.find_window_late:
-                window = lambda: main_window_handle(handler)  # noqa: E731
+                window = self._window_finder(handler, window)
             self.started = DccHost(
                 handler,
                 self.call_in_main,
@@ -150,6 +150,18 @@ class HubAttach:
         except Exception as exc:  # the DCC starts; the hub stays on its own
             print("Tik Manager: could not attach to the hub: %s" % exc)
             return None
+
+    @staticmethod
+    def _window_finder(handler, found: Optional[int]) -> Callable[[], Optional[int]]:
+        """The DCC's main window, looked for until it is found once, then kept."""
+        seen = {"hwnd": found}
+
+        def find() -> Optional[int]:
+            if not seen["hwnd"]:
+                seen["hwnd"] = main_window_handle(handler)
+            return seen["hwnd"]
+
+        return find
 
     def notify(self) -> None:
         """Tell an attached hub the scene changed (the scene callbacks call this)."""

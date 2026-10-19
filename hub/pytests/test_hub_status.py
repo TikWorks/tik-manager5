@@ -179,3 +179,23 @@ def test_the_legend_under_help(opened, qtbot):
     swatch, text = dialog.rows[3]
     assert swatch.text() == "Amber" and swatch.property("role") == "tone-warning"
     assert "not latest" in text.text()
+
+
+def test_a_dcc_that_must_be_woken_gets_no_periodic_reads(opened, qtbot, monkeypatch):
+    """ZBrush runs no Python while idle: each hub request wakes it and stalls it a moment,
+    so the chips and the presence beat are not re-read on a timer there."""
+    window, _info = opened
+    window.live_updates = True
+    window._chip_timer.stop()
+    monkeypatch.setattr(window.api, "wakes_dcc", True)
+    window.refresh_status_chips()
+    assert not window._chip_timer.isActive()
+    beats = []
+    monkeypatch.setattr(window, "_hub_heartbeat", lambda: beats.append(1))
+    window._hub_heartbeat_tick()
+    assert beats == []
+    monkeypatch.setattr(window.api, "wakes_dcc", False)
+    window._hub_heartbeat_tick()
+    window.refresh_status_chips()
+    assert beats == [1] and window._chip_timer.isActive()
+    window._chip_timer.stop()

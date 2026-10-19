@@ -516,3 +516,14 @@ def test_the_hub_is_owned_by_zbrushs_window(zb, monkeypatch):
         assert callable(started.window_handle)
     finally:
         started.stop()
+
+
+def test_zbrushs_window_is_looked_for_until_found(monkeypatch):
+    from tik_bridge import hub_attach
+
+    answers = [None, 77, 88]
+    monkeypatch.setattr(hub_attach, "main_window_handle", lambda handler: answers.pop(0))
+    find = hub_attach.HubAttach._window_finder(object(), None)
+    assert find() is None
+    assert find() == 77 and find() == 77  # found once: kept, never looked for again
+    assert answers == [88]

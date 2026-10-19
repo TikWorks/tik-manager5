@@ -207,7 +207,7 @@ class LocalWorkActions:
         self.tree_panel.build_menu = build_tree_menu
         self.tree_panel.nodes_changed.connect(self.load_local_overview)
         self._hub_timer = QTimer(self, interval=HUB_HEARTBEAT_S * 1000)
-        self._hub_timer.timeout.connect(self._hub_heartbeat)
+        self._hub_timer.timeout.connect(self._hub_heartbeat_tick)
         self._hub_timer.start()
         # The transfer queue: worked every half minute; progress polled while it runs.
         self._queue_timer = QTimer(self, interval=QUEUE_EVERY_S * 1000)
@@ -277,6 +277,12 @@ class LocalWorkActions:
             pass
 
     # -- the overview: counts, Send All, requests ---------------------------------------
+
+    def _hub_heartbeat_tick(self: MainWindow) -> None:
+        # In ZBrush the open project says the hub is open, and the beat is not repeated:
+        # each one would wake ZBrush and stall it a moment.
+        if not getattr(self.api, "wakes_dcc", False):
+            self._hub_heartbeat()
 
     def _hub_heartbeat(self: MainWindow) -> None:
         if not self.api.is_open:
