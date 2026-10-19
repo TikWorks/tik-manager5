@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from typing import Any, Callable, Optional
 
 from tik_bridge import session as _session
@@ -28,6 +29,7 @@ __all__ = [
     "DIALOGS",
     "LAUNCH_RUNTIME_ENV",
     "HubAttach",
+    "hub_heard",
     "launch_focus",
     "launch_runtime_dir",
     "main_window_handle",
@@ -60,6 +62,22 @@ def main_window_handle(handler) -> Optional[int]:
         return None
 
 
+#: How long the Tik Manager button waits for the attached hub to answer its raise.
+CONFIRM_SECONDS = 0.5
+
+
+def hub_heard(host: Any, seq: int, most: float = CONFIRM_SECONDS, step: float = 0.02) -> bool:
+    """Whether a live hub took the raise ``seq``. A hub that has just closed still looks
+    attached: its long poll stays held in the sidecar until it times out, and its process
+    may still be exiting. A live hub answers within milliseconds by waiting again."""
+    start = time.monotonic()
+    while time.monotonic() - start < most:
+        if host.heard(seq):
+            return True
+        time.sleep(step)  # the sidecar's threads run meanwhile
+    return host.heard(seq)
+
+
 def launch_runtime_dir() -> Optional[str]:
     """The folder the hub that launched this DCC watches, taken once: a DCC or farm job
     this one starts must not answer the same hub. None when the artist started the DCC."""
@@ -76,14 +94,14 @@ class HubAttach:
 
     ``needs`` finishes "Tik Manager needs ..." when the DCC's Python cannot run the
     engine (``"Houdini 20 or newer"``). ``ask_notes(title, button)`` returns the notes,
-    or None when the artist cancels. ``confirm_raise(host, seq)`` is for a DCC that runs
-    no Python while idle (ZBrush): a hub that closed meanwhile still counts as attached
-    there, and its process may still be exiting, so the Tik Manager button asks the hub
-    to come forward and opens a new one unless this returns True. ``has_ui()`` is False in
-    a batch DCC (hython, ``nuke -t``): New Version and Publish Scene then run without the
-    hub's dialogs. ``find_window_late`` looks for the DCC's main window on each hub
-    connection, off its main thread, for a DCC whose window is a native one that may not
-    be shown yet when the host starts (ZBrush).
+    or None when the artist cancels. ``confirm_raise(host, seq)``: a hub that closed a
+    moment ago still counts as attached, and its process may still be exiting, so the Tik
+    Manager button asks the hub to come forward and opens a new one unless this returns
+    True (:func:`hub_heard`; ZBrush, which runs no Python while idle, waits longer).
+    ``has_ui()`` is False in a batch DCC (hython, ``nuke -t``): New Version and Publish
+    Scene then run without the hub's dialogs. ``find_window_late`` looks for the DCC's
+    main window on each hub connection, off its main thread, for a DCC whose window is a
+    native one that may not be shown yet when the host starts (ZBrush).
     """
 
     def __init__(
@@ -106,7 +124,7 @@ class HubAttach:
         self.flash = flash
         self.ask_notes = ask_notes
         self.wake_hotkey = wake_hotkey
-        self.confirm_raise = confirm_raise
+        self.confirm_raise = confirm_raise or hub_heard
         self.has_ui = has_ui or (lambda: True)
         self.find_window_late = find_window_late
         self.started = None
@@ -192,7 +210,7 @@ class HubAttach:
             return None
         if self.hub_running() or started.hub_attached():  # one hub per DCC
             seq = started.request_raise()
-            if self.confirm_raise is None or self.confirm_raise(started, seq):
+            if self.confirm_raise(started, seq):
                 return None
             # nobody heard it: the hub that seemed attached has closed, or is still
             # closing (its process lives on for a moment)

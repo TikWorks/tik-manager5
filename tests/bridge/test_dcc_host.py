@@ -478,3 +478,66 @@ def test_the_state_never_waits_for_a_running_publish(host, project):
             break
         threading.Event().wait(0.05)
     assert client.call("dcc.state", handle=handle)["publishing"] is False
+
+
+def test_tik_manager_after_closing_the_hub_opens_a_new_one(host, handler, monkeypatch):
+    """A closed hub's long poll stays held in the sidecar until it times out, so the hub
+    still looked attached and each click only raised the gone hub (Maya): the click opens
+    a new hub unless a live one answers the raise."""
+    import types
+
+    from tik_bridge import hub_attach
+    from tik_bridge.maya_setup import launch as maya_launch
+
+    seq = _client(host).call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    closed = threading.Thread(  # the hub closed while this poll was held
+        target=lambda: _client(host).call("dcc.wait", since=seq, timeout_ms=3000),
+        daemon=True,
+    )
+    closed.start()
+    time.sleep(0.2)
+    assert host.hub_attached()
+
+    launched = []
+
+    def fake_launch_hub(*args, **kwargs):
+        launched.append(kwargs)
+        return types.SimpleNamespace(ok=True, message="")
+
+    monkeypatch.setattr(hub_attach._session, "launch_hub", fake_launch_hub)
+    attach = hub_attach.HubAttach(
+        lambda: handler,
+        "a test DCC",
+        call_in_main=lambda fn: fn(),
+        tell=lambda m: None,
+        flash=lambda m: None,
+        ask_notes=lambda t, b: None,
+    )
+    attach.started = host
+    monkeypatch.setattr(attach, "project_root", lambda: None)
+    attach.show_hub()
+    assert len(launched) == 1 and not host.hub_attached()
+
+    # Maya's own copy of the button
+    monkeypatch.setattr(maya_launch, "host", lambda: host)
+    monkeypatch.setattr(maya_launch, "launch_hub", fake_launch_hub)
+    monkeypatch.setattr(maya_launch, "_flash", lambda m: None)
+    monkeypatch.setattr(maya_launch, "MayaHandler", lambda: handler)
+    monkeypatch.setitem(maya_launch._STATE, "hub", types.SimpleNamespace(poll=lambda: None))
+    maya_launch.show_hub()  # its process is still exiting, and nobody answers
+    assert len(launched) == 2
+
+    stop = threading.Event()
+
+    def live_hub():  # waits again as soon as a poll returns
+        client, since = _client(host), seq
+        while not stop.is_set():
+            since = client.call("dcc.wait", since=since, timeout_ms=300)["seq"]
+
+    threading.Thread(target=live_hub, daemon=True).start()
+    time.sleep(0.2)
+    attach.show_hub()
+    maya_launch.show_hub()
+    assert len(launched) == 2  # a live hub only comes forward
+    stop.set()
+    closed.join()

@@ -129,10 +129,15 @@ def show_hub():
     started = host()
     if started is None:
         return None
+    from tik_bridge.hub_attach import hub_heard, launch_focus
+
     if _hub_running() or started.hub_attached():  # one hub per Maya
-        started.request_raise()
-        return None
-    from tik_bridge.hub_attach import launch_focus
+        if hub_heard(started, started.request_raise()):
+            return None
+        # nobody heard it: the hub that seemed attached has closed (its long poll is still
+        # held, or its process is still exiting); forget it, or the new hub would take it
+        # for a live one and close itself
+        started.forget_hubs()
 
     scene = MayaHandler().current_scene()
     root = os.environ.get("TIK_PROJECT_ROOT") or find_project_root(scene)

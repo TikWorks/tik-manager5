@@ -183,6 +183,9 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
         def hub_attached(self):
             return False
 
+        def heard(self, seq):
+            return True  # the running hub answers the raise
+
         def notify(self):
             self.notified += 1
 
