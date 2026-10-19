@@ -351,8 +351,9 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
         dccs.launch_dcc(exe, str(tmp_path), popen=lambda args, **kw: started.append(kw["env"]))
     zbrush_env, maya_env = started
     assert zbrush_env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)[1:] == ["/studio"]
-    assert os.path.normcase(zbrush_env["ZBRUSH_PLUGIN_PATH"]).endswith(
-        os.path.normcase(os.path.join("tik", "zbrush")) + os.pathsep + "/studio"
+    # normcase turns "/studio" into "\studio" on Windows: only the plugin folder goes through it
+    assert os.path.normcase(zbrush_env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)[0]).endswith(
+        os.path.normcase(os.path.join("tik", "zbrush"))
     )
     assert maya_env["ZBRUSH_PLUGIN_PATH"] == "/studio"
 
@@ -508,10 +509,13 @@ def test_the_hub_is_owned_by_zbrushs_window(zb, monkeypatch):
         "process_main_window",
         lambda hint: hints.append(hint) or native_window.NativeWindow(4242),
     )
-    monkeypatch.setattr(hub_attach.sys, "platform", "win32")
-    assert hub_attach.main_window_handle(ZBrushHandler()) == 4242 and hints == ["zbrush"]
-    monkeypatch.setattr(native_window.sys, "platform", "linux")
-    assert native_window.process_main_window("zbrush") is None
+    # hub_attach.sys and native_window.sys are the one sys module: the real platform is back
+    # before the host starts, or the engine takes the other OS's paths (``pwd`` on Windows)
+    with monkeypatch.context() as patch:
+        patch.setattr(hub_attach.sys, "platform", "win32")
+        assert hub_attach.main_window_handle(ZBrushHandler()) == 4242 and hints == ["zbrush"]
+        patch.setattr(native_window.sys, "platform", "linux")
+        assert native_window.process_main_window("zbrush") is None
     # ZBrush's window may not be shown when its startup script starts the host: it is
     # looked for on each hub connection.
     from tik_bridge.dcc_host import DccHost
