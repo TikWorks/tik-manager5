@@ -1,9 +1,9 @@
 """What Substance 3D Painter's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
-"Tik Manager" opens the hub attached to this Substance Painter, owned by its main window;
-TM4's "New Version" and "Publish" ask for notes in a Substance Painter dialog and run
-without the hub when the open project is a work version. TM4 loaded its whole Qt UI into
-Substance Painter; here the hub is its own program.
+"Tik Manager" opens the hub attached to this Substance Painter, owned by its main
+window; TM4's "New Version" and "Publish" open only the hub's Increment Version dialog
+or Publish window for the open project, in front of it (``tik-hub --dialog``). TM4
+loaded its whole Qt UI into Substance Painter; here the hub is its own program.
 
 ``substance_painter`` may only be used on the main thread, and the hub's requests arrive
 on the sidecar's server thread, so they go through :class:`QtMainThread`.

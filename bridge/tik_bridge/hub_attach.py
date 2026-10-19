@@ -4,8 +4,10 @@ the DCCs after them; Maya's ``maya_setup/launch.py`` came first and keeps its ow
 "Tik Manager" starts the sidecar inside the DCC (``tik_bridge.dcc_host``) and opens the
 hub attached to it, owned by the DCC's main window, so the hub's Save New Work,
 Increment Version, Publish and Load / Import / Reference act on this DCC. A second click
-brings the open hub to the front. TM4's "New Version" and "Publish Scene" ask for notes
-in the DCC's own dialog and run without the hub when the open scene is a work version.
+brings the open hub to the front. TM4's "New Version" and "Publish Scene" open only the
+hub's Increment Version dialog or Publish window for the open work version, in front of
+the DCC (``tik-hub --dialog``), as TM4's shelf opened its publish window. Without a UI
+(a batch DCC), or when the hub cannot start, they ask for notes in the DCC and run here.
 
 Each DCC gives :class:`HubAttach` its handler and how to talk in it: run on the main
 thread, show a message, flash a status line, ask for notes.
@@ -23,6 +25,7 @@ from tik_bridge import session as _session
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
 __all__ = [
+    "DIALOGS",
     "LAUNCH_RUNTIME_ENV",
     "HubAttach",
     "launch_focus",
@@ -33,6 +36,9 @@ __all__ = [
 #: Set by the hub that launched this DCC (``tik_manager5.engine.launch.RUNTIME_ENV``,
 #: TM5-174): the folder it watches for this DCC's sidecar.
 LAUNCH_RUNTIME_ENV = "TIK_HUB_RUNTIME_DIR"
+
+#: The menu actions that open a hub dialog -> ``tik-hub --dialog``'s name for it.
+DIALOGS = {"increment_version": "increment", "publish": "publish"}
 
 NOT_A_WORK_VERSION = (
     "This scene is not a Tik Manager work version yet. Use Save New Work in Tik Manager to "
@@ -73,7 +79,9 @@ class HubAttach:
     or None when the artist cancels. ``confirm_raise(host, seq)`` is for a DCC that runs
     no Python while idle (ZBrush): a hub that closed meanwhile still counts as attached
     there, and its process may still be exiting, so the Tik Manager button asks the hub
-    to come forward and opens a new one unless this returns True.
+    to come forward and opens a new one unless this returns True. ``has_ui()`` is False in
+    a batch DCC (hython, ``nuke -t``): New Version and Publish Scene then run without the
+    hub's dialogs.
     """
 
     def __init__(
@@ -86,6 +94,7 @@ class HubAttach:
         ask_notes: Callable[[str, str], Optional[str]],
         wake_hotkey: Optional[str] = None,
         confirm_raise: Optional[Callable[[Any, int], bool]] = None,
+        has_ui: Optional[Callable[[], bool]] = None,
     ):
         self.handler_factory = handler_factory
         self.needs = needs
@@ -95,8 +104,10 @@ class HubAttach:
         self.ask_notes = ask_notes
         self.wake_hotkey = wake_hotkey
         self.confirm_raise = confirm_raise
+        self.has_ui = has_ui or (lambda: True)
         self.started = None
         self.hub = None
+        self.dialog = None
 
     # -- the sidecar and the hub ---------------------------------------------------------
 
@@ -144,6 +155,12 @@ class HubAttach:
     def _launch(self, args, env) -> None:
         self.hub = _session.spawn_hub(args, env)
 
+    def dialog_running(self) -> bool:
+        return self.dialog is not None and self.dialog.poll() is None
+
+    def _launch_dialog(self, args, env) -> None:
+        self.dialog = _session.spawn_hub(args, env)
+
     def project_root(self) -> Optional[str]:
         return os.environ.get("TIK_PROJECT_ROOT") or find_project_root(
             self.handler_factory().current_scene()
@@ -175,6 +192,25 @@ class HubAttach:
             self.tell(result.message)
         return result
 
+    def show_dialog(self, action: str):
+        """New Version or Publish Scene: the hub's own dialog for the open scene, alone and
+        in front of the DCC. None while one is still open; else the launch's result."""
+        started = self.host()
+        if started is None:
+            return None
+        if self.dialog_running():
+            self.flash("Tik Manager is already showing a dialog.")
+            return None
+        result = _session.launch_hub(
+            self.project_root(),
+            runtime_dir=started.runtime_dir,
+            launcher=self._launch_dialog,
+            dialog=DIALOGS[action],
+        )
+        if result.ok:
+            self.flash("Opening Tik Manager...")
+        return result
+
     # -- TM4's shelf actions ----------------------------------------------------------------
 
     def session(self) -> Optional[Session]:
@@ -189,8 +225,8 @@ class HubAttach:
             return None
 
     def run_action(self, action: str, notes: Optional[str] = None):
-        """TM4's New Version and Publish Scene (and ``open_hub``). ``notes`` skips the
-        dialog."""
+        """TM4's New Version and Publish Scene (and ``open_hub``): the hub's dialog for the
+        open work version. ``notes`` (or a DCC without a UI) runs it here, with no dialog."""
         if action in ("open_hub", "show_hub", "panel"):
             return self.show_hub()
         if action == "save":  # earlier builds' Save: TM4 has none; New Version saves
@@ -202,6 +238,13 @@ class HubAttach:
         if ctx is None:
             self.tell(NOT_A_WORK_VERSION)
             return self.show_hub()
+        if notes is None and self.has_ui():
+            launched = self.show_dialog(action)
+            if launched is None or launched.ok:
+                session.close()
+                return launched
+            # no hub to show it: the DCC's own notes prompt still saves or publishes
+            print("Tik Manager: " + launched.message)
         title, button = (
             ("New Version", "Save")
             if action == "increment_version"

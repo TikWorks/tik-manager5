@@ -341,6 +341,52 @@ def test_a_dcc_the_hub_launched_serves_it_from_the_launch_folder(tmp_path, handl
     assert launch_focus("/shots/a.ma") is None  # a scene says where it is itself
 
 
+def test_new_version_and_publish_open_the_hubs_own_dialog(project, handler, monkeypatch, hubs):
+    """TM4's shelf opened its publish window: a DCC menu's New Version and Publish Scene
+    open only the hub's dialog for the open work version (``tik-hub --dialog``)."""
+    import types
+
+    from tik_bridge.hub_attach import NOT_A_WORK_VERSION, HubAttach
+
+    told, flashed, asked = [], [], []
+    ui = {"on": True}
+    attach = HubAttach(
+        lambda: handler,
+        "Maya 2023 or newer",
+        call_in_main=lambda fn: fn(),
+        tell=told.append,
+        flash=flashed.append,
+        ask_notes=lambda title, button: asked.append(title) or "by hand",
+        has_ui=lambda: ui["on"],
+    )
+    attach.started = types.SimpleNamespace(runtime_dir="rt", notify=lambda: None)
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    opened = []
+    monkeypatch.setattr(attach, "show_hub", lambda: opened.append(1))
+    assert attach.run_action("publish") is None and opened == [1]  # untitled: the full hub
+    assert told == [NOT_A_WORK_VERSION] and hubs.started == []
+
+    session = Session(project["engine"], handler)
+    assert session.new_work(project["category"].id, "main", "first").ok
+    assert attach.run_action("publish").ok
+    args, env = hubs.started[-1]
+    assert args[-4:] == ["--runtime-dir", "rt", "--dialog", "publish"]
+    assert env["TIK_PROJECT_ROOT"] == str(project["root"]) and asked == []
+    assert attach.run_action("increment_version") is None  # one dialog at a time
+    assert flashed == ["Opening Tik Manager...", "Tik Manager is already showing a dialog."]
+    hubs.running = False
+    assert attach.run_action("increment_version").ok
+    assert hubs.dialogs() == ["publish", "increment"] and asked == []
+
+    ui["on"] = False  # a batch DCC: no dialog, the notes come from ask_notes
+    result = attach.run_action("increment_version")
+    assert result.ok and result.work_version.body["notes"] == "by hand" and len(asked) == 1
+    ui["on"] = True
+    result = attach.run_action("increment_version", "scripted")  # notes given: no dialog
+    assert result.ok and result.work_version.body["notes"] == "scripted"
+    assert len(hubs.started) == 2
+
+
 def test_runtime_folders_of_dead_dccs_are_pruned(tmp_path, handler, monkeypatch):
     import os
     import subprocess

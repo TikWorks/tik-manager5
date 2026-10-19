@@ -10,6 +10,7 @@ import os
 import sys
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -227,12 +228,16 @@ def test_menu_and_prompts(zb, monkeypatch):
     assert launch.call_in_main(lambda: 3) == 3
 
 
-def test_new_version_from_the_menu(zb, project, monkeypatch):
+def test_new_version_from_the_menu(zb, project, monkeypatch, hubs):
     session = Session(project["engine"], ZBrushHandler())
     assert session.new_work(project["category"].id, "head", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
-    result = launch.menu_action("new_version")
+    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert hubs.dialogs() == ["increment"]
+    no_hub = SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.menu_action("new_version")  # no hub: the notes prompt still saves
     assert result.ok and ZBrushHandler().current_scene().endswith("_v002.zpr")
 
 

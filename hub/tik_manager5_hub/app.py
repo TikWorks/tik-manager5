@@ -2,14 +2,17 @@
 
 ``tik-hub [PROJECT_ROOT] [--focus ID] [--runtime-dir DIR] [--smoke] [--version]``
 ``tik-hub --pick KIND [--extensions .tr,.trg] [PROJECT_ROOT]``
+``tik-hub --dialog publish|increment --runtime-dir DIR [PROJECT_ROOT]``
 
 Also reads ``TIK_PROJECT_ROOT`` and ``TIK_FOCUS_ID``, which a DCC's shelf sets. With
 ``--runtime-dir`` the hub attaches to the DCC whose discovery file is there (the DCC's
 "Tik Manager" button passes it). Without a project the hub reopens the last one, or shows
 its project picker. ``--pick`` shows only the version picker (TM5-168) and prints the
 chosen version as one JSON line (``tik_bridge.picker``), exiting 1 when cancelled.
-``--smoke`` opens the project with no window and exits 0 when that
-worked, for the installers' smoke tests.
+``--dialog`` is a DCC menu's Publish Scene or New Version: only that dialog of the hub,
+in front of the DCC, and the hub exits when it closes (``scene_dialogs``); the full hub
+opens instead when the DCC's scene is no work version. ``--smoke`` opens the project with
+no window and exits 0 when that worked, for the installers' smoke tests.
 """
 
 from __future__ import annotations
@@ -30,6 +33,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--smoke", action="store_true", help="open the project and exit")
     parser.add_argument("--version", action="store_true", help="print the version and exit")
     parser.add_argument("--pick", metavar="KIND", help="pick a version's path and print it")
+    parser.add_argument(
+        "--dialog", choices=("publish", "increment"), help="show only this scene dialog"
+    )
     parser.add_argument("--extensions", default="", help="with --pick: .tr,.trg (any if empty)")
     # Accepted for compatibility with launchers made for the earlier hub; unused.
     parser.add_argument("--python", help=argparse.SUPPRESS)
@@ -157,6 +163,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.runtime_dir and not args.no_attach:
         try:
             api = connect_dcc(args.runtime_dir)
+            if args.dialog:
+                from tik_manager5_hub.scene_dialogs import run_scene_dialog
+
+                root = project or (
+                    settings.recent_projects[0] if settings.recent_projects else None
+                )
+                code = run_scene_dialog(api, args.dialog, root)
+                if code is not None:
+                    return code
             if (api.dcc or {}).get("hub_attached"):
                 # One hub per DCC (TM5-155): bring the one already attached forward.
                 api.raw("dcc.raise_hub")

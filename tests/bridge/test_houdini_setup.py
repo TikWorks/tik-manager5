@@ -227,14 +227,19 @@ def test_run_action_outside_a_project_points_at_the_hub(hou, monkeypatch):
         launch.run_action("explode")
 
 
-def test_new_version_from_the_shelf(hou, monkeypatch, project):
+def test_new_version_from_the_shelf(hou, monkeypatch, project, hubs):
     session = Session(project["engine"], HoudiniHandler())
     assert session.new_work(project["category"].id, "main", "first").ok
     hou.hipFile.dirty = True
     hou.ui.readInput = lambda *a, **k: (0, "from the shelf")
     hou.ui.setStatusMessage = lambda message: None
     monkeypatch.setattr(launch.ATTACH, "started", None)
-    result = launch.run_action("increment_version")
+    monkeypatch.setattr(launch.ATTACH, "host", lambda: types.SimpleNamespace(runtime_dir="run"))
+    assert launch.run_action("increment_version").ok  # the hub's Increment Version dialog
+    assert hubs.dialogs() == ["increment"] and "run" in hubs.started[0][0]
+    no_hub = types.SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.run_action("increment_version")  # no hub: Houdini's prompt still saves
     assert result.ok, result.message
     assert result.work_version.body["notes"] == "from the shelf"
     assert hou.hipFile.path().endswith("_v002.hip")

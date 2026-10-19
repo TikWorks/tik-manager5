@@ -1,9 +1,9 @@
 """What Katana's Tik Manager shelf runs (``tik_bridge.hub_attach``).
 
-"Tik Manager" opens the hub attached to this Katana, owned by its main window; TM4's "New
-Version" and "Publish" ask for notes in a Katana dialog and run without the hub when the
-open project is a work version. TM4 loaded its Qt UI into Katana (through a PyQt5
-compatibility setting); here the hub is its own program.
+"Tik Manager" opens the hub attached to this Katana, owned by its main window; TM4's
+"New Version" and "Publish" open only the hub's Increment Version dialog or Publish
+window for the open project, in front of it (``tik-hub --dialog``). TM4 loaded its Qt UI
+into Katana (through a PyQt5 compatibility setting); here the hub is its own program.
 
 The hub's requests arrive on the sidecar's server thread and the node graph may only be
 changed on Katana's main thread, so they go through :class:`QtMainThread` (PyQt first:

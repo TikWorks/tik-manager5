@@ -8,6 +8,7 @@ import ast
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -273,12 +274,16 @@ def test_callbacks_and_shelf_actions(graph, monkeypatch):
     exec(scripts["2_new_version.py"], {})  # the error is printed, Katana goes on
 
 
-def test_new_version_from_the_shelf(graph, project, monkeypatch):
+def test_new_version_from_the_shelf(graph, project, monkeypatch, hubs):
     session = Session(project["engine"], KatanaHandler())
     assert session.new_work(project["category"].id, "light", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
-    result = launch.menu_action("new_version")
+    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert hubs.dialogs() == ["increment"]
+    no_hub = SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)
+    result = launch.menu_action("new_version")  # no hub: the notes prompt still saves
     assert result.ok and KatanaHandler().current_scene().endswith("_v002.katana")
 
 

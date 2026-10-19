@@ -684,13 +684,11 @@ def test_the_panels_javascript_over_the_real_link(link, tmp_path):
 
         got = []
         link.on_message = got.append
-        panel.do("notes hello there")
-        panel.do("click publish")
+        panel.do("click publish")  # the hub's Publish window asks for the notes
         assert wait_for(lambda: got)
-        assert got[-1] == {"type": "action", "action": "publish", "notes": "hello there"}
+        assert got[-1] == {"type": "action", "action": "publish"}
         panel.do("click hub")
         assert wait_for(lambda: got[-1].get("action") == "open_hub")
-        assert got[-1]["notes"] == ""
         link.send({"type": "done", "action": "publish", "ok": True, "message": "Published v001"})
         assert wait_for(lambda: {"status": "Published v001"} in panel.entries())
 

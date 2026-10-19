@@ -1,8 +1,8 @@
 """What Nuke's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this Nuke, owned by its main window; TM4's "New
-Version" and "Publish Scene" ask for notes in a Nuke dialog and run without the hub when
-the open script is a work version.
+Version" and "Publish Scene" open only the hub's Increment Version dialog or Publish
+window for the open script, in front of it (``tik-hub --dialog``).
 
 Python 3.9 syntax.
 """
@@ -61,6 +61,7 @@ ATTACH = HubAttach(
     tell=_tell,
     flash=_flash,
     ask_notes=_ask_notes,
+    has_ui=_gui,
 )
 
 

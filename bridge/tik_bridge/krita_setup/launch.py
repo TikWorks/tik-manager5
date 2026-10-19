@@ -1,9 +1,10 @@
 """What Krita's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this Krita, owned by its main window; TM4's "New
-Version" and "Publish Scene" ask for notes in a Krita dialog and run without the hub
-when the open document is a work version. No Tik Manager Qt is loaded inside Krita (it
-runs PyQt, TM4 needed a PyQt6 compatibility layer): the hub is its own program.
+Version" and "Publish Scene" open only the hub's Increment Version dialog or Publish
+window for the open document, in front of it (``tik-hub --dialog``). No Tik Manager Qt
+is loaded inside Krita (it runs PyQt, TM4 needed a PyQt6 compatibility layer): the hub
+is its own program.
 
 The hub's requests arrive on the sidecar's server thread and the ``krita`` API may only
 be used on Krita's main thread, so a queued PyQt signal carries each request there.

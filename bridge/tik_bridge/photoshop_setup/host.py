@@ -3,9 +3,9 @@
 It runs in Tik Manager's own Python (Photoshop has none): it serves the panel's link
 (``tik_bridge.photoshop_link``), and through it the hub attachment every DCC has
 (``tik_bridge.hub_attach``): **Tik Manager** opens the hub attached to Photoshop (owned
-by its window on Windows), **New Version** and **Publish Scene** take the notes typed in
-the panel and run without the hub. It stops on its own when no panel has been connected
-and no hub has been open for a while.
+by its window on Windows), **New Version** and **Publish Scene** open only the hub's
+Increment Version dialog or Publish window for the open document. It stops on its own
+when no panel has been connected and no hub has been open for a while.
 
 Run ``python -m tik_bridge.photoshop_setup.host`` (the installed launcher does).
 
@@ -58,7 +58,7 @@ def _flash(message: str) -> None:
 
 
 def _ask_notes(title: str, button: str) -> Optional[str]:
-    return ""  # the panel sends its notes with the click
+    return ""  # no hub to ask: notes a script sent, if any
 
 
 ATTACH = HubAttach(
@@ -86,7 +86,8 @@ def on_message(message: Dict[str, Any]) -> None:
         _tell("Tik Manager does not know %r." % name)
         return
     try:
-        notes = str(message.get("notes") or "")
+        notes = message.get("notes")  # a script's; the panel's buttons open the hub's dialog
+        notes = None if notes is None else str(notes)
         result = call_in_main(lambda: ATTACH.run_action(name, notes))
     except Exception as exc:  # shown in the panel, never lost
         LOG.exception("Photoshop %s failed", name)
