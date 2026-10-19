@@ -425,5 +425,8 @@ def test_wake_messages_are_a_real_key_press():
             wake.parse_hotkey(bad)
     messages = [m for m, _w, _l in wake._messages("ALT+k")]
     assert messages == [0x0104, 0x0104, 0x0106, 0x0105, 0x0101]
+    # ZBrush takes a hotkey only while it believes it is active: activation goes first
+    posted = [m for m, _w, _l in wake.wake_messages("ALT+k")]
+    assert posted == [0x001C, 0x0086, 0x0006, 0x0007] + messages
     if sys.platform != "win32":
         assert wake.post_hotkey(1, "ALT+k") is False

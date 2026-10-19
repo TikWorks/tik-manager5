@@ -9,6 +9,11 @@ that hotkey to a button that serves the hub for as long as requests keep coming
 (``tik_bridge.zbrush_setup.launch.serve_hub``), and the hub posts the hotkey while it
 waits for an answer (:class:`Waker`).
 
+ZBrush runs a hotkey only while it believes it is the active application: once the hub
+has the focus it hands the key on to Windows (which beeps) until the artist clicks it.
+So the hotkey goes after the messages Windows sends a window it activates
+(:data:`_ACTIVATION`); the focus stays where it is (found in ZBrush 2027.0.1).
+
 A posted hotkey is dropped while the artist holds the mouse button on the canvas or a
 ZBrush dialog is open, and one press serves for a few seconds at most, so it is posted
 again every :data:`REPOST_SECONDS` until the answer comes. Not more often: every press
@@ -25,7 +30,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-__all__ = ["REPOST_SECONDS", "Waker", "parse_hotkey", "post_hotkey"]
+__all__ = ["REPOST_SECONDS", "Waker", "parse_hotkey", "post_hotkey", "wake_messages"]
 
 #: How often the hotkey is posted again while a request waits for its answer.
 REPOST_SECONDS = 1.0
@@ -33,6 +38,9 @@ REPOST_SECONDS = 1.0
 _MODIFIERS = {"ALT": 0x12, "CTRL": 0x11}  # VK_MENU, VK_CONTROL
 _WM_KEYDOWN, _WM_KEYUP, _WM_CHAR = 0x0100, 0x0101, 0x0102
 _WM_SYSKEYDOWN, _WM_SYSKEYUP, _WM_SYSCHAR = 0x0104, 0x0105, 0x0106
+#: WM_ACTIVATEAPP, WM_NCACTIVATE, WM_ACTIVATE (WA_ACTIVE), WM_SETFOCUS: what Windows sends
+#: a window it activates, posted only, so nothing takes the focus.
+_ACTIVATION = [(0x001C, 1, 0), (0x0086, 1, 0), (0x0006, 1, 0), (0x0007, 0, 0)]
 
 
 def parse_hotkey(hotkey: str) -> tuple[str, str]:
@@ -65,6 +73,11 @@ def _messages(hotkey: str) -> list[tuple[int, int, int]]:
         (up, key_vk, lparam(key_vk, context | released)),
         (_WM_KEYUP, mod_vk, lparam(mod_vk, released)),
     ]
+
+
+def wake_messages(hotkey: str) -> list[tuple[int, int, int]]:
+    """Everything :func:`post_hotkey` posts: the activation, then the key press."""
+    return list(_ACTIVATION) + _messages(hotkey)
 
 
 def _scan_code(vk: int) -> int:
@@ -107,7 +120,7 @@ def post_hotkey(pid: int, hotkey: str, window: int | None = None) -> bool:
         return False
     post = ctypes.windll.user32.PostMessageW
     for hwnd in windows:
-        for message, wparam, lparam in _messages(hotkey):
+        for message, wparam, lparam in wake_messages(hotkey):
             post(hwnd, message, wparam, lparam)
     return True
 
