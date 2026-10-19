@@ -23,7 +23,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from tik_bridge.session import ActionResult, Session
 
@@ -191,6 +191,11 @@ class DccHost:
         #: Hubs holding a ``dcc.wait`` now, and when the last one returned (TM5-155).
         self._waiting = 0
         self._last_wait = None
+        #: Waits that began before :meth:`forget_hubs` are a gone hub's: the generation
+        #: of each held wait, and of the last one that returned.
+        self._hub_gen = 0
+        self._held_gens: List[int] = []
+        self._last_wait_gen = 0
         #: Hub ``events.poll`` long polls held now: not work either (:meth:`busy`).
         self._polling = 0
         #: The newest ``since`` a hub has waited with: a hub that heard a change waits
@@ -312,6 +317,8 @@ class DccHost:
         timeout = max(0, min(int(timeout_ms), MAX_WAIT_MS)) / 1000.0
         with self._changed:
             self._waiting += 1
+            gen = self._hub_gen
+            self._held_gens.append(gen)
             self._latest_since = max(self._latest_since, int(since))
             try:
                 if self._seq <= since and self.server is not None:
@@ -319,7 +326,9 @@ class DccHost:
                 seq, raised = self._seq, self._raise_seq > since
             finally:
                 self._waiting -= 1
+                self._held_gens.remove(gen)
                 self._last_wait = time.monotonic()
+                self._last_wait_gen = gen
         return {"seq": seq, "raise": raised}
 
     def busy(self) -> bool:
@@ -336,10 +345,17 @@ class DccHost:
         few seconds (between two polls). The Tik Manager button then raises that hub
         instead of starting a second one (TM5-155)."""
         with self._changed:
-            if self._waiting:
+            if self._hub_gen in self._held_gens:
                 return True
-            last = self._last_wait
+            last = self._last_wait if self._last_wait_gen == self._hub_gen else None
         return last is not None and time.monotonic() - last < HUB_GONE_AFTER_S
+
+    def forget_hubs(self) -> None:
+        """The hubs waiting so far are gone (a raise went unheard): their waits, held or
+        just returned, no longer count as a hub attached, so the hub opened next does not
+        take them for one and close itself."""
+        with self._changed:
+            self._hub_gen += 1
 
     # -- state ---------------------------------------------------------------------------
 

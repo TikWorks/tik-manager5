@@ -72,8 +72,8 @@ class HubAttach:
     engine (``"Houdini 20 or newer"``). ``ask_notes(title, button)`` returns the notes,
     or None when the artist cancels. ``confirm_raise(host, seq)`` is for a DCC that runs
     no Python while idle (ZBrush): a hub that closed meanwhile still counts as attached
-    there, so the Tik Manager button asks the hub to come forward and opens a new one
-    unless this returns True.
+    there, and its process may still be exiting, so the Tik Manager button asks the hub
+    to come forward and opens a new one unless this returns True.
     """
 
     def __init__(
@@ -156,9 +156,13 @@ class HubAttach:
             return None
         if self.hub_running() or started.hub_attached():  # one hub per DCC
             seq = started.request_raise()
-            if self.confirm_raise is None or self.hub_running() or self.confirm_raise(started, seq):
+            if self.confirm_raise is None or self.confirm_raise(started, seq):
                 return None
-            # nobody heard it: the hub that seemed attached has closed
+            # nobody heard it: the hub that seemed attached has closed, or is still
+            # closing (its process lives on for a moment)
+            forget = getattr(started, "forget_hubs", None)
+            if forget is not None:
+                forget()
         result = _session.launch_hub(
             self.project_root(),
             focus_id=launch_focus(self.handler_factory().current_scene()),

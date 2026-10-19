@@ -176,6 +176,26 @@ def test_held_long_polls_are_not_work(host, project):
     held.join()
 
 
+def test_forgotten_hubs_no_longer_count_as_attached(host):
+    """A raise nobody heard: the waits of the gone hub, held or just returned, must not
+    make the next hub think another one is attached and close itself."""
+    client = _client(host)
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    held = threading.Thread(
+        target=lambda: _client(host).call("dcc.wait", since=seq, timeout_ms=1000),
+        daemon=True,
+    )
+    held.start()
+    time.sleep(0.3)
+    assert host.hub_attached()
+    host.forget_hubs()
+    assert not host.hub_attached()  # held, but a gone hub's
+    held.join()
+    assert not host.hub_attached()  # and just returned
+    client.call("dcc.wait", since=seq, timeout_ms=0)  # a new hub polls
+    assert host.hub_attached()
+
+
 def test_a_live_hub_is_heard_waiting_again_after_a_raise(host):
     client = _client(host)
     seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]

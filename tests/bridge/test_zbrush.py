@@ -452,8 +452,11 @@ def test_tik_manager_opens_a_new_hub_when_the_attached_one_has_closed(zb, monkey
         def heard(self, seq):
             return self.heard_it
 
+        def forget_hubs(self):
+            forgot.append(True)
+
     host = Host()
-    launched = []
+    launched, forgot = [], []
     monkeypatch.setattr(launch.ATTACH, "started", host)
     monkeypatch.setattr(launch.ATTACH, "hub", None)
     monkeypatch.setattr(launch.ATTACH, "project_root", lambda: None)
@@ -467,6 +470,11 @@ def test_tik_manager_opens_a_new_hub_when_the_attached_one_has_closed(zb, monkey
     monkeypatch.setattr(launch.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
     launch.ATTACH.show_hub()
     assert len(launched) == 1 and clock["now"] >= launch.CONFIRM_SECONDS
+    assert forgot  # so the new hub does not take the gone one's wait for a live hub
+    # the hub process this button started is still exiting: still a new hub
+    monkeypatch.setattr(launch.ATTACH, "hub", types.SimpleNamespace(poll=lambda: None))
+    launch.ATTACH.show_hub()
+    assert len(launched) == 2
     host.heard_it = True  # a live hub waits again: it only comes forward
     launch.ATTACH.show_hub()
-    assert len(launched) == 1
+    assert len(launched) == 2
