@@ -70,7 +70,10 @@ class HubAttach:
 
     ``needs`` finishes "Tik Manager needs ..." when the DCC's Python cannot run the
     engine (``"Houdini 20 or newer"``). ``ask_notes(title, button)`` returns the notes,
-    or None when the artist cancels.
+    or None when the artist cancels. ``confirm_raise(host, seq)`` is for a DCC that runs
+    no Python while idle (ZBrush): a hub that closed meanwhile still counts as attached
+    there, so the Tik Manager button asks the hub to come forward and opens a new one
+    unless this returns True.
     """
 
     def __init__(
@@ -82,6 +85,7 @@ class HubAttach:
         flash: Callable[[str], None],
         ask_notes: Callable[[str, str], Optional[str]],
         wake_hotkey: Optional[str] = None,
+        confirm_raise: Optional[Callable[[Any, int], bool]] = None,
     ):
         self.handler_factory = handler_factory
         self.needs = needs
@@ -90,6 +94,7 @@ class HubAttach:
         self.flash = flash
         self.ask_notes = ask_notes
         self.wake_hotkey = wake_hotkey
+        self.confirm_raise = confirm_raise
         self.started = None
         self.hub = None
 
@@ -150,8 +155,10 @@ class HubAttach:
         if started is None:
             return None
         if self.hub_running() or started.hub_attached():  # one hub per DCC
-            started.request_raise()
-            return None
+            seq = started.request_raise()
+            if self.confirm_raise is None or self.hub_running() or self.confirm_raise(started, seq):
+                return None
+            # nobody heard it: the hub that seemed attached has closed
         result = _session.launch_hub(
             self.project_root(),
             focus_id=launch_focus(self.handler_factory().current_scene()),

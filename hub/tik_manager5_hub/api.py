@@ -119,6 +119,10 @@ def local_api(principal=None, cache_dir=None) -> HubApi:
     return HubApi(transport)
 
 
+#: Long polls a DCC that must be woken answers when it is next awake (ZBrush).
+_HELD_POLLS = frozenset({"dcc.wait", "events.poll"})
+
+
 def _waker(pid: int, hotkey: Any):
     """The :class:`~tik_manager5.sidecar.wake.Waker` for a DCC that names a wake hotkey."""
     if not pid or not hotkey:
@@ -147,8 +151,9 @@ def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
 
     def send(method: str, params: dict[str, Any]) -> Any:
         # ZBrush runs Python only while a button does: wake it for every request but the
-        # held dcc.wait, which it answers whenever it is next awake.
-        if waker is None or method == "dcc.wait":
+        # held long polls, which it answers whenever it is next awake. Waking it for
+        # those would keep it busy for as long as the hub is open.
+        if waker is None or method in _HELD_POLLS:
             return client.call(method, params)
         return waker.call(lambda: client.call(method, params))
 

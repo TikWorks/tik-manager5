@@ -8,6 +8,7 @@ import ast
 import json
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -390,7 +391,7 @@ def test_hub_sync_never_runs_inside_itself(zb, monkeypatch):
     assert slept == []
 
 
-def test_hub_wakes_zbrush_for_every_request_but_the_held_wait(monkeypatch, tmp_path):
+def test_hub_wakes_zbrush_for_every_request_but_the_held_polls(monkeypatch, tmp_path):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
     try:
         from tik_manager5_hub import api as hub_api
@@ -409,7 +410,8 @@ def test_hub_wakes_zbrush_for_every_request_but_the_held_wait(monkeypatch, tmp_p
     monkeypatch.setattr(wake, "post_hotkey", lambda pid, hotkey: posted.append((pid, hotkey)))
     api = hub_api.connect_dcc(str(tmp_path))  # hello: woken
     api.raw("dcc.wait", since=0, timeout_ms=10)  # held until ZBrush is next awake
-    assert calls == ["engine.hello", "dcc.wait"]
+    api.raw("events.poll", handle="h", after={}, wait_ms=10)  # live updates: the same
+    assert calls == ["engine.hello", "dcc.wait", "events.poll"]
     assert posted and set(posted) == {(4242, "ALT+k")}
     count = len(posted)
     api.raw("dcc.state")
@@ -430,3 +432,41 @@ def test_wake_messages_are_a_real_key_press():
     assert posted == [0x001C, 0x0086, 0x0006, 0x0007] + messages
     if sys.platform != "win32":
         assert wake.post_hotkey(1, "ALT+k") is False
+
+
+def test_tik_manager_opens_a_new_hub_when_the_attached_one_has_closed(zb, monkeypatch):
+    """ZBrush ran no Python while a hub closed, so its long poll still looks attached: the
+    button opens a new hub unless the attached one answers the raise."""
+    from tik_bridge import hub_attach
+
+    class Host:
+        runtime_dir = "rt"
+        heard_it = False
+
+        def hub_attached(self):
+            return True
+
+        def request_raise(self):
+            return 7
+
+        def heard(self, seq):
+            return self.heard_it
+
+    host = Host()
+    launched = []
+    monkeypatch.setattr(launch.ATTACH, "started", host)
+    monkeypatch.setattr(launch.ATTACH, "hub", None)
+    monkeypatch.setattr(launch.ATTACH, "project_root", lambda: None)
+    monkeypatch.setattr(
+        hub_attach._session,
+        "launch_hub",
+        lambda *a, **k: launched.append(k) or types.SimpleNamespace(ok=True, message=""),
+    )
+    clock = {"now": 0.0}
+    monkeypatch.setattr(launch.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(launch.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
+    launch.ATTACH.show_hub()
+    assert len(launched) == 1 and clock["now"] >= launch.CONFIRM_SECONDS
+    host.heard_it = True  # a live hub waits again: it only comes forward
+    launch.ATTACH.show_hub()
+    assert len(launched) == 1

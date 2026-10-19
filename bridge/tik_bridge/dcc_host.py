@@ -191,6 +191,11 @@ class DccHost:
         #: Hubs holding a ``dcc.wait`` now, and when the last one returned (TM5-155).
         self._waiting = 0
         self._last_wait = None
+        #: Hub ``events.poll`` long polls held now: not work either (:meth:`busy`).
+        self._polling = 0
+        #: The newest ``since`` a hub has waited with: a hub that heard a change waits
+        #: from it next (:meth:`heard`).
+        self._latest_since = 0
         self.api = None
         self.server = None
         self.discovery = None
@@ -289,17 +294,25 @@ class DccHost:
             self._seq += 1
             self._changed.notify_all()
 
-    def request_raise(self) -> None:
-        """Ask the attached hub to come to the front (the shelf's Tik Manager button)."""
+    def request_raise(self) -> int:
+        """Ask the attached hub to come to the front (the shelf's Tik Manager button).
+        Returns the change's number, for :meth:`heard`."""
         with self._changed:
             self._seq += 1
             self._raise_seq = self._seq
             self._changed.notify_all()
+            return self._seq
+
+    def heard(self, seq: int) -> bool:
+        """A hub has waited again since change ``seq``: it heard it and is alive."""
+        with self._changed:
+            return self._latest_since >= seq
 
     def wait(self, since: int, timeout_ms: int) -> Dict[str, Any]:
         timeout = max(0, min(int(timeout_ms), MAX_WAIT_MS)) / 1000.0
         with self._changed:
             self._waiting += 1
+            self._latest_since = max(self._latest_since, int(since))
             try:
                 if self._seq <= since and self.server is not None:
                     self._changed.wait(timeout)
@@ -310,12 +323,13 @@ class DccHost:
         return {"seq": seq, "raise": raised}
 
     def busy(self) -> bool:
-        """A request other than a held ``dcc.wait`` is being answered."""
+        """A request other than a held long poll (``dcc.wait``, ``events.poll``) is being
+        answered."""
         if self.server is None:
             return False
         with self._changed:
-            waiting = self._waiting
-        return self.server.active > waiting
+            held = self._waiting + self._polling
+        return self.server.active > held
 
     def hub_attached(self) -> bool:
         """A hub is following this DCC: it holds a ``dcc.wait``, or held one in the last
@@ -574,6 +588,22 @@ class DccHost:
         def add(name: str, summary: str, func, params=(), result="DccResult"):
             registry[name] = Method(name, func, tuple(params), result, summary)
 
+        poll = registry["events.poll"]
+
+        def held_poll(api, p):
+            # the hub's live updates: held like dcc.wait, so not work (busy)
+            with host._changed:
+                host._polling += 1
+            try:
+                return poll.func(api, p)
+            finally:
+                with host._changed:
+                    host._polling -= 1
+
+        registry["events.poll"] = Method(
+            poll.name, held_poll, poll.params, poll.result, poll.summary
+        )
+
         add("engine.hello", sidecar.REGISTRY["engine.hello"].summary, hello, result="Hello & {dcc}")
         add(
             "dcc.state",
@@ -597,7 +627,7 @@ class DccHost:
             "dcc.raise_hub",
             "Bring the hub already attached to this DCC to the front: a second hub started "
             "for this DCC asks this, then closes (one hub per DCC, TM5-155).",
-            lambda api, p: host.request_raise() or {"ok": True},
+            lambda api, p: host.request_raise() and {"ok": True},
             (),
             "{ok}",
         )

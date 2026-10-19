@@ -52,6 +52,9 @@ FIRST_SECONDS = 0.1
 #: After a button of the subpalette, long enough for a hub that holds a ``dcc.wait`` to
 #: hear of it (the raise of "Tik Manager", a save from the menu).
 TELL_HUB_SECONDS = 0.5
+#: How long the Tik Manager button waits for the hub that seems attached to answer its
+#: raise before opening a new one.
+CONFIRM_SECONDS = 1.5
 #: The serve log in the sidecar's runtime folder, kept under ``_LOG_BYTES``.
 SERVE_LOG = "zbrush_serve.log"
 _LOG_BYTES = 256 * 1024
@@ -92,6 +95,18 @@ def _ask_notes(title: str, button: str) -> Optional[str]:
     return None if text is None else str(text)
 
 
+def _hub_heard(host: Any, seq: int, most: float = CONFIRM_SECONDS, step: float = 0.02) -> bool:
+    """Whether a live hub took the raise ``seq``. ZBrush ran no Python while it was idle,
+    so the long polls of hubs that have closed since still look attached; a live hub
+    answers by waiting again, which needs this button's time to arrive."""
+    start = time.monotonic()
+    while time.monotonic() - start < most:
+        if host.heard(seq):
+            return True
+        time.sleep(step)  # the sidecar's threads run meanwhile
+    return host.heard(seq)
+
+
 ATTACH = HubAttach(
     ZBrushHandler,
     "ZBrush 2026 or newer",
@@ -100,6 +115,7 @@ ATTACH = HubAttach(
     flash=_flash,
     ask_notes=_ask_notes,
     wake_hotkey=WAKE_HOTKEY,
+    confirm_raise=_hub_heard,
 )
 
 

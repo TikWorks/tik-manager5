@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -156,6 +157,34 @@ def test_wait_wakes_on_scene_change_and_raise(host):
     host.request_raise()
     raised = client.call("dcc.wait", since=woke["seq"], timeout_ms=5000)
     assert raised["raise"] is True
+
+
+def test_held_long_polls_are_not_work(host, project):
+    """ZBrush serves the hub while requests run: the hub's held live-updates poll must
+    not keep it busy for as long as a project is open."""
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    cursor = client.call("events.poll", handle=handle, after={}, wait_ms=0)["cursor"]
+    held = threading.Thread(
+        target=lambda: _client(host).call("events.poll", handle=handle, after=cursor, wait_ms=1500),
+        daemon=True,
+    )
+    held.start()
+    time.sleep(0.5)
+    assert host.server.active == 1 and not host.busy()
+    assert not host.hub_attached()  # live updates alone are not a hub following the DCC
+    held.join()
+
+
+def test_a_live_hub_is_heard_waiting_again_after_a_raise(host):
+    client = _client(host)
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    raised = host.request_raise()
+    assert raised > seq and not host.heard(raised)
+    client.call("dcc.wait", since=seq, timeout_ms=0)  # a hub gone since: an old ``since``
+    assert not host.heard(raised)
+    client.call("dcc.wait", since=raised, timeout_ms=0)
+    assert host.heard(raised)
 
 
 def test_bad_params_are_refused(host):
