@@ -782,3 +782,12 @@ def test_a_main_thread_job_nobody_runs_gives_up(monkeypatch):
     assert "did not get to the request" in box["error"]
     assert not launch._run_main_jobs()  # the dropped job never runs later
     assert launch.run_on_main(lambda: 2) == 2  # on the main thread: at once
+
+
+def test_export_turns_edit_mode_on_first(zb, tmp_path):
+    """Without Edit mode ZBrush's Alembic and FBX export writes nothing."""
+    zb.values["Transform:Edit"] = 0.0
+    ZBrushHandler().export_mesh(str(tmp_path / "head.obj"))
+    assert [b for b, _p in zb.pressed] == ["Transform:Edit", "Tool:Export"]
+    ZBrushHandler().export_mesh(str(tmp_path / "head2.obj"))  # on already: left on
+    assert [b for b, _p in zb.pressed][2:] == ["Tool:Export"]

@@ -22,6 +22,7 @@ class ZBrush:
         self.notes = []
         self.answers = []
         self.hotkeys = {}
+        self.values = {"Transform:Edit": 1.0}
 
     # -- zbrush.commands ----------------------------------------------------------------
 
@@ -48,8 +49,13 @@ class ZBrush:
             name = os.path.splitext(os.path.basename(path))[0]
             self.tools.append(name)
             self.current = name
+        elif button == "Transform:Edit":
+            self.values[button] = 0.0 if self.values.get(button) else 1.0
         elif button.startswith("Tool:"):
             self.current = button.split(":", 1)[1]
+
+    def get(self, path):
+        return self.values.get(path, 0.0)
 
     def exists(self, path):
         # ZBrush says yes for "<palette>:<label>" when the label is the subpalette's name.

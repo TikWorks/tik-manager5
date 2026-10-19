@@ -91,6 +91,16 @@ def _press_with_file(button: str, path: str) -> None:
     command("press", button)
 
 
+def _edit_mode() -> None:
+    """Edit mode on: ZBrush's Alembic and FBX export writes nothing without it ("No Mesh
+    in Edit mode"). ``get_status`` says True when it is off, so read the button's value."""
+    try:
+        if not command("get", "Transform:Edit"):
+            command("press", "Transform:Edit")
+    except (AttributeError, RuntimeError, ValueError):
+        pass  # an older ZBrush without ``get``: export as it stands
+
+
 class ZBrushHandler(DccHandler):
     """The open ZBrush project."""
 
@@ -157,7 +167,7 @@ class ZBrushHandler(DccHandler):
         from tik_bridge.handlers import zbrush_options
 
         def press() -> None:
-            _on_main(lambda: _press_with_file("Tool:Export", abs_path))
+            _on_main(lambda: (_edit_mode(), _press_with_file("Tool:Export", abs_path)))
 
         zbrush_options.export(abs_path, press)
         return self._written(abs_path)
