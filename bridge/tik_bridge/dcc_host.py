@@ -23,7 +23,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from tik_bridge.session import ActionResult, Session
 
@@ -165,7 +165,7 @@ class DccHost:
         runtime_dir: Optional[str] = None,
         session_factory: Optional[Callable[[Any, Any], Session]] = None,
         principal=None,
-        window_handle: Optional[int] = None,
+        window_handle: Union[int, Callable[[], Optional[int]], None] = None,
         wake_hotkey: Optional[str] = None,
     ):
         self.handler = handler
@@ -174,7 +174,8 @@ class DccHost:
         self._session_factory = session_factory or (lambda engine, h: Session(engine, h))
         self._principal = principal
         #: The DCC's main window (a Windows HWND): the hub makes it its owner window, so the
-        #: hub stays in front of the DCC.
+        #: hub stays in front of the DCC. A callable finds it on each hello (ZBrush, whose
+        #: window may not be shown yet when its startup script starts the host).
         self.window_handle = window_handle
         #: For a DCC that runs Python only while a button does (ZBrush): the hotkey the
         #: hub posts to wake it for each request (``tik_manager5.sidecar.wake``).
@@ -403,7 +404,9 @@ class DccHost:
             "can_save_selection": bool(getattr(handler, "can_save_selection", False)),
             "can_capture_thumbnail": bool(getattr(handler, "thumbnails_enabled", False)),
             "can_preview": "preview" in caps,
-            "window_handle": self.window_handle,
+            "window_handle": (
+                self.window_handle() if callable(self.window_handle) else self.window_handle
+            ),
             "hub_attached": self.hub_attached(),
         }
 

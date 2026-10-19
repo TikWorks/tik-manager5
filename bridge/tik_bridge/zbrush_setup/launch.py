@@ -116,6 +116,7 @@ ATTACH = HubAttach(
     ask_notes=_ask_notes,
     wake_hotkey=WAKE_HOTKEY,
     confirm_raise=_hub_heard,
+    find_window_late=True,
 )
 
 

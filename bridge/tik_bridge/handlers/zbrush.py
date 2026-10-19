@@ -33,6 +33,7 @@ import sys
 from typing import Any, Dict, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler
+from tik_bridge.native_window import process_main_window
 
 __all__ = [
     "MESH_EXTENSIONS",
@@ -89,6 +90,11 @@ class ZBrushHandler(DccHandler):
         """From ZBrush's own path (``Maxon ZBrush 2025``): its Python names no version."""
         found = _VERSION.search(sys.executable or "")
         return found.group(1) if found else ""
+
+    def main_window(self):
+        """ZBrush has no Qt window; on Windows its own main window, so the hub and its
+        dialogs are owned by ZBrush and stay in front of it."""
+        return process_main_window("zbrush")
 
     def current_scene(self) -> Optional[str]:
         return _STATE["scene"]

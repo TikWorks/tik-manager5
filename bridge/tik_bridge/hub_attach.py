@@ -81,7 +81,9 @@ class HubAttach:
     there, and its process may still be exiting, so the Tik Manager button asks the hub
     to come forward and opens a new one unless this returns True. ``has_ui()`` is False in
     a batch DCC (hython, ``nuke -t``): New Version and Publish Scene then run without the
-    hub's dialogs.
+    hub's dialogs. ``find_window_late`` looks for the DCC's main window on each hub
+    connection, off its main thread, for a DCC whose window is a native one that may not
+    be shown yet when the host starts (ZBrush).
     """
 
     def __init__(
@@ -95,6 +97,7 @@ class HubAttach:
         wake_hotkey: Optional[str] = None,
         confirm_raise: Optional[Callable[[Any, int], bool]] = None,
         has_ui: Optional[Callable[[], bool]] = None,
+        find_window_late: bool = False,
     ):
         self.handler_factory = handler_factory
         self.needs = needs
@@ -105,6 +108,7 @@ class HubAttach:
         self.wake_hotkey = wake_hotkey
         self.confirm_raise = confirm_raise
         self.has_ui = has_ui or (lambda: True)
+        self.find_window_late = find_window_late
         self.started = None
         self.hub = None
         self.dialog = None
@@ -121,11 +125,14 @@ class HubAttach:
         try:
             handler = self.handler_factory()
             extra = {"wake_hotkey": self.wake_hotkey} if self.wake_hotkey else {}
+            window: Any = main_window_handle(handler)
+            if self.find_window_late:
+                window = lambda: main_window_handle(handler)  # noqa: E731
             self.started = DccHost(
                 handler,
                 self.call_in_main,
                 runtime_dir=launch_runtime_dir(),
-                window_handle=main_window_handle(handler),
+                window_handle=window,
                 **extra,
             ).start()
         except (ImportError, SyntaxError, EngineUnavailable) as exc:

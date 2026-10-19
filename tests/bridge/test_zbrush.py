@@ -483,3 +483,36 @@ def test_tik_manager_opens_a_new_hub_when_the_attached_one_has_closed(zb, monkey
     host.heard_it = True  # a live hub waits again: it only comes forward
     launch.ATTACH.show_hub()
     assert len(launched) == 2
+
+
+def test_the_hub_is_owned_by_zbrushs_window(zb, monkeypatch):
+    """ZBrush has no Qt: its Win32 main window owns the hub and the hub's dialogs."""
+    from tik_bridge import hub_attach, native_window
+    from tik_bridge.handlers import zbrush as zbrush_module
+
+    hints = []
+    monkeypatch.setattr(
+        zbrush_module,
+        "process_main_window",
+        lambda hint: hints.append(hint) or native_window.NativeWindow(4242),
+    )
+    monkeypatch.setattr(hub_attach.sys, "platform", "win32")
+    assert hub_attach.main_window_handle(ZBrushHandler()) == 4242 and hints == ["zbrush"]
+    monkeypatch.setattr(native_window.sys, "platform", "linux")
+    assert native_window.process_main_window("zbrush") is None
+    # ZBrush's window may not be shown when its startup script starts the host: it is
+    # looked for on each hub connection.
+    from tik_bridge.dcc_host import DccHost
+
+    found = {"hwnd": None}
+    host = DccHost(ZBrushHandler(), window_handle=lambda: found["hwnd"])
+    assert host.info()["window_handle"] is None
+    found["hwnd"] = 4242
+    assert host.info()["window_handle"] == 4242
+    monkeypatch.setattr(launch.ATTACH, "started", None)
+    monkeypatch.setattr(hub_attach, "launch_runtime_dir", lambda: None)
+    started = launch.ATTACH.host()
+    try:
+        assert callable(started.window_handle)
+    finally:
+        started.stop()
