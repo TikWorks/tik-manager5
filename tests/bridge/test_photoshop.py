@@ -419,7 +419,7 @@ def test_panel_clicks_run_tm4s_actions(ps, link, monkeypatch, project):
     ps.send({"type": "action", "action": "publish", "notes": "first"})
     assert wait_for(lambda: any(m.get("type") == "done" for m in ps.received))
     done = [m for m in ps.received if m.get("type") == "done"][-1]
-    assert done["action"] == "publish" and not done["ok"] and opened == [1]
+    assert done["action"] == "publish" and not done["ok"] and opened == []
     assert "not a Tik Manager work version" in " ".join(
         m.get("text", "") for m in ps.received if m.get("type") == "message"
     )

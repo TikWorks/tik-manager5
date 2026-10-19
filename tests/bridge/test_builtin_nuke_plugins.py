@@ -342,7 +342,7 @@ def test_new_version_from_the_menu(nuke, monkeypatch, project, hubs):
     assert launch.run_action("publish") is None  # cancelled
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
     NukeHandler().save_as("/tmp/elsewhere.nk")
-    assert launch.run_action("publish") == "hub"
+    assert launch.run_action("publish") is None  # the warning only, no hub
     assert "not a Tik Manager work version" in nuke.messages[-1]
     assert launch._call_in_main(lambda: 7) == 7 and ("main",) in nuke.calls
 

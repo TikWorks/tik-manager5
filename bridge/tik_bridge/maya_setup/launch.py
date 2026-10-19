@@ -229,7 +229,7 @@ def run_action(action: str, notes=None):
             "This scene is not a Tik Manager work version yet. Use Save New Work in Tik "
             "Manager to save it into a category, or Ingest Version to add it to a work."
         )
-        return show_hub()
+        return None  # only the warning, as TM4: no hub after it
     from maya import cmds
 
     if notes is None and not cmds.about(batch=True):

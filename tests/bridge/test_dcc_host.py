@@ -363,7 +363,7 @@ def test_new_version_and_publish_open_the_hubs_own_dialog(project, handler, monk
     monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
     opened = []
     monkeypatch.setattr(attach, "show_hub", lambda: opened.append(1))
-    assert attach.run_action("publish") is None and opened == [1]  # untitled: the full hub
+    assert attach.run_action("publish") is None and opened == []  # untitled: the warning only
     assert told == [NOT_A_WORK_VERSION] and hubs.started == []
 
     session = Session(project["engine"], handler)

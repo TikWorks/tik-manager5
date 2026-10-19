@@ -273,8 +273,8 @@ class HubAttach:
         session = self.session()
         ctx = session.context() if session is not None else None
         if ctx is None:
-            self.tell(NOT_A_WORK_VERSION)
-            return self.show_hub()
+            self.tell(NOT_A_WORK_VERSION)  # only the warning, as TM4: no hub after it
+            return None
         if notes is None and self.has_ui():
             launched = self.show_dialog(action)
             if launched is None or launched.ok:

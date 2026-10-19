@@ -220,11 +220,11 @@ def test_show_hub_starts_the_host_and_attaches_the_hub(hou, deferred, monkeypatc
     assert deferred.ran == ["<lambda>"]
 
 
-def test_run_action_outside_a_project_points_at_the_hub(hou, monkeypatch):
+def test_run_action_outside_a_project_only_warns(hou, monkeypatch):
     messages = []
     hou.ui.displayMessage = lambda message, title="": messages.append(message)
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
-    assert launch.run_action("publish") == "hub"
+    assert launch.run_action("publish") is None  # the warning only, no hub
     assert "not a Tik Manager work version" in messages[0]
     with pytest.raises(ValueError):
         launch.run_action("explode")

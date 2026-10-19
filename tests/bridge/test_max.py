@@ -456,7 +456,7 @@ def test_scene_events_and_menu_actions(rt, monkeypatch, project, hubs):
     assert launch.menu_action("publish") is None  # cancelled
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
     MaxHandler().save_as(str(Path(project["root"]).parent / "elsewhere.max"))
-    assert launch.menu_action("publish") == "hub"
+    assert launch.menu_action("publish") is None  # the warning only, no hub
     assert "not a Tik Manager work version" in rt.messages[-1]
     assert launch.call_in_main(lambda: 7) == 7  # the main thread runs it directly
 

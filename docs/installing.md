@@ -138,7 +138,7 @@ In every DCC, **New Version** and **Publish Scene** (**Publish** in some) open o
 own Increment Version dialog or Publish window (validators, extract settings and notes) for
 the open work version, in front of the DCC, as Tik Manager 4's shelf did; the rest of the hub
 stays closed, and so does the dialog's hub once the dialog closes. When the open scene is not
-a work version yet, the full hub opens instead. A DCC running without a UI (batch Maya,
+a work version yet, they only say so; Save New Work in the hub saves it into a category. A DCC running without a UI (batch Maya,
 hython, `nuke -t`, `blender -b`) runs them with no dialog.
 
 ### Houdini
