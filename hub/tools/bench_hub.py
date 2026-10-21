@@ -17,6 +17,7 @@ import argparse
 import builtins
 import os
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -96,7 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
     theme.apply_theme(app, "dark")
-    settings = HubSettings.load(Path(args.root).parent / "bench-hub.json")
+    # Local, as the real hub's settings are (%APPDATA%): saving them next to a project on a
+    # NAS would add its writes to the UI thread's time.
+    settings = HubSettings.load(Path(tempfile.mkdtemp(prefix="bench-hub-")) / "hub.json")
 
     # The longest stretch the UI thread went without processing events.
     stalls = {"max": 0.0, "last": time.perf_counter()}

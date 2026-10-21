@@ -1256,15 +1256,29 @@ class MainWindow(
             self.details.show_work_version(work, version, people)
         else:
             if "source_text" not in version and version.get("source_id"):
-                try:
-                    source = self.api.call("records.get", record_id=version["source_id"])
-                except HubError:
-                    source = None
-                number = ((source or {}).get("body") or {}).get("number")
-                version["source_text"] = f"Work version v{number:03d}" if number else ""
+                self._load_source_text(work, version)
             self.details.show_publish_version(work, version)
             self.load_ingestors()
         self.show_local_state(version)
+
+    def _load_source_text(self, work: dict[str, Any], version: dict[str, Any]) -> None:
+        """``Work version vNNN`` for a publish version's details, read off the UI thread
+        (the read waits for the project, which a background fetch may hold), then shown
+        if that version is still the one selected."""
+        version["source_text"] = ""
+        api, source_id = self.api, version["source_id"]
+
+        def fetch():
+            return api.call("records.get", record_id=source_id)
+
+        def show(source):
+            number = ((source or {}).get("body") or {}).get("number")
+            version["source_text"] = f"Work version v{number:03d}" if number else ""
+            shown = self.works_panel.selected_version() or {}
+            if version["source_text"] and shown.get("id") == version.get("id"):
+                self.details.show_publish_version(work, version)
+
+        self.background.run(fetch, show, lambda _exc: None)
 
     def settle(self, timeout: float = 15.0) -> bool:
         """Process events until no background read is in flight (tests, benchmarks and
