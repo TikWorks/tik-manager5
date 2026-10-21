@@ -140,6 +140,11 @@ class FileStore:
         self._log_mark: tuple[str, int] | None = None
         self._next_seq = 1
         self._segment_start: int | None = None
+        # Event log reading: per actor folder, (last segment name, offset just past the
+        # last complete line read, highest seq read up to that offset). A refresh whose
+        # floor already covers that seq reads only the bytes past the offset.
+        self._tails: dict[str, tuple[str, int, int]] = {}
+        self._tails_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     @property
@@ -563,37 +568,64 @@ class FileStore:
         self._log_mark = (last.name, size)
 
     def read_events(self, after: Mapping[str, int] | None = None) -> list[Event]:
+        # Every refresh comes here, and a project has one log per person and machine. On a
+        # share each file call waits on the network, so the logs are read side by side, and
+        # a log already read is read only past where the last read stopped: a refresh with
+        # nothing new costs a listing and an empty read per log, not every log's lines.
         after = after or {}
-        out: list[Event] = []
         base = self._events_root()
-        for dirname in _listdir(base):
-            try:
-                actor = decode_component(dirname)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            floor = after.get(actor, 0)
-            segments = _segments(base / dirname)
-            for index, (_, path) in enumerate(segments):
-                # Segment i holds seqs below the start of segment i+1.
-                if index + 1 < len(segments) and segments[index + 1][0] - 1 <= floor:
-                    continue
-                try:
-                    raw = atomic.read_bytes_shared(path)
-                except FileNotFoundError:
-                    continue
-                for data in _parse_segment(raw)[0]:
-                    if data["seq"] > floor:
-                        out.append(
-                            Event(
-                                actor=actor,
-                                seq=data["seq"],
-                                type=str(data.get("type", "")),
-                                at=str(data.get("at", "")),
-                                record_id=data.get("record_id"),
-                                payload=dict(data.get("payload") or {}),
-                            )
-                        )
+        dirnames = _listdir(base)
+        read = partial(self._read_actor_events, base, after)
+        if len(dirnames) > 1:
+            with ThreadPoolExecutor(max_workers=_READERS, thread_name_prefix="tik-read") as pool:
+                found = list(pool.map(read, dirnames))
+        else:
+            found = [read(d) for d in dirnames]
+        out = [event for events in found for event in events]
         out.sort(key=lambda e: (e.actor, e.seq))
+        return out
+
+    def _read_actor_events(self, base: Path, after: Mapping[str, int], dirname: str) -> list[Event]:
+        try:
+            actor = decode_component(dirname)
+        except (ValueError, UnicodeDecodeError):
+            return []
+        floor = after.get(actor, 0)
+        segments = _segments(base / dirname)
+        with self._tails_lock:
+            tail = self._tails.get(dirname)
+        out: list[Event] = []
+        for index, (_, path) in enumerate(segments):
+            last = index + 1 == len(segments)
+            # Segment i holds seqs below the start of segment i+1.
+            if not last and segments[index + 1][0] - 1 <= floor:
+                continue
+            # Records and logs only grow, and the writer cuts nothing but a torn last
+            # line, so the bytes before the offset are as they were when read.
+            offset, seen = 0, 0
+            if tail is not None and tail[0] == path.name and floor >= tail[2]:
+                offset, seen = tail[1], tail[2]
+            try:
+                raw = _read_from(path, offset)
+            except FileNotFoundError:
+                continue
+            events, end = _parse_segment(raw)
+            for data in events:
+                seen = max(seen, data["seq"])
+                if data["seq"] > floor:
+                    out.append(
+                        Event(
+                            actor=actor,
+                            seq=data["seq"],
+                            type=str(data.get("type", "")),
+                            at=str(data.get("at", "")),
+                            record_id=data.get("record_id"),
+                            payload=dict(data.get("payload") or {}),
+                        )
+                    )
+            if last:
+                with self._tails_lock:
+                    self._tails[dirname] = (path.name, offset + end, seen)
         return out
 
     # Presence --------------------------------------------------------------
@@ -644,7 +676,7 @@ class FileStore:
 #: (TM5-24: 50 artists on a NAS kept a claim file busy past the usual 5 s).
 _CLAIM_BUDGET = 60.0
 
-#: Folders read at once when scanning every record (``iter_records``).
+#: Files read at once on a share: record folders (``iter_records``), claims, event logs.
 _READERS = 16
 #: A record folder's pack file, and how many of its records a scan may read one by one
 #: before it rewrites the pack.
@@ -664,6 +696,14 @@ def _read_pack(path: Path) -> dict[str, dict[str, Any]]:
         if isinstance(data, dict) and isinstance(data.get("id"), str):
             out[data["id"]] = data
     return out
+
+
+def _read_from(path: Path, offset: int) -> bytes:
+    """The bytes of ``path`` from ``offset`` on (empty when it has no more)."""
+    with atomic.open_shared_read(path) as fh:
+        if offset:
+            fh.seek(offset)
+        return fh.read()
 
 
 def _read_or_none(path: Path) -> bytes | None:

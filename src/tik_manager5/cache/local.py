@@ -187,6 +187,9 @@ class LocalCache:
         self._store = store
         self._max_missing = max_missing_attempts
         self._write_lock = threading.RLock()
+        # Refreshes begun so far, and what the last finished one found (see ``refresh``).
+        self._refreshes = 0
+        self._last_refresh: RefreshSummary | None = None
         self._local = threading.local()
         self._conns: list[sqlite3.Connection] = []
         self._conns_lock = threading.Lock()
@@ -306,7 +309,22 @@ class LocalCache:
         Records that are half-written (``RecordNotReady``) stay pending and are retried on
         the next refresh. Records not visible yet (``RecordNotFound``, a sync lag) are
         retried too, and given up on after ``max_missing_attempts`` refreshes.
+
+        Threads that ask while one runs share the next one: a refresh that began after this
+        call did has read everything this one would, so its summary is returned instead of
+        reading the share again (the hub's panels all refresh at once).
         """
+        asked = self._refreshes
+        with self._write_lock:
+            if self._refreshes > asked and self._last_refresh is not None:
+                return self._last_refresh
+            self._refreshes += 1
+            self._last_refresh = None
+            summary = self._refresh()
+            self._last_refresh = summary
+            return summary
+
+    def _refresh(self) -> RefreshSummary:
         with self._write_lock:
             if not self.is_built:
                 return self.rebuild()

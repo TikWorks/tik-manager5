@@ -1,10 +1,13 @@
 """A big project for measuring the hub: hundreds of work versions, real-sized thumbnails.
 
     python hub/tools/stress_project.py ROOT [--versions 500] [--works 30] [--publishes 60]
+                                            [--machines 20]
 
 ROOT gets one asset with a work ``model_Model_heavy`` of ``--versions`` work versions (and
 ``--publishes`` publish versions), plus ``--works`` ordinary works of 3 to 12 versions each
-spread over assets and shots, so the tree and the works lists are busy too. Thumbnails are
+spread over assets and shots, so the tree and the works lists are busy too. The ordinary
+works are saved from ``--machines`` workstations, each with its own event log, as on a
+show where people work on many machines: every refresh reads every log. Thumbnails are
 480x270 PNGs (a DCC's playblast frame is about that size), cycled from a few pre-rendered
 ones so building stays fast. Prints the ids the benchmark needs as JSON.
 
@@ -82,7 +85,7 @@ def _thumbs(cache: Path) -> list[bytes]:
     return out
 
 
-def build(root: Path, versions: int, works: int, publishes: int) -> dict:
+def build(root: Path, versions: int, works: int, publishes: int, machines: int = 20) -> dict:
     started = time.time()
     root.mkdir(parents=True, exist_ok=True)
     thumbs = _thumbs(HERE / ".thumbs")
@@ -117,12 +120,16 @@ def build(root: Path, versions: int, works: int, publishes: int) -> dict:
         )
         t = engine.create_task(parent.id, "main", ["Model", "Animation", "Lighting"])
         categories += engine.children(t.id, "category")
+    hosts = [engine] + [
+        Engine.open(root, ARDA, host=f"ws-{k:02d}") for k in range(1, max(1, machines))
+    ]
     for n in range(works):
         category = categories[n % len(categories)]
-        w = engine.create_work(category.id, f"w{n:03d}", "maya")
+        saver = hosts[n % len(hosts)]
+        w = saver.create_work(category.id, f"w{n:03d}", "maya")
         h = StressHandler("maya", thumbs)
         for i in range(3 + n % 10):
-            engine.new_work_version(w.id, h, NOTES[i % len(NOTES)])
+            saver.new_work_version(w.id, h, NOTES[i % len(NOTES)])
 
     # Someone else has the heavy work open.
     anil = Engine.open(root, ANIL, host="ws-anil")
@@ -142,10 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--versions", type=int, default=500)
     parser.add_argument("--works", type=int, default=30)
     parser.add_argument("--publishes", type=int, default=60)
+    parser.add_argument("--machines", type=int, default=20)
     args = parser.parse_args(argv)
     if os.path.exists(os.path.join(args.root, ".tik")):
         parser.error(f"{args.root} is already a project")
-    print(json.dumps(build(Path(args.root), args.versions, args.works, args.publishes)))
+    built = build(Path(args.root), args.versions, args.works, args.publishes, args.machines)
+    print(json.dumps(built))
     return 0
 
 
