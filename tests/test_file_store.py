@@ -240,15 +240,82 @@ def test_read_events_skips_old_segments(root, monkeypatch):
     from tik_manager5.store.fs import atomic
 
     opened = []
-    real = atomic.read_bytes_shared
+    real = atomic.open_shared_read
 
     def spy(path):
         opened.append(os.path.basename(path))
         return real(path)
 
-    monkeypatch.setattr(atomic, "read_bytes_shared", spy)
+    monkeypatch.setattr(atomic, "open_shared_read", spy)
     assert [e.seq for e in store.read_events({"a": 4})] == [5, 6]
     assert opened == ["000000000005.jsonl"]
+
+
+def _spy_reads(monkeypatch):
+    """Count the bytes read from event segments."""
+    from tik_manager5.store.fs import atomic
+
+    read = []
+    real = atomic.open_shared_read
+
+    class Counted:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def seek(self, offset):
+            return self.fh.seek(offset)
+
+        def read(self):
+            data = self.fh.read()
+            read.append(len(data))
+            return data
+
+    monkeypatch.setattr(atomic, "open_shared_read", lambda path: Counted(real(path)))
+    return read
+
+
+def test_read_events_reads_only_what_was_added(root, monkeypatch):
+    writer = FileStore(root, "a")
+    reader = FileStore(root, "b")
+    for _ in range(3):
+        writer.append_event("x")
+    read = _spy_reads(monkeypatch)
+    assert [e.seq for e in reader.read_events()] == [1, 2, 3]
+    assert read and read[-1] > 0
+    read.clear()
+    # Nothing new: the log is opened past what was read, and nothing comes back.
+    assert reader.read_events({"a": 3}) == []
+    assert read == [0]
+    writer.append_event("y")
+    read.clear()
+    assert [(e.seq, e.type) for e in reader.read_events({"a": 3})] == [(4, "y")]
+    assert 0 < read[0] < 200  # one line, not the whole log
+    # A caller that has seen less (a rebuilt cache) still gets every event.
+    assert [e.seq for e in reader.read_events({"a": 1})] == [2, 3, 4]
+    assert [e.seq for e in reader.read_events()] == [1, 2, 3, 4]
+
+
+def test_read_events_past_a_torn_line_and_a_new_segment(root):
+    writer = FileStore(root, "a", events_per_segment=2)
+    reader = FileStore(root, "b")
+    writer.append_event("one")
+    segment = root / "events" / "a" / "000000000001.jsonl"
+    with open(segment, "ab") as fh:
+        fh.write(b'{"actor":"a","seq":2,"ty')  # still being written
+    assert [e.seq for e in reader.read_events()] == [1]
+    with open(segment, "ab") as fh:
+        fh.write(b'pe":"two","at":"","record_id":null,"payload":{}}\n')
+    assert [(e.seq, e.type) for e in reader.read_events({"a": 1})] == [(2, "two")]
+    writer = FileStore(root, "a", events_per_segment=2)
+    writer.append_event("three")  # rolls over to a new segment
+    assert [(e.seq, e.type) for e in reader.read_events({"a": 2})] == [(3, "three")]
+    assert [e.seq for e in reader.read_events({"a": 3})] == []
 
 
 def test_torn_event_line_is_ignored_and_repaired(root):

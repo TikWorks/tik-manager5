@@ -98,14 +98,21 @@ class HubApi:
         return hello
 
 
-def local_api(principal=None, cache_dir=None) -> HubApi:
+def local_api(principal=None, cache_dir=None, read_max_age=None) -> HubApi:
     """The engine in this process, indexing each project in a local cache (``cache_dir``,
-    default the machine's cache folder) so opening a project on a share stays fast."""
+    default the machine's cache folder) so opening a project on a share stays fast.
+    ``read_max_age``: see ``Engine.read_max_age`` (default ``READ_MAX_AGE``)."""
     from tik_manager5.cache.location import default_cache_dir
-    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+    from tik_manager5.sidecar.api import READ_MAX_AGE, Dispatcher, SidecarApi
     from tik_manager5.sidecar.errors import error_for
 
-    dispatcher = Dispatcher(SidecarApi(principal, cache_dir=cache_dir or default_cache_dir()))
+    dispatcher = Dispatcher(
+        SidecarApi(
+            principal,
+            cache_dir=cache_dir or default_cache_dir(),
+            read_max_age=READ_MAX_AGE if read_max_age is None else read_max_age,
+        )
+    )
 
     def transport(method: str, params: dict[str, Any]) -> Any:
         try:

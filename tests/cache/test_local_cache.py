@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -498,3 +499,38 @@ def test_schema_version_one_cache_is_rebuilt(tmp_path, store):
     cache.refresh()
     assert CACHE_SCHEMA_VERSION == 4
     assert cache.work_version_by_scene_path("a/main_v001.ma") == v1
+
+
+def test_refreshes_asked_at_once_share_one_read(tmp_path, store):
+    work = _project(store)[-1]
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    reads = []
+    started, release = threading.Event(), threading.Event()
+    real = store.read_events
+
+    def slow_read(after=None):
+        reads.append(dict(after or {}))
+        if len(reads) == 1:
+            started.set()
+            release.wait(5)
+        return real(after)
+
+    store.read_events = slow_read
+    first = threading.Thread(target=cache.refresh)
+    first.start()
+    started.wait(5)
+    # Asked while the first runs: they wait, then share one refresh begun after them.
+    waiting = [threading.Thread(target=cache.refresh) for _ in range(4)]
+    for thread in waiting:
+        thread.start()
+    time.sleep(0.2)  # they are waiting for the first one now
+    v1 = _work_version(store, work, 1)
+    release.set()
+    for thread in [first, *waiting]:
+        thread.join(5)
+    assert len(reads) == 2
+    assert [v.id for v in cache.work_versions(work.id)] == [v1.id]
+    # One asked after that reads again.
+    cache.refresh()
+    assert len(reads) == 3

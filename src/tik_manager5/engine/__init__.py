@@ -405,8 +405,25 @@ class Engine:
             self.local.forget_settings()  # what a save or publish does changes at once
         return written
 
+    #: Seconds a read may reuse the last refresh (``refresh_for_read``). 0 (the default):
+    #: every read refreshes. The hub's sidecar sets it, since one click asks several reads
+    #: and each refresh reads every event log on the share.
+    read_max_age = 0.0
+
     def refresh(self) -> None:
+        """Catch the index up with the store. This engine's own writes are in it at once."""
+        began = time.monotonic()
         self.index.refresh()
+        self._refresh_began = began
+
+    def refresh_for_read(self) -> None:
+        """``refresh`` unless one began less than ``read_max_age`` seconds ago: a read may
+        miss another machine's change for that long (a share's own caching is longer)."""
+        last = getattr(self, "_refresh_began", None)
+        if self.read_max_age > 0 and last is not None:
+            if time.monotonic() - last < self.read_max_age:
+                return
+        self.refresh()
 
     # Records ---------------------------------------------------------------
     def get(self, record_id: str) -> Record:

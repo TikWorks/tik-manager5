@@ -19,11 +19,19 @@ import logging
 import sqlite3
 import threading
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.cache.snapshot import (
+    covered,
+    read_snapshot,
+    read_snapshot_marks,
+    snapshot_path,
+    write_snapshot,
+)
 from tik_manager5.core.annotations import (
     AnnotationRef,
     Resolution,
@@ -34,6 +42,7 @@ from tik_manager5.core.annotations import (
     supersedes_of,
 )
 from tik_manager5.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.metadata import FIELD_PREFIX, key_of
 from tik_manager5.core.records import Record
 from tik_manager5.core.scenes import pick_scene_work_version, scene_key
@@ -52,6 +61,12 @@ log = logging.getLogger(__name__)
 #: Bump whenever the table layout or the meaning of a column changes. A cache file with any
 #: other version is deleted and rebuilt, never migrated.
 CACHE_SCHEMA_VERSION = 4
+
+#: Records read at once when catching up.
+_FETCHERS = 8
+
+#: Events a cache reads past the store's snapshot before it writes a new one.
+SNAPSHOT_AFTER = 200
 
 #: Annotation fields whose resolved value is materialized on the records table.
 _MATERIALIZED_FIELDS = ("label", "deleted")
@@ -126,6 +141,7 @@ class RefreshSummary:
     pending: int = 0
     dropped: int = 0
     rebuilt: bool = False
+    from_snapshot: bool = False
 
 
 def _number(record: Record) -> int | None:
@@ -182,11 +198,23 @@ class LocalCache:
         store: StorePort,
         *,
         max_missing_attempts: int = 5,
+        snapshots: bool = False,
     ):
+        """``snapshots``: build from the store's index snapshot when there is one, and write
+        one when this cache has read enough events past it (``tik_manager5.cache.snapshot``).
+        """
         self._path = Path(path)
         self._store = store
         self._max_missing = max_missing_attempts
         self._write_lock = threading.RLock()
+        # Refreshes begun so far, and what the last finished one found (see ``refresh``).
+        self._refreshes = 0
+        self._last_refresh: RefreshSummary | None = None
+        self._snapshots = snapshots and snapshot_path(store) is not None
+        # Events the snapshot on the share has read, as far as this cache knows (None: not
+        # looked yet), and the thread writing a new one.
+        self._snapshot_covered: int | None = None
+        self._snapshot_thread: threading.Thread | None = None
         self._local = threading.local()
         self._conns: list[sqlite3.Connection] = []
         self._conns_lock = threading.Lock()
@@ -226,6 +254,7 @@ class LocalCache:
         return conn
 
     def close(self) -> None:
+        self.wait_for_snapshot()
         with self._conns_lock:
             for conn in self._conns:
                 try:
@@ -306,10 +335,30 @@ class LocalCache:
         Records that are half-written (``RecordNotReady``) stay pending and are retried on
         the next refresh. Records not visible yet (``RecordNotFound``, a sync lag) are
         retried too, and given up on after ``max_missing_attempts`` refreshes.
+
+        Threads that ask while one runs share the next one: a refresh that began after this
+        call did has read everything this one would, so its summary is returned instead of
+        reading the share again (the hub's panels all refresh at once).
         """
+        asked = self._refreshes
         with self._write_lock:
+            if self._refreshes > asked and self._last_refresh is not None:
+                return self._last_refresh
+            self._refreshes += 1
+            self._last_refresh = None
+            summary = self._refresh()
+            self._last_refresh = summary
+            return summary
+
+    def _refresh(self) -> RefreshSummary:
+        with self._write_lock:
+            loaded = None
             if not self.is_built:
-                return self.rebuild()
+                loaded = self._load_snapshot() if self._snapshots else None
+                if loaded is None:
+                    summary = self.rebuild()
+                    self._maybe_write_snapshot()
+                    return summary
             marks = self.marks()
             events = self._store.read_events(after=marks)
             wanted: dict[str, tuple[str, int]] = {}
@@ -329,10 +378,17 @@ class LocalCache:
                     todo[rid] = (actor, seq, todo[rid][2] if rid in todo else 0)
                 new, dropped, dirty = self._fetch_and_index(conn, todo)
                 self._recompute(conn, dirty)
+                self._add_dropped(conn, dropped)
                 self._save_marks(conn, marks)
                 pending = conn.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+            self._maybe_write_snapshot()
             return RefreshSummary(
-                new_records=new, events=len(events), pending=pending, dropped=dropped
+                new_records=new + (loaded or 0),
+                events=len(events),
+                pending=pending,
+                dropped=dropped,
+                rebuilt=loaded is not None,
+                from_snapshot=loaded is not None,
             )
 
     def rebuild(self) -> RefreshSummary:
@@ -351,9 +407,7 @@ class LocalCache:
                 if event.type == "record.created" and event.record_id:
                     named[event.record_id] = (event.actor, event.seq)
             with self._write() as conn:
-                conn.execute("UPDATE meta SET value='0' WHERE key='complete'")
-                for table in ("records", "inputs", "annotations", "pending", "marks"):
-                    conn.execute(f"DELETE FROM {table}")
+                self._clear(conn)
                 seen: set[str] = set()
                 for record in self._store.iter_records():
                     self._upsert(conn, record, named.get(record.id))
@@ -371,6 +425,7 @@ class LocalCache:
                 ]
                 self._recompute(conn, targets)
                 self._save_marks(conn, marks)
+                self._add_dropped(conn, dropped)
                 conn.execute("UPDATE meta SET value='1' WHERE key='complete'")
                 pending = conn.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
             return RefreshSummary(
@@ -380,6 +435,131 @@ class LocalCache:
                 dropped=dropped,
                 rebuilt=True,
             )
+
+    @staticmethod
+    def _clear(conn: sqlite3.Connection) -> None:
+        conn.execute("UPDATE meta SET value='0' WHERE key='complete'")
+        conn.execute("DELETE FROM meta WHERE key='dropped'")
+        for table in ("records", "inputs", "annotations", "pending", "marks"):
+            conn.execute(f"DELETE FROM {table}")
+
+    @staticmethod
+    def _add_dropped(conn: sqlite3.Connection, dropped: int) -> None:
+        """Count records given up on since the build: such a cache writes no snapshot."""
+        if dropped:
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('dropped', ?) ON CONFLICT(key) "
+                "DO UPDATE SET value=CAST(CAST(value AS INTEGER) + ? AS TEXT)",
+                (str(dropped), dropped),
+            )
+
+    # Snapshot --------------------------------------------------------------
+    def _load_snapshot(self) -> int | None:
+        """Build from the store's snapshot; the records loaded, or None when there is none.
+
+        The caller then catches up from the events past the snapshot's marks.
+        """
+        path = snapshot_path(self._store)
+        snap = read_snapshot(path) if path is not None else None
+        if snap is None:
+            self._snapshot_covered = -1  # none, or not whole: the scan writes a new one
+            return None
+        records: list[tuple[Record, tuple[str, int] | None]] = []
+        skipped = 0
+        for data, actor, seq in snap.entries:
+            try:
+                record = Record.from_dict(data)
+            except SchemaTooNew as exc:
+                log.warning("local cache: skipping %s: %s", data.get("id"), exc)
+                skipped += 1
+                continue
+            except (KeyError, TypeError, ValueError):
+                log.warning("local cache: snapshot %s is damaged; scanning instead", path)
+                return None
+            records.append((record, (actor, seq) if actor is not None else None))
+        with self._write() as conn:
+            self._clear(conn)
+            for record, event in records:
+                self._upsert(conn, record, event)
+            targets = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT DISTINCT target_id FROM annotations WHERE field IN (?, ?)",
+                    _MATERIALIZED_FIELDS,
+                )
+            ]
+            self._recompute(conn, targets)
+            self._save_marks(conn, snap.marks)
+            self._add_dropped(conn, skipped)
+            conn.execute("UPDATE meta SET value='1' WHERE key='complete'")
+        self._snapshot_covered = covered(snap.marks)
+        return len(records)
+
+    def _maybe_write_snapshot(self) -> None:
+        """Write a new snapshot in the background when this cache has read
+        ``SNAPSHOT_AFTER`` events more than the one on the share (or there is none)."""
+        if not self._snapshots:
+            return
+        known = self._snapshot_covered
+        if known is not None and known >= 0 and covered(self.marks()) - known < SNAPSHOT_AFTER:
+            return
+        thread = self._snapshot_thread
+        if thread is not None and thread.is_alive():
+            return
+        if not self._snapshot_ready(self._conn()):
+            return
+        thread = threading.Thread(target=self._write_snapshot, name="tik-snapshot", daemon=True)
+        self._snapshot_thread = thread
+        thread.start()
+
+    def wait_for_snapshot(self, timeout: float | None = None) -> None:
+        """Wait for a snapshot being written (tests, and before closing)."""
+        thread = self._snapshot_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+
+    def _write_snapshot(self) -> None:
+        path = snapshot_path(self._store)
+        if path is None:
+            return
+        try:
+            if self._snapshot_covered is None:
+                theirs = read_snapshot_marks(path)
+                self._snapshot_covered = -1 if theirs is None else covered(theirs)
+            conn = self._connect()  # its own read transaction: one consistent view
+            try:
+                conn.execute("BEGIN")
+                if not self._snapshot_ready(conn):
+                    return
+                marks = dict(conn.execute("SELECT actor, seq FROM marks").fetchall())
+                known = self._snapshot_covered
+                if known >= 0 and covered(marks) - known < SNAPSHOT_AFTER:
+                    return
+                entries = [
+                    (
+                        _row_to_record(row[:9]).to_dict(),
+                        row[9] if row[10] is not None else None,
+                        row[10],
+                    )
+                    for row in conn.execute(
+                        f"SELECT {_RECORD_COLUMNS}, actor, seq FROM records ORDER BY id"
+                    )
+                ]
+                conn.execute("COMMIT")
+            finally:
+                conn.close()
+            write_snapshot(path, marks, entries)
+            self._snapshot_covered = covered(marks)
+        except Exception as exc:  # a read-only share, a busy file: the next refresh retries
+            log.info("local cache: no snapshot written (%s)", exc)
+
+    @staticmethod
+    def _snapshot_ready(conn: sqlite3.Connection) -> bool:
+        """True when every record an event up to the marks names is in the cache."""
+        complete = conn.execute("SELECT value FROM meta WHERE key='complete'").fetchone()
+        dropped = conn.execute("SELECT value FROM meta WHERE key='dropped'").fetchone()
+        pending = conn.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+        return bool(complete and complete[0] == "1" and not dropped and not pending)
 
     def add(self, record: Record, event: tuple[str, int] | None = None) -> None:
         """Index a record this process just wrote, without waiting for ``refresh()``.
@@ -403,12 +583,16 @@ class LocalCache:
     ) -> tuple[int, int, set[str]]:
         new = dropped = 0
         dirty: set[str] = set()
+        fetched = self._prefetch(conn, todo)
         for rid, (actor, seq, attempts) in todo.items():
             if self._learn_event(conn, rid, actor, seq, dirty):
                 conn.execute("DELETE FROM pending WHERE record_id=?", (rid,))
                 continue
             try:
-                record = self._store.get_record(rid)
+                got = fetched.get(rid)
+                if isinstance(got, BaseException):
+                    raise got
+                record = got if got is not None else self._store.get_record(rid)
             except RecordNotReady:
                 self._set_pending(conn, rid, actor, seq, "not_ready", attempts + 1)
                 continue
@@ -439,6 +623,28 @@ class LocalCache:
                 dirty.add(record.parent_id)
             new += 1
         return new, dropped, dirty
+
+    def _prefetch(
+        self, conn: sqlite3.Connection, todo: Mapping[str, Any]
+    ) -> dict[str, Record | BaseException]:
+        """Read the records ``todo`` names that are not indexed yet, side by side: catching up
+        after a snapshot or a busy hour reads many, and on a share each read waits."""
+        ids = [
+            rid
+            for rid in todo
+            if conn.execute("SELECT 1 FROM records WHERE id=?", (rid,)).fetchone() is None
+        ]
+        if len(ids) < 2:
+            return {}
+
+        def get(rid: str) -> Record | BaseException:
+            try:
+                return self._store.get_record(rid)
+            except (RecordNotReady, RecordNotFound, SchemaTooNew) as exc:
+                return exc
+
+        with ThreadPoolExecutor(max_workers=_FETCHERS, thread_name_prefix="tik-fetch") as pool:
+            return dict(zip_equal(ids, pool.map(get, ids)))
 
     def _learn_event(
         self, conn: sqlite3.Connection, rid: str, actor: str, seq: int, dirty: set[str]

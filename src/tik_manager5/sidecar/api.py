@@ -77,6 +77,10 @@ __all__ = [
 
 LOG = logging.getLogger(__name__)
 
+#: ``Engine.read_max_age`` of the projects the sidecar opens: one click in the hub asks
+#: several reads, and each refresh reads every event log on the share.
+READ_MAX_AGE = 2.0
+
 #: Bumped when a method's params or result change incompatibly.
 PROTOCOL_VERSION = 2
 
@@ -305,7 +309,11 @@ class SidecarApi:
         cache_dir: str | os.PathLike[str] | None = None,
         service: bool = False,
         requested: str | None = None,
+        read_max_age: float = 0.0,
     ):
+        #: ``Engine.read_max_age`` of the projects this opens (the hub passes
+        #: ``READ_MAX_AGE``; 0 refreshes before every read).
+        self.read_max_age = read_max_age
         #: A principal given here is trusted as it is (tests, ``--principal``); without
         #: one, each opened project resolves who acts from the OS login and its studio
         #: (``tik_manager5.engine.identity``), and RPC ``principal`` is only a request.
@@ -353,6 +361,7 @@ class SidecarApi:
         engine = Engine(
             store, root, principal, engine_policy, index=self._cache_for(root, actor, store)
         )
+        engine.read_max_age = self.read_max_age
         if not self.trusted:
             self.resolve_identity(engine, requested.id if requested is not None else self.requested)
         return self.attach(engine, actor=engine.store.actor)
@@ -373,7 +382,7 @@ class SidecarApi:
         path = cache_file(self.cache_dir, root, actor)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            return LocalCache(path, store)
+            return LocalCache(path, store, snapshots=True)
         except (OSError, sqlite3.Error) as exc:
             LOG.warning("no local cache for %s (%s); indexing in memory", root, exc)
             return None
@@ -751,7 +760,7 @@ def _records_search(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     out: list[Record] = []
     truncated = False
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         index = engine.index
         for record in sorted(index.records(p["kind"]), key=lambda r: r.id):
             if record.kind == "annotation":
@@ -802,7 +811,7 @@ def _work_versions_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         _require_kind(engine, p["work_id"], "work")
-        engine.refresh()
+        engine.refresh_for_read()
         return _records(
             engine.index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
         )
@@ -864,7 +873,7 @@ def _work_versions_abandoned(api: SidecarApi, p: dict[str, Any]) -> dict[str, An
 def _publishes_of_work(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
     project, engine = _engine(api, p)
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         return record_dict(engine.publish_of(p["work_id"]))
 
 
@@ -882,7 +891,7 @@ def _publish_versions_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
     project, engine = _engine(api, p)
     with project.lock:
         _require_kind(engine, p["publish_id"], "publish")
-        engine.refresh()
+        engine.refresh_for_read()
         return _records(
             engine.index.publish_versions(
                 p["publish_id"], include_deleted=bool(p["include_deleted"])
@@ -1025,7 +1034,7 @@ def _publish_versions_closure(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
 def _publish_versions_tracked_inputs(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         return {"inputs": engine.tracked_inputs(p["record_id"])}
 
 
@@ -1509,7 +1518,7 @@ def _records_replace_thumbnail(api: SidecarApi, p: dict[str, Any]) -> dict[str, 
 def _records_thumbnails(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         out = []
         for entry in engine.thumbnail_history(p["record_id"]):
             found = _project_file(engine, entry["path"], True)
@@ -1534,7 +1543,7 @@ def _records_thumbnails(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 def _records_previews(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         return {"previews": [_preview_dict(engine, e) for e in engine.previews_of(p["record_id"])]}
 
 
@@ -1576,7 +1585,7 @@ def _preview_dict(engine: Engine, entry: dict[str, Any]) -> dict[str, Any]:
 def _records_delete_impact(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         return {"counts": engine.delete_impact(p["record_id"])}
 
 
@@ -1926,7 +1935,7 @@ def _notes_add(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | None:
 def _notes_list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         return {"notes": engine.notes_of(p["record_id"])}
 
 
@@ -2076,7 +2085,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     nodes: list[dict[str, Any]] = []
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         index = engine.index
         records = [r for kind in TREE_KINDS for r in index.records(kind)]
         conflicted = _conflicted_fields(engine)
@@ -2236,7 +2245,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
     out = []
     with project.lock:
         _require_kind(engine, p["work_id"], "work")
-        engine.refresh()
+        engine.refresh_for_read()
         index = engine.index
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
@@ -2399,7 +2408,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
     out = []
     with project.lock:
         _require_kind(engine, p["work_id"], "work")
-        engine.refresh()
+        engine.refresh_for_read()
         index = engine.index
         publish = engine.publish_of(p["work_id"])
         if publish is None:
@@ -2563,7 +2572,7 @@ def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     hits: list[dict[str, Any]] = []
     truncated = False
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         index = engine.index
         for work in sorted(index.records("work"), key=lambda r: r.id):
             chain = [index.find(i) for i in index.lineage(work.id)]
@@ -2618,7 +2627,7 @@ def _pick_candidates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     extensions = [e for e in p["extensions"] if isinstance(e, str)]
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         return {"candidates": pick_candidates(engine, p["work_id"], extensions)}
 
 
@@ -2726,7 +2735,7 @@ def _events_poll(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 def _relay_status(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        engine.refresh()
+        engine.refresh_for_read()
         projects = engine.index.records("project")
         project_id = projects[0].id if projects else None
         url = engine.relay_url(project_id) if project_id is not None else None
