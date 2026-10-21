@@ -232,7 +232,7 @@ class MainWindow(
         self.install_commands()
         self.restore_window_layout()
         QTimer.singleShot(0, self.maybe_show_first_run)
-        QTimer.singleShot(1500, self.maybe_check_updates)  # TM5-162: only when opted in
+        QTimer.singleShot(1500, self._check_updates_later)  # TM5-162: only when opted in
 
     # -- layout --------------------------------------------------------------------------
 
@@ -468,14 +468,16 @@ class MainWindow(
             else:
                 self.reload_views_only()
 
-    def load_display_ratio(self) -> None:
-        """The project's thumbnail display ratio (Settings > Preview), for the details."""
+    def load_display_ratio(self, resolved: dict[str, Any] | None = None) -> None:
+        """The project's thumbnail display ratio (Settings > Preview), for the details,
+        from ``resolved`` (``settings.get`` read off the UI thread) or read now."""
         from tik_manager5_hub.views.details_panel import parse_ratio
 
-        try:
-            resolved = self.api.raw("settings.get", handle=self.api.handle)
-        except Exception:  # noqa: BLE001 - an older sidecar: keep 16:9
-            return
+        if resolved is None:
+            try:
+                resolved = self.api.raw("settings.get", handle=self.api.handle)
+            except Exception:  # noqa: BLE001 - an older sidecar: keep 16:9
+                return
         for item in resolved.get("items", []):
             if item.get("section") == "preview" and item.get("key") == "thumbnail_display_ratio":
                 self.details.display_ratio = parse_ratio(item.get("value"))
@@ -644,6 +646,10 @@ class MainWindow(
         def work():
             opened = self.api.open_project(root)
             tree = self.api.call("project.tree", include_deleted=include_deleted)
+            try:  # read here, not on the UI thread: each read waits on a NAS
+                opened = dict(opened, settings=self.api.raw("settings.get", handle=self.api.handle))
+            except Exception:  # noqa: BLE001 - an older sidecar: keep the defaults
+                pass
             return opened, tree["nodes"]
 
         def done(result):
@@ -712,7 +718,7 @@ class MainWindow(
         name = (projects[0].get("body") or {}).get("name") if projects else None
         self._project_name = name or os.path.basename(os.path.normpath(root))
         self.tree_panel.nodes = {}
-        self.load_display_ratio()
+        self.load_display_ratio(opened.get("settings"))
         self._update_project_ui()
         self.project_id = project_id
         if self.restore_project_layout(project_id) and not any(

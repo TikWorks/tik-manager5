@@ -848,7 +848,7 @@ def resolve(
     user = user if user is not None else UserSettings.load()
     project_id = _project_id(project)
     if project is not None:
-        project.refresh()
+        project.refresh_for_read()
     items: list[SettingItem] = []
     for sec in st.SECTIONS.values():
         per_scope: dict[str, dict[str, Any]] = {}

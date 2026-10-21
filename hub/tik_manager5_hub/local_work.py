@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from tik_manager5_hub.api import HubError
 from tik_manager5_hub.status import BADGES, badge, badges_tooltip
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dialogs import FormDialog
@@ -285,13 +284,20 @@ class LocalWorkActions:
             self._hub_heartbeat()
 
     def _hub_heartbeat(self: MainWindow) -> None:
+        # Off the UI thread: the note is a few file writes, each a wait on a NAS.
         if not self.api.is_open:
             return
-        try:
-            self.api.call("local.hub_heartbeat")
-            self._hub_said_open_for = self.api.project_root
-        except HubError:
-            pass  # presence is advisory
+        api, root = self.api, self.api.project_root
+        self._hub_said_open_for = root
+
+        def beat():
+            api.call("local.hub_heartbeat")
+
+        def failed(_exc):
+            if self._hub_said_open_for == root:
+                self._hub_said_open_for = ""  # presence is advisory: try again next time
+
+        self._local_run(beat, lambda _result: None, failed)
 
     def load_local_overview(self: MainWindow) -> None:
         """Read the overview off the UI thread, then draw it."""

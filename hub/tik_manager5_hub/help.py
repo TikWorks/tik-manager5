@@ -87,13 +87,20 @@ class HelpActions:
         menu.addAction("About Tik Manager", self.show_about)
         return menu
 
-    def help_setting(self: MainWindow, section: str, key: str, default: Any = None) -> Any:
-        """One resolved setting (user, then project, then studio); ``default`` when it
-        cannot be read."""
-        try:
-            resolved = self.api.raw("settings.get", handle=self.api.handle)
-        except HubError:
-            return default
+    def help_setting(
+        self: MainWindow,
+        section: str,
+        key: str,
+        default: Any = None,
+        resolved: dict[str, Any] | None = None,
+    ) -> Any:
+        """One resolved setting (user, then project, then studio), from ``resolved``
+        (``settings.get``) or read now; ``default`` when it cannot be read."""
+        if resolved is None:
+            try:
+                resolved = self.api.raw("settings.get", handle=self.api.handle)
+            except HubError:
+                return default
         for item in resolved.get("items", []):
             if item.get("section") == section and item.get("key") == key:
                 value = item.get("value")
@@ -215,12 +222,23 @@ class HelpActions:
         dialog.start()
         dialog.exec()
 
-    def maybe_check_updates(self: MainWindow) -> bool:
+    def _check_updates_later(self: MainWindow) -> None:
+        """``maybe_check_updates`` with the settings read off the UI thread."""
+        if self.api.dcc:
+            return
+        api = self.api
+        self.background.run(
+            lambda: api.raw("settings.get", handle=api.handle),
+            self.maybe_check_updates,
+            lambda _exc: None,
+        )
+
+    def maybe_check_updates(self: MainWindow, resolved: dict[str, Any] | None = None) -> bool:
         """At start-up of the standalone hub: check once a day when both updates.check and
         updates.automatic are on. Only a status line; nothing pops up."""
-        if self.api.dcc or self.help_setting("updates", "check", False) is not True:
+        if self.api.dcc or self.help_setting("updates", "check", False, resolved) is not True:
             return False
-        if self.help_setting("updates", "automatic", False) is not True:
+        if self.help_setting("updates", "automatic", False, resolved) is not True:
             return False
         ui = ui_state(self.settings)
         last = ui.get("last_update_check")

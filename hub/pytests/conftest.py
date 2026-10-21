@@ -135,7 +135,7 @@ def window(qtbot, settings):
     from tik_manager5_hub.api import local_api
     from tik_manager5_hub.main_window import MainWindow
 
-    api = local_api()
+    api = local_api(read_max_age=0.0)  # other "machines" write in tests and are seen at once
     api.hello()
     win = MainWindow(api, settings, live_updates=False)
     qtbot.addWidget(win)
