@@ -147,7 +147,7 @@ def test_long_element_name_does_not_widen_panel(attached):
     version = _version()
     version["elements"][0].update(path=long, abs_path="/p/" + long)
     attached.show_publish_version(WORK, version)
-    assert attached.content.minimumSizeHint().width() <= 380
+    assert _min_width(attached) <= 280
 
 
 def test_validations_fold_summary_and_auto_open(attached):
@@ -285,3 +285,38 @@ def test_local_notice_goes_in_the_notices_and_disables_open(attached):
         assert not button.isEnabled() and button.toolTip() == "Only on ws-anil"
     menu = attached.findChild(QPushButton, "open_publish").menu()
     assert not any(a.isEnabled() for a in menu.actions())
+
+
+def _min_width(panel):
+    from PySide6.QtWidgets import QApplication
+
+    panel.resize(280, 820)
+    panel.show()
+    QApplication.processEvents()
+    return panel.content.minimumSizeHint().width()
+
+
+def test_long_ignore_reason_does_not_widen_panel(attached):
+    reason = "client approved the overlapping UVs for this delivery, see ticket 4411"
+    checks = [{"plugin": "c", "label": "UVs", "state": "failed", "ignored": True, "reason": reason}]
+    attached.show_publish_version(
+        WORK, _version(record={"body": {"number": 3, "validations": checks}})
+    )
+    assert _min_width(attached) <= 280
+
+
+def test_bundle_element_row_fits_the_narrow_panel(attached):
+    version = _version()
+    version["elements"][0].update(bundled=True, pieces={"a": {}, "b": {}, "c": {}})
+    attached.show_publish_version(WORK, version)
+    assert _min_width(attached) <= 280
+
+
+def test_folded_validations_reopen_when_the_version_is_selected_again(attached):
+    checks = [{"plugin": "c", "label": "UVs", "state": "failed"}]
+    version = _version(record={"body": {"number": 3, "validations": checks}})
+    attached.show_publish_version(WORK, version)
+    attached.findChild(QPushButton, "fold:validations").click()
+    attached.show_publish_version(WORK, _version(id="pv2"))
+    attached.show_publish_version(WORK, version)
+    assert attached.findChild(parts.FoldSection, "validations").is_open()

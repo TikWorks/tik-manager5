@@ -155,3 +155,19 @@ def test_where_it_came_from_moves_to_the_info_dialog():
     assert dict(info_dialog._facts({"body": body}, came_from=came))["Came from"] == (
         "Delivered by ACME Scans: SH010_plate"
     )
+
+
+def test_unchecked_scene_is_not_called_missing(panel):
+    panel.show_work_version(WORK, _version(scene_exists=None), [])
+    assert panel.findChild(QFrame, "notice:missing") is None
+
+
+def test_folded_issues_reopen_when_the_version_is_selected_again(panel):
+    checks = {"results": [{"plugin": "ngons", "label": "Ngons", "state": "failed"}]}
+    panel.show_work_version(WORK, _version(checks=checks), [])
+    row = panel.findChild(QFrame, "notice:issues")
+    row.findChild(QPushButton).click()  # the chevron folds it
+    panel.show_work_version(WORK, _version(id="wv2"), [])
+    panel.show_work_version(WORK, _version(checks=checks), [])
+    listing = panel.findChild(QFrame, "notice:issues").extra.itemAt(0).widget()
+    assert not listing.isHidden()

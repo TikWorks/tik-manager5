@@ -508,20 +508,24 @@ class DetailsPanel(QFrame):
             choice.currentIndexChanged.connect(modes)
             modes()
         line.addStretch(1)
+        if ranked:
+            into.addLayout(line)
+        else:
+            _delete_layout(line)
         if element.get("pieces"):
+            # Its own line: beside Reference and Import it would not fit a narrow panel.
+            line = QHBoxLayout()
             count = len(element["pieces"])
-            pieces = QPushButton(f"{count} piece{'s' if count != 1 else ''}...")
+            pieces = QPushButton(f"Choose from its {count} piece{'s' if count != 1 else ''}...")
             set_role(pieces, "small")
             pieces.setObjectName(f"pieces:{role}")
             pieces.setToolTip("Bring in some of the bundle's pieces, each with its own ingestor")
             pieces.setEnabled(not deleted)
             pieces.clicked.connect(lambda: self.bundle_requested.emit(version, element))
             line.addWidget(pieces)
-            self._open_controls.append(pieces)
-        if ranked or element.get("pieces"):
+            line.addStretch(1)
             into.addLayout(line)
-        else:
-            _delete_layout(line)
+            self._open_controls.append(pieces)
 
     def _title(
         self,
@@ -561,6 +565,8 @@ class DetailsPanel(QFrame):
         """Thumbnail, title, one Open button with a menu, then only what is worth saying:
         who has it open, its issues, a missing file, its notes, what it used."""
         self._clear()
+        if version.get("id") != self._shown_id:  # a new selection reopens what needs it
+            self._issues_folded = self._validations_folded = None
         self._shown_id = version.get("id")
         record = version.get("record") or {}
         self._preview(version)
@@ -611,7 +617,7 @@ class DetailsPanel(QFrame):
         for person in presence:
             self.notices.addWidget(_presence_notice(person, version.get("number")))
         self._quick_checks(version)
-        if not version.get("scene_exists"):
+        if version.get("scene_exists") is False:  # None: not checked yet
             missing = NoticeRow("Scene file is missing", "danger")
             missing.setObjectName("notice:missing")
             missing.text_label.setToolTip(scene)
@@ -680,6 +686,8 @@ class DetailsPanel(QFrame):
         """Thumbnail, title, Promote and Open ▾, notes, then a card per element with its
         ingest controls; validations and dependencies are folded under them."""
         self._clear()
+        if version.get("id") != self._shown_id:  # a new selection reopens what needs it
+            self._issues_folded = self._validations_folded = None
         self._shown_id = version.get("id")
         record = version.get("record") or {}
         self._preview(version)
@@ -1141,7 +1149,12 @@ def _validation_row(check: dict[str, Any]) -> QHBoxLayout:
         name.setToolTip(message)
     row.addWidget(name, 1)
     if note:
-        row.addWidget(_label(note, role or "muted", wrap=False))
+        shown = _label(note, role or "muted", wrap=False)
+        # A long ignore reason is cut at the panel's edge; hover shows it all.
+        shown.setMinimumWidth(1)
+        shown.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        shown.setToolTip(note)
+        row.addWidget(shown, 1)
     return row
 
 
