@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QLabel, QPushButton
 
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
@@ -115,9 +116,9 @@ def test_save_new_work_then_increment_then_publish(maya_window, dialogs, qtbot, 
     # The fix changed the scene, so it was saved as v003 and published from (TM5-106).
     assert "saved the scene as v003 to publish from" in " ".join(publish_window.result["details"])
     shown = [label.text() for label in window.details.findChildren(QLabel)]
-    assert "Work version v003" in shown
-    assert "Forbidden Nodes: passed" in shown
-    assert any(t.startswith("Turtle Nodes: failed, ignored: Turtle is stripped") for t in shown)
+    assert any(t.endswith("from work v003") for t in shown)
+    assert "Forbidden Nodes" in shown and "Turtle Nodes" in shown
+    assert any(t.startswith("ignored: Turtle is stripped") for t in shown)
 
 
 def test_export_selection_as_work(maya_window, dialogs):
@@ -342,7 +343,7 @@ def test_work_from_publish_saves_a_new_work_version(maya_window, dialogs, qtbot)
     _drop_deleted()
     published = window.works_panel.selected_version()
     dialogs.answers = [{"into": "new", "name": "retake", "notes": "New cameras"}]
-    window.details.findChild(QPushButton, "work_from_publish").click()
+    window.details.findChild(QAction, "work_from_publish").trigger()
     window.settle()
     (dialog,) = dialogs.seen
     assert dialog.windowTitle() == "Work from Publish", dialog.problem.text()
@@ -357,13 +358,12 @@ def test_work_from_publish_saves_a_new_work_version(maya_window, dialogs, qtbot)
 
 
 def test_open_a_publish_read_only(maya_window, dialogs, qtbot):
-    from PySide6.QtWidgets import QPushButton
 
     window, info, runtime = maya_window
     window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
     window.settle()
     _drop_deleted()
-    window.details.findChild(QPushButton, "open_read_only").click()
+    window.details.findChild(QAction, "open_read_only").trigger()
     window.settle()
     qtbot.waitUntil(lambda: "read-only" in window.dcc_bar.scene.text(), timeout=10000)
     assert window.dcc_bar.scene.text() == "read-only anim_Layout_main publish v001"

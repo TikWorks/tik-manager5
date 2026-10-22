@@ -27,10 +27,13 @@ from PySide6.QtWidgets import (
 
 from tik_manager5.media import VIDEO_EXTENSIONS
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
+from tik_manager5_hub import theme
 from tik_manager5_hub.dccs import display_name, has_scene_for, normalise_dcc
 from tik_manager5_hub.theme import set_role
-from tik_manager5_hub.views.access_gate import live_action_text
+from tik_manager5_hub.views import details_parts
 from tik_manager5_hub.views.details_parts import (
+    ElementInfo,
+    FoldSection,
     NoticeRow,
     avatar,
     icon,
@@ -38,7 +41,7 @@ from tik_manager5_hub.views.details_parts import (
     play_badge,
     split_button,
 )
-from tik_manager5_hub.views.display import human_size, initials, local_time, version_meta
+from tik_manager5_hub.views.display import initials, local_time, version_meta
 from tik_manager5_hub.views.thumbnail_tools import PICKABLE, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
@@ -287,6 +290,8 @@ class DetailsPanel(QFrame):
     #: Bring in chosen pieces of a bundle element: (publish version, element).
     bundle_requested = Signal(object, object)
     set_live_requested = Signal(object)
+    #: Promote a publish version (it asks first).
+    promote_requested = Signal(object)
     #: Show what a version used and who uses its work's publish (TM5-30).
     dependencies_requested = Signal(object)
     #: Open a publish version's source and save it as a new work version (TM5-115).
@@ -339,6 +344,11 @@ class DetailsPanel(QFrame):
         self._open_controls: list[Any] = []
         #: The version whose issues the user folded away; they stay folded while it shows.
         self._issues_folded: str | None = None
+        #: The id of the version shown, so late answers for another one are dropped.
+        self._shown_id: str | None = None
+        self.dependencies_fold: FoldSection | None = None
+        #: The version whose validations the user folded away, the same way.
+        self._validations_folded: str | None = None
         #: The project's thumbnail display ratio (W / H), None for "as captured".
         self.display_ratio: float | None = 16 / 9
         thumbnails().loaded.connect(self._thumbnail_loaded)
@@ -349,10 +359,14 @@ class DetailsPanel(QFrame):
     def _clear(self) -> None:
         self._preview_label, self._preview_path = None, None
         self._open_controls = []
+        self.dependencies_fold = None
         while self.body.count():
             item = self.body.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                # Off the panel at once, so a lookup never finds the version shown before.
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
             elif item.layout() is not None:
                 _delete_layout(item.layout())
@@ -403,8 +417,11 @@ class DetailsPanel(QFrame):
         self.body.addSpacing(10)
         self.body.addLayout(row)
 
-    def _ingest_row(self, version: dict[str, Any], element: dict[str, Any]) -> None:
-        """ "Ingest with" and Import / Reference for one element, or why it cannot come in."""
+    def _ingest_row(
+        self, version: dict[str, Any], element: dict[str, Any], into: QVBoxLayout
+    ) -> None:
+        """ "Ingest with", Follow, and Reference / Import for one element; nothing when no
+        ingestor of the attached DCC takes it."""
         role = str(element.get("role", ""))
         ranked = rank_ingestors(
             self.ingestors or [],
@@ -413,93 +430,93 @@ class DetailsPanel(QFrame):
             folder=bundle_extensions(element),
         )
         dcc = display_name((self.dcc or {}).get("name"))
-        if not ranked and not element.get("pieces"):
-            self.body.addWidget(_label(f"No {dcc} ingestor takes this element.", "muted"))
-            return
-        row = QHBoxLayout()
-        row.setContentsMargins(12, 0, 0, 4)
-        choice = QComboBox()
-        # Shrinks with a narrow panel instead of pushing it wider.
-        choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        choice.setMinimumContentsLength(6)
-        choice.setObjectName(f"ingest_with:{role}")
-        choice.setToolTip(f"The {dcc} ingestor that brings this element in")
-        for entry in ranked:
-            choice.addItem(entry["label"], entry)
-            choice.setItemData(
-                choice.count() - 1, entry.get("description") or "", Qt.ItemDataRole.ToolTipRole
-            )
-        names = [e["name"] for e in ranked]
-        if self.preferred.get(role) in names:
-            choice.setCurrentIndex(names.index(self.preferred[role]))
-        row.addWidget(choice, 1)
+        deleted = bool(version.get("deleted"))
         follow = None
-        if version.get("follows"):
-            follow = QComboBox()
-            follow.setObjectName(f"follow:{role}")
-            follow.setToolTip(
-                "Pinned keeps this version. Following LIVE or PROMOTED brings it in from "
-                "that folder, so the scene moves with the branch."
-            )
-            follow.addItem(f"Pinned to {version.get('number_text', '')}", None)
-            for branch in version["follows"]:
-                follow.addItem(f"Follow {branch.upper()}", branch)
-        buttons = {}
-        for mode in ("import", "reference"):
-            button = QPushButton(mode.title())
-            button.setObjectName(f"{mode}:{role}")
-            set_role(button, "small")
-            button.setEnabled(not version.get("deleted"))
-            button.clicked.connect(
-                lambda _=False, m=mode: self.ingest_requested.emit(
-                    version,
-                    element,
-                    choice.currentData()["name"],
-                    m,
-                    follow.currentData() if follow is not None else None,
-                )
-            )
-            row.addWidget(button)
-            buttons[mode] = button
-
-        def modes(_index: int = 0) -> None:
-            entry = choice.currentData() or {}
-            for mode, button in buttons.items():
-                can = mode in (entry.get("modes") or ())
-                button.setEnabled(can and not version.get("deleted"))
-                button.setToolTip(
-                    f"{mode.title()} it into the open {dcc} scene with {entry.get('label')}"
-                    if can
-                    else f"{entry.get('label')} cannot {mode} this element"
-                )
-
-        choice.currentIndexChanged.connect(modes)
-        modes()
         if ranked:
-            self.body.addLayout(row)
-            if follow is not None:  # its own line: the panel stays narrow
-                line = QHBoxLayout()
-                line.setContentsMargins(12, 0, 0, 4)
-                line.addWidget(follow)
-                line.addStretch(1)
-                self.body.addLayout(line)
-        else:  # only its pieces can come in
-            _delete_layout(row)
-            if follow is not None:
-                follow.deleteLater()
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            choice = QComboBox()
+            # Shrinks with a narrow panel instead of pushing it wider.
+            choice.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            choice.setMinimumContentsLength(6)
+            choice.setObjectName(f"ingest_with:{role}")
+            choice.setToolTip(f"The {dcc} ingestor that brings this element in")
+            for entry in ranked:
+                choice.addItem(entry["label"], entry)
+                choice.setItemData(
+                    choice.count() - 1, entry.get("description") or "", Qt.ItemDataRole.ToolTipRole
+                )
+            names = [e["name"] for e in ranked]
+            if self.preferred.get(role) in names:
+                choice.setCurrentIndex(names.index(self.preferred[role]))
+            row.addWidget(choice, 1)
+            if version.get("follows"):
+                follow = QComboBox()
+                follow.setObjectName(f"follow:{role}")
+                follow.setSizeAdjustPolicy(
+                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+                )
+                follow.setMinimumContentsLength(6)
+                follow.setToolTip(
+                    "Pinned keeps this version. Following LIVE or PROMOTED brings it in from "
+                    "that folder, so the scene moves with the branch."
+                )
+                follow.addItem(f"Pinned to {version.get('number_text', '')}", None)
+                for branch in version["follows"]:
+                    follow.addItem(f"Follow {branch.upper()}", branch)
+                row.addWidget(follow, 1)
+            into.addLayout(row)
+        line = QHBoxLayout()
+        line.setSpacing(6)
+        buttons = {}
+        if ranked:
+            for mode in ("reference", "import"):
+                button = QPushButton(mode.title())
+                button.setObjectName(f"{mode}:{role}")
+                set_role(button, "primary-publish" if mode == "reference" else "small")
+                button.clicked.connect(
+                    lambda _=False, m=mode: self.ingest_requested.emit(
+                        version,
+                        element,
+                        choice.currentData()["name"],
+                        m,
+                        follow.currentData() if follow is not None else None,
+                    )
+                )
+                line.addWidget(button)
+                buttons[mode] = button
+                self._open_controls.append(button)
+
+            def modes(_index: int = 0) -> None:
+                entry = choice.currentData() or {}
+                for mode, button in buttons.items():
+                    can = mode in (entry.get("modes") or ())
+                    button.setEnabled(can and not deleted)
+                    button.setToolTip(
+                        f"{mode.title()} it into the open {dcc} scene with {entry.get('label')}"
+                        if can
+                        else f"{entry.get('label')} cannot {mode} this element"
+                    )
+
+            choice.currentIndexChanged.connect(modes)
+            modes()
+        line.addStretch(1)
         if element.get("pieces"):
-            line = QHBoxLayout()
-            line.setContentsMargins(12, 0, 0, 4)
             count = len(element["pieces"])
-            pieces = QPushButton(f"Choose from its {count} piece{'s' if count != 1 else ''}...")
+            pieces = QPushButton(f"{count} piece{'s' if count != 1 else ''}...")
             set_role(pieces, "small")
             pieces.setObjectName(f"pieces:{role}")
             pieces.setToolTip("Bring in some of the bundle's pieces, each with its own ingestor")
-            pieces.setEnabled(not version.get("deleted"))
+            pieces.setEnabled(not deleted)
             pieces.clicked.connect(lambda: self.bundle_requested.emit(version, element))
             line.addWidget(pieces)
-            line.addStretch(1)
-            self.body.addLayout(line)
+            self._open_controls.append(pieces)
+        if ranked or element.get("pieces"):
+            into.addLayout(line)
+        else:
+            _delete_layout(line)
 
     def _title(
         self,
@@ -539,6 +556,7 @@ class DetailsPanel(QFrame):
         """Thumbnail, title, one Open button with a menu, then only what is worth saying:
         who has it open, its issues, a missing file, its notes, what it used."""
         self._clear()
+        self._shown_id = version.get("id")
         record = version.get("record") or {}
         self._preview(version)
         self._play_badge(
@@ -654,157 +672,203 @@ class DetailsPanel(QFrame):
         self._preview_label.place_badge()
 
     def show_publish_version(self, work: dict[str, Any], version: dict[str, Any]) -> None:
+        """Thumbnail, title, Promote and Open ▾, notes, then a card per element with its
+        ingest controls; validations and dependencies are folded under them."""
         self._clear()
+        self._shown_id = version.get("id")
         record = version.get("record") or {}
         self._preview(version)
+        self._play_badge(preview_targets(version))
         badges = [(t, _badge_role(fg)) for t, fg, _bg in version.get("badges", [])]
         self._title(str(work.get("label", "")), version.get("number_text", ""), badges, version)
-        self.body.addWidget(_label(version_meta(record, work.get("dcc")), "muted"))
+        meta = version_meta(record, work.get("dcc"))
+        source = str(version.get("source_text") or "")
+        if source:
+            meta += f"  ·  from work {source.rsplit(' ', 1)[-1]}"
+        self.body.addWidget(_label(meta, "muted"))
         self.body.addSpacing(8)
+        deleted = bool(version.get("deleted"))
 
-        folder = version.get("folder") or ""
         buttons = QHBoxLayout()
-        if self.dcc is not None:
-            name = display_name(self.dcc.get("name"))
-            for text, reference, allowed in (
-                ("Import", False, self.dcc.get("can_import", True)),
-                ("Reference", True, self.dcc.get("can_reference", True)),
-            ):
-                button = QPushButton(text)
-                button.setToolTip(f"{text} into the open {name} scene")
-                button.setEnabled(bool(allowed) and bool(folder) and not version.get("deleted"))
-                button.clicked.connect(
-                    lambda _=False, r=reference: self.import_requested.emit(version, r)
-                )
-                if not reference:
-                    set_role(button, "primary")
-                buttons.addWidget(button, 1)
-        live = QPushButton(live_action_text(version))
-        live.setToolTip(
-            "Everything that follows the live publish gets this version until the next "
-            "publish moves live forward again."
-        )
-        live.setEnabled(not version.get("is_live") and not version.get("deleted"))
-        live.clicked.connect(lambda: self.set_live_requested.emit(version))
-        buttons.addWidget(live, 1)
-        reveal = QPushButton("Open folder")
-        reveal.setEnabled(bool(folder))
-        reveal.clicked.connect(lambda: self.reveal_requested.emit(folder))
-        buttons.addWidget(reveal, 1)
-        self.body.addLayout(buttons)
-        self._play_row(version)
+        buttons.setSpacing(6)
+        if version.get("is_promoted"):
+            mark = _label("Promoted", "tone-promoted", wrap=False)
+            mark.setObjectName("promoted_mark")
+            mark.setToolTip("Works that follow PROMOTED get this version")
+            buttons.addWidget(mark)
+        else:
+            promote = QPushButton("Promote")
+            promote.setObjectName("promote")
+            promote.setIcon(icon("star", theme.current().promoted, fill=True))
+            set_role(promote, "promote")
+            promote.setToolTip("Works that follow PROMOTED switch to this version")
+            promote.setEnabled(not deleted and not version.get("promote_refused"))
+            if version.get("promote_refused"):
+                promote.setToolTip(str(version["promote_refused"]))
+            promote.clicked.connect(lambda: self.promote_requested.emit(version))
+            buttons.addWidget(promote)
         if (
             self.dcc is not None
             and normalise_dcc(work.get("dcc")) == normalise_dcc(self.dcc.get("name"))
             and has_scene_for(version, self.dcc)
         ):
             name = display_name(self.dcc.get("name"))
-            again = QPushButton("Work from This Publish...")
-            again.setObjectName("work_from_publish")
-            again.setToolTip(
-                f"Open the published scene in {name} and save it at once as a new work "
-                "version, so the published file is never edited"
-            )
-            again.setEnabled(not version.get("deleted"))
-            again.clicked.connect(lambda: self.work_from_publish_requested.emit(version))
-            peek = QPushButton("Open Read-only")
+            opener = QPushButton("Open")
+            opener.setObjectName("open_publish")
+            opener.setToolTip(f"Open the published scene in {name}")
+            opener.setEnabled(not deleted)
+            menu = QMenu(opener)
+            menu.setToolTipsVisible(True)
+            peek = menu.addAction("Open Read-only")
             peek.setObjectName("open_read_only")
-            peek.setToolTip(
-                f"Look at the published scene in {name} without a work version: a "
-                "read-only copy, and saving it is refused"
-            )
-            peek.setEnabled(not version.get("deleted"))
-            peek.clicked.connect(lambda: self.read_only_requested.emit(version))
-            line = QHBoxLayout()
-            line.addWidget(again)
-            line.addWidget(peek)
-            line.addStretch(1)
-            self.body.addLayout(line)
+            peek.setToolTip("A read-only copy: saving it is refused")
+            peek.triggered.connect(lambda: self.read_only_requested.emit(version))
+            again = menu.addAction("Create Work From...")
+            again.setObjectName("work_from_publish")
+            again.setToolTip("Open it and save it at once as a new work version")
+            again.triggered.connect(lambda: self.work_from_publish_requested.emit(version))
+            opener.setMenu(menu)
+            buttons.addWidget(opener)
+            self._open_controls += [peek, again]
+        buttons.addStretch(1)
+        self.body.addLayout(buttons)
 
-        edit = QPushButton("Edit notes")
-        edit.clicked.connect(lambda: self.edit_notes_requested.emit(version))
-        self._section("Notes", edit)
-        notes = str(version.get("notes") or "").strip()
-        self.body.addWidget(_label(notes or "No notes.", "" if notes else "muted"))
-
-        self._section("Elements")
+        self.notices = QVBoxLayout()
+        self.notices.setSpacing(6)
+        self.body.addSpacing(4)
+        self.body.addLayout(self.notices)
+        self._notes(version)
+        self.body.addSpacing(6)
         for element in version.get("elements") or []:
-            row = QHBoxLayout()
-            role = _label(str(element.get("role", "")), "badge", wrap=False)
-            row.addWidget(role)
-            name = os.path.basename(str(element.get("path", "")))
-            text = name + ("  (entry)" if element.get("entry") else "")
-            shown = _label(text, wrap=False)
-            # A long name is cut at the panel's edge, never widening it; hover shows it all.
-            shown.setMinimumWidth(1)
-            shown.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            shown.setToolTip(text)
-            row.addWidget(shown, 1)
-            row.addWidget(_label(human_size(element.get("size")), "muted", wrap=False))
-            path = str(element.get("abs_path") or "")
-            view = QPushButton("View")
-            set_role(view, "small")
-            view.setToolTip("Open it in the viewer set for its type in Settings > Viewers")
-            view.setEnabled(bool(path) and element.get("exists", True) is not False)
-            view.clicked.connect(lambda _=False, p=path: self.view_requested.emit(p))
-            row.addWidget(view)
-            copy = QPushButton("Copy")
-            copy.setObjectName("copy_element_path")
-            set_role(copy, "small")
-            copy.setToolTip(f"Copy its path: {path}" if path else "It has no path")
-            copy.setEnabled(bool(path))
-            copy.clicked.connect(lambda _=False, p=path: QGuiApplication.clipboard().setText(p))
-            row.addWidget(copy)
-            self.body.addLayout(row)
-            made = element_text(element)
-            if made:
-                self.body.addWidget(_label(made, "muted"))
-            frames = sequence_text(element)
-            if frames:
-                self.body.addWidget(_label(frames, "muted"))
-            if not element.get("exists", True):
-                self.body.addWidget(_label("Missing on disk.", "danger"))
-            elif self.dcc is not None and self.ingestors is not None:
-                self._ingest_row(version, element)
+            self._element_card(version, element)
         if not version.get("elements"):
             self.body.addWidget(_label("No elements.", "muted"))
-
-        source = version.get("source_text")
-        if source:
-            self._section("Published from")
-            self.body.addWidget(_label(source))
-        self._section("Validations")
-        checks = (record.get("body") or {}).get("validations") or []
-        for check in checks:
-            self.body.addWidget(_validation_row(check))
-        if not checks:
-            self.body.addWidget(_label("No validators ran.", "muted"))
-        self._inputs(version)
+        self.body.addSpacing(8)
+        self._validations(version)
+        self._dependencies(version)
         self.body.addStretch(1)
 
-    def _play_row(self, version: dict[str, Any]) -> None:
-        """Play preview (TM5-105): the publish's video, or a menu when there are several
-        (one per camera). A preview without video plays its first image."""
-        targets = preview_targets(version)
-        if not targets:
-            return
-        play = QPushButton("Play preview" + ("..." if len(targets) > 1 else ""))
-        play.setObjectName("play_preview")
-        set_role(play, "primary" if self.dcc is None else "")
-        play.setToolTip("Play it in the viewer set for its type in Settings > Viewers")
-        if len(targets) == 1:
-            path = targets[0][1]
-            play.clicked.connect(lambda: self.view_requested.emit(path))
+    def _element_card(self, version: dict[str, Any], element: dict[str, Any]) -> None:
+        """One element: its role, its name and an ``i`` for the rest; under it the ingest
+        controls when the attached DCC can take it."""
+        card = QFrame()
+        set_role(card, "element-card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        role = str(element.get("role", ""))
+        head.addWidget(_label(role, "badge", wrap=False))
+        name = os.path.basename(str(element.get("path", "")))
+        text = name + ("  (entry)" if element.get("entry") else "")
+        shown = _label(text, "strong", wrap=False)
+        # A long name is cut at the panel's edge, never widening it; hover shows it all.
+        shown.setMinimumWidth(1)
+        shown.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        shown.setToolTip(text)
+        head.addWidget(shown, 1)
+        missing = element.get("exists", True) is False
+        if missing:
+            head.addWidget(_label("missing", "tone-danger", wrap=False))
+        info = icon_button(
+            "info", "Size, path, View, Copy path, Open folder", f"element_info:{role}"
+        )
+        info.clicked.connect(lambda: self._element_info(element, info))
+        head.addWidget(info)
+        layout.addLayout(head)
+        if not missing and self.dcc is not None and self.ingestors is not None:
+            self._ingest_row(version, element, layout)
+        self.body.addWidget(card)
+
+    def _element_info(self, element: dict[str, Any], anchor: QWidget) -> ElementInfo:
+        popup = ElementInfo(element, [element_text(element), sequence_text(element)], self)
+        popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        popup.view.connect(self.view_requested.emit)
+        popup.reveal.connect(self.reveal_requested.emit)
+        spot = anchor.mapToGlobal(QPoint(anchor.width(), anchor.height()))
+        popup.adjustSize()
+        popup.move(spot.x() - popup.width(), spot.y() + 4)
+        popup.show()
+        return popup
+
+    def _validations(self, version: dict[str, Any]) -> None:
+        """The validators the publish ran, folded to their counts. A failed, warned or
+        ignored check opens it, unless the user folded it for this version."""
+        checks = ((version.get("record") or {}).get("body") or {}).get("validations") or []
+        counts = {"passed": 0, "failed": 0, "warning": 0, "ignored": 0}
+        for check in checks:
+            state = str(check.get("state"))
+            if check.get("ignored"):
+                counts["ignored"] += 1
+            elif state == "ok":
+                counts["passed"] += 1
+            elif state in ("failed", "warning"):
+                counts[state] += 1
+        summary = [
+            (f"{counts[key]} {key if key != 'warning' else 'warnings'}", role)
+            for key, role in (
+                ("passed", "live"),
+                ("failed", "danger"),
+                ("warning", "warning"),
+                ("ignored", "warning"),
+            )
+            if counts[key]
+        ]
+        if counts["warning"] == 1:
+            summary = [(t.replace("warnings", "warning"), r) for t, r in summary]
+        vid = version.get("id")
+        attention = counts["failed"] + counts["warning"] + counts["ignored"] > 0
+        if attention:
+            opened = self._validations_folded != vid
         else:
-            menu = QMenu(play)
-            for label, path in targets:
-                action = menu.addAction(label)
-                action.triggered.connect(lambda _=False, p=path: self.view_requested.emit(p))
-            play.setMenu(menu)
-        line = QHBoxLayout()
-        line.addWidget(play)
-        line.addStretch(1)
-        self.body.addLayout(line)
+            opened = details_parts.FOLDS.get("validations", False)
+        fold = FoldSection(
+            "validations", "Validations", summary or [("No validators ran", "muted")], False
+        )
+        for check in checks:
+            fold.body.addLayout(_validation_row(check))
+        if not checks:
+            fold.header.setEnabled(False)
+        else:
+            fold.set_open(opened)
+
+        def toggled(_key: str, now: bool) -> None:
+            self._validations_folded = None if now else vid
+
+        fold.toggled.connect(toggled)
+        self.body.addWidget(fold)
+
+    def _dependencies(self, version: dict[str, Any]) -> None:
+        """What this publish used, folded to a count, and a link to the full tree."""
+        inputs = version.get("inputs") or []
+        count = len(inputs)
+        fold = FoldSection(
+            "dependencies",
+            "Dependencies",
+            [(f"uses {count}", "muted")],
+            details_parts.FOLDS.get("dependencies", False),
+        )
+        if inputs:
+            fold.body.addWidget(_label("Uses", "muted", wrap=False))
+            for item in inputs:
+                fold.body.addWidget(_input_label(item))
+        tree = QPushButton("Full tree...")
+        tree.setObjectName("dependencies")
+        set_role(tree, "link")
+        tree.setCursor(Qt.CursorShape.PointingHandCursor)
+        tree.setToolTip("What this version used, and which works use this work's publish")
+        tree.clicked.connect(lambda: self.dependencies_requested.emit(version))
+        fold.body.addWidget(tree)
+        self.body.addWidget(fold)
+        self.dependencies_fold = fold
+
+    def gate_promote(self, version_id: str, reason: str) -> None:
+        """The person may not promote the shown version: Promote is off, saying why."""
+        promote = self.findChild(QPushButton, "promote")
+        if promote is not None and self._shown_id == version_id:
+            promote.setEnabled(False)
+            promote.setToolTip(reason)
 
     def _quick_checks(self, version: dict[str, Any]) -> None:
         """What the fast validators found after the save (TM5-108): one amber notice, "2
@@ -882,33 +946,6 @@ class DetailsPanel(QFrame):
         toggle.clicked.connect(flip)
         show(self._issues_folded != vid)
         self.notices.addWidget(row)
-
-    def _inputs(self, version: dict[str, Any]) -> None:
-        """What this version used: every ingest through Tik Manager, its scene's stamps
-        and paths (TM5-175). One the DCC no longer found in the scene says so."""
-        inputs = version.get("inputs") or []
-        tree = QPushButton("Dependencies...")
-        tree.setObjectName("dependencies")
-        set_role(tree, "small")
-        tree.setToolTip("What this version used, and which works use this work's publish")
-        tree.clicked.connect(lambda: self.dependencies_requested.emit(version))
-        self._section("Inputs", tree)
-        if inputs:
-            for item in inputs:
-                text = item.get("label") or item.get("publish_label") or item.get("id", "")
-                number = item.get("number")
-                line = f"{text} v{number:03d}" if number else str(text)
-                if item.get("in_scene") is False:
-                    found = _label(f"{line}  (not found in scene)", "warning")
-                    found.setToolTip(
-                        "Recorded through Tik Manager, but the scene had no stamp of it at "
-                        "this save. It is kept; Scene Inventory > Remove drops it."
-                    )
-                    self.body.addWidget(found)
-                    continue
-                self.body.addWidget(_label(line))
-        else:
-            self.body.addWidget(_label("Nothing recorded.", "muted"))
 
 
 #: Roles that are previews when the element does not say (published before TM5-167).
@@ -1036,19 +1073,52 @@ VALIDATION_TEXT = {
 }
 
 
-def _validation_row(check: dict[str, Any]) -> QLabel:
-    """One recorded check: its label, how it ended, and who ignored it and why."""
-    state, role = VALIDATION_TEXT.get(str(check.get("state")), (str(check.get("state")), ""))
+#: A recorded check's state: its icon colour role.
+_CHECK_ROLES = {"ok": "live", "warning": "warning", "failed": "danger"}
+
+
+def _validation_row(check: dict[str, Any]) -> QHBoxLayout:
+    """One recorded check: a state dot, its label, and on the right how it ended when that
+    is more than "passed" (after Fix, ignored and why, failed). Its message is the tip."""
+    state = str(check.get("state"))
+    text, role = VALIDATION_TEXT.get(state, (state, ""))
     if check.get("ignored"):
-        state, role = f"{state}, ignored: {check.get('reason') or 'no reason'}", "warning"
+        note, role = f"ignored: {check.get('reason') or 'no reason'}", "warning"
     elif check.get("fixed"):
-        state += " after Fix"
-    text = f"{check.get('label') or check.get('plugin')}: {state}"
+        note = "after Fix"
+    else:
+        note = "" if state == "ok" else text
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    dot = _label(
+        "●", _CHECK_ROLES.get(state, "muted") if not check.get("ignored") else "warning", wrap=False
+    )
+    row.addWidget(dot)
+    name = _label(str(check.get("label") or check.get("plugin")), wrap=False)
+    name.setMinimumWidth(1)
+    name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     message = str(check.get("message") or "").strip()
-    label = _label(text, role)
     if message:
-        label.setToolTip(message)
-    return label
+        name.setToolTip(message)
+    row.addWidget(name, 1)
+    if note:
+        row.addWidget(_label(note, role or "muted", wrap=False))
+    return row
+
+
+def _input_label(item: dict[str, Any]) -> QLabel:
+    """``rig_main v003``; amber, saying so, when the scene no longer had it (TM5-175)."""
+    text = item.get("label") or item.get("publish_label") or item.get("id", "")
+    number = item.get("number")
+    line = f"{text} v{number:03d}" if number else str(text)
+    if item.get("in_scene") is False:
+        found = _label(f"{line}  (not in scene)", "warning")
+        found.setToolTip(
+            "Recorded through Tik Manager, but the scene had no stamp of it at this save. "
+            "It is kept; Scene Inventory > Remove drops it."
+        )
+        return found
+    return _label(line)
 
 
 def _badge_role(fg: str) -> str:
@@ -1094,7 +1164,10 @@ def _preview_name(path: str) -> str:
 def _delete_layout(layout) -> None:
     while layout.count():
         item = layout.takeAt(0)
-        if item.widget() is not None:
-            item.widget().deleteLater()
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
         elif item.layout() is not None:
             _delete_layout(item.layout())

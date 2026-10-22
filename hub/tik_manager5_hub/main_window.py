@@ -404,6 +404,7 @@ class MainWindow(
         self.details.ingest_requested.connect(self.ingest_element)
         self.details.bundle_requested.connect(self.ingest_pieces)
         self.details.set_live_requested.connect(self.set_live)
+        self.details.promote_requested.connect(self.promote)
         self.details.dependencies_requested.connect(self.show_dependencies)
         self.details.work_from_publish_requested.connect(self.work_from_publish)
         self.details.read_only_requested.connect(self.open_read_only)
@@ -1259,7 +1260,28 @@ class MainWindow(
                 self._load_source_text(work, version)
             self.details.show_publish_version(work, version)
             self.load_ingestors()
+            self._gate_promote(version)
         self.show_local_state(version)
+
+    def _gate_promote(self, version: dict[str, Any]) -> None:
+        """Ask the engine, off the UI thread, whether this person may promote the shown
+        publish version; a refusal turns the panel's Promote off with its reason."""
+        if not self.api.is_open or version.get("is_promoted") or "promote_refused" in version:
+            return
+        api, vid = self.api, version["id"]
+
+        def fetch():
+            checks = [{"action": "promote_publish_version", "target_id": vid}]
+            return api.call("access.can", checks=checks)["results"][0]
+
+        def show(result):
+            version["promote_refused"] = (
+                "" if result.get("allowed", True) else str(result.get("reason") or "")
+            )
+            if version["promote_refused"]:
+                self.details.gate_promote(vid, version["promote_refused"])
+
+        self.background.run(fetch, show, lambda _exc: None)
 
     def _load_source_text(self, work: dict[str, Any], version: dict[str, Any]) -> None:
         """``Work version vNNN`` for a publish version's details, read off the UI thread

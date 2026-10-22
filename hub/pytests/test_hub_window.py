@@ -443,7 +443,7 @@ def test_play_preview_offers_each_camera_video_first(window, project):
     window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
     window.settle()
     play = window.details.findChild(QPushButton, "play_preview")
-    assert play.text() == "Play preview..."
+    assert play.parent() is window.details._preview_label
     labels = [a.text() for a in play.menu().actions()]
     assert labels == [
         "persp (review)",
@@ -461,7 +461,7 @@ def test_play_preview_offers_each_camera_video_first(window, project):
     )
     window.settle()
     play = window.details.findChild(QPushButton, "play_preview")
-    assert play.text() == "Play preview" and play.menu() is None
+    assert play.menu() is None
     play.click()
     assert played[-1].endswith("hero_preview.mov")
 
