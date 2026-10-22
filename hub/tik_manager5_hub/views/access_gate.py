@@ -45,18 +45,15 @@ MENU_ACTIONS = {
 
 
 def live_action_text(version: dict[str, Any]) -> str:
-    """What moving live to ``version`` is called: a rollback when it is older than the live
-    publish version, else making it live (every publish still moves live to itself)."""
+    """What moving live to ``version`` is called, older or newer than live: one wording,
+    so the menu never needs explaining (TM5-181)."""
     number = int(version.get("number") or 0)
     text = version.get("number_text") or f"v{number:03d}"
-    live = version.get("live_number")
-    if live and number < int(live):
-        return f"Roll back to {text}"
     return f"Make {text} live"
 
 
 def live_action_text_matches(text: str) -> bool:
-    return bool(re.fullmatch(r"Roll back to v\d+|Make v\d+ live", text))
+    return bool(re.fullmatch(r"Make v\d+ live", text))
 
 
 def action_for(text: str) -> str | None:

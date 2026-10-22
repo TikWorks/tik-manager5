@@ -516,15 +516,28 @@ def test_publish_snapshot_from_the_details(window, project, dialogs):
     assert window.status_text.text().endswith(f"as a snapshot of v{version['number']:03d}.")
 
 
-def test_moving_live_back_is_called_a_rollback():
+def test_moving_live_is_always_make_live():
     from tik_manager5_hub.views.access_gate import action_for, live_action_text
 
     older = {"number": 3, "number_text": "v003", "live_number": 5}
     newer = {"number": 6, "number_text": "v006", "live_number": 5}
-    assert live_action_text(older) == "Roll back to v003"
+    assert live_action_text(older) == "Make v003 live"
     assert live_action_text(newer) == "Make v006 live"
-    assert action_for("Roll back to v003") == "set_live_publish_version"
+    assert action_for("Roll back to v003") is None
     assert action_for("Make v006 live") == "set_live_publish_version"
+
+
+def test_publish_menu_says_create_work_from(window, project):
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
+    window.settle()
+    window.can_work_from_publish = lambda _v: True
+    texts = [
+        a.text() for a in window.build_version_menu(window.works_panel.selected_version()).actions()
+    ]
+    assert "Create Work From..." in texts and "Work from Publish..." not in texts
 
 
 def test_opening_a_project_never_shows_the_start_page(window, project, tmp_path):

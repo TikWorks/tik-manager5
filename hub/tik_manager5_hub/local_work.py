@@ -526,7 +526,9 @@ class LocalWorkActions:
             menu.setToolTipsVisible(True)
             for action in menu.actions():
                 text = action.text()
-                if text.startswith(("Open in", "Load in", "Import", "Reference", "Publish S")):
+                if text.startswith(
+                    ("Open in", "Load in", "Import", "Reference", "Publish S", "For testing")
+                ):
                     action.setEnabled(False)
                     action.setToolTip(why)
         state = version.get("storage") or {}

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel, QMenu, QPushButton
 
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
@@ -384,7 +384,7 @@ def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
     window.settle()
     _drop_deleted()
     dialogs.answers = [None]  # the warning, declined: nothing comes in
-    _version_action(window, "Import (unprotected)...").trigger()
+    _version_action(window, "Import...").trigger()
     window.settle()
     assert dialogs.seen[-1].windowTitle() == "Import a Work Version"
     assert (
@@ -392,7 +392,7 @@ def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
     )
 
     dialogs.answers = [{}]
-    _version_action(window, "Import (unprotected)...").trigger()
+    _version_action(window, "Import...").trigger()
     window.settle()
     log = runtime / "maya.log"
     qtbot.waitUntil(lambda: log.exists() and "anything import" in log.read_text(), timeout=10000)
@@ -762,13 +762,31 @@ def test_a_scene_change_refreshes_without_blocking_the_window(maya_window, qtbot
     window.api.raw = real_raw
 
 
+def test_work_version_menu_puts_import_reference_under_for_testing(maya_window):
+    window, info, _runtime = maya_window
+    window.reveal(info["hero_model_category_id"], info["hero_model_work_id"])
+    window.settle()
+    menu = window.build_version_menu(window.works_panel.selected_version())
+    sub = next(a.menu() for a in menu.actions() if a.text() == "For testing")
+    assert [a.text() for a in sub.actions()] == ["Import...", "Reference..."]
+    assert not any("unprotected" in a.text() for a in menu.actions())
+
+
+_KEEP: list = []
+
+
 def _version_action(window, text):
-    """The selected version's right-click entry ``text``, looked for in submenus too."""
-    menus = [window.build_version_menu(window.works_panel.selected_version())]
-    while menus:
-        for action in menus.pop().actions():
-            if action.text() == text:
-                return action
-            if action.menu() is not None:
-                menus.append(action.menu())
+    """The selected version's right-click entry ``text``, in the menu or one submenu."""
+    root = window.build_version_menu(window.works_panel.selected_version())
+    _KEEP.append(root)  # the action dies with its menu
+    for action in root.actions():
+        if action.text() == text:
+            return action
+    for menu in root.findChildren(QMenu):
+        try:
+            for action in menu.actions():
+                if action.text() == text:
+                    return action
+        except RuntimeError:  # a submenu Python owned, already gone
+            continue
     raise AssertionError(f"no {text!r} in the version menu")
