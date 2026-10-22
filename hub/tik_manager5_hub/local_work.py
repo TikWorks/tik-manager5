@@ -489,21 +489,11 @@ class LocalWorkActions:
             row.addWidget(button)
         row.addStretch(1)
         layout.addLayout(row)
-        # Under the number, its badges and the author line.
-        details.body.insertWidget(min(5, details.body.count()), card)
+        # A notice like the others, directly under the version's main buttons.
+        details.notices.insertWidget(0, card)
         why = unreachable(version)
         if why:
-            for label in details.findChildren(QLabel):
-                if label.text() == "The scene file is missing on disk.":
-                    label.setText("Not on this machine: see above.")
-                    set_role(label, "muted")
-            for button in details.findChildren(QPushButton):
-                text = button.text()
-                if text.startswith(("Open", "Load", "Import", "Reference", "Publish Snapshot")):
-                    if text == "Open folder":
-                        continue
-                    button.setEnabled(False)
-                    button.setToolTip(why)
+            details.disable_unreachable(why)
 
     def _local_choices(self, version, where, found, state) -> list[tuple[str, str, str]]:
         me = str((self.api.project or {}).get("actor") or "").split("@", 1)[0]

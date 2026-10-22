@@ -226,3 +226,62 @@ def test_late_promote_gate_for_another_version_is_ignored(attached):
     assert attached.findChild(QPushButton, "promote").isEnabled()
     attached.gate_promote("pv1", "Promote needs Lead.")
     assert not attached.findChild(QPushButton, "promote").isEnabled()
+
+
+USED_BY = {
+    "root": {
+        "children": [
+            {
+                "work_name": "anim_Animation_main",
+                "path": "Shots/SH010",
+                "work_version": {"number": 4, "uses_number": 3},
+                "publish_version": None,
+            }
+        ]
+    },
+    "hidden": 0,
+}
+
+
+def test_dependencies_fold_lists_uses_and_used_by(attached):
+    inputs = [{"label": "rig_main", "number": 3, "in_scene": False}]
+    attached.show_publish_version(WORK, _version(inputs=inputs))
+    fold = attached.findChild(parts.FoldSection, "dependencies")
+    assert fold.summary_text() == "uses 1 · used by …"
+    attached.set_used_by("pv1", USED_BY)
+    assert fold.summary_text() == "uses 1 · used by 1"
+    assert attached.used_by_count == 1
+    fold.set_open(True)
+    texts = _texts(attached)
+    assert "Used by" in texts and "anim_Animation_main uses v003" in texts
+    assert "rig_main v003  (not in scene)" in texts
+
+
+def test_late_used_by_for_other_version_is_ignored(attached):
+    attached.show_publish_version(WORK, _version())
+    attached.set_used_by("pv-other", USED_BY)
+    fold = attached.findChild(parts.FoldSection, "dependencies")
+    assert fold.summary_text() == "uses 0 · used by …"
+    assert attached.used_by_count is None
+
+
+def test_used_by_that_failed_says_so(attached):
+    attached.show_publish_version(WORK, _version())
+    attached.set_used_by("pv1", None)
+    fold = attached.findChild(parts.FoldSection, "dependencies")
+    assert fold.summary_text() == "uses 0 · used by ?"
+
+
+def test_local_notice_goes_in_the_notices_and_disables_open(attached):
+    from PySide6.QtWidgets import QFrame
+
+    attached.show_publish_version(WORK, _version())
+    card = QFrame()
+    card.setObjectName("local_state")
+    attached.notices.addWidget(card)
+    attached.disable_unreachable("Only on ws-anil")
+    for name in ("reference:cache", "import:cache"):
+        button = attached.findChild(QPushButton, name)
+        assert not button.isEnabled() and button.toolTip() == "Only on ws-anil"
+    menu = attached.findChild(QPushButton, "open_publish").menu()
+    assert not any(a.isEnabled() for a in menu.actions())

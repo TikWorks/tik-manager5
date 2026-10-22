@@ -347,6 +347,10 @@ class DetailsPanel(QFrame):
         #: The id of the version shown, so late answers for another one are dropped.
         self._shown_id: str | None = None
         self.dependencies_fold: FoldSection | None = None
+        #: How many works use the shown publish version; None until it is known.
+        self.used_by_count: int | None = None
+        self._uses_count = 0
+        self._used_by_box = QVBoxLayout()
         #: The version whose validations the user folded away, the same way.
         self._validations_folded: str | None = None
         #: The project's thumbnail display ratio (W / H), None for "as captured".
@@ -360,6 +364,7 @@ class DetailsPanel(QFrame):
         self._preview_label, self._preview_path = None, None
         self._open_controls = []
         self.dependencies_fold = None
+        self.used_by_count = None
         while self.body.count():
             item = self.body.takeAt(0)
             widget = item.widget()
@@ -840,19 +845,23 @@ class DetailsPanel(QFrame):
         self.body.addWidget(fold)
 
     def _dependencies(self, version: dict[str, Any]) -> None:
-        """What this publish used, folded to a count, and a link to the full tree."""
+        """What this publish used and which works use it, folded to the two counts, and a
+        link to the full tree. "Used by" arrives later (``set_used_by``)."""
         inputs = version.get("inputs") or []
-        count = len(inputs)
+        self._uses_count = len(inputs)
         fold = FoldSection(
             "dependencies",
             "Dependencies",
-            [(f"uses {count}", "muted")],
+            [(f"uses {self._uses_count}", "muted"), ("used by …", "muted")],
             details_parts.FOLDS.get("dependencies", False),
         )
         if inputs:
             fold.body.addWidget(_label("Uses", "muted", wrap=False))
             for item in inputs:
                 fold.body.addWidget(_input_label(item))
+        self._used_by_box = QVBoxLayout()
+        self._used_by_box.setSpacing(3)
+        fold.body.addLayout(self._used_by_box)
         tree = QPushButton("Full tree...")
         tree.setObjectName("dependencies")
         set_role(tree, "link")
@@ -862,6 +871,36 @@ class DetailsPanel(QFrame):
         fold.body.addWidget(tree)
         self.body.addWidget(fold)
         self.dependencies_fold = fold
+        if "used_by" in version:
+            self.set_used_by(str(version.get("id")), version["used_by"])
+
+    def set_used_by(self, version_id: str, result: dict[str, Any] | None) -> None:
+        """Fill "Used by" from ``publish_versions.dependencies`` (down, one level): one row
+        per work that uses this work's publish, as the Dependencies dialog lists them. An
+        answer for another version than the one shown is dropped; None says it failed."""
+        fold = self.dependencies_fold
+        if fold is None or version_id != self._shown_id:
+            return
+        _delete_layout(self._used_by_box)
+        uses = (f"uses {self._uses_count}", "muted")
+        if result is None:
+            self.used_by_count = None
+            fold.set_summary([uses, ("used by ?", "muted")])
+            return
+        children = (result.get("root") or {}).get("children") or []
+        self.used_by_count = len(children)
+        fold.set_summary([uses, (f"used by {len(children)}", "muted")])
+        if not children:
+            return
+        self._used_by_box.addWidget(_label("Used by", "muted", wrap=False))
+        for node in children:
+            held = node.get("work_version") or node.get("publish_version") or {}
+            text = str(node.get("work_name") or "")
+            if held.get("uses_number"):
+                text += f" uses v{int(held['uses_number']):03d}"
+            line = _label(text, "warning" if node.get("out_of_date") else "")
+            line.setToolTip(str(node.get("path") or ""))
+            self._used_by_box.addWidget(line)
 
     def gate_promote(self, version_id: str, reason: str) -> None:
         """The person may not promote the shown version: Promote is off, saying why."""

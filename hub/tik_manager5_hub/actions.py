@@ -890,6 +890,15 @@ class VersionActions:
         self.set_status(f"{version['number_text']} is live")
 
     def promote(self: MainWindow, version: dict[str, Any]) -> None:
+        """Promote a publish version, after asking: it reaches every scene that follows
+        PROMOTED."""
+        number = str(version.get("number_text") or "")
+        detail = "Works that follow PROMOTED will switch to it."
+        count = self.details.used_by_count if self.details._shown_id == version.get("id") else None
+        if count:
+            detail += f" {count} work{'s' if count != 1 else ''} use this publish."
+        if not confirm(self, "Promote", f"Promote {number}?", detail, action="Promote"):
+            return
         try:
             self.api.call("publish_versions.promote", publish_version_id=version["id"])
         except HubError as exc:

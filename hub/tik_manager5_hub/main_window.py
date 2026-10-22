@@ -1261,7 +1261,26 @@ class MainWindow(
             self.details.show_publish_version(work, version)
             self.load_ingestors()
             self._gate_promote(version)
+            self._load_used_by(version)
         self.show_local_state(version)
+
+    def _load_used_by(self, version: dict[str, Any]) -> None:
+        """Which works use the shown publish version's work, off the UI thread, for the
+        panel's Dependencies fold. Kept on the version, so a redraw does not ask again."""
+        if "used_by" in version or not self.api.is_open:
+            return
+        api, vid = self.api, version["id"]
+
+        def fetch():
+            return api.call(
+                "publish_versions.dependencies", record_id=vid, direction="down", depth=1
+            )
+
+        def show(result):
+            version["used_by"] = result
+            self.details.set_used_by(vid, result)
+
+        self.background.run(fetch, show, lambda _exc: self.details.set_used_by(vid, None))
 
     def _gate_promote(self, version: dict[str, Any]) -> None:
         """Ask the engine, off the UI thread, whether this person may promote the shown
