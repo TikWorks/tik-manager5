@@ -51,6 +51,7 @@
 ```python
 def test_fold_section_remembers_state_by_key(qtbot):
     from tik_manager5_hub.views import details_parts as p
+
     p.FOLDS.clear()
     s = p.FoldSection("validations", "Validations", [("6 passed", "live")], opened=False)
     qtbot.addWidget(s)
@@ -58,20 +59,34 @@ def test_fold_section_remembers_state_by_key(qtbot):
     s.findChild(QPushButton, "fold:validations").click()
     assert s.is_open() and p.FOLDS["validations"] is True
 
+
 def test_notice_row_tone_sets_role(qtbot):
     row = NoticeRow("2 issues", tone="warning")
     assert row.property("role") == "notice-warning"
 
+
 def test_element_info_shows_missing_and_emits_view(qtbot):
-    info = ElementInfo({"role": "cache", "path": "hero.abc", "abs_path": "/p/hero.abc",
-                        "size": 14000, "exists": False}, None)
+    info = ElementInfo(
+        {
+            "role": "cache",
+            "path": "hero.abc",
+            "abs_path": "/p/hero.abc",
+            "size": 14000,
+            "exists": False,
+        },
+        None,
+    )
     texts = [l.text() for l in info.findChildren(QLabel)]
     assert "Missing on disk." in texts
     assert not info.findChild(QPushButton, "element_view").isEnabled()
 
+
 def test_split_button_menu_lists_actions(qtbot):
-    main, more = split_button("Open in Maya", "primary",
-                              [("Open folder", lambda: None, True), ("Copy path", lambda: None, False)])
+    main, more = split_button(
+        "Open in Maya",
+        "primary",
+        [("Open folder", lambda: None, True), ("Copy path", lambda: None, False)],
+    )
     assert [a.text() for a in more.menu().actions() if a.text()] == ["Open folder", "Copy path"]
     assert not more.menu().actions()[1].isEnabled()
 ```
@@ -101,13 +116,27 @@ def test_work_version_has_one_open_button_with_menu(window_with_work):
     d = window_with_work.details
     assert d.findChild(QPushButton, "open_version").text() == "Open in Maya"
     menu = d.findChild(QToolButton, "open_more").menu()
-    assert [a.text() for a in menu.actions() if a.text()] == ["Open folder", "Copy path", "Publish Snapshot..."]
+    assert [a.text() for a in menu.actions() if a.text()] == [
+        "Open folder",
+        "Copy path",
+        "Publish Snapshot...",
+    ]
     assert d.findChild(QPushButton, "work_version_import") is None  # right-click only now
+
 
 def test_clean_work_version_shows_no_empty_sections(window_with_work):
     texts = [l.text() for l in window_with_work.details.findChildren(QLabel)]
-    for gone in ("NOTES", "No notes.", "WHO HAS THIS OPEN", "Nobody right now", "SCENE FILE", "INPUTS", "Nothing recorded."):
+    for gone in (
+        "NOTES",
+        "No notes.",
+        "WHO HAS THIS OPEN",
+        "Nobody right now",
+        "SCENE FILE",
+        "INPUTS",
+        "Nothing recorded.",
+    ):
         assert gone not in texts
+
 
 def test_presence_and_issues_show_as_notice_rows(quick_window):
     # after a save with 1 issue (see the quick checks test)
@@ -235,12 +264,16 @@ def test_local_publish_version_gets_notice_row(...):
 
 ```python
 def test_live_action_text_never_says_roll_back():
-    assert live_action_text({"number": 1, "number_text": "v001", "live_number": 3}) == "Make v001 live"
+    assert (
+        live_action_text({"number": 1, "number_text": "v001", "live_number": 3}) == "Make v001 live"
+    )
+
 
 def test_work_version_menu_puts_import_reference_under_for_testing(dcc_window_with_work):
     menu = window.build_version_menu(version)
     sub = next(a.menu() for a in menu.actions() if a.text() == "For testing")
     assert [a.text() for a in sub.actions()] == ["Import...", "Reference..."]
+
 
 def test_publish_menu_says_create_work_from(dcc_window_with_publish):
     assert "Create Work From..." in [a.text() for a in window.build_version_menu(pv).actions()]

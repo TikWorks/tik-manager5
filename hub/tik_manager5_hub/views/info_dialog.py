@@ -80,7 +80,7 @@ def _fill(parent: QTreeWidgetItem, value: Any) -> None:
         parent.setToolTip(1, value_text(value))
 
 
-def _facts(info: dict[str, Any], dcc: str = "") -> list[tuple[str, str]]:
+def _facts(info: dict[str, Any], dcc: str = "", came_from: str = "") -> list[tuple[str, str]]:
     body = info.get("body") or {}
     envelope = info.get("envelope") or {}
     written = info.get("written") or {}
@@ -103,6 +103,8 @@ def _facts(info: dict[str, Any], dcc: str = "") -> list[tuple[str, str]]:
             + (f", {written.get('actor')} change #{seq}" if seq else ""),
         )
     )
+    if came_from:
+        rows.append(("Came from", came_from))
     rows.append(("Id", str(envelope.get("id") or "")))
     path = where.get("abs_file") or where.get("abs_folder")
     if path:
@@ -120,6 +122,7 @@ class InfoDialog(QDialog):
         parent: QWidget | None = None,
         *,
         dcc: str = "",
+        came_from: str = "",
     ):
         super().__init__(parent)
         self.info = info
@@ -141,7 +144,7 @@ class InfoDialog(QDialog):
         facts.setHorizontalSpacing(16)
         facts.setVerticalSpacing(4)
         self.fact_labels: dict[str, QLabel] = {}
-        for name, text in _facts(info, dcc):
+        for name, text in _facts(info, dcc, came_from):
             label = QLabel(text)
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

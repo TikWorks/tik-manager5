@@ -111,7 +111,7 @@ def icon_button(name: str, tip: str, object_name: str, size: int = 26) -> QPushB
     button.setToolTip(tip)
     button.setAccessibleName(tip)
     button.setFixedSize(size, size)
-    set_role(button, "ghost")
+    set_role(button, "icon")
     return button
 
 

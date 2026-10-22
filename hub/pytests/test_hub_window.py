@@ -493,7 +493,7 @@ def test_dropped_files_and_folders_become_works_and_publish(window, project, dia
 
 
 def test_publish_snapshot_from_the_details(window, project, dialogs):
-    from PySide6.QtWidgets import QPushButton
+    from PySide6.QtGui import QAction
 
     root, info = project
     window.open_project(str(root))
@@ -503,9 +503,9 @@ def test_publish_snapshot_from_the_details(window, project, dialogs):
     _drop_deleted()
     version = window.works_panel.selected_version()
     dialogs.answers = [{"notes": ""}, {"notes": "Animation as it is"}]
-    window.details.findChild(QPushButton, "publish_snapshot").click()  # no notes: refused
+    window.details.findChild(QAction, "publish_snapshot").trigger()  # no notes: refused
     assert not dialogs.seen[0].ok_button.isEnabled()
-    window.details.findChild(QPushButton, "publish_snapshot").click()
+    window.details.findChild(QAction, "publish_snapshot").trigger()
     window.settle()
     published = window.works_panel.selected_version()
     assert window.works_panel.tab == WorksPanel.PUBLISH

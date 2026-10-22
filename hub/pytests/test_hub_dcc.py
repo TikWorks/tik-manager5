@@ -199,7 +199,7 @@ def test_create_a_preview_and_play_it(maya_window, dialogs, monkeypatch):
     assert entries[0].text().startswith("Play ") and entries[0].isEnabled()
     entries[0].trigger()
     assert played == [version["preview_media"]]
-    window.details.findChild(QPushButton, "play_work_preview").click()
+    window.details.findChild(QPushButton, "play_preview").click()
     assert played[-1] == version["preview_media"]
 
     # A second run: both runs' menus stay usable (each is parented to the Previews menu).
@@ -290,8 +290,8 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     newest = window.works_panel.selected_version()
     assert newest["record"]["body"]["inputs"], newest
     _drop_deleted()
-    shown = [label.text() for label in window.details.findChildren(QLabel)]
-    assert any(t.startswith("model_Model_main v00") for t in shown), shown
+    uses = window.details.findChild(QPushButton, "dependencies")
+    assert uses is not None and uses.text().startswith("Uses "), newest
 
 
 def test_reference_following_live(maya_window, qtbot):
@@ -372,7 +372,6 @@ def test_open_a_publish_read_only(maya_window, dialogs, qtbot):
 
 
 def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
-    from PySide6.QtWidgets import QPushButton
 
     window, info, runtime = maya_window
     window.reveal(info["anim_category_id"], info["anim_work_id"])
@@ -385,7 +384,7 @@ def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
     window.settle()
     _drop_deleted()
     dialogs.answers = [None]  # the warning, declined: nothing comes in
-    window.details.findChild(QPushButton, "work_version_import").click()
+    _version_action(window, "Import (unprotected)...").trigger()
     window.settle()
     assert dialogs.seen[-1].windowTitle() == "Import a Work Version"
     assert (
@@ -393,7 +392,7 @@ def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
     )
 
     dialogs.answers = [{}]
-    window.details.findChild(QPushButton, "work_version_import").click()
+    _version_action(window, "Import (unprotected)...").trigger()
     window.settle()
     log = runtime / "maya.log"
     qtbot.waitUntil(lambda: log.exists() and "anything import" in log.read_text(), timeout=10000)
@@ -761,3 +760,15 @@ def test_a_scene_change_refreshes_without_blocking_the_window(maya_window, qtbot
     release.set()
     qtbot.waitUntil(lambda: (window.dcc_state or {}).get("scene") == "after-save.ma", timeout=5000)
     window.api.raw = real_raw
+
+
+def _version_action(window, text):
+    """The selected version's right-click entry ``text``, looked for in submenus too."""
+    menus = [window.build_version_menu(window.works_panel.selected_version())]
+    while menus:
+        for action in menus.pop().actions():
+            if action.text() == text:
+                return action
+            if action.menu() is not None:
+                menus.append(action.menu())
+    raise AssertionError(f"no {text!r} in the version menu")
