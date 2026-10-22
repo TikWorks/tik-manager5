@@ -320,3 +320,27 @@ def test_folded_validations_reopen_when_the_version_is_selected_again(attached):
     attached.show_publish_version(WORK, _version(id="pv2"))
     attached.show_publish_version(WORK, version)
     assert attached.findChild(parts.FoldSection, "validations").is_open()
+
+
+def test_redraw_of_the_same_version_keeps_the_scroll_place(attached, qtbot):
+    from PySide6.QtWidgets import QApplication
+
+    attached.resize(420, 300)
+    attached.show()
+    attached.show_publish_version(WORK, _version())
+    QApplication.processEvents()
+    bar = attached.scroll.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 0, timeout=1000)
+    bar.setValue(bar.maximum())
+    kept = bar.value()
+    assert kept > 0
+    attached.show_publish_version(WORK, _version())
+    qtbot.waitUntil(lambda: bar.value() == kept, timeout=1000)
+    attached.show_publish_version(WORK, _version(id="pv2"))
+    qtbot.waitUntil(lambda: bar.value() == 0, timeout=1000)
+
+
+def test_publish_open_button_shows_its_own_arrow(attached):
+    attached.show_publish_version(WORK, _version())
+    opener = attached.findChild(QPushButton, "open_publish")
+    assert opener.property("role") == "small-menu" and not opener.icon().isNull()

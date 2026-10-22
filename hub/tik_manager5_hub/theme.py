@@ -251,6 +251,8 @@ QPushButton[role="icon"] {{ background: transparent; border: none; padding: 0;
                            min-width: 0; border-radius: 6px; }}
 QPushButton[role="icon"]:hover {{ background: {hover}; }}
 QPushButton[role="icon"]::menu-indicator {{ image: none; width: 0; }}
+QPushButton[role="small-menu"] {{ padding: 5px 10px; }}
+QPushButton[role="small-menu"]::menu-indicator {{ image: none; width: 0; }}
 QPushButton[role="link"] {{ background: transparent; border: none; color: {muted};
                            text-align: left; padding: 2px 0; min-width: 0; }}
 QPushButton[role="link"]:hover {{ color: {text}; text-decoration: underline; }}

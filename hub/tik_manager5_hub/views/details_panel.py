@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QMovie, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
@@ -326,7 +326,7 @@ class DetailsPanel(QFrame):
         self.preferred: dict[str, str] = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
+        self.scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -359,6 +359,19 @@ class DetailsPanel(QFrame):
         self.show_nothing()
 
     # -- building ------------------------------------------------------------------------
+
+    def _start(self, version: dict[str, Any]) -> None:
+        """A new selection reopens what needs it and starts at the top; a redraw of the
+        same version (after a Reference, a Promote, a refresh) keeps the reader's place."""
+        bar = self.scroll.verticalScrollBar()
+        if version.get("id") != self._shown_id:
+            self._issues_folded = self._validations_folded = None
+            place = 0
+        else:
+            place = bar.value()
+        self._shown_id = version.get("id")
+        # Tied to the bar: a panel closed before the timer fires is left alone.
+        QTimer.singleShot(0, bar, lambda: bar.setValue(min(place, bar.maximum())))
 
     def _clear(self) -> None:
         self._preview_label, self._preview_path = None, None
@@ -565,9 +578,7 @@ class DetailsPanel(QFrame):
         """Thumbnail, title, one Open button with a menu, then only what is worth saying:
         who has it open, its issues, a missing file, its notes, what it used."""
         self._clear()
-        if version.get("id") != self._shown_id:  # a new selection reopens what needs it
-            self._issues_folded = self._validations_folded = None
-        self._shown_id = version.get("id")
+        self._start(version)
         record = version.get("record") or {}
         self._preview(version)
         self._play_badge(
@@ -686,9 +697,7 @@ class DetailsPanel(QFrame):
         """Thumbnail, title, Promote and Open ▾, notes, then a card per element with its
         ingest controls; validations and dependencies are folded under them."""
         self._clear()
-        if version.get("id") != self._shown_id:  # a new selection reopens what needs it
-            self._issues_folded = self._validations_folded = None
-        self._shown_id = version.get("id")
+        self._start(version)
         record = version.get("record") or {}
         self._preview(version)
         self._play_badge(preview_targets(version))
@@ -727,6 +736,10 @@ class DetailsPanel(QFrame):
         ):
             name = display_name(self.dcc.get("name"))
             opener = QPushButton("Open")
+            # Its arrow after the text, drawn like the work side's ▾, not Qt's indicator.
+            opener.setIcon(icon("chevron-down", None, 14))
+            opener.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+            set_role(opener, "small-menu")
             opener.setObjectName("open_publish")
             opener.setToolTip(f"Open the published scene in {name}")
             opener.setEnabled(not deleted)
