@@ -148,6 +148,10 @@ ACTIONS: dict[str, str] = {
     # The quick checks a save ran (TM5-108), written by whoever saved.
     "annotate.checks": "write_work_versions",
     "annotate.status": "review",
+    # A task's progress (TM5-176): the lead sets any status; the people assigned to the
+    # task move it along short of done (``Projects._owner_action``).
+    "annotate.task_status": "assign",
+    "task_status_own": "write_work_versions",
     # Deleting (TM5-148, TM4's Work.check_destroy_permissions): your own unpublished work
     # or work version needs only write_work_versions; other people's need delete; a
     # publish, a publish version, and structure holding work need delete_nonempty.

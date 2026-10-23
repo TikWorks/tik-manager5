@@ -40,6 +40,7 @@ __all__ = [
     "ANNOTATION_FIELDS",
     "RESERVED_ANNOTATION_FIELDS",
     "INGEST_STATES",
+    "TASK_STATUSES",
     "AnnotationRef",
     "Resolution",
     "annotation_actor",
@@ -97,8 +98,13 @@ ANNOTATION_FIELDS = frozenset(
         "sync_request",
         "hooks",
         "checks",
+        # A task's progress, set by its lead or the people assigned to it (TM5-176).
+        "task_status",
     }
 )
+
+#: A task's progress (``task_status``), in order. No annotation reads as ``not_started``.
+TASK_STATUSES = ("not_started", "in_progress", "review", "done")
 
 #: Fields only their own engine paths write: ``ingest`` (a submission's state in the
 #: studio's inbox) is written by ``tik_manager5.inbox`` alone, never by a generic annotate call;

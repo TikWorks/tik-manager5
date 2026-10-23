@@ -62,6 +62,7 @@ def test_describe_covers_every_method(rpc):
         "subproject_type",
         "sync_request",
         "tag",
+        "task_status",
     ]
     json.dumps(described)  # JSON-serializable
 

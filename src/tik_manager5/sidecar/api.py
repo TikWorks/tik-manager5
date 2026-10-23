@@ -48,6 +48,8 @@ from tik_manager5.engine.presence import OpenBy
 from tik_manager5.engine.previews import previews_of
 from tik_manager5.engine.publishing import RESOLVE_VIA
 from tik_manager5.engine.task_kinds import task_kinds
+from tik_manager5.engine.tasks import assignees as task_assignees
+from tik_manager5.engine.tasks import task_status
 from tik_manager5.engine.thumbnails import SOURCES, current_thumbnail
 from tik_manager5.sidecar.errors import (
     INTERNAL_ERROR,
@@ -2108,7 +2110,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             return answer
 
         kinds = task_kinds(index)
-        assignees = _assignees(index)
+        assignees = task_assignees(engine)
         ranks: dict[str, dict[str, int]] = {}
 
         def category_rank(task_id: str, category_id: str) -> int:
@@ -2150,6 +2152,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             if record.kind == "task":
                 node["task_kind"] = kinds.get(record.id, "global")
                 node["assignees"] = assignees.get(record.id, [])
+                node["task_status"] = task_status(index, record.id)  # TM5-176
             elif record.kind == "work":
                 # From the index, never a file: hundreds of versions stay one lookup.
                 versions = index.work_versions(record.id)
@@ -2159,24 +2162,6 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 node["version_authors"] = sorted({v.created_by for v in versions})
             nodes.append(node)
     return {"nodes": nodes}
-
-
-def _assignees(index) -> dict[str, list[dict[str, str]]]:
-    """``{task id: [{id, name}]}`` from live ``assignment`` records (decision 0007)."""
-    out: dict[str, list[dict[str, str]]] = {}
-    for record in index.records("assignment"):
-        if index.is_deleted(record.id):
-            continue
-        principal_id = str(record.body.get("principal_id") or "")
-        task_id = str(record.body.get("task_id") or record.parent_id or "")
-        if not principal_id or not task_id:
-            continue
-        found = index.find(principal_id)
-        name = str(found.body.get("name") or principal_id) if found else principal_id
-        people = out.setdefault(task_id, [])
-        if all(p["id"] != principal_id for p in people):
-            people.append({"id": principal_id, "name": name})
-    return out
 
 
 def _locked_by(index, record: Record, owner: str | None, label: str) -> str:
@@ -2763,5 +2748,6 @@ from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401
 from tik_manager5.sidecar import structure_moves as _structure_moves  # noqa: E402, F401
 from tik_manager5.sidecar import studios as _studios  # noqa: E402, F401
 from tik_manager5.sidecar import support as _support  # noqa: E402, F401
+from tik_manager5.sidecar import tasks as _tasks  # noqa: E402, F401 (TM5-176)
 from tik_manager5.sidecar import trackers as _trackers  # noqa: E402, F401
 from tik_manager5.sidecar import workflows as _workflows  # noqa: E402, F401

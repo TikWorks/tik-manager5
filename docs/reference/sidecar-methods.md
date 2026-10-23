@@ -6,7 +6,7 @@ Every JSON-RPC method the sidecar serves, with its params and result, from the m
 
 Not served (they need the DCC's live scene, so the DCC panel calls them in process): `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`.
 
-Families: `access`, `annotations`, `assignments`, `conflicts`, `create`, `engine`, `events`, `files`, `grants`, `inbox`, `local`, `metadata`, `naming`, `notes`, `paths`, `pick`, `plugins`, `presence`, `principals`, `project`, `publish_versions`, `publishes`, `purge`, `records`, `relay`, `search`, `seat`, `settings`, `structure`, `studio`, `subproject`, `support`, `templates`, `tm4`, `tracker`, `work_versions`, `workflows`, `works`.
+Families: `access`, `annotations`, `assignments`, `conflicts`, `create`, `engine`, `events`, `files`, `grants`, `inbox`, `local`, `metadata`, `naming`, `notes`, `paths`, `pick`, `plugins`, `presence`, `principals`, `project`, `publish_versions`, `publishes`, `purge`, `records`, `relay`, `search`, `seat`, `settings`, `structure`, `studio`, `subproject`, `support`, `tasks`, `templates`, `tm4`, `tracker`, `work_versions`, `workflows`, `works`.
 
 ## access
 
@@ -78,7 +78,7 @@ Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `target_id` (id, required)
-- `field` (string, required): One of: `category_order`, `deleted`, `label`, `note`, `parent`, `relay`, `status`, `subproject_type`, `sync_request`, `tag`.
+- `field` (string, required): One of: `category_order`, `deleted`, `label`, `note`, `parent`, `relay`, `status`, `subproject_type`, `sync_request`, `tag`, `task_status`.
 - `value` (any, required, may be null): label: non-empty string; status/note: string or null; tag: string or string[]; deleted: boolean.
 
 Result: `Record (the annotation)`
@@ -1728,6 +1728,54 @@ Params:
 - `folder` (string, optional, default `null`, may be null)
 
 Result: `{path, sha256}`
+
+## tasks
+
+### `tasks.assign`
+
+Assign people to tasks: one assignment record per person and task (someone already on a task is left alone). Needs assign; refused on a task a production tracker owns.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `task_ids` (array, required): The tasks' ids.
+- `principal_ids` (array, required): The people's principal ids.
+
+Result: `{written: number}`
+
+### `tasks.people`
+
+Who can be put on a task: the studio's people (inactive ones last), the project's own principals, and in a project with no studio the logins its records were written by. ``me`` marks the person acting.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+
+Result: `{people: {id, name, initials, type, active, me}[]}`
+
+### `tasks.set_status`
+
+Set tasks' status: a task_status annotation each (not_started, in_progress, review, done; null: not started). The lead (assign) sets any; the people assigned to a task move it between not started, in progress and review. Refused on a task a production tracker owns.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `task_ids` (array, required): The tasks' ids.
+- `status` (string, required, may be null): The new status.
+
+Result: `{written: number}`
+
+### `tasks.unassign`
+
+Take people off tasks: their assignments end (a deleted annotation each). Needs assign; refused on a task a production tracker owns.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `task_ids` (array, required): The tasks' ids.
+- `principal_ids` (array, required): The people's principal ids.
+
+Result: `{written: number}`
 
 ## templates
 
