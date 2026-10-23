@@ -8,6 +8,10 @@ the studio, or the built-in default. Editing a value sets it on this page; Reset
 value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
 throws the changes away, as in TM4 (decision 0011).
 
+The search field over the page list (TM5-178) narrows the list to the pages holding a
+match, each with how many it holds, and narrows those pages to their matching rows. A
+page whose own heading or help matches shows whole. Every word typed must match.
+
 User settings that are the hub's own (theme, projects root, DCC executables) go to
 ``hub.json``; everything else goes through the engine (``settings.apply``): the user's
 settings file, or one annotation per change on the project or studio record.
@@ -19,8 +23,10 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QAbstractItemView,
     QCheckBox,
     QComboBox,
@@ -28,6 +34,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -86,6 +93,52 @@ _METADATA_TYPES = (
     "dict",
 )
 PAGE_ROLE = Qt.ItemDataRole.UserRole + 1
+LABEL_ROLE = Qt.ItemDataRole.UserRole + 2
+
+
+def _words(text: str) -> list[str]:
+    """A search, as the lower-case words that must all match."""
+    return (text or "").lower().split()
+
+
+def _matches(text: str, words: list[str]) -> bool:
+    text = text.lower()
+    return all(word in text for word in words)
+
+
+def _page_text(page: QWidget) -> str:
+    """Everything a page shows in words: labels, buttons, check boxes, the choice a combo
+    shows, list, tree and table entries. What the person typed in a field, and what the
+    page hides, are left out."""
+
+    def shown(kind):
+        return [w for w in page.findChildren(kind) if w.isVisibleTo(page)]
+
+    parts: list[str] = []
+    for label in shown(QLabel):
+        parts.append(label.text())
+    for button in shown(QAbstractButton):
+        parts.append(button.text())
+    for combo in shown(QComboBox):
+        parts.append(combo.currentText())
+    for box in shown(QGroupBox):
+        parts.append(box.title())
+    for listing in shown(QListWidget):
+        parts.extend(listing.item(i).text() for i in range(listing.count()))
+    for table in shown(QTableWidget):
+        for column in range(table.columnCount()):
+            header = table.horizontalHeaderItem(column)
+            parts.append(header.text() if header else "")
+            for row in range(table.rowCount()):
+                cell = table.item(row, column)
+                parts.append(cell.text() if cell else "")
+    for tree in shown(QTreeWidget):
+        stack = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        while stack:
+            item = stack.pop()
+            parts.extend(item.text(c) for c in range(tree.columnCount()))
+            stack.extend(item.child(i) for i in range(item.childCount()))
+    return " ".join(parts)
 
 
 def inherited(item: dict[str, Any], scope: str) -> tuple[Any, str]:
@@ -246,12 +299,49 @@ class _Page(QScrollArea):
                 set_role(label, role)
                 self.layout_.addWidget(label)
         self.layout_.addSpacing(4)
+        #: The page's own words: when they match a search, the page shows whole.
+        self.own_text = f"{title} {help_text}"
+        #: key -> (the words a search matches, the widgets that show the row).
+        self.search_rows: dict[str, tuple[str, list[QWidget]]] = {}
+        #: The rows a search is showing; None shows every row.
+        self.search_hits: set[str] | None = None
 
     def add(self, widget: QWidget, stretch: int = 0) -> None:
         self.layout_.addWidget(widget, stretch)
 
     def finish(self) -> None:
         self.layout_.addStretch(1)
+
+    def add_search_row(self, key: str, text: str, *widgets: QWidget) -> None:
+        """Let a search show or hide one row of the page."""
+        self.search_rows[key] = (f"{text} {key.replace('_', ' ')}", list(widgets))
+
+    def apply_search(self, words: list[str]) -> int:
+        """Narrow the page to the rows matching every word; returns how many matches the
+        page holds (0: none). No words, or a match on the page's own heading or help,
+        shows the page whole."""
+        if not words or _matches(self.own_text, words):
+            self.search_hits = None
+            self.show_search_rows()
+            return max(len(self.reachable(set(self.search_rows))), 1) if words else 0
+        hits = self.reachable(
+            {key for key, (text, _w) in self.search_rows.items() if _matches(text, words)}
+        )
+        self.search_hits = hits or None
+        self.show_search_rows()
+        if hits:
+            return len(hits)
+        return 1 if _matches(_page_text(self), words) else 0
+
+    def reachable(self, keys: set[str]) -> set[str]:
+        """The keys among ``keys`` the page can show now."""
+        return keys
+
+    def show_search_rows(self) -> None:
+        for key, (_text, widgets) in self.search_rows.items():
+            shown = self.search_hits is None or key in self.search_hits
+            for widget in widgets:
+                widget.setVisible(shown)
 
 
 class _PluginsPage(_Page):
@@ -415,6 +505,9 @@ class _KeysPage(_Page):
             editor.changed.connect(lambda k=key: self._edited(k))
             reset.clicked.connect(lambda _=False, k=key: self._reset(k))
             self.rows[key] = (editor, badge, reset, item)
+            self.add_search_row(
+                key, f"{definition['label']} {definition.get('help', '')}", label, editor, badge
+            )
             self.show_key(key)
         self.add(grid_holder)
         self.finish()
@@ -423,15 +516,41 @@ class _KeysPage(_Page):
     def update_visibility(self) -> None:
         """Show a key only while the keys its ``visible_if`` names hold what it wants
         (TM4's ``disables``): codec and CRF only for a converted video, the viewport
-        options only when the playblast does not keep the artist's viewport."""
-        values = {key: row[0].value() for key, row in self.rows.items()}
+        options only when the playblast does not keep the artist's viewport. A search
+        shows only the keys it matched (TM5-178)."""
+        usable = self.reachable(set(self.rows))
         for key, (editor, badge, reset, _item) in self.rows.items():
-            shown = is_visible(self.definitions[key].get("visible_if"), values)
+            shown = key in usable and (self.search_hits is None or key in self.search_hits)
             self.labels[key].setVisible(shown)
             editor.setVisible(shown)
             badge.setVisible(shown)
-            if not shown:
-                reset.setVisible(False)
+            reset.setVisible(shown and self._here(key))
+
+    def reachable(self, keys: set[str]) -> set[str]:
+        """A key hidden by its ``visible_if`` stays hidden while searching, too."""
+        values = {key: row[0].value() for key, row in self.rows.items()}
+        return {
+            key
+            for key in keys
+            if key not in self.rows or is_visible(self.definitions[key].get("visible_if"), values)
+        }
+
+    def show_search_rows(self) -> None:
+        if hasattr(self, "labels"):  # still building
+            self.update_visibility()
+        for key, (_text, widgets) in self.search_rows.items():
+            if key in self.rows:
+                continue
+            shown = self.search_hits is None or key in self.search_hits
+            for widget in widgets:
+                widget.setVisible(shown)
+
+    def _here(self, key: str) -> bool:
+        """True when this page sets ``key`` (or will, once applied)."""
+        pending = self.dialog.pending_value(self.scope, self.section, key)
+        if pending is not _NOTHING:
+            return pending is not None
+        return self.scope in (self.rows[key][3].get("scopes") or {})
 
     def show_key(self, key: str) -> None:
         editor, badge, reset, item = self.rows[key]
@@ -527,6 +646,25 @@ class _DefinitionsPage(_Page):
         here = self.scope in scopes
         return (scopes[self.scope] if here else inherited(item, self.scope)[0]), here, source, False
 
+    def apply_search(self, words: list[str]) -> int:
+        """Narrow the table to the rows whose name or shown values match every word."""
+        whole = not words or _matches(self.own_text, words)
+        hits = 0
+        for row in range(self.table.rowCount()):
+            texts = [self.table.item(row, 0).text().replace("_", " ")]
+            for column in range(1, self.table.columnCount()):
+                cell = self.table.cellWidget(row, column)
+                if isinstance(cell, QComboBox):
+                    texts.append(cell.currentText())
+                elif isinstance(cell, (QLineEdit, QPushButton)):
+                    texts.append(cell.text())
+            matched = whole or _matches(" ".join(texts), words)
+            self.table.setRowHidden(row, not matched)
+            hits += matched
+        if not words:
+            return 0
+        return max(hits, 1) if whole else hits
+
     def refresh_rows(self) -> None:
         keys = list(self.items)
         keys += [
@@ -540,6 +678,7 @@ class _DefinitionsPage(_Page):
             if value is None:
                 continue
             self._add_row(key, value, here, source, pending)
+        self.apply_search(_words(self.dialog.search.text()) if self.dialog.searching() else [])
 
     def _add_row(self, key: str, value: dict, here: bool, source: str, pending: bool) -> None:
         row = self.table.rowCount()
@@ -919,6 +1058,22 @@ class _GeneralPage(_KeysPage):
         set_role(plugins_hint, "muted")
         grid.addWidget(plugins_hint, 4, 1)
         self.layout_.insertWidget(self.layout_.count() - 2, grid_holder)
+        labels = [grid.itemAtPosition(row, 0).widget() for row in (0, 1, 3)]
+        self.add_search_row("hub_theme", "Theme light dark colours colors", labels[0], self.theme)
+        self.add_search_row(
+            "hub_projects_root",
+            f"Projects root {hint.text()}",
+            labels[1],
+            self.projects_root,
+            hint,
+        )
+        self.add_search_row(
+            "hub_plugin_dirs",
+            f"Plugin folders {plugins_hint.text()}",
+            labels[2],
+            self.plugin_dirs,
+            plugins_hint,
+        )
 
     def plugin_dirs_value(self) -> list[str]:
         lines = (line.strip() for line in self.plugin_dirs.toPlainText().splitlines())
@@ -1029,7 +1184,26 @@ class SettingsDialog(QDialog):
         set_role(nav_frame, "panel")
         nav_layout = QVBoxLayout(nav_frame)
         nav_layout.setContentsMargins(8, 8, 8, 8)
+        # TM5-178: find a setting without knowing its page.
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search settings...")
+        self.search.setClearButtonEnabled(True)
+        self.search.setToolTip("Every word must match a setting's name or help. Ctrl+F")
+        set_role(self.search, "filter")
+        self.search.textChanged.connect(self.search_settings)
+        nav_layout.addWidget(self.search)
+        # Right under the field, where the eye is, with the list and the page hidden.
+        self.no_match = QLabel("No settings match.")
+        set_role(self.no_match, "muted")
+        self.no_match.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_match.hide()
+        nav_layout.addWidget(self.no_match)
         nav_layout.addWidget(self.nav)
+        self.nothing = QWidget()  # takes the list's room while nothing matches
+        self.nothing.hide()
+        nav_layout.addWidget(self.nothing, 1)
+        QShortcut(QKeySequence.StandardKey.Find, self, self._focus_search)
+        self.search.installEventFilter(self)
         self.stack = QStackedWidget()
         body = QFrame()
         set_role(body, "panel")
@@ -1064,6 +1238,7 @@ class SettingsDialog(QDialog):
         outer.addLayout(footer)
 
         self.reload(page)
+        self.search.setFocus()
 
     # -- data ----------------------------------------------------------------------------
 
@@ -1296,6 +1471,8 @@ class SettingsDialog(QDialog):
         self.nav.expandAll()
         self.nav.blockSignals(False)
         self.select_page(page if page in self.pages else "user/general")
+        if self.search.text().strip():
+            self.search_settings(self.search.text())
         self._update_buttons()
 
     def _add_tracker_page(self, group: QTreeWidgetItem, where: str) -> None:
@@ -1321,6 +1498,7 @@ class SettingsDialog(QDialog):
     def _add_page(self, group: QTreeWidgetItem, name: str, label: str, page: QWidget) -> None:
         child = QTreeWidgetItem([label])
         child.setData(0, PAGE_ROLE, name)
+        child.setData(0, LABEL_ROLE, label)
         group.addChild(child)
         self.stack.addWidget(page)
         self.pages[name] = page
@@ -1338,6 +1516,75 @@ class SettingsDialog(QDialog):
         name = item.data(0, PAGE_ROLE) if item is not None else None
         if name in self.pages:
             self.stack.setCurrentWidget(self.pages[name])
+
+    # -- searching -----------------------------------------------------------------------
+
+    def search_settings(self, text: str) -> dict[str, int]:
+        """Narrow the page list to the pages matching ``text`` and those pages to their
+        matching rows; returns ``{page: matches}`` for the pages left (TM5-178). Empty
+        text shows everything again, keeping the page picked."""
+        words = _words(text)
+        set_role(self.search, "filter-active" if words else "filter")
+        found: dict[str, int] = {}
+        for i in range(self.nav.topLevelItemCount()):
+            group = self.nav.topLevelItem(i)
+            group_shown = False
+            for j in range(group.childCount()):
+                child = group.child(j)
+                name = child.data(0, PAGE_ROLE)
+                page = self.pages.get(name)
+                if page is None:  # "Open a project to..." hints
+                    child.setHidden(bool(words))
+                    group_shown = group_shown or not words
+                    continue
+                label = child.data(0, LABEL_ROLE)
+                if not words:
+                    count = 0
+                    if isinstance(page, _Page):
+                        page.apply_search([])
+                elif _matches(label, words):  # the page's own name: show it whole
+                    count = 1
+                    if isinstance(page, _Page):
+                        page.apply_search([])
+                        count = max(len(page.reachable(set(page.search_rows))), 1)
+                elif isinstance(page, _Page):
+                    count = page.apply_search(words)
+                else:
+                    count = 1 if _matches(_page_text(page), words) else 0
+                if count:
+                    found[name] = count
+                child.setHidden(bool(words) and not count)
+                child.setText(0, f"{label}  ({count})" if words and count else label)
+                group_shown = group_shown or not child.isHidden()
+            group.setHidden(not group_shown)
+        none = bool(words) and not found
+        self.no_match.setVisible(none)
+        self.nothing.setVisible(none)
+        self.nav.setVisible(not none)
+        self.stack.setVisible(not none)
+        current = self.current_page()
+        if words and found and current not in found:
+            self.select_page(next(iter(found)))
+        return found
+
+    def searching(self) -> bool:
+        return hasattr(self, "search") and bool(self.search.text().strip())
+
+    def _focus_search(self) -> None:
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt's name
+        """In the search field Enter goes to the page list and Escape clears the search:
+        neither applies nor throws the changes away."""
+        if watched is self.search and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape and self.search.text():
+                self.search.clear()
+                return True
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.nav.setFocus()
+                return True
+        return super().eventFilter(watched, event)
 
     # -- applying ------------------------------------------------------------------------
 

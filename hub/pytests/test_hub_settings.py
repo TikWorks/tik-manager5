@@ -359,3 +359,131 @@ def test_plugin_settings_page_sets_a_plugin_for_the_project(qtbot, opened):
     assert dialog.apply()
     item = _item(opened, "plugins", "alembic")
     assert item["scopes"] == {"project": {"Animation": {"sub_steps": 3}}}
+
+
+# Searching (TM5-178) -------------------------------------------------------------------------
+
+
+def _shown_rows(page):
+    return {key for key, (_text, widgets) in page.search_rows.items() if not widgets[0].isHidden()}
+
+
+def _row_hidden(page, key):
+    return page.search_rows[key][1][0].isHidden()
+
+
+def test_search_narrows_the_pages_and_their_rows(qtbot, opened):
+    dialog = _dialog(qtbot, opened)
+    found = dialog.search_settings("codec")
+    assert found["project/preview"] == 1
+    assert "user/general" not in found
+    page = dialog.pages["project/preview"]
+    assert not _row_hidden(page, "codec")
+    assert _row_hidden(page, "crf_value") and _row_hidden(page, "resolution")
+    assert dialog.current_page() == "project/preview"  # the first match is picked
+    assert dialog.search.property("role") == "filter-active"
+    nav = _nav(dialog)
+    assert "Preview  (1)" in nav["Project  ·  Demo Show"]
+    general = dialog.nav.topLevelItem(0).child(0)
+    assert general.isHidden()
+
+
+def test_search_matches_help_words_in_any_order_and_case(qtbot, opened):
+    dialog = _dialog(qtbot, opened)
+    assert "project/preview" in dialog.search_settings("editorial")  # only in the help
+    assert "project/preview" in dialog.search_settings("CODEC video")
+    assert not dialog.search_settings("codec banana")
+    assert dialog.no_match.isVisibleTo(dialog)
+    assert dialog.stack.isHidden() and dialog.nav.isHidden()  # no stale page beside it
+    dialog.search_settings("codec")
+    assert not dialog.stack.isHidden() and not dialog.nav.isHidden()
+
+
+def test_clearing_the_search_shows_everything_and_keeps_the_page(qtbot, opened):
+    dialog = _dialog(qtbot, opened)
+    dialog.search.setText("codec")
+    assert dialog.current_page() == "project/preview"
+    dialog.search.clear()
+    page = dialog.pages["project/preview"]
+    assert not _row_hidden(page, "crf_value") and not _row_hidden(page, "resolution")
+    assert dialog.current_page() == "project/preview"
+    assert "Preview" in _nav(dialog)["Project  ·  Demo Show"]
+    assert not dialog.nav.topLevelItem(0).child(0).isHidden()
+    assert dialog.search.property("role") == "filter"
+    assert not dialog.no_match.isVisibleTo(dialog)
+
+
+def test_a_page_named_by_the_search_shows_whole(qtbot, window):
+    dialog = _dialog(qtbot, window)
+    found = dialog.search_settings("dcc applications")
+    assert "user/dccs" in found
+    found = dialog.search_settings("viewers")
+    viewers = dialog.pages["user/viewers"]
+    assert found["user/viewers"] == len(viewers.search_rows)
+    assert _shown_rows(viewers) == set(viewers.search_rows)
+
+
+def test_the_hubs_own_settings_are_found(qtbot, window):
+    dialog = _dialog(qtbot, window)
+    found = dialog.search_settings("theme")
+    assert found["user/general"] == 1
+    general = dialog.pages["user/general"]
+    assert _shown_rows(general) == {"hub_theme"}
+    assert general.projects_root.isHidden()
+    assert "user/general" in dialog.search_settings("plugin folders")
+    assert _shown_rows(general) == {"hub_plugin_dirs"}
+
+
+def test_a_key_its_rules_hide_stays_hidden_while_searching(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/preview")
+    page = dialog.pages["project/preview"]
+    page.rows["format"][0].widgets[0].setCurrentIndex(
+        page.rows["format"][0].widgets[0].findData("image")
+    )
+    assert "project/preview" not in dialog.search_settings("crf")
+    dialog.search_settings("")
+    assert _row_hidden(page, "crf_value")  # still hidden by the format
+
+
+def test_search_keeps_pending_changes_and_survives_apply(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/preview")
+    editor = dialog.pages["project/preview"].rows["codec"][0]
+    editor.widgets[0].setCurrentIndex(editor.widgets[0].findData("prores"))
+    dialog.search.setText("codec")
+    dialog.search.setText("resolution")
+    assert dialog.pending == {("project", "preview", "codec"): "prores"}
+    dialog.search.setText("codec")
+    assert dialog.apply()
+    page = dialog.pages["project/preview"]  # rebuilt by the apply
+    assert not _row_hidden(page, "codec") and _row_hidden(page, "resolution")
+
+
+def test_escape_and_enter_in_the_search_neither_close_nor_apply(qtbot, opened):
+    dialog = _dialog(qtbot, opened)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.search.setFocus()
+    qtbot.keyClicks(dialog.search, "codec")
+    qtbot.keyClick(dialog.search, Qt.Key.Key_Return)
+    assert dialog.isVisible() and dialog.result() == 0
+    dialog.search.setFocus()
+    qtbot.keyClick(dialog.search, Qt.Key.Key_Escape)
+    assert dialog.isVisible()
+    assert dialog.search.text() == ""
+
+
+def test_search_narrows_a_definitions_table_to_its_matching_rows(qtbot, opened):
+    dialog = _dialog(qtbot, opened)
+    page = dialog.pages["project/metadata"]
+    names = [page.table.item(r, 0).text() for r in range(page.table.rowCount())]
+    target = next(n for n in names if "_" in n)
+    found = dialog.search_settings(target.replace("_", " "))
+    shown = [
+        page.table.item(r, 0).text()
+        for r in range(page.table.rowCount())
+        if not page.table.isRowHidden(r)
+    ]
+    assert target in shown and len(shown) < len(names)
+    assert found["project/metadata"] == len(shown)
+    dialog.search_settings("")
+    assert not any(page.table.isRowHidden(r) for r in range(page.table.rowCount()))
