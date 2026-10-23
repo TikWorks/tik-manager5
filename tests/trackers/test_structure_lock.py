@@ -189,3 +189,11 @@ def test_the_sidecar_refuses_and_overrides(root, fake, tracker_config):
     )
     nodes = rpc.call("project.tree", {"handle": handle})["nodes"]
     assert next(n for n in nodes if n["id"] == made["id"])["locked_by"] == ""
+
+
+def test_assignments_and_status_on_a_linked_task_are_the_trackers(driven):
+    shot = find(driven, "Shots/SQ010/SH0010")  # a TM5 task mirroring a Kitsu shot
+    with pytest.raises(StructureLocked, match="assign people there"):
+        driven.assign([shot.id], ["arda"])
+    with pytest.raises(StructureLocked, match="change its status there"):
+        driven.set_task_status([shot.id], "in_progress")

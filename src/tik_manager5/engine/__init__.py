@@ -539,6 +539,25 @@ class Engine:
         record = self.ctx.get(assignment_id, "assignment")
         return self.projects.annotate(self.principal, record.id, "deleted", True)
 
+    # Task management (TM5-176) ------------------------------------------------------
+    def assign(self, task_ids: Iterable[str], principal_ids: Iterable[str]) -> list[Record]:
+        """Put people on tasks (``tik_manager5.engine.tasks.assign``)."""
+        from tik_manager5.engine import tasks
+
+        return tasks.assign(self, task_ids, principal_ids)
+
+    def unassign(self, task_ids: Iterable[str], principal_ids: Iterable[str]) -> list[Record]:
+        """Take people off tasks: their assignments end."""
+        from tik_manager5.engine import tasks
+
+        return tasks.unassign(self, task_ids, principal_ids)
+
+    def set_task_status(self, task_ids: Iterable[str], status: str | None) -> list[Record]:
+        """Set tasks' progress (``TASK_STATUSES``; None: not started)."""
+        from tik_manager5.engine import tasks
+
+        return tasks.set_status(self, task_ids, status)
+
     # Editing the structure (subprojects, tasks, categories) -----------------
     def move(self, record_id: str, parent_id: str) -> Record:
         """Move a subproject or task under another project or subproject (TM5-171): a

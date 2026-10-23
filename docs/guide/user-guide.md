@@ -23,6 +23,11 @@ what you may not do and says whose role it needs.
 - Pick a task in the tree; its works are listed by category. The works pane has the
   **Mine**, **Assigned to me** and **This DCC** chips, a filter and a sort menu.
 - **Everything below** on a subproject lists the works of every task under it.
+- **My tasks** above the tree lists the tasks you are assigned to, by status. A task row
+  shows its people's initials and its status: a ring (not started), a dot (in progress), a
+  diamond (review), a tick (done).
+- On a task you are assigned to, move its status along from the bar above its works or
+  the task's right-click **Status** menu. Only a Lead marks it done.
 - F1 lists the keyboard shortcuts, Ctrl+K every command.
 
 ### Start a DCC
@@ -102,6 +107,16 @@ changed from TM4.
 - From the command line: `tik create subproject|task|category`, `tik rename`,
   `tik move`, `tik duplicate`.
 - A rename changes the label only; folders keep their names.
+
+### Assign people and track status
+
+- Pick a task: the bar above its works has its status and a chip per person. **+** opens
+  the people picker (tick to assign, untick to take off); **×** on a chip takes that person
+  off.
+- Right-click one or several tasks: **Assign to Me**, **Assign People...**, **Status**.
+- The people are the studio's people; a project without a studio lists the logins that
+  worked in it. A project a production tracker drives shows assignments and status read
+  only ("Managed by Kitsu").
 
 ### Delete, restore, omit
 

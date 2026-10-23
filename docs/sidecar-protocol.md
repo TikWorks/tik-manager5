@@ -1162,7 +1162,9 @@ TreeNode = {
   // On a task (TM5-157):
   task_kind?: "asset" | "shot" | "global"   // TM4's task type: the nearest `mode` metadata
                          // or asset/shot-typed subproject up the tree, else "global"
-  assignees?: {id: string, name: string}[]  // live assignment records (decision 0007)
+  assignees?: {id: string, name: string, initials: string}[]
+                         // live assignment records, oldest first (decision 0007, TM5-176)
+  task_status?: "not_started" | "in_progress" | "review" | "done"  // tasks.set_status
   // On a work (TM5-157), from the index, no file calls:
   version_count?: number, latest_number?: number  // live work versions; 0 when none
   version_authors?: string[]  // principals who saved its live versions, sorted ("Mine")
@@ -2270,6 +2272,34 @@ Assignment = {
   ended: boolean
 }
 ```
+
+### tasks (assigning people, a task's status, TM5-176)
+
+A lead puts people on tasks and sets how far along each is; the people assigned move it
+along short of done. Both show on `project.tree` (`assignees`, `task_status`). On a task a
+production tracker owns, assigning and setting status are refused (-32001, `data.type`
+`StructureLocked`): the sync writes them there.
+
+#### `tasks.people`
+`{handle}` → `{people: {id, name, initials, type, active, me}[]}`: who can be assigned. The
+studio's people (inactive last), the project's own principals and, in a project with no
+studio, the logins its records were written by plus the person acting. `me` marks the
+person acting; they come first.
+
+#### `tasks.assign`
+`{handle, task_ids: Id[], principal_ids: string[]}` → `{written: number}`. One assignment
+per person and task; someone already on a task is left alone. Needs `assign`.
+
+#### `tasks.unassign`
+`{handle, task_ids: Id[], principal_ids: string[]}` → `{written: number}`. Ends those
+people's assignments (a `deleted` annotation each). Needs `assign`.
+
+#### `tasks.set_status`
+`{handle, task_ids: Id[], status: "not_started" | "in_progress" | "review" | "done" | null}`
+→ `{written: number}`. A `task_status` annotation per task not already there. Needs
+`assign`, except that a person assigned to the task may move it between not started, in
+progress and review (`task_status_own`); marking it done or reopening a done task is the
+lead's.
 
 ### seat (this machine as an external seat)
 

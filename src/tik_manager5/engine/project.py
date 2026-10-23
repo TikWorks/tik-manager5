@@ -16,10 +16,12 @@ from tik_manager5.core.annotations import (
     INGEST_STATES,
     INPUT_STATES,
     RESERVED_ANNOTATION_FIELDS,
+    TASK_STATUSES,
     input_of,
     tracker_of,
 )
 from tik_manager5.core.errors import TikError
+from tik_manager5.core.ids import is_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import (
@@ -52,7 +54,12 @@ _LOCKED_FIELDS = {
     "subproject_type": "change its type",
     "parent": "move it",
     "category_order": "reorder its categories",
+    "task_status": "change its status",
 }
+
+#: A bare login a project with no studio assigns (TM5-176), as the OS names it: ``kutlu``,
+#: or ``machine\kutlu`` / ``DOMAIN\kutlu`` on Windows. No spaces, ``@``, ``/`` or ``:``.
+_LOGIN = re.compile(r"(?:[^\s@/\\:]{1,64}\\)?[^\s@/\\:]{1,64}")
 
 # Children whose names share one directory on disk.
 _DIR_SIBLINGS = ("subproject", "task")
@@ -387,10 +394,11 @@ class Projects:
         self.ctx.authorize(principal, "create_assignment", task_id)
         self.ctx.index.refresh()
         task = self._parent(task_id, ("task",))
+        self._check_lock(principal, task.id, "assign people")
         lineage = self.ctx.index.lineage(task.id)
         assignee = self.ctx.index.find(principal_id)
         if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
-            if not self._studio_person(principal_id):
+            if not self._studio_person(principal_id) and not self._login_here(principal_id):
                 raise WrongKind(f"{principal_id} is not a principal of this project")
         caps = sorted(set(ASSIGNMENT_CAPABILITIES if capabilities is None else capabilities))
         unknown = set(caps) - CAPABILITIES
@@ -408,6 +416,25 @@ class Projects:
             "inputs": refs,
         }
         return self.ctx.write(Record.new("assignment", task.id, principal.id, body))
+
+    def _assigned(self, principal: Principal, task_id: str) -> bool:
+        """``principal`` has a live assignment to the task."""
+        index = self.ctx.index
+        for record in index.records("assignment"):
+            if record.parent_id != task_id or index.is_deleted(record.id):
+                continue
+            if principal.is_me(record.body.get("principal_id")):
+                return True
+        return False
+
+    def _login_here(self, principal_id: str) -> bool:
+        """A project with no studio names people by their login (records' ``created_by``):
+        any login can be assigned there, as anyone can work there (TM5-176)."""
+        studio = self.ctx.studio() if callable(getattr(self.ctx, "studio", None)) else None
+        if studio is not None:
+            return False
+        text = str(principal_id or "")
+        return bool(_LOGIN.fullmatch(text)) and not is_id(text)  # a record id is no login
 
     def _studio_person(self, principal_id: str) -> bool:
         """``principal_id`` is a live person of the studio this project is bound to (studio
@@ -530,6 +557,8 @@ class Projects:
             )
         if field == "relay" and target.kind != "project":
             raise WrongKind(f"a relay is set on the project; {target_id} is a {target.kind}")
+        if field == "task_status" and target.kind != "task":
+            raise WrongKind(f"only a task has a status; {target_id} is a {target.kind}")
         if field == "thumbnail" and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has a thumbnail; {target_id} is a {target.kind}")
         if field == "preview" and target.kind not in VERSION_KINDS:
@@ -713,12 +742,20 @@ class Projects:
         self, principal: Principal, target_id: str, field: str, value: Any
     ) -> str | None:
         """TM4's owner rules for a plain annotation: deleting, restoring and renaming
-        your own work, editing your own notes (``tik_manager5.engine.deletion``)."""
-        if field not in ("deleted", "label", "note"):
+        your own work, editing your own notes (``tik_manager5.engine.deletion``); moving
+        a task you are assigned to along, short of done (TM5-176)."""
+        if field not in ("deleted", "label", "note", "task_status"):
             return None
         target = self.ctx.index.find(target_id)
         if target is None:
             return None
+        if field == "task_status":
+            # The lead (``assign``) marks a task done or reopens it; its people move it
+            # between not started, in progress and review.
+            current = self.ctx.index.value(target_id, "task_status")
+            if target.kind != "task" or "done" in (value, current):
+                return None
+            return "task_status_own" if self._assigned(principal, target_id) else None
         if field == "deleted":
             if target.kind in ("grant", "principal"):
                 return "create_grant"
@@ -1036,6 +1073,11 @@ def _validate_value(field: str, value: Any) -> Any:
         return value
     if field == "subproject_type":
         return _check_type(value)
+    if field == "task_status":
+        # null clears it: the task reads as not started again.
+        if value is not None and value not in TASK_STATUSES:
+            raise ValueError(f"task_status must be one of {list(TASK_STATUSES)} or null")
+        return value
     if field == "category_order":
         return value  # checked against the task's categories (Projects._check_category_order)
     if field == "ingest":
