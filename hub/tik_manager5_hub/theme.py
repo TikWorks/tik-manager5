@@ -66,6 +66,12 @@ DARK = Palette(
     filtered_text="#FFD60A",
     filtered_soft="#3A3412",
     on_filtered="#1A1500",
+    # A task's status (TM5-176): never orange, cyan or yellow, which mean works, publish
+    # and filtered. Each also has its own shape, so colour is never the only cue.
+    task_not_started="#8A92A4",
+    task_in_progress="#3B82F6",
+    task_review="#A77BFF",
+    task_done="#3FBF7F",
 )
 
 LIGHT = Palette(
@@ -98,6 +104,10 @@ LIGHT = Palette(
     filtered_text="#8A6D00",
     filtered_soft="#FFF6C7",
     on_filtered="#1A1500",
+    task_not_started="#687084",
+    task_in_progress="#2563EB",
+    task_review="#7C4DDB",
+    task_done="#1F9D57",
 )
 
 _current = {"palette": DARK, "name": "dark"}
@@ -268,6 +278,20 @@ QPushButton[role="tab-publish"] {{ background: transparent; border: none; border
                           font-size: 14px; border-bottom: 2px solid transparent; }}
 QPushButton[role="tab-publish"]:checked {{ color: {contrast}; font-weight: 600;
                                           border-bottom: 2px solid {contrast}; }}
+QFrame[role="segmented"] {{ background: {background}; border: 1px solid {border};
+                           border-radius: 7px; }}
+QPushButton[role="segment"] {{ background: transparent; border: none; border-radius: 5px;
+                              padding: 4px 8px; color: {muted}; }}
+QPushButton[role="segment"]:checked {{ background: {hover}; color: {text}; font-weight: 600; }}
+QPushButton[role="task-status"] {{ padding: 3px 10px 3px 8px; border-radius: 12px; }}
+QPushButton[role="task-status"]::menu-indicator {{ image: none; width: 0; }}
+QFrame[role="person-chip"] {{ background: {surface_alt}; border: 1px solid {border};
+                             border-radius: 12px; }}
+QToolButton[role="chip-x"] {{ background: transparent; border: none; color: {muted};
+                             padding: 0 2px; }}
+QToolButton[role="chip-x"]:hover {{ color: {text}; }}
+QPushButton[role="round"] {{ border-radius: 12px; padding: 0; min-width: 24px;
+                            max-width: 24px; min-height: 24px; max-height: 24px; }}
 QPushButton[role="chip"] {{ padding: 3px 10px; border-radius: 11px; color: {muted}; }}
 QPushButton[role="chip"]:checked {{ background: {accent_soft}; color: {text};
                                border: 1px solid {accent}; }}
@@ -341,6 +365,12 @@ QMenu::separator {{ height: 1px; background: {border}; margin: 4px 6px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {border};
                        border-radius: 4px; background: {surface_alt}; }}
 QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QListWidget[role="people"]::indicator {{ width: 16px; height: 16px; border: 1px solid {muted};
+                                       border-radius: 4px; background: {surface_alt}; }}
+QListWidget[role="people"]::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QListWidget[role="people"]::indicator:indeterminate {{ background: {accent_soft};
+                                                     border-color: {accent}; }}
+QListWidget[role="people"]::item {{ padding: 4px 2px; }}
 QRadioButton {{ spacing: 8px; }}
 QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {muted};
                           border-radius: 8px; background: {surface_alt}; }}

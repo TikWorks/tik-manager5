@@ -48,6 +48,7 @@ from tik_manager5_hub.views.display import (
     version_meta,
 )
 from tik_manager5_hub.views.filter_bar import FilterBar, FilterMenu
+from tik_manager5_hub.views.task_bar import TaskBar
 from tik_manager5_hub.views.thumbnail_tools import ANIMATED, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
@@ -336,6 +337,9 @@ class WorksPanel(QFrame):
         self.actions.setSpacing(6)
         header.addLayout(self.actions)
         layout.addLayout(header)
+        # The task's status and people (TM5-176), when one task is picked.
+        self.task_bar = TaskBar()
+        layout.addWidget(self.task_bar)
 
         tabs = QHBoxLayout()
         tabs.setSpacing(0)

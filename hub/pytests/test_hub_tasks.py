@@ -1,0 +1,172 @@
+"""Task management in the hub (TM5-176): assign people and set a task's status from the
+tree's menu and the task bar, the people picker, My tasks, and "Assigned to me"."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+
+
+def _actions(menu):
+    out = {}
+    for action in menu.actions():
+        if action.text():
+            out[action.text()] = action
+    return out
+
+
+def _node(window, kind, label, under=""):
+    return next(
+        n
+        for n in window.nodes
+        if n["kind"] == kind
+        and n["label"] == label
+        and window.breadcrumb(n["id"]).startswith(under)
+    )
+
+
+def _open(window, project):
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    return window.me_id()
+
+
+def test_assign_me_and_set_status_from_the_tree_menu(window, project):
+    me = _open(window, project)
+    panel = window.tree_panel
+    model = _node(window, "task", "model", "Assets / Hero")
+    assert model["task_status"] == "not_started" and model["assignees"] == []
+    menu = panel.build_menu(model)
+    entries = _actions(menu)
+    assert {"Assign to Me", "Assign People...", "Status"} <= set(entries)
+    entries["Assign to Me"].trigger()
+    window.settle()
+    model = _node(window, "task", "model", "Assets / Hero")
+    assert [p["id"] for p in model["assignees"]] == [me]
+    assert not _actions(panel.build_menu(model))["Assign to Me"].isEnabled()  # already on it
+    status = _actions(panel.build_menu(model))["Status"].menu()
+    _actions(status)["Review"].trigger()
+    window.settle()
+    model = _node(window, "task", "model", "Assets / Hero")
+    assert model["task_status"] == "review"
+    assert _actions(_actions(panel.build_menu(model))["Status"].menu())["Review"].isChecked()
+    assert "Review" in panel._items[model["id"]].toolTip(0)
+    assert panel.mine_button.text() == "My tasks  1"
+
+    # The works filter's "Assigned to me" turns on once anyone is assigned.
+    panel.select(model["id"])
+    window.settle()
+    assert window.works_panel.chips["assigned"].isEnabled()
+
+
+def test_the_task_bar_shows_status_and_people_and_takes_people_off(window, project):
+    me = _open(window, project)
+    model = _node(window, "task", "model", "Assets / Hero")
+    window.tree_panel.select(model["id"])
+    window.settle()
+    bar = window.works_panel.task_bar
+    assert bar.isVisible() and bar.status_button.text().startswith("Not started")
+    assert bar.chips == {}
+    assert window.assign_people([model], [me, "anil"])
+    window.settle()
+    assert set(bar.chips) == {me, "anil"}
+    _actions(bar.status_menu)["In progress"].trigger()
+    window.settle()
+    assert _node(window, "task", "model", "Assets / Hero")["task_status"] == "in_progress"
+    assert bar.status_button.text().startswith("In progress")
+    bar.unassign.emit("anil")
+    window.settle()
+    assert set(bar.chips) == {me}
+
+    # A subproject, or several tasks, has no bar.
+    window.tree_panel.select(_node(window, "subproject", "Hero")["id"])
+    window.settle()
+    assert not bar.isVisible()
+
+
+def test_the_picker_assigns_several_tasks_and_shows_who_is_on_some(window, project):
+    me = _open(window, project)
+    model = _node(window, "task", "model", "Assets / Hero")
+    rig = _node(window, "task", "rig", "Assets / Hero")
+    window.assign_people([model], ["anil"])
+    window.settle()
+    tasks = [_node(window, "task", "model", "Assets / Hero"), rig]
+    picker = window.open_people_picker(tasks)
+    assert picker is not None
+    ids = [
+        picker.list.item(i).data(Qt.ItemDataRole.UserRole + 7) for i in range(picker.list.count())
+    ]
+    assert ids[0] == me  # the person acting comes first
+    anil = picker.item_for("anil")
+    assert anil.checkState() == Qt.CheckState.PartiallyChecked and "on 1 of 2" in anil.text()
+    anil.setCheckState(Qt.CheckState.Checked)  # a click goes all the way
+    window.settle()
+    for label in ("model", "rig"):
+        assert "anil" in [
+            p["id"] for p in _node(window, "task", label, "Assets / Hero")["assignees"]
+        ]
+    assert picker.item_for("anil").checkState() == Qt.CheckState.Checked
+    picker.item_for("anil").setCheckState(Qt.CheckState.Unchecked)
+    window.settle()
+    assert _node(window, "task", "rig", "Assets / Hero")["assignees"] == []
+    picker.search.setText("zz-nobody")
+    assert all(picker.list.item(i).isHidden() for i in range(picker.list.count()))
+    picker.close()
+
+    # Several tasks picked in the tree: the menu says how many and acts on all of them.
+    panel = window.tree_panel
+    panel.select(model["id"])
+    panel._items[rig["id"]].setSelected(True)
+    menu = panel.build_menu(model)
+    assert "2 tasks" in [a.text() for a in menu.actions()]
+    _actions(_actions(menu)["Status"].menu())["Done"].trigger()
+    window.settle()
+    assert {_node(window, "task", t, "Assets / Hero")["task_status"] for t in ("model", "rig")} == {
+        "done"
+    }
+
+
+def test_my_tasks_lists_mine_by_status_and_comes_back_to_the_structure(window, project):
+    me = _open(window, project)
+    panel = window.tree_panel
+    model = _node(window, "task", "model", "Assets / Hero")
+    anim = next(n for n in window.nodes if n["kind"] == "task" and n["label"] == "anim")
+    window.assign_people([model, anim], [me])
+    window.set_task_status([anim], "in_progress")
+    window.settle()
+    panel.set_mine(True)
+    assert panel.mine and not panel.buttons_row.isVisible()
+    headings = [panel.tree.topLevelItem(i).text(0) for i in range(panel.tree.topLevelItemCount())]
+    assert headings == ["In progress", "Not started"]
+    assert set(panel._items) == {model["id"], anim["id"]}
+    assert panel._items[model["id"]].data(0, panel_role())["mine_path"] == "Assets › Hero"
+    panel.select(model["id"])
+    window.settle()
+    assert window.works_panel.title.text() == "model"  # its works, as from the tree
+    panel.filter.setText("anim")
+    assert panel._items[model["id"]].isHidden() and not panel._items[anim["id"]].isHidden()
+    panel.filter.setText("")
+    rig = _node(window, "task", "rig", "Assets / Hero")
+    panel.select(rig["id"])  # not mine: back to the structure to show it
+    assert not panel.mine and panel.selected_node()["id"] == rig["id"]
+
+
+def test_a_tracker_owned_task_is_read_only(window, project):
+    _open(window, project)
+    panel = window.tree_panel
+    model = {**_node(window, "task", "model", "Assets / Hero"), "locked_by": "Kitsu"}
+    entries = _actions(panel.build_menu(model))
+    assert not entries["Assign to Me"].isEnabled()
+    assert not entries["Assign People..."].isEnabled()
+    assert not entries["Status"].isEnabled()
+    assert "Kitsu" in entries["Assign People..."].toolTip()
+    bar = window.works_panel.task_bar
+    bar.set_task(model, window.me_id(), "Kitsu")
+    assert not bar.status_button.isEnabled() and not bar.add_button.isVisible()
+    assert bar.lock_label.text() == "Managed by Kitsu"
+
+
+def panel_role():
+    from tik_manager5_hub.views.tree_panel import NODE_ROLE
+
+    return NODE_ROLE

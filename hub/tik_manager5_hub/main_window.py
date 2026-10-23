@@ -50,6 +50,7 @@ from tik_manager5_hub.status import badge, badges_tooltip
 from tik_manager5_hub.status_actions import StatusActions
 from tik_manager5_hub.structure_moves import StructureMoveActions
 from tik_manager5_hub.studio_defaults import load_studio_defaults
+from tik_manager5_hub.task_actions import TaskActions
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.version_info import VersionInfoActions
 from tik_manager5_hub.views.dcc_bar import DccBar
@@ -124,6 +125,7 @@ class MainWindow(
     LocateActions,
     VersionInfoActions,
     StructureMoveActions,
+    TaskActions,
     LayoutActions,
     ShortcutActions,
     FirstRunActions,
@@ -421,6 +423,7 @@ class MainWindow(
         space.activated.connect(lambda: self.view_thumbnail())
         self.connect_structure_signals()
         self.connect_move_signals()
+        self.connect_task_signals()
         return body
 
     # -- status --------------------------------------------------------------------------
@@ -730,6 +733,7 @@ class MainWindow(
             except HubError:
                 pass
         self.nodes = nodes
+        self.tree_panel.me = self.me_id()  # My tasks, the ring on your avatar (TM5-176)
         self.tree_panel.set_nodes(self.nodes)
         self.set_status(f"Opened {self._project_name}")
         if focus:
@@ -907,6 +911,7 @@ class MainWindow(
             crumbs = [", ".join(str(n.get("label", "")) for n in picked[:4])]
             title = f"{len(picked)} selected"
         self.works_panel.set_header(" › ".join(crumbs), title)
+        self.show_task_bar(picked if node else [])
         self.update_dcc_buttons()
         nodes = self.tree_panel.nodes or {n["id"]: n for n in self.nodes}
         below = self.tree_panel.everything_below.isChecked()
@@ -994,13 +999,9 @@ class MainWindow(
             self.details.show_nothing("")
             return
         self.works_panel.set_message("")
-        project = self.api.project or {}
         # Records name the person (principal id); the actor adds "@host", so never match it.
-        me = (project.get("principal") or {}).get("id") or str(project.get("actor") or "").rsplit(
-            "@", 1
-        )[0]
         self.works_panel.set_context(
-            str(me),
+            self.me_id(),
             (self.api.dcc or {}).get("name"),
             assignments=any(n.get("assignees") for n in self.nodes if n["kind"] == "task"),
         )

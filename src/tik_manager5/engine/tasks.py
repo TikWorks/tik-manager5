@@ -138,8 +138,8 @@ def _studio_people(engine: Engine) -> list[Any]:
 def assignable_people(engine: Engine) -> list[dict[str, Any]]:
     """Who can be put on a task: the studio's people (inactive ones last and marked), the
     project's own principals (external seats), and, in a project with no studio, the
-    logins its records were written by and the person acting. Each ``{id, name, initials,
-    type, active, me}``."""
+    person acting and the logins its records were written by or already assigned. Each
+    ``{id, name, initials, type, active, me}``."""
     index = engine.index
     me = engine.principal
     out: dict[str, dict[str, Any]] = {}
@@ -174,7 +174,10 @@ def assignable_people(engine: Engine) -> list[dict[str, Any]]:
         logins = set()
         for kind in ("work", "work_version", "publish_version"):
             logins.update(r.created_by for r in index.records(kind) if r.created_by)
-        for login in sorted(logins):
+        for record in index.records("assignment"):  # already on a task here
+            if not index.is_deleted(record.id):
+                logins.add(str(record.body.get("principal_id") or ""))
+        for login in sorted(lg for lg in logins if lg):
             add(login, login, "", "user", True)
     return sorted(
         out.values(), key=lambda p: (not p["active"], not p["me"], str(p["name"]).casefold())

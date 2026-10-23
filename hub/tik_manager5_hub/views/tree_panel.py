@@ -4,7 +4,11 @@ create, rename, delete and restore them.
 TM5-157: Ctrl and Shift pick several nodes (their works are listed together), a filter
 keeps each match's parents, a task's dot takes its kind's colour (asset, shot, global, as
 TM4's task types), and a task can be made at the project's root or in several subprojects
-at once."""
+at once.
+
+TM5-176: a task row ends with its people's initials and its status glyph; the menu assigns
+people and sets the status (on several tasks at once); All | My tasks switches the tree to
+a flat list of the tasks the person is on, grouped by status."""
 
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from PySide6.QtWidgets import (
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from tik_manager5_hub import theme
@@ -37,9 +42,17 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
 from tik_manager5_hub.views.display import deleted_text, omitted_text, resized
 from tik_manager5_hub.views.icons import ICON_COLORS, subproject_pixmap
+from tik_manager5_hub.views.task_status import (
+    STATUS_LABELS,
+    STATUSES,
+    paint_avatars,
+    paint_status,
+    status_icon,
+    status_of,
+)
 from tik_manager5_hub.views.trackers import tracker_tooltip
 
-__all__ = ["TreePanel", "NODE_ROLE", "is_omitted"]
+__all__ = ["TreePanel", "NODE_ROLE", "is_omitted", "is_mine"]
 
 NODE_ROLE = Qt.ItemDataRole.UserRole + 1
 STRUCTURE_KINDS = ("subproject", "task", "category")
@@ -51,6 +64,11 @@ def _state_text(node: dict[str, Any]) -> str:
     """Who deleted or omitted it, when and why, for its tooltip."""
     lines = [deleted_text(node.get("deleted_info")), omitted_text(node.get("omitted"))]
     return "\n".join(line for line in lines if line)
+
+
+def _both(node: dict[str, Any]) -> str:
+    """A task's tooltip: its state and tracker link, then its status and people."""
+    return "\n".join(line for line in (_tooltip(node), _task_tooltip(node)) if line)
 
 
 def _tooltip(node: dict[str, Any]) -> str:
@@ -69,6 +87,28 @@ def is_omitted(node: dict[str, Any] | None) -> bool:
     return bool(node) and node.get("status") == "omitted"
 
 
+def is_mine(node: dict[str, Any] | None, me: str) -> bool:
+    """A live task ``me`` (a principal id) is assigned to."""
+    if not node or node.get("kind") != "task" or not me:
+        return False
+    if node.get("deleted") or is_omitted(node):
+        return False
+    return any(p.get("id") == me for p in node.get("assignees") or ())
+
+
+#: My tasks' groups, in the order they are listed (TM5-176): what needs doing first.
+MINE_ORDER = ("in_progress", "review", "not_started", "done")
+
+
+def _task_tooltip(node: dict[str, Any]) -> str:
+    """A task's status and who is on it; nothing for an unassigned task not started."""
+    people = ", ".join(str(p.get("name") or p.get("id")) for p in node.get("assignees") or ())
+    status = status_of(node)
+    if not people and status == "not_started":
+        return ""
+    return "\n".join(line for line in (STATUS_LABELS[status], people) if line)
+
+
 class _NodeDelegate(QStyledItemDelegate):
     """Draws a subproject's TM4 icon (or a task's or category's glyph), the label, and the
     subproject type in muted text."""
@@ -80,6 +120,16 @@ class _NodeDelegate(QStyledItemDelegate):
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         node: dict[str, Any] = index.data(NODE_ROLE) or {}
         palette = theme.current()
+        if node.get("kind") == "group":  # a My tasks heading
+            painter.save()
+            small = resized(option.font, -2, bold=True)
+            painter.setFont(small)
+            painter.setPen(QColor(palette.muted))
+            painter.drawText(
+                option.rect.adjusted(6, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, node["label"]
+            )
+            painter.restore()
+            return
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         opt.text = ""
@@ -109,6 +159,16 @@ class _NodeDelegate(QStyledItemDelegate):
             painter.drawEllipse(cx - 4, cy - 4, 8, 8)
 
         x = rect.left() + 24
+        right = rect.right() - 6
+        if kind == "task" and not deleted:
+            # Its status, then its people's initials (TM5-176).
+            paint_status(painter, right - 5, cy, status_of(node))
+            right -= 16
+            panel = getattr(opt.widget, "panel", None)
+            me = getattr(panel, "me", "")
+            people = node.get("assignees") or []
+            if people:
+                right = paint_avatars(painter, right, cy, people, me) - 6
         font = QFont(option.font)
         if dimmed:
             font.setStrikeOut(True)
@@ -118,11 +178,13 @@ class _NodeDelegate(QStyledItemDelegate):
         metrics = painter.fontMetrics()
         width = metrics.horizontalAdvance(label)
         painter.drawText(
-            QRect(x, rect.top(), rect.right() - x, rect.height()),
+            QRect(x, rect.top(), max(0, right - x), rect.height()),
             Qt.AlignmentFlag.AlignVCenter,
             label,
         )
         extra = node.get("type") if kind == "subproject" else ""
+        if node.get("mine_path"):  # My tasks: where the task is
+            extra = node["mine_path"]
         if deleted:
             extra = (extra + "  deleted").strip()
         if is_omitted(node):
@@ -136,13 +198,16 @@ class _NodeDelegate(QStyledItemDelegate):
             painter.setFont(small)
             painter.setPen(QColor(palette.warning if node.get("conflicts") else palette.muted))
             painter.drawText(
-                QRect(
-                    x + width + 8, rect.top(), max(0, rect.right() - x - width - 8), rect.height()
-                ),
+                QRect(x + width + 8, rect.top(), max(0, right - x - width - 8), rect.height()),
                 Qt.AlignmentFlag.AlignVCenter,
-                extra,
+                metrics_small_elide(painter, extra, max(0, right - x - width - 8)),
             )
         painter.restore()
+
+
+def metrics_small_elide(painter: QPainter, text: str, width: int) -> str:
+    """``text`` cut with an ellipsis to fit ``width`` in the painter's font."""
+    return painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, width)
 
 
 class _StructureTree(QTreeWidget):
@@ -207,6 +272,12 @@ class TreePanel(QFrame):
     show_omitted_changed = Signal(bool)
     #: "Everything below" toggled: a subproject lists the works of every task under it.
     everything_below_changed = Signal(bool)
+    #: TM5-176, each on a list of task nodes: Assign to Me, Assign People..., Status.
+    assign_me = Signal(list)
+    assign_people = Signal(list)
+    set_task_status = Signal(list, str)
+    #: All | My tasks switched (True: My tasks).
+    mine_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -217,6 +288,12 @@ class TreePanel(QFrame):
         self.menu_gate: Callable[[QMenu, dict[str, Any] | None], Any] | None = None
         #: Node ids to expand on the next first fill (the project's saved layout, TM5-161).
         self.restore_expanded: set[str] | None = None
+        #: Who "My tasks" and the ring on an avatar mean: the person's principal id.
+        self.me = ""
+        #: The tree shows My tasks (a flat list by status), not the project's structure.
+        self.mine = False
+        #: The structure's open nodes while My tasks is shown, for coming back to All.
+        self._all_expanded: set[str] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 14, 12, 12)
@@ -225,7 +302,27 @@ class TreePanel(QFrame):
         set_role(title, "section")
         layout.addWidget(title)
 
-        buttons = QHBoxLayout()
+        # All | My tasks (TM5-176).
+        self.scope_bar = QFrame()
+        set_role(self.scope_bar, "segmented")
+        scope = QHBoxLayout(self.scope_bar)
+        scope.setContentsMargins(3, 3, 3, 3)
+        scope.setSpacing(2)
+        self.all_button = QPushButton("All")
+        self.mine_button = QPushButton("My tasks")
+        for button in (self.all_button, self.mine_button):
+            button.setCheckable(True)
+            set_role(button, "segment")
+            scope.addWidget(button, 1)
+        self.all_button.setChecked(True)
+        self.mine_button.setToolTip("The tasks you are assigned to, by status")
+        self.all_button.clicked.connect(lambda: self.set_mine(False))
+        self.mine_button.clicked.connect(lambda: self.set_mine(True))
+        layout.addWidget(self.scope_bar)
+
+        self.buttons_row = QWidget()
+        buttons = QHBoxLayout(self.buttons_row)
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(6)
         self.add_subproject_button = QPushButton("+ Subproject")
         self.add_task_button = QPushButton("+ Task")
@@ -240,7 +337,7 @@ class TreePanel(QFrame):
             set_role(button, "small")
             buttons.addWidget(button)
         buttons.addStretch(1)
-        layout.addLayout(buttons)
+        layout.addWidget(self.buttons_row)
         self.add_subproject_button.clicked.connect(
             lambda: self.new_subproject.emit(self.selected_node() or self.root_node())
         )
@@ -300,10 +397,19 @@ class TreePanel(QFrame):
 
     def set_nodes(self, nodes: list[dict[str, Any]], select: str | None = None) -> None:
         """Show ``nodes`` (``project.tree``), keeping expansion and the selection."""
-        expanded = {i for i, item in self._items.items() if item.isExpanded()}
-        first_fill = not self._items
+        if self._all_expanded is not None:
+            expanded = set(self._all_expanded)  # the items shown are My tasks'
+        else:
+            expanded = {i for i, item in self._items.items() if item.isExpanded()}
+        first_fill = not self._items and self._all_expanded is None
         selected = select or (self.selected_node() or {}).get("id")
         self.nodes = {n["id"]: n for n in nodes}
+        self._show_mine_count()
+        if self.mine:
+            self._all_expanded = expanded if not first_fill else self._all_expanded
+            self._fill_mine(selected)
+            return
+        self._all_expanded = None
         self.tree.blockSignals(True)
         self.tree.clear()
         self._items = {}
@@ -327,7 +433,7 @@ class TreePanel(QFrame):
                 if is_omitted(node) and not show_omitted:
                     continue
                 item = QTreeWidgetItem([str(node.get("label", ""))])
-                item.setToolTip(0, _tooltip(node))
+                item.setToolTip(0, _tooltip(node) if node["kind"] != "task" else _both(node))
                 item.setData(0, NODE_ROLE, node)
                 if parent_item is None:
                     self.tree.addTopLevelItem(item)
@@ -357,8 +463,100 @@ class TreePanel(QFrame):
         shown = tree_matches(self.nodes, self.filter.text())
         for node_id, item in self._items.items():
             item.setHidden(shown is not None and node_id not in shown)
-            if shown is not None and node_id in shown and item.childCount():
+            if shown is not None and node_id in shown and item.childCount() and not self.mine:
                 item.setExpanded(True)
+        if self.mine:  # a heading with nothing left under it goes too
+            for i in range(self.tree.topLevelItemCount()):
+                group = self.tree.topLevelItem(i)
+                visible = any(not group.child(j).isHidden() for j in range(group.childCount()))
+                group.setHidden(not visible)
+
+    # -- My tasks (TM5-176) ------------------------------------------------------------
+
+    def mine_nodes(self) -> list[dict[str, Any]]:
+        """The live tasks the person is assigned to."""
+        return [n for n in self.nodes.values() if is_mine(n, self.me)]
+
+    def _show_mine_count(self) -> None:
+        open_tasks = [n for n in self.mine_nodes() if status_of(n) != "done"]
+        self.mine_button.setText(f"My tasks  {len(open_tasks)}" if open_tasks else "My tasks")
+
+    def set_me(self, me: str) -> None:
+        """Who "My tasks" is (the person's principal id, never the actor)."""
+        if me == self.me:
+            return
+        self.me = me
+        self._show_mine_count()
+        if self.mine:
+            self._fill_mine((self.selected_node() or {}).get("id"))
+        else:
+            self.tree.viewport().update()
+
+    def set_mine(self, mine: bool) -> None:
+        """Show My tasks (a flat list by status) or the whole structure."""
+        self.all_button.setChecked(not mine)
+        self.mine_button.setChecked(mine)
+        if mine == self.mine:
+            return
+        selected = (self.selected_node() or {}).get("id")
+        if mine:
+            self._all_expanded = {i for i, item in self._items.items() if item.isExpanded()}
+        self.mine = mine
+        self.buttons_row.setVisible(not mine)
+        self.tree.setDragEnabled(not mine)
+        self.tree.setAcceptDrops(not mine)
+        if mine:
+            self._fill_mine(selected)
+        else:
+            self.set_nodes(list(self.nodes.values()), select=selected)
+        self.mine_changed.emit(mine)
+
+    def _fill_mine(self, selected: str | None) -> None:
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        self._items = {}
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for node in self.mine_nodes():
+            groups.setdefault(status_of(node), []).append(node)
+        for status in MINE_ORDER:
+            tasks = groups.get(status)
+            if not tasks:
+                continue
+            heading = QTreeWidgetItem([STATUS_LABELS[status]])
+            heading.setData(0, NODE_ROLE, {"kind": "group", "label": STATUS_LABELS[status].upper()})
+            heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.tree.addTopLevelItem(heading)
+            for node in sorted(tasks, key=lambda n: self._where(n["id"]).lower()):
+                shown = {**node, "mine_path": self._where(node["id"])}
+                item = QTreeWidgetItem([str(node.get("label", ""))])
+                item.setToolTip(0, _both(node))
+                item.setData(0, NODE_ROLE, shown)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
+                heading.addChild(item)
+                self._items[node["id"]] = item
+            heading.setExpanded(status != "done")
+        if not self._items:
+            empty = QTreeWidgetItem(["No tasks assigned to you"])
+            empty.setData(0, NODE_ROLE, {"kind": "group", "label": "No tasks assigned to you"})
+            empty.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.tree.addTopLevelItem(empty)
+        self.apply_filter()
+        self.tree.blockSignals(False)
+        if selected and selected in self._items:
+            self.select(selected, emit=False)
+        self._update_buttons()
+        self.node_selected.emit(self.selected_node())
+        self.nodes_changed.emit()
+
+    def _where(self, node_id: str) -> str:
+        """The subprojects above a task: ``SEQ010 › SH0010``."""
+        return " \u203a ".join(str(n.get("label", "")) for n in self.path_of(node_id)[:-1])
+
+    def task_nodes_for(self, node: dict[str, Any]) -> list[dict[str, Any]]:
+        """The tasks a task's menu acts on: every selected task when ``node`` is one of
+        them, else ``node``."""
+        picked = [n for n in self.selected_nodes() if n.get("kind") == "task"]
+        return picked if any(n["id"] == node["id"] for n in picked) else [node]
 
     def set_conflicts(self, summary: str, texts: dict[str, list[str]]) -> None:
         """The line under the tree ("" hides it) and each conflicted node's sentences, shown
@@ -368,7 +566,7 @@ class TreePanel(QFrame):
         self.conflict_button.setToolTip("Click to go to the next one." if summary else "")
         for node_id, item in self._items.items():
             node = self.nodes[node_id]
-            plain = _tooltip(node)
+            plain = _both(node) if node.get("kind") == "task" else _tooltip(node)
             if not node.get("conflicts"):
                 item.setToolTip(0, plain)
                 continue
@@ -381,6 +579,9 @@ class TreePanel(QFrame):
 
     def select(self, node_id: str, emit: bool = True) -> None:
         item = self._items.get(node_id)
+        if item is None and self.mine and node_id in self.nodes:
+            self.set_mine(False)  # not one of My tasks: show it in the structure
+            item = self._items.get(node_id)
         if item is None:
             return
         parent = item.parent()
@@ -406,7 +607,11 @@ class TreePanel(QFrame):
     def selected_nodes(self) -> list[dict[str, Any]]:
         """Every selected node, in tree order."""
         picked = {id(i) for i in self.tree.selectedItems()}
-        return [item.data(0, NODE_ROLE) for item in self._items.values() if id(item) in picked]
+        return [
+            self.nodes.get(item.data(0, NODE_ROLE)["id"], item.data(0, NODE_ROLE))
+            for item in self._items.values()
+            if id(item) in picked
+        ]
 
     def task_targets(self) -> Any:
         """Where + Task makes a task: the selected subprojects (a list when several), the
@@ -481,6 +686,8 @@ class TreePanel(QFrame):
 
     def expanded_ids(self) -> list[str]:
         """The open nodes, to restore them next time (TM5-161)."""
+        if self._all_expanded is not None:
+            return sorted(self._all_expanded)
         return sorted(i for i, item in self._items.items() if item.isExpanded())
 
     def category_ids(self, task_id: str) -> list[str]:
@@ -574,6 +781,38 @@ class TreePanel(QFrame):
     #: category's menu.
     save_extender = None
 
+    def _add_task_items(self, menu: QMenu, node: dict[str, Any]) -> None:
+        """Assign to Me, Assign People... and Status, on every selected task (TM5-176)."""
+        tasks = [n for n in self.task_nodes_for(node) if not n.get("deleted")]
+        locked = next((str(n.get("locked_by")) for n in tasks if n.get("locked_by")), "")
+        tip = f"Managed by {locked}: change it there, then sync." if locked else ""
+        menu.addSeparator()
+        if len(tasks) > 1:
+            menu.addSection(f"{len(tasks)} tasks")
+        mine = all(is_mine(n, self.me) for n in tasks)
+        entries = [
+            ("Assign to Me", lambda: self.assign_me.emit(tasks), not mine and bool(self.me)),
+            ("Assign People...", lambda: self.assign_people.emit(tasks), True),
+        ]
+        for text, slot, enabled in entries:
+            action = menu.addAction(text, slot)
+            action.setEnabled(enabled and not locked)
+            action.setToolTip(tip)
+        status_menu = QMenu("Status", menu)
+        current = {status_of(n) for n in tasks}
+        for status in STATUSES:
+            action = status_menu.addAction(
+                status_icon(status),
+                STATUS_LABELS[status],
+                lambda s=status: self.set_task_status.emit(tasks, s),
+            )
+            action.setCheckable(True)
+            action.setChecked(current == {status})
+        status_menu.setEnabled(not locked)
+        status_menu.setToolTip(tip)
+        menu.addMenu(status_menu)
+        menu.setToolTipsVisible(True)
+
     def build_menu(self, node: dict[str, Any] | None) -> QMenu:
         """The right-click menu for ``node``, or for the empty space under the tree."""
         menu = QMenu(self)
@@ -603,6 +842,8 @@ class TreePanel(QFrame):
         if kind == "task":
             action = menu.addAction("New category...", lambda: self.new_category.emit(node))
             action.setEnabled(not locked)
+            if not node.get("deleted"):
+                self._add_task_items(menu, node)
         if owner:
             menu.addSection(f"Structure managed by {owner}")
         if node is None and self.root_node() is not None:

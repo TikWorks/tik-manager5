@@ -21,6 +21,7 @@ from tik_manager5.core.annotations import (
     tracker_of,
 )
 from tik_manager5.core.errors import TikError
+from tik_manager5.core.ids import is_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import (
@@ -431,7 +432,8 @@ class Projects:
         studio = self.ctx.studio() if callable(getattr(self.ctx, "studio", None)) else None
         if studio is not None:
             return False
-        return bool(_LOGIN.fullmatch(str(principal_id or "")))
+        text = str(principal_id or "")
+        return bool(_LOGIN.fullmatch(text)) and not is_id(text)  # a record id is no login
 
     def _studio_person(self, principal_id: str) -> bool:
         """``principal_id`` is a live person of the studio this project is bound to (studio
