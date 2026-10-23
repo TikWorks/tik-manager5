@@ -57,8 +57,9 @@ _LOCKED_FIELDS = {
     "task_status": "change its status",
 }
 
-#: A bare login a project with no studio assigns (TM5-176): no spaces, ``@`` or slashes.
-_LOGIN = re.compile(r"[^\s@/\\:]{1,64}")
+#: A bare login a project with no studio assigns (TM5-176), as the OS names it: ``kutlu``,
+#: or ``machine\kutlu`` / ``DOMAIN\kutlu`` on Windows. No spaces, ``@``, ``/`` or ``:``.
+_LOGIN = re.compile(r"(?:[^\s@/\\:]{1,64}\\)?[^\s@/\\:]{1,64}")
 
 # Children whose names share one directory on disk.
 _DIR_SIBLINGS = ("subproject", "task")

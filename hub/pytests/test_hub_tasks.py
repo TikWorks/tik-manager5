@@ -93,6 +93,8 @@ def test_the_picker_assigns_several_tasks_and_shows_who_is_on_some(window, proje
     tasks = [_node(window, "task", "model", "Assets / Hero"), rig]
     picker = window.open_people_picker(tasks)
     assert picker is not None
+    # A pop-up with no title bar of its own (its heading names it).
+    assert picker.windowType() == Qt.WindowType.Popup
     ids = [
         picker.list.item(i).data(Qt.ItemDataRole.UserRole + 7) for i in range(picker.list.count())
     ]

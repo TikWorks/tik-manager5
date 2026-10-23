@@ -41,6 +41,15 @@ def test_a_project_with_no_studio_assigns_logins_but_not_odd_ids(engine, shot):
         engine.assign([shot["task"].id], ["anil@ws1"])  # an actor, never a person
 
 
+def test_a_windows_login_with_its_machine_is_assigned_and_named_without_it(engine, shot):
+    login = "arda-3060\\kutlu"  # how Windows names a local account
+    engine.assign([shot["task"].id], [login])
+    (person,) = assignees(engine)[shot["task"].id]
+    assert person == {"id": login, "name": "kutlu", "initials": "KU"}
+    with pytest.raises(WrongKind):
+        engine.assign([shot["task"].id], ["a\\b\\c"])  # one machine or domain at most
+
+
 def test_status_reads_not_started_until_set_and_null_clears_it(engine, shot):
     task = shot["task"]
     assert task_status(engine.index, task.id) == "not_started"
@@ -101,3 +110,4 @@ def test_initials():
     assert initials_of("jo.rossi") == "JR"
     assert initials_of("tom") == "TO"
     assert initials_of("") == "?"
+    assert initials_of("arda-3060\\kutlu") == "KU"

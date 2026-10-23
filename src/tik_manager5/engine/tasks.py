@@ -42,9 +42,16 @@ def task_status(index, task_id: str) -> str:
     return value if value in TASK_STATUSES else NOT_STARTED
 
 
+def login_name(login: str) -> str:
+    """A login without its machine or domain: ``arda-3060\\kutlu`` -> ``kutlu``."""
+    text = str(login or "")
+    return text.rsplit("\\", 1)[-1] or text
+
+
 def initials_of(name: str) -> str:
-    """Two letters for an avatar: ``Arda Kutlu`` -> ``AK``, ``arda`` -> ``AR``."""
-    words = [w for w in str(name or "").replace(".", " ").replace("_", " ").split() if w]
+    """Two letters for an avatar: ``Arda Kutlu`` -> ``AK``, ``arda`` -> ``AR``,
+    ``arda-3060\\kutlu`` -> ``KU``."""
+    words = [w for w in login_name(name).replace(".", " ").replace("_", " ").split() if w]
     if len(words) >= 2:
         return (words[0][0] + words[-1][0]).upper()
     return (words[0][:2] if words else "?").upper()
@@ -148,7 +155,7 @@ def assignable_people(engine: Engine) -> list[dict[str, Any]]:
         if pid and pid not in out:
             out[pid] = {
                 "id": pid,
-                "name": name or pid,
+                "name": login_name(name or pid),
                 "initials": (initials or initials_of(name or pid))[:3].upper(),
                 "type": kind or "user",
                 "active": active,
@@ -205,7 +212,7 @@ def assignees(engine: Engine) -> dict[str, list[dict[str, str]]]:
         if person is None:
             found = index.find(principal_id)
             name = str(found.body.get("name") or principal_id) if found else principal_id
-            person = {"name": name, "initials": initials_of(name)}
+            person = {"name": login_name(name), "initials": initials_of(name)}
         on.append({"id": principal_id, "name": person["name"], "initials": person["initials"]})
     return out
 

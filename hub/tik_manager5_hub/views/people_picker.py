@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -16,15 +16,59 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
 )
 
+from tik_manager5_hub import theme
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.task_status import avatar_pixmap
 
 __all__ = ["PeoplePicker"]
 
 PERSON_ROLE = Qt.ItemDataRole.UserRole + 7
+
+
+class _TickDelegate(QStyledItemDelegate):
+    """The themed box gets a tick when ticked and a dash when half ticked, so the state
+    reads from its mark, not only its fill."""
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        super().paint(painter, option, index)
+        value = index.data(Qt.ItemDataRole.CheckStateRole)
+        state = Qt.CheckState(value) if isinstance(value, int) else value  # Qt hands an int
+        if state not in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked):
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = opt.widget
+        style = widget.style() if widget is not None else None
+        if style is None:
+            return
+        box = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, widget)
+        if box.isEmpty():
+            return
+        c = QPointF(box.center()) + QPointF(0.5, 0.5)
+        r = min(box.width(), box.height()) / 2
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        palette = theme.current()
+        ticked = state == Qt.CheckState.Checked
+        pen = QPen(QColor(palette.on_accent if ticked else palette.accent), 2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        path = QPainterPath()
+        if ticked:
+            path.moveTo(c.x() - r * 0.5, c.y())
+            path.lineTo(c.x() - r * 0.12, c.y() + r * 0.4)
+            path.lineTo(c.x() + r * 0.55, c.y() - r * 0.42)
+        else:
+            path.moveTo(c.x() - r * 0.45, c.y())
+            path.lineTo(c.x() + r * 0.45, c.y())
+        painter.drawPath(path)
+        painter.restore()
 
 
 class PeoplePicker(QDialog):
@@ -40,7 +84,8 @@ class PeoplePicker(QDialog):
         parent=None,
     ):
         super().__init__(parent)
-        self.setWindowFlag(Qt.WindowType.Popup, True)
+        # Only Popup: added to a dialog's flags it makes a tool window with a title bar.
+        self.setWindowFlags(Qt.WindowType.Popup)
         self.setWindowTitle("Assign people")
         self.people = people
         self.tasks = tasks
@@ -64,6 +109,7 @@ class PeoplePicker(QDialog):
         layout.addWidget(self.search)
         self.list = QListWidget()
         set_role(self.list, "people")
+        self.list.setItemDelegate(_TickDelegate(self.list))
         self.list.setMinimumWidth(300)
         self.list.setMinimumHeight(min(360, 44 * max(3, len(people)) + 8))
         layout.addWidget(self.list, 1)
