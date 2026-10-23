@@ -394,6 +394,9 @@ def test_search_matches_help_words_in_any_order_and_case(qtbot, opened):
     assert "project/preview" in dialog.search_settings("CODEC video")
     assert not dialog.search_settings("codec banana")
     assert dialog.no_match.isVisibleTo(dialog)
+    assert dialog.stack.isHidden() and dialog.nav.isHidden()  # no stale page beside it
+    dialog.search_settings("codec")
+    assert not dialog.stack.isHidden() and not dialog.nav.isHidden()
 
 
 def test_clearing_the_search_shows_everything_and_keeps_the_page(qtbot, opened):

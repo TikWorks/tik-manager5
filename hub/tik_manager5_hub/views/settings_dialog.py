@@ -1192,12 +1192,16 @@ class SettingsDialog(QDialog):
         set_role(self.search, "filter")
         self.search.textChanged.connect(self.search_settings)
         nav_layout.addWidget(self.search)
-        nav_layout.addWidget(self.nav)
+        # Right under the field, where the eye is, with the list and the page hidden.
         self.no_match = QLabel("No settings match.")
         set_role(self.no_match, "muted")
         self.no_match.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.no_match.hide()
         nav_layout.addWidget(self.no_match)
+        nav_layout.addWidget(self.nav)
+        self.nothing = QWidget()  # takes the list's room while nothing matches
+        self.nothing.hide()
+        nav_layout.addWidget(self.nothing, 1)
         QShortcut(QKeySequence.StandardKey.Find, self, self._focus_search)
         self.search.installEventFilter(self)
         self.stack = QStackedWidget()
@@ -1553,7 +1557,11 @@ class SettingsDialog(QDialog):
                 child.setText(0, f"{label}  ({count})" if words and count else label)
                 group_shown = group_shown or not child.isHidden()
             group.setHidden(not group_shown)
-        self.no_match.setVisible(bool(words) and not found)
+        none = bool(words) and not found
+        self.no_match.setVisible(none)
+        self.nothing.setVisible(none)
+        self.nav.setVisible(not none)
+        self.stack.setVisible(not none)
         current = self.current_page()
         if words and found and current not in found:
             self.select_page(next(iter(found)))
