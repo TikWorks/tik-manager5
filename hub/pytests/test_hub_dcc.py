@@ -6,7 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QLabel, QMenu, QPushButton
 
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
@@ -115,9 +116,9 @@ def test_save_new_work_then_increment_then_publish(maya_window, dialogs, qtbot, 
     # The fix changed the scene, so it was saved as v003 and published from (TM5-106).
     assert "saved the scene as v003 to publish from" in " ".join(publish_window.result["details"])
     shown = [label.text() for label in window.details.findChildren(QLabel)]
-    assert "Work version v003" in shown
-    assert "Forbidden Nodes: passed" in shown
-    assert any(t.startswith("Turtle Nodes: failed, ignored: Turtle is stripped") for t in shown)
+    assert any(t.endswith("from work v003") for t in shown)
+    assert "Forbidden Nodes" in shown and "Turtle Nodes" in shown
+    assert any(t.startswith("ignored: Turtle is stripped") for t in shown)
 
 
 def test_export_selection_as_work(maya_window, dialogs):
@@ -199,7 +200,7 @@ def test_create_a_preview_and_play_it(maya_window, dialogs, monkeypatch):
     assert entries[0].text().startswith("Play ") and entries[0].isEnabled()
     entries[0].trigger()
     assert played == [version["preview_media"]]
-    window.details.findChild(QPushButton, "play_work_preview").click()
+    window.details.findChild(QPushButton, "play_preview").click()
     assert played[-1] == version["preview_media"]
 
     # A second run: both runs' menus stay usable (each is parented to the Previews menu).
@@ -290,8 +291,8 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     newest = window.works_panel.selected_version()
     assert newest["record"]["body"]["inputs"], newest
     _drop_deleted()
-    shown = [label.text() for label in window.details.findChildren(QLabel)]
-    assert any(t.startswith("model_Model_main v00") for t in shown), shown
+    uses = window.details.findChild(QPushButton, "dependencies")
+    assert uses is not None and uses.text().startswith("Uses "), newest
 
 
 def test_reference_following_live(maya_window, qtbot):
@@ -342,7 +343,7 @@ def test_work_from_publish_saves_a_new_work_version(maya_window, dialogs, qtbot)
     _drop_deleted()
     published = window.works_panel.selected_version()
     dialogs.answers = [{"into": "new", "name": "retake", "notes": "New cameras"}]
-    window.details.findChild(QPushButton, "work_from_publish").click()
+    window.details.findChild(QAction, "work_from_publish").trigger()
     window.settle()
     (dialog,) = dialogs.seen
     assert dialog.windowTitle() == "Work from Publish", dialog.problem.text()
@@ -357,13 +358,12 @@ def test_work_from_publish_saves_a_new_work_version(maya_window, dialogs, qtbot)
 
 
 def test_open_a_publish_read_only(maya_window, dialogs, qtbot):
-    from PySide6.QtWidgets import QPushButton
 
     window, info, runtime = maya_window
     window.reveal(info["layout_category_id"], info["layout_work_id"], tab=WorksPanel.PUBLISH)
     window.settle()
     _drop_deleted()
-    window.details.findChild(QPushButton, "open_read_only").click()
+    window.details.findChild(QAction, "open_read_only").trigger()
     window.settle()
     qtbot.waitUntil(lambda: "read-only" in window.dcc_bar.scene.text(), timeout=10000)
     assert window.dcc_bar.scene.text() == "read-only anim_Layout_main publish v001"
@@ -372,7 +372,6 @@ def test_open_a_publish_read_only(maya_window, dialogs, qtbot):
 
 
 def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
-    from PySide6.QtWidgets import QPushButton
 
     window, info, runtime = maya_window
     window.reveal(info["anim_category_id"], info["anim_work_id"])
@@ -385,7 +384,7 @@ def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
     window.settle()
     _drop_deleted()
     dialogs.answers = [None]  # the warning, declined: nothing comes in
-    window.details.findChild(QPushButton, "work_version_import").click()
+    _version_action(window, "Import...").trigger()
     window.settle()
     assert dialogs.seen[-1].windowTitle() == "Import a Work Version"
     assert (
@@ -393,7 +392,7 @@ def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):
     )
 
     dialogs.answers = [{}]
-    window.details.findChild(QPushButton, "work_version_import").click()
+    _version_action(window, "Import...").trigger()
     window.settle()
     log = runtime / "maya.log"
     qtbot.waitUntil(lambda: log.exists() and "anything import" in log.read_text(), timeout=10000)
@@ -761,3 +760,33 @@ def test_a_scene_change_refreshes_without_blocking_the_window(maya_window, qtbot
     release.set()
     qtbot.waitUntil(lambda: (window.dcc_state or {}).get("scene") == "after-save.ma", timeout=5000)
     window.api.raw = real_raw
+
+
+def test_work_version_menu_puts_import_reference_under_for_testing(maya_window):
+    window, info, _runtime = maya_window
+    window.reveal(info["hero_model_category_id"], info["hero_model_work_id"])
+    window.settle()
+    menu = window.build_version_menu(window.works_panel.selected_version())
+    sub = next(a.menu() for a in menu.actions() if a.text() == "For testing")
+    assert [a.text() for a in sub.actions()] == ["Import...", "Reference..."]
+    assert not any("unprotected" in a.text() for a in menu.actions())
+
+
+_KEEP: list = []
+
+
+def _version_action(window, text):
+    """The selected version's right-click entry ``text``, in the menu or one submenu."""
+    root = window.build_version_menu(window.works_panel.selected_version())
+    _KEEP.append(root)  # the action dies with its menu
+    for action in root.actions():
+        if action.text() == text:
+            return action
+    for menu in root.findChildren(QMenu):
+        try:
+            for action in menu.actions():
+                if action.text() == text:
+                    return action
+        except RuntimeError:  # a submenu Python owned, already gone
+            continue
+    raise AssertionError(f"no {text!r} in the version menu")

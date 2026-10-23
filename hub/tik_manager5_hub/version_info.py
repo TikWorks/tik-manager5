@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtWidgets import QDialog
 
 from tik_manager5_hub.api import HubError
+from tik_manager5_hub.views.details_panel import delivery_text, origin_text
 from tik_manager5_hub.views.dialogs import FormDialog
 from tik_manager5_hub.views.info_dialog import InfoDialog
 
@@ -26,7 +27,13 @@ class VersionInfoActions:
         if not title:
             number = str(record.get("number_text") or "")
             title = f"{work.get('label', '')} {number}".strip() if number else ""
-        dialog = InfoDialog(info, title, parent=self, dcc=str(work.get("dcc") or ""))
+        body = (record.get("record") or {}).get("body") or {}
+        came_from = delivery_text(body) or origin_text(
+            body, int(body.get("number") or 0), getattr(self.details, "version_numbers", {}) or {}
+        )
+        dialog = InfoDialog(
+            info, title, parent=self, dcc=str(work.get("dcc") or ""), came_from=came_from
+        )
         self.info_dialog = dialog
         dialog.exec()
         return dialog

@@ -890,6 +890,15 @@ class VersionActions:
         self.set_status(f"{version['number_text']} is live")
 
     def promote(self: MainWindow, version: dict[str, Any]) -> None:
+        """Promote a publish version, after asking: it reaches every scene that follows
+        PROMOTED."""
+        number = str(version.get("number_text") or "")
+        detail = "Works that follow PROMOTED will switch to it."
+        count = self.details.used_by_count if self.details._shown_id == version.get("id") else None
+        if count:
+            detail += f" {count} work{'s' if count != 1 else ''} use this publish."
+        if not confirm(self, "Promote", f"Promote {number}?", detail, action="Promote"):
+            return
         try:
             self.api.call("publish_versions.promote", publish_version_id=version["id"])
         except HubError as exc:
@@ -1221,9 +1230,12 @@ class VersionActions:
             if self.api.dcc and normalise_dcc(work.get("dcc")) == normalise_dcc(
                 self.api.dcc.get("name")
             ):
+                # TM4 allowed it; outside the dependency workflow, so tucked away (TM5-181).
+                testing = QMenu("For testing", menu)  # owned by the menu, not by Python
+                menu.addMenu(testing)
                 for mode in ("import", "reference"):
-                    menu.addAction(
-                        f"{mode.title()} (unprotected)...",
+                    testing.addAction(
+                        f"{mode.title()}...",
                         lambda m=mode: self.ingest_work_version(version, m),
                     ).setEnabled(not deleted)
             snapshot = menu.addAction("Publish Snapshot...", lambda: self.publish_snapshot(version))
@@ -1241,7 +1253,7 @@ class VersionActions:
                 menu.addAction("Reference", lambda: self.import_publish(version, True))
                 menu.addSeparator()
             if self.can_work_from_publish(version):
-                menu.addAction("Work from Publish...", lambda: self.work_from_publish(version))
+                menu.addAction("Create Work From...", lambda: self.work_from_publish(version))
                 menu.addAction("Open Read-only", lambda: self.open_read_only(version))
                 menu.addSeparator()
             live = menu.addAction(live_action_text(version), lambda: self.set_live(version))

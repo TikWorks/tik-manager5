@@ -4,7 +4,7 @@ the hub shows "1 issue" on the work version and lists it with Fix and Select."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QFrame, QLabel, QPushButton
 
 QUICK = '''
 from pathlib import Path
@@ -77,7 +77,8 @@ def test_a_save_shows_its_quick_check_issues_with_fix_and_select(quick_window, d
     assert ("1 issue", "warning", "warning_soft") in version["badges"]
 
     labels = [label.text() for label in window.details.findChildren(QLabel)]
-    assert "QUICK CHECKS · 1 ISSUE" in labels
+    row = window.details.findChild(QFrame, "notice:issues")
+    assert row.text_label.text() == "1 issue"
     assert "2 meshes have ngons. (|body, |head)" in labels
     select = window.details.findChild(QPushButton, "check_select:quick_ngons")
     fix = window.details.findChild(QPushButton, "check_fix:quick_ngons")

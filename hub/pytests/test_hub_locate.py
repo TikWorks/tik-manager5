@@ -8,6 +8,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QPushButton
 
 from tik_manager5_hub import locate as locate_module
+from tik_manager5_hub.views.details_parts import ElementInfo
 from tik_manager5_hub.views.works_panel import WorksPanel
 
 
@@ -112,7 +113,8 @@ def test_works_and_versions_open_and_copy(window, project, monkeypatch):
     _actions(menu)["Open folder"].trigger()
     assert os.path.normcase(opened[-1]) == os.path.normcase(os.path.dirname(element["abs_path"]))
 
-    button = window.details.findChild(QPushButton, "copy_element_path")
+    window.details.findChild(QPushButton, f"element_info:{element['role']}").click()
+    button = window.details.findChild(ElementInfo).findChild(QPushButton, "element_copy")
     assert button is not None and button.isEnabled()
     QGuiApplication.clipboard().setText("")
     button.click()

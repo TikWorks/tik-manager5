@@ -148,6 +148,24 @@ QLabel[role="publish-mode-tag"] {{ color: {surface}; background: {contrast}; bor
                                   border-radius: 4px;
                                   padding: 1px 6px; font-size: 11px; font-weight: 700;
                                   letter-spacing: 1px; }}
+QFrame[role="notice"] {{ background: {surface_alt}; border: 1px solid {border};
+                        border-radius: 8px; }}
+QFrame[role="notice-warning"] {{ background: {warning_soft}; border: 1px solid {warning_soft};
+                                border-radius: 8px; }}
+QFrame[role="notice-danger"] {{ background: {danger_soft}; border: 1px solid {danger_soft};
+                               border-radius: 8px; }}
+QFrame[role="element-card"] {{ background: {surface_alt}; border: 1px solid {border};
+                              border-radius: 8px; }}
+QFrame[role="popup"] {{ background: {hover}; border: 1px solid {border};
+                       border-radius: 8px; }}
+QLabel[role="strong"] {{ font-weight: 600; }}
+QLabel[role="avatar"] {{ color: {accent}; background: {accent_soft}; border-radius: 12px;
+                        font-size: 10px; font-weight: 700; }}
+QLabel[role="fold-title"] {{ font-weight: 600; }}
+QLabel[role="fold-muted"] {{ color: {muted}; font-size: 12px; }}
+QLabel[role="fold-live"] {{ color: {live}; font-size: 12px; }}
+QLabel[role="fold-warning"] {{ color: {warning}; font-size: 12px; }}
+QLabel[role="fold-danger"] {{ color: {danger}; font-size: 12px; }}
 QFrame[role="error"] {{ background: {danger_soft}; border: 1px solid {danger};
                        border-radius: 8px; }}
 QFrame[role="thumb"], QLabel[role="thumb"] {{ background: {thumb}; border-radius: 8px;
@@ -205,6 +223,21 @@ QPushButton[role="primary"] {{ background: {accent}; color: {on_accent}; border:
                               font-weight: 600; }}
 QPushButton[role="primary"]:hover {{ background: {accent}; }}
 QPushButton[role="primary"]:disabled {{ background: {accent_soft}; color: {muted}; }}
+QPushButton[role="primary-more"] {{ background: {accent}; color: {on_accent}; border: none;
+                                   border-left: 1px solid {on_accent}; padding: 5px 0; }}
+QPushButton[role="primary-more"]::menu-indicator {{ image: none; width: 0; }}
+QPushButton[role="primary-more"]:disabled {{ background: {accent_soft}; }}
+QPushButton[role="primary-publish"] {{ background: {contrast}; color: {surface}; border: none;
+                                      font-weight: 600; padding: 3px 10px; }}
+QPushButton[role="primary-publish"]:disabled {{ background: {contrast_soft}; color: {muted}; }}
+QPushButton[role="promote"] {{ color: {promoted}; border: 1px solid {promoted};
+                              background: {promoted_soft}; font-weight: 600; }}
+QPushButton[role="promote"]:disabled {{ color: {muted}; border-color: {border};
+                                       background: {surface_alt}; }}
+QPushButton[role="fold"] {{ background: transparent; border: none; border-radius: 0;
+                           border-top: 1px solid {border}; text-align: left; padding: 0; }}
+QPushButton[role="fold"]:hover {{ background: {hover}; }}
+QPushButton[role="small"]::menu-indicator {{ image: none; width: 0; }}
 QPushButton[role="danger"] {{ background: {danger}; color: white; border: none;
                              font-weight: 600; }}
 QPushButton[role="conflicts"] {{ background: transparent; border: none; color: {warning};
@@ -214,6 +247,15 @@ QPushButton[role="ghost"] {{ background: transparent; border: none; color: {mute
                             padding: 5px 10px; }}
 QPushButton[role="ghost"]:hover {{ color: {text}; background: {hover}; }}
 QPushButton[role="ghost"]::menu-indicator {{ image: none; width: 0; }}
+QPushButton[role="icon"] {{ background: transparent; border: none; padding: 0;
+                           min-width: 0; border-radius: 6px; }}
+QPushButton[role="icon"]:hover {{ background: {hover}; }}
+QPushButton[role="icon"]::menu-indicator {{ image: none; width: 0; }}
+QPushButton[role="small-menu"] {{ padding: 5px 10px; }}
+QPushButton[role="small-menu"]::menu-indicator {{ image: none; width: 0; }}
+QPushButton[role="link"] {{ background: transparent; border: none; color: {muted};
+                           text-align: left; padding: 2px 0; min-width: 0; }}
+QPushButton[role="link"]:hover {{ color: {text}; text-decoration: underline; }}
 QPushButton[role="updates"] {{ background: transparent; border: 1px solid {warning};
                               color: {warning}; padding: 4px 10px; }}
 QPushButton[role="updates"]:hover {{ background: {hover}; }}

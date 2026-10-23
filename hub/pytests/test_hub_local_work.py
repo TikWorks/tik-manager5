@@ -81,7 +81,7 @@ def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local,
     window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
     window.settle()
     card = window.details.findChild(QFrame, "local_state")
-    assert card is not None
+    assert card is not None and window.details.notices.indexOf(card) >= 0
     reason = card.findChild(type(card.children()[1]), "local_reason").text()
     assert "ws-anil" in reason and "not sent" in reason
     open_button = next(
