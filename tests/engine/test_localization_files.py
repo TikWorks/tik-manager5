@@ -265,6 +265,45 @@ def test_free_local_space_under_a_limit_keeps_the_recently_used(world):
     assert {i.reason for i in plan} == {"recently used; within the cache limit"}
 
 
+def test_free_local_space_on_ticked_paths_checks_only_those(world, monkeypatch):
+    """Removing a few ticked copies hashes and presence-checks only those (presence once
+    per work); a copy gone from disk is still forgotten, and a limit still plans them all."""
+    from tik_manager5.localization import files
+
+    anil, v1, v2 = world["anil"], world["v1"], world["v2"]
+    anil.make_available([v1.id, v2.id, world["published"].id])
+    area, db = anil.local_area(), anil.local.db()
+    published = world["published"]
+    element = area.path(published.body["elements"][0]["path"])
+    element.unlink()
+    hashed, presence = [], []
+    real_hash, real_presence = files._hash, anil.store.read_presence
+    monkeypatch.setattr(files, "_hash", lambda p: hashed.append(str(p)) or real_hash(p))
+    monkeypatch.setattr(
+        anil.store, "read_presence", lambda w: presence.append(w) or real_presence(w)
+    )
+    plan = anil.free_local_space()
+    assert len(presence) == 1
+    assert {i.record_id: i.action for i in plan} == {v1.id: "remove", v2.id: "remove"}
+    assert db.file(area.project_id, published.id) is None
+
+    hashed.clear()
+    presence.clear()
+    chosen = str(area.path(v1.body["scene_path"]))
+    removed = anil.free_local_space([chosen], dry_run=False)
+    assert [i.record_id for i in removed] == [v1.id]
+    assert len(hashed) == 2 and chosen in hashed
+    assert len(presence) == 1
+    assert area.path(v2.body["scene_path"]).exists()
+
+    hashed.clear()
+    removed = anil.free_local_space(
+        [str(area.path(v2.body["scene_path"]))], dry_run=False, limit_gb=0
+    )
+    assert [i.record_id for i in removed] == [v2.id]
+    assert len(hashed) == 2
+
+
 def test_verify_and_relink(world, tmp_path):
     anil, v1 = world["anil"], world["v1"]
     anil.make_available([v1.id])

@@ -125,29 +125,33 @@ def _same(a: Any, b: Any) -> bool:
 
 class _Annotations:
     """The annotations already in the store, by (target id, field): what the last import
-    wrote and what a new one must supersede. Read once, on first use."""
+    wrote and what a new one must supersede. ``records`` are the store's annotations, from
+    the scan ``_existing_index`` already made; the event log is read once, on first use."""
 
-    def __init__(self, store: StorePort):
+    def __init__(self, store: StorePort, records: list[Record]):
         self.store = store
-        self._by_target: dict[tuple[str, str], list[Record]] | None = None
+        self._by_target: dict[tuple[str, str], list[Record]] = {}
         self._positions: dict[str, tuple[str, int]] = {}
+        self._events_loaded = False
+        for record in records:
+            self.add(record)
 
     def _load(self) -> dict[tuple[str, str], list[Record]]:
-        if self._by_target is None:
-            self._positions = {
+        if not self._events_loaded:
+            positions = {
                 e.record_id: (e.actor, e.seq)
                 for e in self.store.read_events()
                 if e.type == "record.created" and e.record_id
             }
-            self._by_target = {}
-            for record in self.store.iter_records("annotation"):
-                self.add(record)
+            positions.update(self._positions)
+            self._positions = positions
+            self._events_loaded = True
         return self._by_target
 
     def add(self, record: Record, event: Any = None) -> None:
         if event is not None:
             self._positions[record.id] = (event.actor, event.seq)
-        if self._by_target is not None and record.parent_id:
+        if record.parent_id:
             key = (record.parent_id, str(record.body.get("field")))
             self._by_target.setdefault(key, []).append(record)
 
@@ -202,13 +206,18 @@ def _mirror_key(
     return key, None
 
 
-def _existing_index(store: StorePort) -> dict[str, Record]:
+def _existing_index(store: StorePort) -> tuple[dict[str, Record], list[Record]]:
+    """The imported records by TM4 import key, and every annotation in the store (TM5-made
+    ones too), from one scan."""
     index: dict[str, Record] = {}
+    annotations: list[Record] = []
     for record in store.iter_records():
+        if record.kind == "annotation":
+            annotations.append(record)
         key = (record.meta.get("tm4") or {}).get("key")
         if isinstance(key, str):
             index.setdefault(key, record)
-    return index
+    return index, annotations
 
 
 class TM4Importer:
@@ -269,9 +278,9 @@ class TM4Importer:
         With ``store``, records already imported into it are left out of ``counts``.
         """
         ops = self._build()
-        index = _existing_index(store) if store is not None else {}
+        index, found = _existing_index(store) if store is not None else ({}, [])
         existing = set(index)
-        annotations = _Annotations(store) if store is not None else None
+        annotations = _Annotations(store, found) if store is not None else None
         counts: Counter[str] = Counter()
         skipped = 0
         for op in ops:
@@ -315,9 +324,9 @@ class TM4Importer:
         total = len(ops)
         result = ImportResult()
         result.problems.extend(self.problems)
-        index = _existing_index(store)
+        index, found = _existing_index(store)
         existing_keys = set(index)
-        annotations = _Annotations(store)
+        annotations = _Annotations(store, found)
         host = socket.gethostname()
         claims_cache: dict[str, dict[int, Any]] = {}
 

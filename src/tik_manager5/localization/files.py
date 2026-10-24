@@ -446,15 +446,20 @@ def _work_of(engine: Engine, record: Record) -> str:
     return (publish.parent_id or "") if publish is not None else ""
 
 
-def _open_here(engine: Engine, record: Record) -> bool:
-    """A DCC on this machine has this version open (its presence note says so)."""
+def _open_here(engine: Engine, record: Record, presence: dict[str, list] | None = None) -> bool:
+    """A DCC on this machine has this version open (its presence note says so).
+    ``presence`` caches the notes by work id for one plan."""
     work_id = _work_of(engine, record)
     if not work_id:
         return False
-    try:
-        notes = engine.store.read_presence(work_id)
-    except Exception:  # noqa: BLE001 - presence is advisory: assume it may be open
-        return True
+    notes = presence.get(work_id) if presence is not None else None
+    if notes is None:
+        try:
+            notes = engine.store.read_presence(work_id)
+        except Exception:  # noqa: BLE001 - presence is advisory: assume it may be open
+            return True
+        if presence is not None:
+            presence[work_id] = notes
     for note in notes:
         if note.host != engine.ctx.host:
             continue
@@ -465,24 +470,32 @@ def _open_here(engine: Engine, record: Record) -> bool:
 
 
 def clean_plan(
-    engine: Engine, *, limit_gb: float | None = None, include_deleted_unsent: bool = False
+    engine: Engine,
+    *,
+    limit_gb: float | None = None,
+    include_deleted_unsent: bool = False,
+    only: set[str] | None = None,
 ) -> list[CleanItem]:
     """Free Local Space, planned: every local copy with what would happen to it and why.
     ``remove``: the studio holds the same bytes (both hashed), it is not changed since its
     send and not open here. With ``limit_gb`` only the least recently used are removed,
     until the area fits. A deleted, never-sent version is ``remove_lost`` only with
-    ``include_deleted_unsent``. Nothing is removed here."""
+    ``include_deleted_unsent``. With ``only`` (paths), the other copies are left out of the
+    plan (a copy gone from disk is still forgotten). Nothing is removed here."""
     area = engine.local.area()
     if area is None or not area.root.is_dir():
         return []
     db = engine.local.db()
     engine.refresh()
     items: list[CleanItem] = []
+    presence: dict[str, list] = {}
     for row in db.files(area.project_id):
         path = area.path(row.rel_path)
         if not path.exists():
             db.forget(area.project_id, row.record_id, row.role)
             db.forget_pull(area.project_id, row.record_id, row.role)
+            continue
+        if only is not None and str(path) not in only:
             continue
         record = engine.index.find(row.record_id)
         size = _size(path)
@@ -521,7 +534,7 @@ def clean_plan(
         ):
             item.reason = "saved again after it was sent: send it first"
             continue
-        if _open_here(engine, record):
+        if _open_here(engine, record, presence):
             item.reason = "open in an application on this machine"
             continue
         origin = engine.ctx.abs_path(row.rel_path)
@@ -560,8 +573,12 @@ def clean(
     area = engine.local.area()
     db = engine.local.db()
     removed = []
+    # Without a limit the copies not chosen do not matter: they are not hashed or checked.
     for item in clean_plan(
-        engine, limit_gb=limit_gb, include_deleted_unsent=include_deleted_unsent
+        engine,
+        limit_gb=limit_gb,
+        include_deleted_unsent=include_deleted_unsent,
+        only=chosen if limit_gb is None else None,
     ):
         if item.action == "keep" or (chosen is not None and item.path not in chosen):
             continue

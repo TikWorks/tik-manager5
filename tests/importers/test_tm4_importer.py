@@ -555,6 +555,58 @@ def test_reimport_keeps_a_tm5_change_until_tm4_changes(tmp_path):
     assert tm5.index.conflicts(bob, "label") == []
 
 
+def test_reimport_scans_the_store_once(tmp_path):
+    """plan and apply read the store's records in one scan each: the annotation mirror
+    uses the annotations that scan found."""
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    backend = MemoryBackend()
+    TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
+    ttask = root / "tikDatabase" / "Assets" / "Characters" / "Bob" / "Bob.ttask"
+    task = json.loads(ttask.read_text())
+    task.update(metadata_overrides={"fps": 25}, nice_name="Bobby")
+    ttask.write_text(json.dumps(task, indent=4))
+
+    class Counting(MemoryStore):
+        scans: list = []
+
+        def iter_records(self, kind=None):
+            self.scans.append(kind)
+            return super().iter_records(kind)
+
+    store = Counting("importer", backend)
+    plan = TM4Importer(root, commons=COMMONS).plan(store)
+    assert store.scans == [None]
+    result = TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    assert store.scans == [None, None]
+    assert plan.counts == result.created == {"annotation": 2}
+    assert TM4Importer(root, commons=COMMONS).apply(store, "arda").created == {}
+
+
+def test_annotation_mirror_sees_the_annotations_an_apply_writes():
+    """The mirror is built from the scan, so an annotation written during the same apply
+    must be added to it, also after the event log has been read."""
+    from tik_manager5.core.ids import new_id
+    from tik_manager5.core.records import Record
+    from tik_manager5.importers.tm4.importer import _Annotations
+
+    store = MemoryStore("importer")
+    mirror = _Annotations(store, [])
+    target = new_id()
+    assert mirror.last_imported(target, "fps") is None  # loads the (empty) event log
+    record = Record.new(
+        "annotation",
+        target,
+        "arda",
+        {"field": "fps", "value": 25},
+        {"tm4": {"key": "annotation:fps=25:task:Assets/Bob/Bob"}},
+    )
+    store.put_record(record)
+    mirror.add(record, store.append_event("record.created", record.id, {"kind": "annotation"}))
+    assert mirror.last_imported(target, "fps") == record
+    assert mirror.latest_ids(target, "fps") == [record.id]
+
+
 # --------------------------------------------------------------------------- messy import
 
 
