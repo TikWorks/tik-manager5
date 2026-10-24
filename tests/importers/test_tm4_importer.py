@@ -526,6 +526,48 @@ def test_reimport_applies_values_tm4_changed_back(tmp_path):
     assert values == [True, False, True]
 
 
+def test_reimport_clears_a_removed_metadata_override(tmp_path):
+    """An override TM4 no longer has is unset on re-import, so the record inherits again
+    as it does in TM4; putting it back sets it again."""
+    from tik_manager5.engine import Engine, Principal
+
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    structure = root / "tikDatabase" / "project_structure.json"
+    ttask = root / "tikDatabase" / "Assets" / "Characters" / "Bob" / "Bob.ttask"
+    store = MemoryStore("importer")
+
+    def set_override(overrides):
+        task = json.loads(ttask.read_text())
+        task["metadata_overrides"] = overrides
+        ttask.write_text(json.dumps(task, indent=4))
+
+    def effective(key):
+        bob = by_key(store)["task:Assets/Characters/Bob/Bob"].id
+        return Engine(store, root, Principal("reader")).metadata(bob).get(key)
+
+    TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    assert effective("fps") == 30
+    set_override({})
+    plan = TM4Importer(root, commons=COMMONS).plan(store)
+    result = TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    assert result.created == {"annotation": 1} == plan.counts
+    assert effective("fps") == 25  # the project root's, as in TM4
+    assert TM4Importer(root, commons=COMMONS).plan(store).counts == {}
+    assert TM4Importer(root, commons=COMMONS).apply(store, "arda").created == {}
+    set_override({"fps": 30})
+    assert TM4Importer(root, commons=COMMONS).apply(store, "arda").created == {"annotation": 1}
+    assert effective("fps") == 30
+
+    # A subproject's override that TM4 dropped: its tasks inherit the root's again.
+    assert effective("mode") == "asset"
+    data = json.loads(structure.read_text())
+    del data["subs"][0]["mode"]
+    structure.write_text(json.dumps(data, indent=4))
+    assert TM4Importer(root, commons=COMMONS).apply(store, "arda").created == {"annotation": 1}
+    assert effective("mode") == "global"
+
+
 def test_reimport_keeps_a_tm5_change_until_tm4_changes(tmp_path):
     """A label set in TM5 after the import survives a re-import while TM4's stays the same;
     a later TM4 change supersedes it (no conflict)."""
@@ -683,7 +725,7 @@ def test_run_import_writes_through_store_factory(tmp_path):
 
     def factory(root, actor):
         made["root"], made["actor"] = root, actor
-        made["store"] = MemoryStore(actor)
+        made.setdefault("store", MemoryStore(actor))
         return made["store"]
 
     out = io.StringIO()
@@ -700,6 +742,10 @@ def test_run_import_writes_through_store_factory(tmp_path):
     assert made["root"] == tmp_path / "meta" and made["actor"] == "arda"
     assert len(records(made["store"], "work_version")) == 6
     assert "work_version: 6" in out.getvalue()
+    # A dry run reads the injected store even though no metadata folder exists for it.
+    out = io.StringIO()
+    assert run_import([*args, "--dry-run"], store_factory=factory, out=out) == 2
+    assert "already imported, skipped:" in out.getvalue()
 
 
 def test_run_import_default_file_store(tmp_path):
@@ -717,6 +763,23 @@ def test_run_import_default_file_store(tmp_path):
     assert code in (0, 1)
     store = FileStore(meta, "check")
     assert any(True for _ in store.iter_records("work_version"))
+
+
+def test_run_import_dry_run_reads_the_existing_store(tmp_path):
+    """A dry run over an already-imported project plans against its store: nothing new,
+    exit code 2. A dry run on a fresh project creates no metadata root."""
+    import shutil
+
+    project = tmp_path / "proj"
+    shutil.copytree(CLEAN, project)
+    base = [str(project), "--database", str(COMMONS), "--principal", "arda"]
+    out = io.StringIO()
+    assert run_import([*base, "--dry-run"], out=out) == 0
+    assert not (project / ".tik").exists()
+    assert run_import(base, out=io.StringIO()) in (0, 1)
+    out = io.StringIO()
+    assert run_import([*base, "--dry-run"], out=out) == 2
+    assert "already imported, skipped:" in out.getvalue()
 
 
 def test_metadata_becomes_inherited_annotations(clean_import):
@@ -835,6 +898,79 @@ def test_localized_publish_with_unhashed_elements_can_be_sent(tmp_path):
     storage = engine.index.value(pv.id, "storage")
     assert storage["elements"] == {"source": hash_file(source)[0], "alembic": shas["alembic"]}
     assert "None" not in json.dumps(storage)
+
+
+@pytest.mark.parametrize("damage", ["none", "studio_differs", "copy_truncated"])
+def test_unhashed_publish_is_sent_against_the_local_package(tmp_path, monkeypatch, damage):
+    """A TM4 cache-only publish whose package is in this machine's local area: Send checks
+    the studio's copy against the local files (a different or truncated copy is refused,
+    live stays) and records the local files' hashes."""
+    from tik_manager5.engine import Engine, Principal
+    from tik_manager5.engine.publishing import hash_file
+    from tik_manager5.localization import send as send_mod
+
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    pub_path = root / BOB_MODEL_PUBS / "Bob_Model_main_v002.tpub"
+    pub = json.loads(pub_path.read_text())
+    pub.update(localized=True, localized_path="C:/Users/arda/tik_cache/Clean/publish/v002")
+    for element in pub["elements"]:
+        element["path"] = element["path"].replace("Bob_Model_main/", "Bob_Model_main/v002/")
+    pub_path.write_text(json.dumps(pub, indent=4))
+    studio = root / pub["path"] / "Bob_Model_main"
+    names = ("SOURCE_Bob_Model_main_v002.mb", "ALEMBIC_Bob_Model_main_v002.abc")
+    aside = tmp_path / "v002"
+    aside.mkdir()
+    for name in names:
+        (studio / name).rename(aside / name)
+
+    store = MemoryStore("importer")
+    TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    keyed = by_key(store)
+    publish_id = keyed[BOB_MODEL.replace("work:", "publish:")].id
+    (pv,) = [
+        r
+        for r in records(store, "publish_version")
+        if r.parent_id == publish_id and r.body["number"] == 2
+    ]
+    assert all(e["sha256"] is None for e in pv.body["elements"])
+    live = store.read_pointer(f"live/{publish_id}").value
+    engine = Engine(store, root, Principal("arda"), studio=None, local_files=tmp_path / "c")
+    rel_dir = pv.body["elements"][0]["path"].rsplit("/", 1)[0]
+    local = engine.local.area(pv).path(rel_dir)
+    local.parent.mkdir(parents=True)
+    shutil.copytree(aside, local)
+    if damage == "studio_differs":
+        (studio / "v002").mkdir()
+        (studio / "v002" / names[0]).write_bytes(b"partial")
+        (studio / "v002" / names[1]).write_bytes((aside / names[1]).read_bytes())
+    elif damage == "copy_truncated":
+        real = send_mod._copy_file
+
+        def truncate(src, dst, progress=None):
+            real(src, dst, progress)
+            dst.write_bytes(dst.read_bytes()[:3])
+
+        monkeypatch.setattr(send_mod, "_copy_file", truncate)
+
+    (result,) = engine.send([pv.id])
+    if damage == "none":
+        assert (result.ok, result.outcome) == (True, "sent"), result.message
+        storage = engine.index.value(pv.id, "storage")
+        assert storage["elements"] == {
+            "source": hash_file(local / names[0])[0],
+            "alembic": hash_file(local / names[1])[0],
+        }
+        return
+    assert not result.ok
+    assert ("different" if damage == "studio_differs" else "did not arrive intact") in (
+        result.message
+    )
+    assert store.read_pointer(f"live/{publish_id}").value == live
+    assert engine.index.value(pv.id, "storage") is None
+    if damage == "copy_truncated":
+        assert not (studio / "v002").exists()
+        assert not [p for p in studio.iterdir() if p.name.endswith(send_mod.TEMP_SUFFIX)]
 
 
 def test_package_check_skips_hashes_that_were_never_recorded(tmp_path):

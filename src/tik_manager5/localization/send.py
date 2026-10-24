@@ -202,6 +202,29 @@ def _authorize_send(engine: Engine, record: Record) -> None:
         engine.authorize("configure", record.id)
 
 
+def _place_over(temp: Path, target: Path) -> None:
+    """Put a verified temp copy over the studio's ``target``. A placement that fails puts
+    the studio's folder back where it was and removes the temp, so a failed send leaves
+    neither a missing scene nor a full-size hidden copy at the studio."""
+    from tik_manager5.store.fs import atomic
+
+    try:
+        if temp.is_dir():
+            old = _temp_beside(target)
+            os.rename(target, old)
+            try:
+                os.rename(temp, target)
+            except OSError:
+                os.rename(old, target)
+                raise
+            _remove(old)
+        else:
+            atomic.replace(temp, target)
+    except (OSError, TikError):
+        _remove(temp)
+        raise
+
+
 def send_version(engine: Engine, record_id: str, progress=None) -> SendResult:
     """Send one work version's file (a publish version's package, see
     ``tik_manager5.localization.publish``) from this machine to the studio."""
@@ -244,15 +267,7 @@ def send_version(engine: Engine, record_id: str, progress=None) -> SendResult:
                     "changes made on this machine"
                 )
             temp = copy_verified(local, target, sha, size, progress)
-            from tik_manager5.store.fs import atomic
-
-            if temp.is_dir():
-                old = _temp_beside(target)
-                os.rename(target, old)
-                os.rename(temp, target)
-                _remove(old)
-            else:
-                atomic.replace(temp, target)
+            _place_over(temp, target)
             outcome = "replaced"
         else:
             raise SendRefused(

@@ -64,16 +64,46 @@ def _copy_tree(src: Path, dst: Path, progress=None) -> None:
         _copy_file(child, out, progress)
 
 
+def _inside(rel_dir: str, path: str) -> str:
+    """An element's path inside its package folder (``""``: the folder itself)."""
+    prefix = rel_dir.rstrip("/") + "/"
+    return path[len(prefix) :] if path.startswith(prefix) else ""
+
+
+def _in_folder(folder: Path, inside: str) -> Path:
+    return folder.joinpath(*inside.split("/")) if inside else folder
+
+
+def _with_local_hashes(
+    source: Path, rel_dir: str, elements: Iterable[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The elements, each one inside the package without a recorded hash (a TM4 element
+    that was not on disk at import) given the ``sha256`` and ``size`` of its copy in
+    ``source``, so the copy that reaches the studio is checked against this machine's
+    package. The record is never changed."""
+    from tik_manager5.engine.publishing import hash_file
+
+    out: list[Mapping[str, Any]] = []
+    for element in elements:
+        inside = _inside(rel_dir, str(element.get("path") or ""))
+        if inside and element.get("sha256") is None and element.get("size") is None:
+            local = _in_folder(source, inside)
+            if local.exists():
+                sha, size = hash_file(local)
+                element = {**element, "sha256": sha, "size": size}
+        out.append(element)
+    return out
+
+
 def _check_elements(folder: Path, rel_dir: str, elements: Iterable[Mapping[str, Any]]) -> list[str]:
     """Problems with a package copy at ``folder`` against the elements' hashes."""
     from tik_manager5.engine.publishing import hash_file
 
     problems = []
-    prefix = rel_dir.rstrip("/") + "/"
     for element in elements:
         path = str(element.get("path") or "")
-        inside = path[len(prefix) :] if path.startswith(prefix) else ""
-        target = folder.joinpath(*inside.split("/")) if inside else folder
+        inside = _inside(rel_dir, path)
+        target = _in_folder(folder, inside)
         if not target.exists():
             problems.append(f"{element.get('role')}: {inside or path} did not arrive")
             continue
@@ -202,6 +232,8 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
         if not found.at_origin:
             raise SendRefused(f"{what} is not on this machine: {found.reason}")
     else:
+        # Unhashed elements are checked against this machine's copy, and recorded with it.
+        elements = _with_local_hashes(local, rel_dir, elements)
         deliver_package(
             engine,
             local,

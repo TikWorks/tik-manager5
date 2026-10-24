@@ -29,7 +29,9 @@ Annotations (deleted, status, label, metadata) mirror TM4's current value: a re-
 writes one only when TM4's value differs from the one the last import wrote, superseding
 what the store holds for that field, so a value TM4 changed back (deleted, restored,
 deleted again; fps 24, 25, 24) is applied again. A key already taken by an earlier import
-gets a ``#gen<n>`` suffix. A value changed only in TM5 is kept until TM4's changes.
+gets a ``#gen<n>`` suffix. A value changed only in TM5 is kept until TM4's changes. A
+metadata override TM4 no longer has is mirrored as ``None`` (unset), so the record
+inherits again, as it does in TM4.
 
 TM4's metadata (``fps``, ``resolution``, ``mode``... set on the project root and the
 subprojects in ``project_structure.json``, and a task's ``metadata_overrides``) becomes
@@ -180,6 +182,10 @@ class _Annotations:
         winner = self._resolve(records).winner if records else None
         return next((r for r in records if winner is not None and r.id == winner.id), None)
 
+    def fields(self, target_id: str, prefix: str) -> list[str]:
+        """The fields annotated on the target whose name starts with ``prefix``."""
+        return sorted(f for t, f in self._by_target if t == target_id and f.startswith(prefix))
+
     def latest_ids(self, target_id: str, fld: str) -> list[str]:
         """Every actor's latest annotation of the field: what a new value supersedes."""
         records = self._load().get((target_id, fld), [])
@@ -202,6 +208,38 @@ def _mirror_key(
     while key in index:
         key, n = f"{op.key}#gen{n}", n + 1
     return key, None
+
+
+def _metadata_clears(
+    targets: dict[str, tuple[set[str], str | None]],
+    index: dict[str, Record],
+    annotations: _Annotations,
+) -> list[_Op]:
+    """Mirror ops unsetting (value ``None``) each ``metadata.*`` field an earlier import
+    set on a target that TM4 no longer sets there, so it inherits again."""
+    ops: list[_Op] = []
+    for target_key, (emitted, source) in targets.items():
+        target = index.get(target_key)
+        if target is None:
+            continue
+        for fld in annotations.fields(target.id, md.FIELD_PREFIX):
+            if fld in emitted:
+                continue
+            last = annotations.last_imported(target.id, fld)
+            if last is None or last.body.get("value") is None:
+                continue
+            ops.append(
+                _Op(
+                    f"annotation:{fld}=none:{target_key}",
+                    "annotation",
+                    target_key,
+                    lambda ids, f=fld: {"field": f, "value": None},
+                    {"path": source},
+                    mirror=(target_key, fld, None),
+                    initial=False,
+                )
+            )
+    return ops
 
 
 def _existing_index(store: StorePort) -> tuple[dict[str, Record], list[Record]]:
@@ -248,6 +286,8 @@ class TM4Importer:
         self.commons = Path(commons) if commons else None
         self._model: TM4Project | None = None
         self._ops: list[_Op] | None = None
+        #: target key -> (metadata fields the build mirrors on it, its TM4 source)
+        self._metadata_targets: dict[str, tuple[set[str], str | None]] = {}
         self._problems: list[Problem] = []
 
     # ------------------------------------------------------------------ reading
@@ -261,7 +301,9 @@ class TM4Importer:
     def _build(self) -> list[_Op]:
         if self._ops is None:
             self._problems = []
-            self._ops = _Builder(self.model, self._problems).build()
+            builder = _Builder(self.model, self._problems)
+            self._ops = builder.build()
+            self._metadata_targets = builder.metadata_targets
         return self._ops
 
     @property
@@ -279,6 +321,8 @@ class TM4Importer:
         index, found = _existing_index(store) if store is not None else ({}, [])
         existing = set(index)
         annotations = _Annotations(store, found) if store is not None else None
+        if annotations is not None:
+            ops = ops + _metadata_clears(self._metadata_targets, index, annotations)
         counts: Counter[str] = Counter()
         skipped = 0
         for op in ops:
@@ -317,11 +361,12 @@ class TM4Importer:
         ``progress(done, total)`` is called after each planned record (written or skipped).
         """
         ops = self._build()
-        total = len(ops)
         result = ImportResult()
         result.problems.extend(self.problems)
         index, found = _existing_index(store)
         annotations = _Annotations(store, found)
+        ops = ops + _metadata_clears(self._metadata_targets, index, annotations)
+        total = len(ops)
         host = socket.gethostname()
         claims_cache: dict[str, dict[int, Any]] = {}
 
@@ -511,6 +556,8 @@ class _Builder:
         self.m = model
         self.problems = problems
         self.ops: list[_Op] = []
+        #: target key -> (the metadata fields mirrored on it, its TM4 source)
+        self.metadata_targets: dict[str, tuple[set[str], str | None]] = {}
         self.definitions = md.definitions_from_tm4({"tm4": model.settings})
         # Grouped once: filtering every publish version per work is works x publish versions.
         self.pvs_by_work: dict[str, list[PublishVersion]] = {}
@@ -566,10 +613,12 @@ class _Builder:
 
     def metadata(self, target_key: str, values: dict[str, Any], source: str | None) -> None:
         """One ``metadata.<key>`` annotation per TM4 metadata value set on the target."""
+        emitted, _source = self.metadata_targets.setdefault(target_key, (set(), source))
         for key, value in values.items():
             if key in _NOT_METADATA or value is None:
                 continue
             try:
+                emitted.add(md.field_for(key))  # an invalid value keeps the imported one
                 value = md.check_value(key, value, self.definitions)
             except md.InvalidMetadata as exc:
                 self.problems.append(
