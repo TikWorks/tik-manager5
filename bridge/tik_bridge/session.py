@@ -1377,15 +1377,11 @@ class Session:
         task's). Empty when it cannot be read: metadata never blocks an action."""
         return self._metadata_args(record_id)["metadata"]
 
-    def metadata_from(self, record_id: str) -> dict:
-        """Which record set each metadata key a record sees (``{"start_frame": "SH010"}``),
-        for the settings' sources (TM5-169). Empty when it cannot be read."""
-        return self._metadata_args(record_id)["metadata_from"]
-
     def _metadata_args(self, record_id: str) -> dict:
         """``metadata`` and ``metadata_from`` of a record for a plugin context, from one
-        resolve (each resolve reads every event log on the share). Each is empty when it
-        cannot be read."""
+        resolve (each resolve reads every event log on the share). ``metadata_from`` names
+        the record that set each key (``{"start_frame": "SH010"}``), for the settings'
+        sources (TM5-169). Each is empty when it cannot be read."""
         try:
             resolved = self.engine.metadata(record_id)
         except Exception as exc:
