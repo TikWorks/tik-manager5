@@ -81,6 +81,8 @@ SOURCES = (
 
 
 def add_source(sources: dict[str, list[str]], input_id: Any, source: str) -> None:
+    if source not in SOURCES:
+        raise ValueError(f"source must be one of {', '.join(SOURCES)}")
     if not isinstance(input_id, str) or not input_id:
         return
     found = sources.setdefault(input_id, [])

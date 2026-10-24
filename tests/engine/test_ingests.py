@@ -15,6 +15,7 @@ import pytest
 from tik_manager5.core.annotations import input_field
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.ingests import SOURCES, add_source
 from tik_manager5.engine.protect import unprotect
 from tik_manager5.plugins.api import ExtractedElement
 
@@ -378,3 +379,14 @@ def test_dependency_problems_for_a_headless_run(engine, shot, assets, tmp_path):
     (tmp_path / rig.body["elements"][0]["path"]).unlink()
     (problem,) = dependency_problems(engine, anim.id)
     assert problem.startswith("dependency file missing: ")
+
+
+def test_add_source_takes_only_the_known_sources():
+    sources: dict[str, list[str]] = {}
+    for source in SOURCES:
+        add_source(sources, "abc", source)
+    assert sources == {"abc": list(SOURCES)}
+    with pytest.raises(ValueError):
+        add_source({}, "abc", "stmap")
+    with pytest.raises(ValueError):
+        add_source({}, "", "stmap")

@@ -34,8 +34,6 @@ from typing import Any
 from tik_manager5.core.dccs import display_name
 
 __all__ = [
-    "ACTIONS",
-    "CHECKS",
     "Finding",
     "VersionSpec",
     "expected_ranges",
@@ -44,10 +42,7 @@ __all__ = [
     "version_numbers",
 ]
 
-#: What a pre-flight runs before.
-ACTIONS = ("save", "increment", "ingest", "new_work", "open", "publish")
-#: The checks, and what the ``checks`` settings may say for each.
-CHECKS = ("fps", "frame_range", "dcc_version")
+#: What the ``checks`` settings may say for each check.
 POLICIES = ("warn", "block", "off")
 FPS_TOLERANCE = 1e-3
 FRAME_TOLERANCE = 1e-6

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import os
 
 import pytest
 
+from tik_manager5.core import settings
 from tik_manager5.core.records import Record
 from tik_manager5.engine import publishing
 from tik_manager5.engine import stable_paths as sp
@@ -218,7 +218,9 @@ def test_branches_for_is_strict():
     assert sp.branches_for("live") == ("live",)
     assert sp.branches_for("live_promoted") == ("live", "promoted")
     assert sp.branches_for("none") == () and sp.branches_for("False") == ()
-    assert json.loads(json.dumps(sp.MODES)) == ["none", "live", "live_promoted"]
+    # The setting offers exactly the modes this module knows, and each but "none" has branches.
+    assert settings.section("publish").key("stable_paths").choices == sp.MODES
+    assert all(sp.branches_for(mode) or mode == "none" for mode in sp.MODES)
 
 
 def _protected_roots(monkeypatch):
