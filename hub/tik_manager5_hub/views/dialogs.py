@@ -135,6 +135,8 @@ class FormDialog(QDialog):
         self._buttons = buttons
         #: The ``add_choice_button`` key that closed the dialog; None for the main button.
         self.choice: str | None = None
+        #: The ``add_choice_button`` buttons, held while ``apply`` runs in the background.
+        self._choice_buttons: list[QPushButton] = []
 
     def add_choice_button(self, key: str, label: str, *, danger: bool = False) -> QPushButton:
         """Another way to close the dialog, left of Cancel: it accepts without ``apply``
@@ -144,10 +146,13 @@ class FormDialog(QDialog):
         set_role(button, "danger" if danger else "ghost")
 
         def chosen() -> None:
+            if not self.cancel_button.isEnabled():  # busy, as in reject()
+                return
             self.choice = key
             self.accept()
 
         button.clicked.connect(chosen)
+        self._choice_buttons.append(button)
         self._buttons.insertWidget(self._buttons.indexOf(self.cancel_button), button)
         return button
 
@@ -383,6 +388,8 @@ class FormDialog(QDialog):
         label = self.ok_button.text()
         self.ok_button.setText(self.busy_text)
         self.cancel_button.setEnabled(False)
+        for button in self._choice_buttons:
+            button.setEnabled(False)
         for widget in [*self.fields.values(), *self._extras]:
             widget.setEnabled(False)
         self._running = True
@@ -399,6 +406,8 @@ class FormDialog(QDialog):
             self._running = False
             self.ok_button.setText(label)
             self.cancel_button.setEnabled(True)
+            for button in self._choice_buttons:
+                button.setEnabled(True)
             for widget in [*self.fields.values(), *self._extras]:
                 widget.setEnabled(True)
             self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))

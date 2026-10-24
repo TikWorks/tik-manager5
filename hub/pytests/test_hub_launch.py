@@ -233,6 +233,20 @@ def test_profile_text_round_trips():
     assert profile_summary({}) == "Environment..."
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_arguments_with_quotes_round_trip(platform, monkeypatch):
+    monkeypatch.setattr(sys, "platform", platform)
+    for args in (
+        ["-c", "print('x')"],
+        ["-c", "it's"],
+        ["-command", 'python("import tik")'],
+        ["a\"b'c", ""],
+        ["#x", "a#b"],
+        ["-script", r"C:\My Tools\boot.mel"],
+    ):
+        assert parse_args(args_text(args)) == args
+
+
 def test_the_launch_profiles_settings_page(qtbot, opened):
     from tik_manager5_hub.views.settings_dialog import SettingsDialog
 

@@ -89,7 +89,15 @@ def args_text(args: list[str]) -> str:
     """The text :func:`parse_args` reads back as ``args``."""
     if not sys.platform.startswith("win"):
         return " ".join(shlex.quote(a) for a in args or [])
-    return " ".join(f'"{a}"' if not a or any(c.isspace() for c in a) else a for a in args or [])
+    return " ".join(_win_quote(a) for a in args or [])
+
+
+def _win_quote(arg: str) -> str:
+    """``arg`` as one Windows word for :func:`parse_args`, where a backslash is no escape: a
+    double quote inside closes the quoted part, adds a single-quoted ``"`` and reopens."""
+    if arg and not any(c.isspace() or c in "\"'#" for c in arg):
+        return arg
+    return '"' + arg.replace('"', '"\'"\'"') + '"'
 
 
 def profile_summary(value: dict[str, Any]) -> str:
