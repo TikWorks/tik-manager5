@@ -20,6 +20,7 @@ Python 3.9 syntax: this runs inside DCCs.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import logging
 import traceback
@@ -220,7 +221,9 @@ def _registry(session, refresh: bool = False):
     return cached[1]
 
 
-def _context(session, info, scene=None) -> ExtensionContext:
+def _context(session, info, scene=None, metadata=None, layers=None) -> ExtensionContext:
+    """``scene``, ``metadata`` and ``layers`` (the plugin settings' layers) are read from
+    ``session`` when not given: a listing reads them once for all of its extensions."""
     from tik_manager5.plugins.settings import defaults_from_schema, resolve_settings
 
     if scene is None:
@@ -232,13 +235,19 @@ def _context(session, info, scene=None) -> ExtensionContext:
         scene = dataclasses.asdict(ctx) if ctx is not None else {}
     plugin = info.plugin()
     schema = plugin.settings_schema()
-    layers = [(scope, values.get(info.name)) for scope, values in session.plugin_layers()]
-    settings = resolve_settings(defaults_from_schema(schema), schema, layers).values
+    if layers is None:
+        layers = session.plugin_layers()
+    own = [(scope, values.get(info.name)) for scope, values in layers]
+    settings = resolve_settings(defaults_from_schema(schema), schema, own).values
+    if metadata is None:
+        metadata = session.metadata(scene["work_id"]) if scene else {}
+    else:
+        metadata = copy.deepcopy(metadata)  # each extension's own, as when read for it
     return ExtensionContext(
         dcc=session.handler,
         session=session,
         scene=scene or None,
-        metadata=session.metadata(scene["work_id"]) if scene else {},
+        metadata=metadata,
         settings=settings,
         project_root=session.engine.project_root,
     )
@@ -263,16 +272,20 @@ def list_extensions(session, refresh: bool = False) -> Dict[str, Any]:
     caps = _caps(session)
     dcc = session.handler.name
     scene = None
+    metadata = None
+    layers = None
     out = []
     for info in registry.plugins("extension", dcc):
         plugin = info.plugin
         if not set(getattr(plugin, "needs_capabilities", ()) or ()) <= caps:
             continue  # the DCC cannot do it: not offered at all
         if scene is None:
-            ctx = _context(session, info)
+            layers = session.plugin_layers()
+            ctx = _context(session, info, layers=layers)
             scene = ctx.scene or {}
+            metadata = copy.deepcopy(ctx.metadata)  # before available() can change it
         else:
-            ctx = _context(session, info, scene)
+            ctx = _context(session, info, scene, metadata, layers)
         instance = plugin()
         try:
             reason = instance.available(ctx) or ""

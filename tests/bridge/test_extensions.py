@@ -173,6 +173,57 @@ def test_the_tools_menu_lists_builtin_and_studio_tools_for_this_dcc(project, stu
     assert not {e["name"]: e for e in plain["extensions"]}["apply_project_settings"]["enabled"]
 
 
+TOUCHY_TOOLS = """
+from tik_manager5.plugins import Extension
+
+
+def touch(context):
+    seen = "touched" in context.metadata or context.metadata["look"]["seen"]
+    context.metadata["touched"] = True
+    context.metadata["look"]["seen"] = True
+    return "saw another tool's change" if seen else ""
+
+
+class TouchyOne(Extension):
+    name = "touchy_one"
+    label = "Touchy One"
+    dcc = "maya"
+    available = staticmethod(touch)
+
+    def run(self, context):
+        return "ok"
+
+
+class TouchyTwo(TouchyOne):
+    name = "touchy_two"
+    label = "Touchy Two"
+"""
+
+
+def test_the_tools_menu_reads_the_scene_metadata_and_settings_once(project, studio, monkeypatch):
+    """One listing reads the open work's metadata and the plugin settings once for all of
+    its tools, and each tool still gets a metadata of its own to change."""
+    (studio / "plugins" / "maya" / "extension" / "touchy.py").write_text(TOUCHY_TOOLS)
+    session = _session(project, ToolHandler())
+    assert session.new_work(project["category"].id, "main").ok
+    project["engine"].set_metadata(project["shot"].id, "look", {"grade": "warm", "seen": False})
+    project["engine"].set_setting("plugins", "count_nodes", {"suffix": "joints"})
+    calls = {"metadata": 0, "plugin_layers": 0}
+    for name in calls:
+        real = getattr(session, name)
+
+        def counted(*args, _name=name, _real=real):
+            calls[_name] += 1
+            return _real(*args)
+
+        monkeypatch.setattr(session, name, counted)
+    listed = extensions.list_extensions(session)
+    rows = {e["name"]: e for e in listed["extensions"]}
+    assert len(rows) > 3 and calls == {"metadata": 1, "plugin_layers": 1}
+    assert rows["touchy_one"]["enabled"] and rows["touchy_two"]["enabled"]
+    assert rows["set_fps"]["enabled"] and rows["count_nodes"]["enabled"]
+
+
 def test_apply_project_settings_previews_then_sets_handles_and_rolls(project):
     handler = ToolHandler()
     session = _session(project, handler)

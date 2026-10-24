@@ -108,6 +108,16 @@ def accept_key(key: str) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
+def _unmask(payload: bytes, mask: bytes) -> bytes:
+    """``payload`` XORed with the repeating 4-byte ``mask`` (RFC 6455 5.3; masking and
+    unmasking are the same), the whole buffer at once rather than byte by byte."""
+    size = len(payload)
+    if not size:
+        return b""
+    key = (mask * (size // 4 + 1))[:size]
+    return (int.from_bytes(payload, "big") ^ int.from_bytes(key, "big")).to_bytes(size, "big")
+
+
 def encode_frame(opcode: int, payload: bytes, mask: Optional[bytes] = None) -> bytes:
     """One final frame. Servers send unmasked frames; a client passes ``mask``."""
     head = bytearray([0x80 | opcode])
@@ -123,7 +133,7 @@ def encode_frame(opcode: int, payload: bytes, mask: Optional[bytes] = None) -> b
         head += struct.pack("!Q", size)
     if mask:
         head += mask
-        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        payload = _unmask(payload, mask)
     return bytes(head) + payload
 
 
@@ -154,7 +164,7 @@ def read_frame(sock: socket.socket, require_mask: bool = True):
     mask = _recv_exact(sock, 4) if masked else b""
     payload = _recv_exact(sock, size)
     if masked:
-        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        payload = _unmask(payload, mask)
     return fin, opcode, payload
 
 

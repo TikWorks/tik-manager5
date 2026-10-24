@@ -387,6 +387,42 @@ def test_new_version_and_publish_open_the_hubs_own_dialog(project, handler, monk
     assert len(hubs.started) == 2
 
 
+def test_shelf_actions_open_the_project_once_and_still_see_other_writes(
+    project, handler, monkeypatch
+):
+    """Each New Version / Publish Scene click reads the scene's project from the engine
+    the first click opened (a full read of the share once per DCC session), and that
+    engine's refresh still sees work versions written elsewhere since."""
+    from tik_bridge import hub_attach
+
+    opened = []
+    real_open = hub_attach.open_engine
+
+    def counting_open(root, *args, **kwargs):
+        opened.append(root)
+        return real_open(root, *args, **kwargs)
+
+    monkeypatch.setattr(hub_attach, "open_engine", counting_open)
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    attach = hub_attach.HubAttach(
+        lambda: handler,
+        "Maya 2023 or newer",
+        call_in_main=lambda fn: fn(),
+        tell=print,
+        flash=lambda m: None,
+        ask_notes=lambda title, button: None,
+        has_ui=lambda: False,
+    )
+    other = Session(project["engine"], handler)  # another engine: the hub, another machine
+    assert other.new_work(project["category"].id, "main", "first").ok
+    first = attach.run_action("increment_version", "a")
+    assert first.ok and first.work_version.body["number"] == 2
+    assert other.increment_version("b").ok  # v003, which the attach's engine has not seen
+    second = attach.run_action("increment_version", "c")
+    assert second.ok and second.work_version.body["number"] == 4
+    assert opened == [str(project["root"])]
+
+
 def test_runtime_folders_of_dead_dccs_are_pruned(tmp_path, handler, monkeypatch):
     import os
     import subprocess

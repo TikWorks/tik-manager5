@@ -139,6 +139,25 @@ def test_ping_is_answered(link):
     sock.close()
 
 
+@pytest.mark.parametrize("size", [0, 1, 3, 4, 5, 125, 126, 65535, 65536, 1 << 20])
+def test_masking_matches_rfc_6455_byte_by_byte(size):
+    payload, mask = os.urandom(size), os.urandom(4)
+    masked = photoshop_link._unmask(payload, mask)
+    assert masked == bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    assert photoshop_link._unmask(masked, mask) == payload
+    left, right = socket.socketpair()
+    try:
+        sender = threading.Thread(
+            target=left.sendall, args=(photoshop_link.encode_frame(0x2, payload, mask=mask),)
+        )
+        sender.start()
+        assert photoshop_link.read_frame(right) == (True, 0x2, payload)
+        sender.join()
+    finally:
+        left.close()
+        right.close()
+
+
 def test_a_lost_panel_fails_the_waiting_call(link):
     sock, _status, _ = handshake(link.port, link.token)
     assert link.wait_connected(5)

@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from tik_bridge import session as _session
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
@@ -130,6 +130,9 @@ class HubAttach:
         self.started = None
         self.hub = None
         self.dialog = None
+        # project root -> its Engine, opened (a full read of the project) once per DCC
+        # session; each action's ``refresh`` catches it up with other machines' writes
+        self._engines: Dict[str, Any] = {}
 
     # -- the sidecar and the hub ---------------------------------------------------------
 
@@ -255,8 +258,12 @@ class HubAttach:
         root = self.project_root()
         if not root:
             return None
+        key = os.path.normcase(os.path.abspath(root))
         try:
-            return Session(open_engine(root), self.handler_factory())
+            engine = self._engines.get(key)
+            if engine is None:  # only an engine that opened is kept: a failure retries
+                engine = self._engines[key] = open_engine(root)
+            return Session(engine, self.handler_factory())
         except EngineUnavailable as exc:
             self.tell(str(exc))
             return None
