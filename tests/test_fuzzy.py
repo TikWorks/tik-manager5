@@ -22,3 +22,11 @@ def test_every_word_must_match_some_field():
     assert best_rank("hero anil", ["hero_model_main", "Maya", "anil"]) == PREFIX
     assert best_rank("hero nuke", ["hero_model_main", "Maya", "anil"]) is None
     assert best_rank("mod rig", ["model_rig"]) == WORD_PREFIX
+
+
+def test_non_ascii_letters_count_as_letters():
+    assert best_rank("ğöl", ["lamp"]) is None
+    assert best_rank("çk", ["kale"]) is None
+    assert best_rank("ödev", ["proje_ödev"]) == WORD_PREFIX
+    assert best_rank("çk", ["çok"]) == SUBSEQUENCE
+    assert best_rank("шот", ["сцена_шот"]) == WORD_PREFIX

@@ -402,6 +402,87 @@ def test_cache_files_differ_per_project_and_actor(tmp_path):
     assert a.name.startswith("show-") and a.suffix == ".sqlite"
 
 
+def test_engines_with_different_cache_schemas_never_share_a_cache_file(tmp_path, monkeypatch):
+    """A hub and a DCC on one workstation share an actor; after an update they may run
+    different cache schemas. Neither may delete the file the other still has open."""
+    import threading
+
+    import tik_manager5.cache.local as local
+    from tik_manager5.cache import LocalCache
+    from tik_manager5.cache.location import cache_file
+    from tik_manager5.store.memory import MemoryStore
+
+    old = local.CACHE_SCHEMA_VERSION
+    path_a = cache_file(tmp_path, "/mnt/a/show", "arda@ws1")
+    assert path_a.name.endswith(f"-v{old}.sqlite")
+    a = LocalCache(path_a, MemoryStore("arda@ws1"))
+    a.refresh()
+    monkeypatch.setattr(local, "CACHE_SCHEMA_VERSION", old + 1)
+    path_b = cache_file(tmp_path, "/mnt/a/show", "arda@ws1")
+    assert path_b != path_a
+    b = LocalCache(path_b, MemoryStore("arda@ws1"))
+    b.refresh()
+    assert path_a.is_file()
+
+    seen = []
+
+    def read_version():
+        seen.extend(a._conn().execute("SELECT version FROM schema_version").fetchall())
+
+    thread = threading.Thread(target=read_version)
+    thread.start()
+    thread.join()
+    assert seen == [(old,)]
+    a.refresh()
+    a.close()
+    b.close()
+
+
+def test_opening_a_project_removes_cache_files_of_older_schemas(tmp_path):
+    """A version bump starts a new cache file; the old ones (and the unversioned file from
+    before versioned names) go when the project opens, unless a process still has one open.
+    A newer engine's file stays: the hub may already run the next version."""
+    import sqlite3
+
+    from tik_manager5.cache.local import CACHE_SCHEMA_VERSION
+    from tik_manager5.cache.location import cache_file
+    from tik_manager5.sidecar.api import SidecarApi
+    from tik_manager5.store.memory import MemoryStore
+
+    root = tmp_path / "show"
+    root.mkdir()
+    caches = tmp_path / "caches"
+    caches.mkdir()
+    current = cache_file(caches, root, "arda@ws1")
+    prefix = current.name[: -len(f"-v{CACHE_SCHEMA_VERSION}.sqlite")]
+    legacy = caches / f"{prefix}.sqlite"
+    older = caches / f"{prefix}-v{CACHE_SCHEMA_VERSION - 1}.sqlite"
+    in_use = caches / f"{prefix}-v{CACHE_SCHEMA_VERSION - 2}.sqlite"
+    newer = caches / f"{prefix}-v{CACHE_SCHEMA_VERSION + 1}.sqlite"
+    other = caches / "show-0123456789abcdef-v1.sqlite"
+    for path in (older, newer, other):
+        path.write_bytes(b"")
+    held = sqlite3.connect(str(in_use), isolation_level=None)
+    held.execute("PRAGMA journal_mode=WAL")
+    held.execute("CREATE TABLE t (x)")
+    # A process that crashed with the legacy file open left its -wal and -shm behind.
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(legacy) + suffix).write_bytes(Path(str(in_use) + suffix).read_bytes())
+
+    cache = SidecarApi(ARDA, host="ws1", cache_dir=caches)._cache_for(
+        root, "arda@ws1", MemoryStore("arda@ws1")
+    )
+    try:
+        assert cache is not None
+        names = {p.name for p in caches.iterdir()}
+        assert legacy.name not in names and older.name not in names
+        assert not any(n.startswith(legacy.name + "-") for n in names)
+        assert {current.name, newer.name, other.name, in_use.name} <= names
+    finally:
+        cache.close()
+        held.close()
+
+
 def test_publish_versions_dependencies(api, opened):
     c = opened["call"]
     work_id = opened["work"]["id"]

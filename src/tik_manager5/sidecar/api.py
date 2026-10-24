@@ -401,11 +401,12 @@ class SidecarApi:
         if self.cache_dir is None:
             return None
         from tik_manager5.cache import LocalCache
-        from tik_manager5.cache.location import cache_file
+        from tik_manager5.cache.location import cache_file, remove_stale_caches
 
         path = cache_file(self.cache_dir, root, actor)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
+            remove_stale_caches(path)
             return LocalCache(path, store, snapshots=True)
         except (OSError, sqlite3.Error) as exc:
             LOG.warning("no local cache for %s (%s); indexing in memory", root, exc)
