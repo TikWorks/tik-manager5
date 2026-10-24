@@ -164,7 +164,6 @@ class StudioPage(_Page):
         except HubError as exc:
             self.dialog.show_problem(f"Could not read the commons: {exc.message}")
             return False
-        self.last_import = dialog
         if not dialog.exec():
             return False
         self.dialog.reload("studio/studio")
