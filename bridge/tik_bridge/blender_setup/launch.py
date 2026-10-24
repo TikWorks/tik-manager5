@@ -25,7 +25,6 @@ from tik_bridge.hub_attach import HubAttach
 __all__ = [
     "ATTACH",
     "call_in_main",
-    "host",
     "notify",
     "scene_replaced",
     "pump",
@@ -118,10 +117,6 @@ ATTACH = _Attach(
     ask_notes=_ask_notes,
     has_ui=_has_ui,
 )
-
-
-def host():
-    return ATTACH.host()
 
 
 def notify() -> None:

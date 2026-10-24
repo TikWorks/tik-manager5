@@ -454,7 +454,7 @@ def test_host_starts_the_timer_and_new_version_runs(bpy, monkeypatch, project):
     assert level == "INFO" and "v002" in message
     started = object()
     monkeypatch.setattr(launch.HubAttach, "host", lambda self: started)
-    assert launch.host() is started
+    assert launch.ATTACH.host() is started
     assert bpy.app.timers.is_registered(launch.pump)
     BlenderHandler().save_as("/tmp/elsewhere.blend")
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: None)

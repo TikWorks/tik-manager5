@@ -24,7 +24,7 @@ Python 3.9 syntax. Nothing here imports ``pymxs`` at module level.
 from __future__ import annotations
 
 import os
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
@@ -34,7 +34,6 @@ __all__ = [
     "install",
     "launcher_text",
     "startup_text",
-    "uninstall",
     "user_scripts_dir",
 ]
 
@@ -96,16 +95,3 @@ def install(
     with open(startup, "w") as handle:
         handle.write(startup_text(launcher))
     return launcher, startup
-
-
-def uninstall(scripts_dir: str) -> List[str]:
-    """Remove what :func:`install` wrote; return the files removed."""
-    removed = []
-    for path in (
-        os.path.join(scripts_dir, "startup", STARTUP_FILE),
-        os.path.join(scripts_dir, LAUNCHER_FILE),
-    ):
-        if os.path.isfile(path):
-            os.remove(path)
-            removed.append(path)
-    return removed
