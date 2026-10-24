@@ -462,10 +462,11 @@ class Localizer:
         from tik_manager5.localization.actions import sync_requests, unsent_versions
 
         engine = self.engine
+        engine.refresh()  # once for both lists below: each refresh reads the share
         index = engine.index
         counts: dict[str, int] = {}
         mine_here = []
-        for record in unsent_versions(engine):
+        for record in unsent_versions(engine, refresh=False):
             for ancestor in index.lineage(record.id)[1:]:
                 counts[ancestor] = counts.get(ancestor, 0) + 1
             if record.host == engine.ctx.host and owner_of(record) == engine.principal.id:
@@ -475,7 +476,7 @@ class Localizer:
             "mine_here": mine_here,
             "summary": self.unsent_summary([index.find(i) for i in mine_here]),
             "jobs": self.jobs_summary(),
-            "requests": sync_requests(engine, engine.principal.id),
+            "requests": sync_requests(engine, engine.principal.id, refresh=False),
             "hubs": self.hubs_open(),
             "effective": self.effective().to_dict(),
         }

@@ -23,7 +23,14 @@ from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.errors import TikError
 from tik_manager5.localization.locate import version_rel_path
-from tik_manager5.localization.send import _hash, _remove, _temp_beside, copy_verified
+from tik_manager5.localization.send import (
+    SendRefused,
+    _hash,
+    _remove,
+    _temp_beside,
+    copy_checked,
+    copy_verified,
+)
 from tik_manager5.localization.storage import body_storage, owner_of, storage_annotation
 
 if TYPE_CHECKING:
@@ -90,6 +97,12 @@ def expand(engine: Engine, ids: Iterable[str]) -> list[Record]:
     one; a category, task, subproject or the project every work below it."""
     index = engine.index
     out: dict[str, Record] = {}
+    refreshed = False
+
+    def live_of(publish_id: str) -> Record | None:
+        # The index was caught up once, below: resolving each publish of a task's works
+        # must not read every event log on the share again.
+        return engine.publishing.resolve(publish_id, engine.principal, refresh=False)
 
     def work(work_id: str) -> None:
         latest = index.latest_work_version(work_id)
@@ -97,7 +110,7 @@ def expand(engine: Engine, ids: Iterable[str]) -> list[Record]:
             out[latest.id] = latest
         publish = engine.publishing.publish_of(work_id)
         if publish is not None:
-            live = engine.publishing.resolve(publish.id, engine.principal)
+            live = live_of(publish.id)
             if live is not None:
                 out[live.id] = live
 
@@ -105,10 +118,14 @@ def expand(engine: Engine, ids: Iterable[str]) -> list[Record]:
         record = engine.ctx.get(record_id)
         if record.kind in VERSION_KINDS:
             out[record.id] = record
-        elif record.kind == "work":
+            continue
+        if not refreshed:
+            index.refresh()
+            refreshed = True
+        if record.kind == "work":
             work(record.id)
         elif record.kind == "publish":
-            live = engine.publishing.resolve(record.id, engine.principal)
+            live = live_of(record.id)
             if live is not None:
                 out[live.id] = live
         else:
@@ -208,8 +225,65 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                         )
                     )
                     continue
-            sha, size = _hash(origin)
             expected, _expected_size = _expected(engine, record, role)
+            here = _hash(local) if expected and local.exists() else None
+            if here is not None and here[0] == expected:
+                if _pulled_and_unchanged(db, area, record, role_key, origin):
+                    # Pulled before and the studio's file is as it was then: read only the
+                    # local copy, never the studio's (over a VPN, that is the whole file).
+                    sha, size = here
+                    db.record_file(
+                        area.project_id,
+                        record.id,
+                        rel,
+                        local,
+                        role=role_key,
+                        sha256=sha,
+                        sent_sha256=sha,
+                        state="pulled" if body_storage(record) != "local" else "sent",
+                    )
+                    db.record_pull(area.project_id, record.id, role_key, origin)
+                    results.append(
+                        PullResult(record.id, role_key, True, "already", f"{label} is here.", size)
+                    )
+                    continue
+            elif expected:
+                # Nothing matching here and the record has the sha256: the copy is checked
+                # against it, so the studio's file is read once (to copy), not twice (to
+                # hash, then copy).
+                missing = _first_missing(local.parent)
+                try:
+                    temp, size = copy_checked(origin, local, expected, None, progress)
+                    _place(temp, local)
+                except SendRefused as exc:
+                    _remove_empty(local.parent, missing)
+                    if _studio_differs(origin, expected):
+                        message = (
+                            f"the studio's {label} does not match its record (sha256); not copied."
+                        )
+                    else:
+                        message = str(exc)
+                    results.append(PullResult(record.id, role_key, False, "refused", message))
+                    continue
+                except (OSError, TikError) as exc:
+                    results.append(PullResult(record.id, role_key, False, "refused", str(exc)))
+                    continue
+                db.record_file(
+                    area.project_id,
+                    record.id,
+                    rel,
+                    local,
+                    role=role_key,
+                    sha256=expected,
+                    sent_sha256=expected,
+                    state="pulled",
+                )
+                db.record_pull(area.project_id, record.id, role_key, origin)
+                results.append(
+                    PullResult(record.id, role_key, True, "pulled", f"{label} is now here.", size)
+                )
+                continue
+            sha, size = _hash(origin)
             if expected and sha != expected:
                 results.append(
                     PullResult(
@@ -239,15 +313,7 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                 continue
             try:
                 temp = copy_verified(origin, local, sha, size, progress)
-                if local.is_dir():
-                    old = _temp_beside(local)
-                    os.rename(local, old)
-                    os.rename(temp, local)
-                    _remove(old)
-                elif temp.is_dir():
-                    os.rename(temp, local)
-                else:
-                    os.replace(temp, local)
+                _place(temp, local)
             except (OSError, TikError) as exc:
                 results.append(PullResult(record.id, role_key, False, "refused", str(exc)))
                 continue
@@ -266,6 +332,64 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                 PullResult(record.id, role_key, True, "pulled", f"{label} is now here.", size)
             )
     return results
+
+
+def _place(temp: Path, local: Path) -> None:
+    """Put a verified temp copy at ``local``, over what is there."""
+    if local.is_dir():
+        old = _temp_beside(local)
+        os.rename(local, old)
+        os.rename(temp, local)
+        _remove(old)
+    elif temp.is_dir():
+        os.rename(temp, local)
+    else:
+        os.replace(temp, local)
+
+
+def _pulled_and_unchanged(db, area, record: Record, role: str, origin: Path) -> bool:
+    """A file this machine pulled before whose studio file still has the size and mtime
+    it had then (the check ``readable_path`` trusts too)."""
+    if not origin.is_file():
+        return False  # a folder's mtime does not change when a file inside it does
+    pulled = db.pulled_from(area.project_id, record.id, role)
+    if pulled is None:
+        return False
+    try:
+        stat = os.stat(origin)
+    except OSError:
+        return False
+    return (stat.st_size, stat.st_mtime_ns) == tuple(pulled)
+
+
+def _studio_differs(origin: Path, expected: str) -> bool:
+    """The studio's file does not match its record (not just a copy that went wrong)."""
+    try:
+        return _hash(origin)[0] != expected
+    except OSError:
+        return False
+
+
+def _first_missing(folder: Path) -> Path | None:
+    """The outermost folder of ``folder`` and its parents that does not exist yet."""
+    missing = None
+    while not folder.exists() and folder.parent != folder:
+        missing, folder = folder, folder.parent
+    return missing
+
+
+def _remove_empty(folder: Path, upto: Path | None) -> None:
+    """Remove the empty folders a refused copy made, from ``folder`` up to ``upto``."""
+    if upto is None:
+        return
+    while True:
+        try:
+            folder.rmdir()
+        except OSError:
+            return
+        if folder == upto:
+            return
+        folder = folder.parent
 
 
 # The local files ---------------------------------------------------------------------

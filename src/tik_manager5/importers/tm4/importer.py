@@ -511,6 +511,10 @@ class _Builder:
         self.problems = problems
         self.ops: list[_Op] = []
         self.definitions = md.definitions_from_tm4({"tm4": model.settings})
+        # Grouped once: filtering every publish version per work is works x publish versions.
+        self.pvs_by_work: dict[str, list[PublishVersion]] = {}
+        for pv in model.publish_versions.values():
+            self.pvs_by_work.setdefault(pv.work_key, []).append(pv)
 
     def build(self) -> list[_Op]:
         m = self.m
@@ -651,10 +655,7 @@ class _Builder:
         self.deletion(work.key, all_deleted, work.source)
         self.status(work.key, work.state, work.source)
 
-        pvs = sorted(
-            (pv for pv in self.m.publish_versions.values() if pv.work_key == work.key),
-            key=lambda pv: pv.number,
-        )
+        pvs = sorted(self.pvs_by_work.get(work.key, ()), key=lambda pv: pv.number)
         if not pvs:
             return
         publish_key = f"publish:{work.source}"

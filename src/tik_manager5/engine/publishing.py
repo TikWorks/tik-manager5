@@ -1111,19 +1111,23 @@ class Publishing:
         pinned_number: int | None = None,
         *,
         via: str = "live",
+        refresh: bool = True,
     ) -> Record | None:
         """The publish version consumers get: ``pinned_number`` if given, else by ``via``.
 
         ``via="live"``: the live pointer when it names a publish version of this
         publish that is not deleted, otherwise the highest-numbered one that is
         not deleted. ``via="promoted"``: the promoted publish version, or None
-        when none is promoted (or it was deleted since).
+        when none is promoted (or it was deleted since). ``refresh=False`` skips
+        catching the index up, for a caller that just did (one refresh for many
+        resolves).
         """
         if via not in RESOLVE_VIA:
             raise ValueError(f"via must be one of {RESOLVE_VIA}")
         self.ctx.authorize(principal, "read", publish_id)
         self.ctx.get(publish_id, "publish")
-        self.ctx.index.refresh()
+        if refresh:
+            self.ctx.index.refresh()
         return self._resolve_current(publish_id, pinned_number, via=via)
 
     def _resolve_current(

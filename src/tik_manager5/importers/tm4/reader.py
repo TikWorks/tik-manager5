@@ -251,6 +251,25 @@ class _Reader:
         self.p = TM4Project(root=root, database=database, name=root.name)
 
     # -- paths
+    def _find(self, pattern: str) -> list[Path]:
+        return sorted(self.database.rglob(pattern))
+
+    def scan(self) -> dict[str, list[Path]]:
+        """Walk the database once; the ``.ttask``, ``.twork`` and ``.tpub`` paths, each sorted.
+
+        One listing per folder instead of one walk per kind (each walk lists every folder,
+        slow on a NAS). ``PurePath.match`` keeps the case rules ``rglob`` uses.
+        """
+        found: dict[str, list[Path]] = {"*.ttask": [], "*.twork": [], "*.tpub": []}
+        for path in self.database.rglob("*"):
+            for pattern, bucket in found.items():
+                if path.match(pattern):
+                    bucket.append(path)
+                    break
+        for bucket in found.values():
+            bucket.sort()
+        return found
+
     def rel(self, path: Path) -> str:
         """Source path for ``meta.tm4.path``: relative to the project root when possible."""
         try:
@@ -405,8 +424,8 @@ class _Reader:
         return key
 
     # -- tasks
-    def read_tasks(self) -> None:
-        for path in sorted(self.database.rglob("*.ttask")):
+    def read_tasks(self, paths: list[Path] | None = None) -> None:
+        for path in paths if paths is not None else self._find("*.ttask"):
             rel_dir = path.parent.relative_to(self.database).as_posix()
             rel_dir = "" if rel_dir == "." else rel_dir
             data = self.load_dict(path)
@@ -472,8 +491,8 @@ class _Reader:
         return key
 
     # -- works
-    def read_works(self) -> None:
-        for path in sorted(self.database.rglob("*.twork")):
+    def read_works(self, paths: list[Path] | None = None) -> None:
+        for path in paths if paths is not None else self._find("*.twork"):
             rel_dir = path.parent.relative_to(self.database).as_posix()
             parts = [] if rel_dir == "." else rel_dir.split("/")
             if len(parts) < 3:
@@ -578,9 +597,9 @@ class _Reader:
             self.p.problem(code, Severity.WARNING, f"{name}: missing numbers {shown}{more}", source)
 
     # -- publish versions
-    def read_publish_versions(self) -> None:
+    def read_publish_versions(self, paths: list[Path] | None = None) -> None:
         by_work: dict[str, list[PublishVersion]] = {}
-        for path in sorted(self.database.rglob("*.tpub")):
+        for path in paths if paths is not None else self._find("*.tpub"):
             # <database>/<work path>/publish/<work name>/<work name>_v###.tpub
             work_json = path.parent.parent.parent / f"{path.parent.name}.twork"
             work_key = f"work:{self.rel(work_json)}"
@@ -798,10 +817,11 @@ def read_project(
             Code.MISSING_PROJECT, Severity.ERROR, "TM4 database folder not found", db.as_posix()
         )
         return reader.p
+    found = reader.scan()
     reader.read_structure()
-    reader.read_tasks()
-    reader.read_works()
-    reader.read_publish_versions()
+    reader.read_tasks(found["*.ttask"])
+    reader.read_works(found["*.twork"])
+    reader.read_publish_versions(found["*.tpub"])
     reader.read_users()
     reader.add_history_users()
     reader.infer_subproject_types()

@@ -582,6 +582,39 @@ def test_messy_import_skips_corrupt_and_renumbers():
     assert ghost.body["subproject_type"] == "asset"
 
 
+@pytest.mark.parametrize("root", [CLEAN, MESSY])
+def test_reader_walks_the_database_once(monkeypatch, root):
+    from tik_manager5.importers.tm4 import reader as reader_module
+
+    def per_kind():
+        r = reader_module._Reader(root, root / reader_module.DATABASE_DIR, None)
+        r.read_structure()
+        r.read_tasks()
+        r.read_works()
+        r.read_publish_versions()
+        r.read_users()
+        r.add_history_users()
+        r.infer_subproject_types()
+        r.read_settings()
+        return r.p
+
+    expected = per_kind()
+    walks = []
+    real_rglob = Path.rglob
+
+    def counting_rglob(self, pattern):
+        walks.append(pattern)
+        return real_rglob(self, pattern)
+
+    monkeypatch.setattr(Path, "rglob", counting_rglob)
+    model = reader_module.read_project(root)
+    assert walks == ["*"]
+    assert model == expected
+    assert list(model.tasks) == list(expected.tasks)
+    assert list(model.works) == list(expected.works)
+    assert list(model.publish_versions) == list(expected.publish_versions)
+
+
 # --------------------------------------------------------------------------- CLI
 
 

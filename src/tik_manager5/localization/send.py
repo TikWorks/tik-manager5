@@ -118,6 +118,14 @@ def copy_verified(src: Path, target: Path, sha256: str, size: int, progress=None
     """Copy ``src`` (a file or a folder) to a hidden temp beside ``target`` and check its
     size and sha256. Returns the temp path; raises ``SendRefused`` (and removes the temp)
     when the copy does not match."""
+    return copy_checked(src, target, sha256, size, progress)[0]
+
+
+def copy_checked(
+    src: Path, target: Path, sha256: str, size: int | None = None, progress=None
+) -> tuple[Path, int]:
+    """``copy_verified`` that also returns the copy's size; ``size=None`` checks the
+    sha256 only (a caller with no size of its own reads ``src`` once, not twice)."""
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = note_temp(_temp_beside(target))
     try:
@@ -134,13 +142,13 @@ def copy_verified(src: Path, target: Path, sha256: str, size: int, progress=None
     except BaseException:
         _remove(temp)
         raise
-    if (copied_sha, copied_size) != (sha256, size):
+    if copied_sha != sha256 or (size is not None and copied_size != size):
         _remove(temp)
         raise SendRefused(
             f"the copy of {src.name} at the studio does not match it (size or sha256); "
             "nothing was replaced. Try again."
         )
-    return temp
+    return temp, copied_size
 
 
 def _remove(path: Path) -> None:

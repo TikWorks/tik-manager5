@@ -68,6 +68,36 @@ def test_make_available_copies_a_task_verified(world):
     assert [r.outcome for r in again] == ["already"]
 
 
+def test_expand_catches_the_index_up_once_for_a_task(world, monkeypatch):
+    """Every work below a task resolves its live publish version from one refresh, not
+    one share read per work; a publish another machine made before is still seen."""
+    from tik_manager5.localization.files import expand
+
+    arda, anil = world["arda"], world["anil"]
+    (category,) = arda.children(world["task"].id, "category")
+    expected = {world["v2"].id}
+    for name in ("b", "c", "d"):
+        other = arda.create_work(category.id, name, "maya")
+        version = arda.new_work_version(other.id, FakeSceneHandler(content=name))
+        pv = arda.publish(version.id, _extract({"model": (f"{name}.abc", b"x")}), "model")
+        expected |= {version.id, pv.id}
+    newer = arda.publish(world["v2"].id, _extract({"model": ("m2.abc", b"y")}), "model")
+    expected.add(newer.id)
+    refreshes = []
+    real = anil.index.refresh
+
+    def counting(*args, **kwargs):
+        refreshes.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(anil.index, "refresh", counting)
+    assert {r.id for r in expand(anil, [world["task"].id])} == expected
+    assert len(refreshes) == 1
+    refreshes.clear()
+    assert anil.resolve(newer.parent_id).id == newer.id
+    assert len(refreshes) == 1  # other callers still refresh on every resolve
+
+
 def test_make_available_with_dependencies_brings_what_it_uses(world):
     """TM5-175: a work version that used the publish brings the publish's files too."""
     arda, anil, published = world["arda"], world["anil"], world["published"]
@@ -99,6 +129,41 @@ def test_a_tampered_studio_file_is_not_copied(world):
     (world["root"] / v1.body["scene_path"]).write_text("swapped")
     (result,) = anil.make_available([v1.id])
     assert not result.ok and "does not match its record" in result.message
+    local = anil.local_area().path(v1.body["scene_path"])
+    assert not local.parent.exists()  # the refused copy leaves no folder or temp behind
+
+
+def test_make_available_reads_the_studio_file_once(world, monkeypatch):
+    """The record carries the sha256: the copy is checked against it, so the studio's
+    file is read to copy it and never hashed; an unchanged 'already' never reads it."""
+    from tik_manager5.engine import publishing
+
+    anil, published = world["anil"], world["published"]
+    rel = published.body["elements"][0]["path"]
+    origin = anil.ctx.abs_path(rel)
+    local = anil.local_area().path(rel)
+    hashed = []
+    real = publishing.hash_file
+
+    def counting(path):
+        hashed.append(os.path.abspath(path))
+        return real(path)
+
+    monkeypatch.setattr(publishing, "hash_file", counting)
+    (result,) = anil.make_available([published.id])
+    assert result.outcome == "pulled" and local.read_bytes() == b"abc"
+    assert str(origin) not in hashed
+    hashed.clear()
+    (result,) = anil.make_available([published.id])
+    assert result.outcome == "already"
+    assert str(origin) not in hashed
+    # Replaced at the studio since: hashed again and refused, the copy here kept.
+    origin.write_bytes(b"swapped")
+    os.utime(origin, ns=(5, 5))
+    (result,) = anil.make_available([published.id])
+    assert not result.ok and "does not match its record" in result.message
+    assert local.read_bytes() == b"abc"
+    assert sorted(p.name for p in local.parent.iterdir()) == [local.name]
 
 
 def test_pull_on_open(world):
