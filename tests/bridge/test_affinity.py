@@ -77,6 +77,38 @@ def test_work_versions_are_never_edited_in_place(folder, tmp_path):
         handler.open(str(tmp_path / "gone.afphoto"))
 
 
+def test_an_unchanged_working_copy_is_not_hashed_again(folder, tmp_path, monkeypatch):
+    hashed: list = []
+    sha256 = affinity_handler._sha256
+    monkeypatch.setattr(affinity_handler, "_sha256", lambda p: hashed.append(p) or sha256(p))
+    v001 = tmp_path / "poster_v001.afphoto"
+    v001.write_bytes(b"photo v1")
+    handler = AffinityHandler()
+    handler.open(str(v001))
+    working = handler.working_copy()
+    assert not handler.is_modified()  # just written: its timestamp cannot be trusted yet
+    assert len(hashed) == 2
+
+    old = os.stat(working).st_mtime_ns - 10 * 10**9
+    os.utime(working, ns=(old, old))  # long since saved
+    del hashed[:]
+    assert not handler.is_modified() and not handler.is_modified() and not handler.is_modified()
+    assert len(hashed) == 1  # hashed once at its new mtime, then trusted
+
+    Path(working).write_bytes(b"photo v2")  # the artist saves: same size, new mtime
+    os.utime(working, ns=(old + 10**9, old + 10**9))
+    assert handler.is_modified() and len(hashed) == 2
+    Path(working).write_bytes(b"photo v1")  # saved back as it was
+    os.utime(working, ns=(old + 2 * 10**9, old + 2 * 10**9))
+    assert not handler.is_modified() and len(hashed) == 3
+
+    # The state written elsewhere (another host run) is read each time, not remembered.
+    state = load_state()
+    state["sha256"] = "0" * 64
+    (folder.path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert handler.is_modified() and len(hashed) == 3
+
+
 def test_two_works_of_one_name_get_their_own_working_copies(folder, tmp_path):
     a = working_copy_for(str(tmp_path / "a" / "poster_v003.afphoto"))
     b = working_copy_for(str(tmp_path / "b" / "poster_v001.afphoto"))
