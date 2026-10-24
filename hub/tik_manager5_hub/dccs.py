@@ -13,7 +13,6 @@ from __future__ import annotations
 import glob
 import os
 import re
-import string
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -75,9 +74,13 @@ class DccExecutable:
 
 
 def _fixed_drives() -> list[str]:
+    """Local fixed drives only: probing a mapped network drive that is down can stall the
+    hub for seconds, and globbing install folders on every share is slow."""
     if sys.platform != "win32":
         return []
-    return [f"{letter}:" for letter in string.ascii_uppercase if os.path.isdir(f"{letter}:\\")]
+    from tik_manager5.integrations.detect import windows_fixed_drives
+
+    return [f"{letter}:" for letter in windows_fixed_drives()]
 
 
 class DccResolver:
@@ -279,13 +282,23 @@ def split_executable_key(key: str) -> tuple[str, str]:
 def version_in_path(path: str) -> str:
     """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
     20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025,
-    ``Adobe Photoshop 2025`` -> 2025.
-    "" when it names none."""
+    ``Adobe Photoshop 2025`` -> 2025, ``Maxon Cinema 4D 2024`` -> 2024, ``Mari7.0v1`` ->
+    7.0v1. "" when it names none."""
     parts = re.split(r"[\\/]", path)
     for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
-        year = re.match(r"(?:3ds\s?max|adobe photoshop)\s?(\d{4})", part, re.IGNORECASE)
+        year = re.match(
+            r"(?:3ds\s?max|adobe photoshop|maxon cinema 4d|maxon zbrush)\s?(\d{4})",
+            part,
+            re.IGNORECASE,
+        )
         if year:
             return year.group(1)
+        # Only when the version follows the name: a user folder "mario2" is not Mari 2.
+        named = re.match(
+            r"(?:mari|katana|gaffer)[\s-]?(\d+(?:\.\d+)*(?:v\d+)?)", part, re.IGNORECASE
+        )
+        if named:
+            return named.group(1)
         match = re.search(r"(\d+(?:\.\d+)*(?:v\d+)?)", part)
         if match and part.lower().startswith(("maya", "houdini", "hfs", "nuke", "blender")):
             return match.group(1)
@@ -312,6 +325,14 @@ def _version_key(path: str) -> list[int]:
     return [int(n) for n in re.findall(r"\d+", path)]
 
 
+def _candidate_version(candidate: str) -> str:
+    """A bare version (a ``dcc_executables`` key, ``2027``) is its own; a path names its
+    version in its install folder, or none."""
+    if re.fullmatch(r"\d+(?:\.\d+)*(?:v\d+)?", candidate.strip()):
+        return candidate.strip()
+    return version_in_path(candidate)
+
+
 def pick_version(candidates: list[str], preferred_version: str | None) -> str | None:
     """The candidate matching ``preferred_version``, else the newest of its major version,
     else None. Without a preferred version, the newest by the numbers in its path."""
@@ -321,7 +342,12 @@ def pick_version(candidates: list[str], preferred_version: str | None) -> str | 
         matching = [c for c in candidates if wanted.lower() in c.lower()]
         major = re.match(r"\d+", wanted)
         if not matching and major:
-            matching = [c for c in candidates if _version_key(c)[:1] == [int(major.group())]]
+            # The major of the version a candidate names; only when none names it may one that
+            # names no version (/usr/bin/blender, Krita (x64)) be it, as fits() allows for pins.
+            wanted_major = int(major.group())
+            majors = {c: re.match(r"\d+", _candidate_version(c)) for c in candidates}
+            readable = [c for c, m in majors.items() if m and int(m.group()) == wanted_major]
+            matching = readable or [c for c, m in majors.items() if not m]
         if not matching:
             return None
         pool = matching

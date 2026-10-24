@@ -226,7 +226,7 @@ class LaunchActions:
             def failed(exc):
                 self.fail(exc, f"Could not attach to {display_name(dcc)}")
 
-            self.background.run(lambda: connect_dcc(runtime_dir, timeout=30.0), done, failed)
+            self.background.run(lambda: connect_dcc(runtime_dir), done, failed)
 
         timer.timeout.connect(look)
         timer.start()

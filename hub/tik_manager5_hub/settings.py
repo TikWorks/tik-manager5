@@ -172,6 +172,7 @@ class HubSettings:
                 self.project_ids.pop(old, None)
                 if old in self.last_selection and norm not in self.last_selection:
                     self.last_selection[norm] = self.last_selection.pop(old)
+            self.project_ids.pop(norm, None)  # to the end: the trim below evicts the oldest
             self.project_ids[norm] = project_id
             if moved and any(_key(p) in moved for p in self.bookmarks):
                 self.bookmarks = [p for p in self.bookmarks if _key(p) not in moved]

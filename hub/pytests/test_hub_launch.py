@@ -155,9 +155,17 @@ def test_open_uses_the_dccs_profile(opened):
 
 def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbot, monkeypatch):
     window, info = opened
-    from tik_manager5_hub import actions
+    from tik_manager5_hub import actions, launching
 
     owners = []
+    attached = []
+    real_connect = launching.connect_dcc
+
+    def connect_dcc(runtime_dir, **kwargs):
+        attached.append(kwargs)
+        return real_connect(runtime_dir, **kwargs)
+
+    monkeypatch.setattr(launching, "connect_dcc", connect_dcc)
     monkeypatch.setattr(actions, "set_owner", lambda widget, handle: owners.append(handle))
     monkeypatch.setattr(actions, "clear_owner", lambda widget: owners.append("cleared"))
     window.reveal(info["anim_category_id"])
@@ -183,6 +191,8 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
         qtbot.waitUntil(lambda: bool(window.api.dcc), timeout=30000)
         window.settle()
         assert window.api is not local and window.api.remote
+        # Scene calls wait as long as on a hub opened from the DCC, not a short handshake limit.
+        assert attached and attached[0].get("timeout", 120.0) >= 120.0
         assert window.dcc_bar.isVisibleTo(window)
         assert "Maya" in window.windowTitle()
         # Owned by the launched DCC's window, like a hub opened from the DCC's menu.

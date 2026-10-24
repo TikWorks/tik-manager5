@@ -57,6 +57,7 @@ __all__ = [
     "Host",
     "detect",
     "detect_dcc",
+    "windows_fixed_drives",
 ]
 
 DCCS = dccs.dcc_ids()
@@ -169,7 +170,7 @@ class Host:
                     program_files.append(Path(value))
             if not program_files:
                 program_files.append(Path("C:/Program Files"))
-            for folder in drive_program_files(Path(f"{d}:/") for d in _windows_fixed_drives()):
+            for folder in drive_program_files(Path(f"{d}:/") for d in windows_fixed_drives()):
                 if folder not in program_files:
                     program_files.append(folder)
             return cls(
@@ -683,7 +684,7 @@ def drive_program_files(drives: Iterable[Path]) -> list[Path]:
     return out
 
 
-def _windows_fixed_drives() -> list[str]:  # pragma: no cover - Windows only
+def windows_fixed_drives() -> list[str]:  # pragma: no cover - Windows only
     """This computer's local fixed drive letters. Network, removable and optical drives
     are left out: looking at a disconnected one can stall for seconds."""
     try:

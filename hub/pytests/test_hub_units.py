@@ -38,6 +38,59 @@ def test_pick_version_matches_the_scene_or_refuses():
     assert pick_version(found, "2027").endswith(r"Maya2027\bin\maya.exe")
     assert pick_version(found, None).endswith(r"Maya2027\bin\maya.exe")
     assert pick_version(found, "2024") is None
+    # A path that names no version may be the one wanted: Krita (x64) is not Krita 64.
+    krita = r"C:\Program Files\Krita (x64)\bin\krita.exe"
+    assert pick_version([krita], "5.2.2") == krita
+    assert pick_version(["2027", "2025.3"], "2026") is None  # versioned settings keys
+    # One that names the wanted major wins over one that names none.
+    blender = r"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe"
+    assert pick_version([krita, blender], "4.2.0") == blender
+
+
+def test_a_scene_opens_in_the_cinema_4d_of_its_year():
+    c2023 = r"C:\Program Files\Maxon Cinema 4D 2023\Cinema 4D.exe"
+    c2024 = r"C:\Program Files\Maxon Cinema 4D 2024\Cinema 4D.exe"
+    assert pick_version([c2023, c2024], "2023.2.1") == c2023
+    assert pick_version([c2023, c2024], "2025.0.1") is None
+
+
+def test_a_dcc_whose_path_names_no_version_opens_a_versioned_scene():
+    def resolver(platform, present):
+        import fnmatch
+
+        return DccResolver(
+            platform=platform,
+            env=lambda name: r"C:\Program Files" if name == "ProgramFiles" else None,
+            drives=[],
+            exists=lambda p: p in present,
+            globber=lambda pattern: [p for p in present if fnmatch.fnmatch(p, pattern)],
+        )
+
+    linux = resolver("linux", {"/usr/bin/blender", "/usr/bin/krita"})
+    assert linux.resolve("blender", "4.2.0").path == "/usr/bin/blender"
+    assert linux.resolve("krita", "5.2.2").path == "/usr/bin/krita"
+    c4d = r"C:\Program Files\Maxon Cinema 4D 2024\Cinema 4D.exe"
+    painter = r"C:\Program Files\Adobe\Adobe Substance 3D Painter\Adobe Substance 3D Painter.exe"
+    windows = resolver("win32", {c4d, painter})
+    assert windows.resolve("cinema4d", "2024.1.0").path == c4d
+    assert windows.resolve("substance", "10.1.2").path == painter
+
+
+def test_only_local_fixed_drives_are_searched(monkeypatch):
+    """A mapped network drive that is down stalls every look at it: never probe drives."""
+    import importlib
+    import sys
+
+    from tik_manager5_hub import dccs
+
+    detect = importlib.import_module("tik_manager5.integrations.detect")
+
+    probed = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(detect, "windows_fixed_drives", lambda: ["C", "D"])
+    monkeypatch.setattr(os.path, "isdir", lambda p: probed.append(p) or True)
+    assert dccs._fixed_drives() == ["C:", "D:"]
+    assert probed == []
 
 
 def test_maya_on_another_drive_is_found():
@@ -200,6 +253,10 @@ def test_versions_in_install_paths():
     assert version_in_path("/opt/hfs20.0.506/bin/houdinifx") == "20.0.506"
     assert version_in_path(r"D:\Blender Foundation\Blender 4.2\blender.exe") == "4.2"
     assert version_in_path("/usr/bin/blender") == ""
+    assert version_in_path(r"C:\Program Files\Maxon Cinema 4D 2023\Cinema 4D.exe") == "2023"
+    assert version_in_path("/opt/Mari7.0v1/mari") == "7.0v1"
+    # A user folder that starts like a DCC name is not a version.
+    assert version_in_path(r"C:\Users\mario2\AppData\Local\Programs\Krita\bin\krita.exe") == ""
 
 
 def test_viewer_for_file_types(tmp_path):
@@ -311,6 +368,20 @@ def test_a_project_found_at_a_new_root_replaces_its_old_entry(tmp_path):
     assert settings.selection_for("E:/archive/a") == {"node_id": "n1"}
     settings.save()
     assert HubSettings.load(tmp_path / "hub.json").project_ids == settings.project_ids
+
+
+def test_the_project_opened_most_recently_is_not_forgotten_first(tmp_path):
+    from tik_manager5_hub.settings import MAX_RECENT, _key
+
+    settings = HubSettings.load(tmp_path / "hub.json")
+    settings.remember_project("D:/jobs/daily", "daily")
+    for i in range(3 * MAX_RECENT - 1):
+        settings.remember_project(f"D:/jobs/p{i}", f"id{i}")
+        settings.remember_project("D:/jobs/daily", "daily")  # opened every day
+    settings.remember_project("D:/jobs/new", "new")  # one root too many
+    assert _key("D:/jobs/daily") in settings.project_ids
+    assert _key("D:/jobs/p0") not in settings.project_ids
+    assert settings.remember_project("E:/archive/daily", "daily") == [_key("D:/jobs/daily")]
 
 
 def test_ingest_provenance_and_the_latest_version_read_plainly():
