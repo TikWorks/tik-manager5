@@ -5,6 +5,7 @@ governable."""
 
 from __future__ import annotations
 
+import dataclasses
 import time
 
 import pytest
@@ -12,7 +13,9 @@ import pytest
 from tik_manager5.cli import main
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine import grants as grants_module
 from tik_manager5.engine import identity as identity_module
+from tik_manager5.engine.auth import expand
 from tik_manager5.engine.grants import Grants
 from tik_manager5.engine.identity import apply
 from tik_manager5.engine.people import People
@@ -380,3 +383,65 @@ def test_holders_and_refusals_match_each_persons_capabilities(world, login):
     ann = rights.person_for(world["ids"]["ann"])
     assert rights.person_for("ANN") == ann and rights.person_for("lee").name == "Lee"
     assert rights.person_for("nobody") is None
+
+
+def test_preview_losses_reads_everyone_once_with_the_same_answer(world, login, monkeypatch):
+    owner = _as(world, login, "arda")
+    shots = owner.create_subproject(world["project"].id, "Shots", "sequence")
+    ids = world["ids"]
+    Grants(world["studio"]).set_role(ids["ann"], "lead", scope_id=shots.id, project_engine=owner)
+    owner.assign([world["hero"].id], [ids["obi"], ids["lee"]])
+    owner.unassign([world["hero"].id], [ids["lee"]])
+    project_id = world["project"].id
+    rights = Grants(world["studio"]).rights(owner)
+    everyone = People(world["studio"]).list(include_inactive=False)
+    write = set(grants_module._WRITE_CAPABILITIES)
+
+    def reference(current, mode, roles):
+        # Each person in turn, through capabilities: the answer before the shared read.
+        out = []
+        for person in everyone:
+            principal = person.principal()
+            before = write if current == "open" else set(rights.capabilities(principal, project_id))
+            new_mode = mode or current
+            if new_mode == "open":
+                after = write
+            elif new_mode == "enforced":
+                after = set()
+            else:
+                with monkeypatch.context() as m:
+                    if roles is not None:
+                        m.setattr(rights, "roles", lambda: roles)
+                    after = set(rights.capabilities(principal, project_id))
+            lost = sorted((before - after) & write)
+            if lost:
+                out.append({"id": person.id, "name": person.name, "lost": lost})
+        return out
+
+    narrowed = dict(rights.roles())
+    narrowed["artist"] = dataclasses.replace(narrowed["artist"], capabilities=expand(["read_meta"]))
+    scans = []
+    real_records = owner.index.records
+    monkeypatch.setattr(
+        owner.index, "records", lambda kind=None: scans.append(kind) or real_records(kind)
+    )
+    for current in ("guardrails", "open"):
+        monkeypatch.setattr(rights, "mode", lambda current=current: current)
+        for mode in (None, "open", "guardrails", "enforced"):
+            expected = reference(current, mode, None)
+            scans.clear()
+            assert grants_module.preview_losses(rights, mode=mode) == expected
+            # One pass over the assignments and the grants, however many people.
+            assert scans.count("assignment") == 1 and scans.count("grant") == 1
+        expected = reference(current, None, narrowed)
+        losses = grants_module.preview_losses(rights, role="artist", capabilities=["read_meta"])
+        assert losses == expected
+        if current == "guardrails":  # narrowing the artist role costs Ann something
+            assert any(row["id"] == ids["ann"] for row in losses)
+    # The assignment on Hero counts through the shared read as it does per person.
+    rights = Grants(world["studio"]).rights(owner)
+    hero = world["hero"].id
+    for capability in ("write_work_versions", "submit"):
+        assert rights.holders(capability, hero) == [
+            p.name for p in everyone if capability in rights.capabilities(p.principal(), hero)
+        ]

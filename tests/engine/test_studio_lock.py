@@ -4,6 +4,7 @@ studios per machine, a studio chosen per project, read-only until Locate."""
 from __future__ import annotations
 
 import shutil
+import types
 
 import pytest
 
@@ -188,6 +189,59 @@ def test_remembering_an_unchanged_studio_leaves_the_file_alone(tmp_path, studios
     KnownStudios.load(target).remember(x)  # a new last_seen
     assert len(saves) == 3
     assert KnownStudios.load(target).entries[0].last_seen == "2026-01-01 10:01"
+
+
+def test_an_automatic_choice_does_not_reorder_known_studios(tmp_path, studios, monkeypatch):
+    x, mine = studios
+    target = tmp_path / "known.json"
+    minute = ["2026-01-01 10:00"]
+    # Only the studios module's clock: copying a studio below needs the real strftime.
+    clock = types.SimpleNamespace(strftime=lambda fmt: minute[0])
+    monkeypatch.setattr("tik_manager5.engine.studios.time", clock)
+    KnownStudios.load(target).remember(x, touch=False)  # a new studio is still added
+    KnownStudios.load(target).remember(mine, touch=False)  # and goes on top
+    assert [e.uid for e in KnownStudios.load(target).entries] == [mine.uid, x.uid]
+    saves = []
+    real_save = KnownStudios.save
+    monkeypatch.setattr(KnownStudios, "save", lambda self: saves.append(1) or real_save(self))
+    for i in range(10):  # two engines choosing their studios in turn
+        minute[0] = f"2026-01-0{1 + i % 2} 10:{i:02d}"
+        KnownStudios.load(target).remember(x if i % 2 == 0 else mine, touch=False)
+    assert saves == []
+    entries = KnownStudios.load(target).entries
+    assert [e.uid for e in entries] == [mine.uid, x.uid]
+    assert [e.last_seen for e in entries] == ["2026-01-01 10:00"] * 2
+    moved = tmp_path / "x_moved"
+    shutil.copytree(str(x.folder), str(moved))
+    KnownStudios.load(target).remember(Studio(moved, ARDA), touch=False)  # a new folder
+    assert len(saves) == 1
+    entries = KnownStudios.load(target).entries
+    assert [e.uid for e in entries] == [mine.uid, x.uid]
+    assert entries[1].folder() == str(moved)
+
+
+def test_two_engines_on_two_studios_keep_their_cached_choices(tmp_path, studios, monkeypatch):
+    x, mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    x_project = _project(tmp_path / "x_show", "X Show")
+    UserSettings.load().set("general", "studio_folder", str(mine.folder))
+    own = _project(tmp_path / "own", "Own")
+    UserSettings.load().set("general", "studio_folder", "")
+    from tik_manager5.engine import studios as studios_mod
+
+    x_project.studio_choice(force=True)
+    own.studio_choice(force=True)
+    order = [e.uid for e in KnownStudios.load().entries]
+    calls = []
+    real_choose = studios_mod.choose_studio
+    monkeypatch.setattr(
+        studios_mod, "choose_studio", lambda *a, **k: calls.append(1) or real_choose(*a, **k)
+    )
+    for _ in range(10):
+        assert x_project.studio_choice().studio.uid == x.uid
+        assert own.studio_choice().studio.uid == mine.uid
+    assert calls == []
+    assert [e.uid for e in KnownStudios.load().entries] == order
 
 
 def test_the_studio_choice_is_reused_for_an_accepted_project(tmp_path, studios, monkeypatch):

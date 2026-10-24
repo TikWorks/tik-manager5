@@ -134,6 +134,11 @@ class IndexPort(Protocol):
 
     def records(self, kind: str | None = None) -> list[Record]: ...
 
+    def count(self) -> int:
+        """How many records are indexed (``len(records())`` without building the list).
+        Records are write-once, so it only grows."""
+        ...
+
     def children(
         self, parent_id: str | None, kind: str | None = None, *, include_deleted: bool = False
     ) -> list[Record]: ...
@@ -346,6 +351,10 @@ class ProjectIndex:
     def records(self, kind: str | None = None) -> list[Record]:
         with self._lock:
             return [r for r in self._records.values() if kind is None or r.kind == kind]
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._records)
 
     def children(
         self, parent_id: str | None, kind: str | None = None, *, include_deleted: bool = False

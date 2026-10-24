@@ -214,7 +214,7 @@ class SeatPolicy(GrantPolicy):
 
     def view(self, principal_id: str) -> SeatView:
         self.index.refresh()
-        generation = len(self.index.records())
+        generation = self.index.count()
         with self._lock:
             cached = self._views.get(principal_id)
         if cached is not None and cached[0] == generation:

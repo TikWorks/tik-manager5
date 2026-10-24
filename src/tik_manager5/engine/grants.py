@@ -130,8 +130,6 @@ class Rights:
     def __init__(self, studio: Studio | None, engine: Engine | None = None):
         self.studio = studio if studio is not None and _is_studio(studio) else None
         self.engine = engine
-        #: Roles to evaluate with instead of the stored ones (a preview).
-        self.roles_override: dict[str, Role] | None = None
         # person_for's alias and login map, built on the first miss. A Rights lives for one
         # check, one history read or one grants change, so it never outlives what it saw.
         self._alias_map: dict[str, Person] | None = None
@@ -151,8 +149,6 @@ class Rights:
     def roles(self) -> dict[str, Role]:
         """Every role: the studio's for a studio project (an artist can write the project
         store, so it cannot redefine its own role), else the project's."""
-        if self.roles_override is not None:
-            return self.roles_override
         if self.studio is not None:
             return role_definitions(self.studio.values("roles"))
         return role_definitions(self._project_values("roles"))
@@ -208,19 +204,49 @@ class Rights:
             return []
         return [g for g in engine.index.grants_for(person_id) if g.parent_id == STUDIO_RECORD_ID]
 
-    def _project_grants(self, ids: Iterable[str]) -> list[Record]:
+    def _project_grants(
+        self, ids: Iterable[str], by_principal: dict[str, list[Record]] | None = None
+    ) -> list[Record]:
         """The project's live grants of any of ``ids``, grouped by id in ``ids`` order (as
-        ``grants_for`` per id would give them), in one pass over the grants."""
+        ``grants_for`` per id would give them), in one pass over the grants, or looked up
+        in ``by_principal`` (:meth:`_by_principal`) when the caller has it."""
         if self.engine is None:
             return []
         index = self.engine.index
         order = list(dict.fromkeys(ids))
+        if by_principal is not None:
+            return [g for pid in order for g in by_principal.get(pid, ())]
         found: dict[str, list[Record]] = {pid: [] for pid in order}
         for grant in index.records("grant"):
             pid = grant.body.get("principal_id")
             if isinstance(pid, str) and pid in found and not index.is_deleted(grant.id):
                 found[pid].append(grant)
         return [g for pid in order for g in found[pid]]
+
+    def _by_principal(self) -> tuple[dict[str, list[Record]], dict[str, list[Record]]]:
+        """The project's live grants and live assignments by ``principal_id``, each in one
+        pass: for evaluating everyone at once, rather than one pass per person. Grants keep
+        the index order and assignments the id order (``live_assignments_any``'s)."""
+        grants: dict[str, list[Record]] = {}
+        assignments: dict[str, list[Record]] = {}
+        if self.engine is None:
+            return grants, assignments
+        index = self.engine.index
+        for grant in index.records("grant"):
+            pid = grant.body.get("principal_id")
+            if isinstance(pid, str) and not index.is_deleted(grant.id):
+                grants.setdefault(pid, []).append(grant)
+        for record in index.records("assignment"):
+            pid = record.body.get("principal_id")
+            if not isinstance(pid, str) or index.is_deleted(record.id):
+                continue
+            task_id = record.parent_id or ""
+            if index.find(task_id) is None or index.is_deleted(task_id):
+                continue
+            assignments.setdefault(pid, []).append(record)
+        for found in assignments.values():
+            found.sort(key=lambda r: r.id)
+        return grants, assignments
 
     def chain(self, target_id: str | None) -> list[str]:
         if target_id is None or self.engine is None:
@@ -255,9 +281,12 @@ class Rights:
         access: dict[str, Any],
         person: Person | None = _UNSET,
         studio_engine: Any = _UNSET,
+        by_principal: tuple[dict[str, list[Record]], dict[str, list[Record]]] | None = None,
     ) -> tuple[frozenset[str], list[str]]:
-        """``explain`` with the roles and access already read, and the studio ``person``
-        and studio engine snapshot when the caller has them (``holders`` over everyone)."""
+        """``explain`` with the roles and access already read, and the studio ``person``,
+        studio engine snapshot and project grants and assignments by principal
+        (:meth:`_by_principal`) when the caller has them (``holders`` over everyone)."""
+        grants_by, assignments_by = by_principal if by_principal is not None else (None, None)
         caps: set[str] = set()
         names: list[str] = []
 
@@ -307,7 +336,7 @@ class Rights:
             if project is not None and principal.is_me(project.created_by):
                 add_role(OWNER)  # a personal project's creator owns it
                 granted = True
-            for grant in self._project_grants(ids):
+            for grant in self._project_grants(ids, grants_by):
                 scope = grant.body.get("scope_id")
                 if scope in chain or (target_id is None and scope == project_id):
                     granted = True
@@ -317,13 +346,21 @@ class Rights:
             if not granted:
                 add_role(access.get("newcomer_role"))
         if self.studio is not None:
-            for grant in self._project_grants(ids):
+            for grant in self._project_grants(ids, grants_by):
                 # A personal project's grants, or grants written before the studio: they
                 # give no more than the assignment cap (the project store is writable).
                 if grant.body.get("scope_id") in chain:
                     caps.update(self.grant_capabilities(grant, roles) & _PROJECT_STORE_CAP)
         if self.engine is not None and chain:
-            for assignment in live_assignments_any(self.engine.index, ids):
+            if assignments_by is None:
+                assignments = live_assignments_any(self.engine.index, ids)
+            else:
+                # One principal per assignment, so the ids' lists never overlap.
+                assignments = sorted(
+                    (a for pid in set(ids) for a in assignments_by.get(pid, ())),
+                    key=lambda r: r.id,
+                )
+            for assignment in assignments:
                 if assignment.parent_id in chain:
                     caps.update(assignment_capabilities(assignment))
         return expand(caps), names
@@ -335,24 +372,39 @@ class Rights:
         """Names of the live people who hold ``capability`` on ``target_id``."""
         return [p.name for p, caps in self._capabilities_by_person(target_id) if capability in caps]
 
+    def _snapshot(self) -> tuple[Any, ...]:
+        """What evaluating everyone reads once: the access settings, the live people, the
+        studio engine and the project's grants and assignments by principal."""
+        people = self.people()
+        everyone = people.list(include_inactive=False) if people is not None else []
+        studio_engine = self.studio._fresh() if self.studio is not None else None
+        return self.access(), everyone, studio_engine, self._by_principal()
+
     def _capabilities_by_person(
-        self, target_id: str | None, roles: dict[str, Role] | None = None
+        self,
+        target_id: str | None,
+        roles: dict[str, Role] | None = None,
+        snapshot: tuple[Any, ...] | None = None,
     ) -> list[tuple[Person, frozenset[str]]]:
         """``(person, capabilities on target_id)`` for each live person, by name: the roles,
-        access and studio read once for everyone rather than once per person."""
-        people = self.people()
-        if people is None:
+        access, studio, grants and assignments read once for everyone rather than once per
+        person (or taken from ``snapshot``, :meth:`_snapshot`, to share between calls)."""
+        if self.people() is None:
             return []
         roles = roles if roles is not None else self.roles()
-        access = self.access()
-        everyone = people.list(include_inactive=False)
-        studio_engine = self.studio._fresh() if self.studio is not None else None
+        access, everyone, studio_engine, by_principal = snapshot or self._snapshot()
         return [
             (
                 person,
-                self._explain(person.principal(), target_id, roles, access, person, studio_engine)[
-                    0
-                ],
+                self._explain(
+                    person.principal(),
+                    target_id,
+                    roles,
+                    access,
+                    person,
+                    studio_engine,
+                    by_principal,
+                )[0],
             )
             for person in everyone
         ]
@@ -847,26 +899,34 @@ def preview_losses(
             raise ValueError("the owner role holds everything and cannot be changed")
         roles[role] = replace(base, capabilities=expand(c for c in capabilities))
         after_roles = roles
+    new_mode = mode or current_mode
+    # Everyone evaluated at once, before and after, over one read of the studio and of the
+    # project's grants and assignments (not two full reads per person).
+    snapshot = rights._snapshot()
+    everyone = snapshot[1]
+    caps_before: dict[str, frozenset[str]] = {}
+    caps_after: dict[str, frozenset[str]] = {}
+    if current_mode != "open":
+        caps_before = {
+            p.id: c for p, c in rights._capabilities_by_person(project_id, None, snapshot)
+        }
+    if new_mode not in ("open", "enforced"):
+        if after_roles is None and current_mode != "open":
+            caps_after = caps_before
+        else:
+            caps_after = {
+                p.id: c
+                for p, c in rights._capabilities_by_person(project_id, after_roles, snapshot)
+            }
     out = []
-    for person in people.list(include_inactive=False):
-        principal = person.principal()
-        before = (
-            set(_WRITE_CAPABILITIES)
-            if current_mode == "open"
-            else set(rights.capabilities(principal, project_id))
-        )
-        if after_roles is not None:
-            rights.roles_override = after_roles
-        try:
-            new_mode = mode or current_mode
-            if new_mode == "open":
-                after = set(_WRITE_CAPABILITIES)
-            elif new_mode == "enforced":
-                after = set()
-            else:
-                after = set(rights.capabilities(principal, project_id))
-        finally:
-            rights.roles_override = None
+    for person in everyone:
+        before = set(_WRITE_CAPABILITIES) if current_mode == "open" else set(caps_before[person.id])
+        if new_mode == "open":
+            after = set(_WRITE_CAPABILITIES)
+        elif new_mode == "enforced":
+            after = set()
+        else:
+            after = set(caps_after[person.id])
         lost = sorted((before - after) & set(_WRITE_CAPABILITIES))
         if lost:
             out.append({"id": person.id, "name": person.name, "lost": lost})

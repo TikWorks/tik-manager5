@@ -875,6 +875,10 @@ class LocalCache:
             sql += " AND deleted=0"
         return self._records(sql + " ORDER BY id", params)
 
+    def count(self) -> int:
+        """How many records are indexed, deleted ones included (``len(records())``)."""
+        return int(self._conn().execute("SELECT COUNT(*) FROM records").fetchone()[0])
+
     def children(
         self, parent_id: str, kind: str | None = None, include_deleted: bool = False
     ) -> list[Record]:

@@ -63,6 +63,9 @@ class CacheIndex:
     def records(self, kind: str | None = None) -> list[Record]:
         return self.cache.records(kind)
 
+    def count(self) -> int:
+        return self.cache.count()
+
     def _created_children(
         self, parent_id: str | None, kind: str | None, include_deleted: bool
     ) -> list[Record]:

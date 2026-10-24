@@ -105,3 +105,22 @@ def test_assignments_are_checked(studio):
 def test_ingest_is_not_a_plain_annotation(studio):
     with pytest.raises(ValueError, match="own commands"):
         studio.engine.annotate(studio.anim.id, "ingest", {"state": "live"})
+
+
+def test_a_seat_view_is_cached_until_the_project_gains_a_record(studio, monkeypatch):
+    policy = SeatPolicy(studio.engine.store)
+    first = policy.view(studio.seat.id)
+    assert policy.index.count() == len(policy.index.records())
+    real_records = policy.index.records
+
+    def records(kind=None):
+        assert kind is not None, "the view's generation must not copy the whole index"
+        return real_records(kind)
+
+    monkeypatch.setattr(policy.index, "records", records)
+    assert policy.view(studio.seat.id) is first
+    # Another writer's record, seen through refresh: the view is read again.
+    studio.engine.create_assignment(studio.lighting.id, studio.seat.id)
+    second = policy.view(studio.seat.id)
+    assert second is not first and studio.lighting.id in second.tasks
+    assert policy.view(studio.seat.id) is second
