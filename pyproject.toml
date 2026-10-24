@@ -34,7 +34,6 @@ pythonpath = ["src", "bridge", "relay", "gateway", "hub"]
 addopts = "-ra"
 markers = [
     "slow: long-running concurrency or scale tests",
-    "share: needs a real network share (set TIK_TEST_SHARE)",
 ]
 
 [tool.ruff]

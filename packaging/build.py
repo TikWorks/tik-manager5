@@ -135,7 +135,6 @@ def fetch_python(target: str, out: Path) -> Path:
 def fetch_qt(target: str, out: Path) -> list[Path]:
     """Download the pinned PySide6 wheels for ``target`` into ``out`` and check their SHA-256."""
     out.mkdir(parents=True, exist_ok=True)
-    wheels = []
     for pin in pins()["pyside6"]["targets"][target]:
         path = out / _wheel_name(pin["url"])
         if not path.is_file():
@@ -147,8 +146,7 @@ def fetch_qt(target: str, out: Path) -> list[Path]:
             ):
                 shutil.copyfileobj(response, handle)
             partial.replace(path)
-        wheels.append(path)
-    verify_qt(target, out)
+    wheels = verify_qt(target, out)
     print(f"{out}: PySide6 wheels match the pins")
     return wheels
 
