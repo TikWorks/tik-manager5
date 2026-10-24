@@ -82,22 +82,6 @@ def test_promoted_too_and_turning_it_off(engine, shot):
     assert not (folder / "LIVE").exists() and not (folder / "PROMOTED").exists()
 
 
-def test_deleting_a_version_moves_its_stable_folders_off_it(engine, shot):
-    engine.set_setting("publish", "stable_paths", "live_promoted")
-    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
-    folder = engine.publishing.stable_dir(v1.parent_id)
-    engine.promote_publish_version(v2.id)
-    engine.delete_version(v2.id)
-    # As resolve: live drops to the newest one left, nothing promoted is served.
-    assert _stable(engine, v1.parent_id)["number"] == 1
-    assert (folder / "LIVE" / "hero.abc").read_text() == "alembic v001"
-    assert not (folder / "PROMOTED").exists()
-    # The pointers were left alone: a restore brings both back.
-    engine.restore_version(v2.id)
-    assert _stable(engine, v1.parent_id)["number"] == 2
-    assert _stable(engine, v1.parent_id, "promoted")["number"] == 2
-
-
 def test_a_folder_that_is_not_ours_is_left_alone(engine, shot):
     v1 = _publish(engine, shot, "v001")
     folder = engine.publishing.stable_dir(v1.parent_id)
@@ -280,7 +264,7 @@ def test_packages_whose_links_were_removed_are_protected_again(engine, shot, mon
     roots = _protected_roots(monkeypatch)
     engine.set_live_publish_version(v1.id)  # LIVE held v003
     package = engine.publishing.package_dir
-    assert set(roots) == {str(package(v1)), str(package(v3))}  # not v002's
+    assert set(roots) == {str(package(v3))}  # v001's links were only added
     assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))
 
     roots.clear()
@@ -290,23 +274,36 @@ def test_packages_whose_links_were_removed_are_protected_again(engine, shot, mon
     assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))
 
 
-def test_a_deleted_versions_package_is_protected_again(engine, shot, monkeypatch):
+def test_a_live_publish_walks_its_own_package_once(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1 = _publish(engine, shot, "v001")
+    roots = _protected_roots(monkeypatch)
+    v2 = _publish(engine, shot, "v002")
+    package = engine.publishing.package_dir
+    assert sorted(roots) == sorted([str(package(v1)), str(package(v2))])  # LIVE held v001
+
+
+def test_a_stable_write_that_fails_partway_protects_its_package_again(engine, shot, monkeypatch):
     engine.set_setting("publish", "stable_paths", "live")
     v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
     if _stable(engine, v1.parent_id)["elements"]["cache"]["via"] != "hardlink":
         pytest.skip("no hard links here")
-    real = sp.remove_tree
 
-    def as_windows(folder):
-        for path in sorted(folder.rglob("*")):
+    def fails(publish_dir, branch, record, abs_path, publish_name=""):
+        # Windows: the staging folder linked the files, then removing it (the write
+        # failed) made them writable.
+        for path in sorted(engine.publishing.package_dir(record).rglob("*")):
             if path.is_file() and not path.is_symlink():
                 unprotect(path)
-        real(folder)
+        raise PermissionError("a file is held open")
 
-    monkeypatch.setattr(sp, "remove_tree", as_windows)
-    engine.delete_version(v2.id)  # LIVE held v002 and drops to v001
-    assert _stable(engine, v1.parent_id)["number"] == 1
-    assert writable_files(engine.publishing.package_dir(v2)) == []
+    monkeypatch.setattr(sp, "write_stable_folder", fails)
+    monkeypatch.setattr(engine.publishing, "_pointed", lambda pointer, publish_id: v1)
+    roots = _protected_roots(monkeypatch)
+    problems = engine.publishing.refresh_stable_paths(v1.parent_id)  # LIVE held v002
+    assert any("LIVE" in problem for problem in problems)
+    assert str(engine.publishing.package_dir(v1)) in roots
+    assert writable_files(engine.publishing.package_dir(v1)) == []
 
 
 @pytest.mark.parametrize("path", ["unwanted", "pointing_at_nothing"])
@@ -387,3 +384,38 @@ def test_a_bundle_is_rebuilt_as_the_rglob_walk_did_one_link_per_file(tmp_path, m
     assert mkdir.call_count == 1  # the folder itself, not once per file
     assert stat.call_count + lstat.call_count < 10
     assert len(list((tmp_path / "frames_out").iterdir())) == 50
+
+
+def test_deleting_a_version_moves_its_stable_folders_off_it(engine, shot):
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
+    folder = engine.publishing.stable_dir(v1.parent_id)
+    engine.promote_publish_version(v2.id)
+    engine.delete_version(v2.id)
+    # As resolve: live drops to the newest one left, nothing promoted is served.
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert (folder / "LIVE" / "hero.abc").read_text() == "alembic v001"
+    assert not (folder / "PROMOTED").exists()
+    # The pointers were left alone: a restore brings both back.
+    engine.restore_version(v2.id)
+    assert _stable(engine, v1.parent_id)["number"] == 2
+    assert _stable(engine, v1.parent_id, "promoted")["number"] == 2
+
+
+def test_a_deleted_versions_package_is_protected_again(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
+    if _stable(engine, v1.parent_id)["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+    real = sp.remove_tree
+
+    def as_windows(folder):
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                unprotect(path)
+        real(folder)
+
+    monkeypatch.setattr(sp, "remove_tree", as_windows)
+    engine.delete_version(v2.id)  # LIVE held v002 and drops to v001
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert writable_files(engine.publishing.package_dir(v2)) == []

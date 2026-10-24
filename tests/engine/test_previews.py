@@ -116,3 +116,35 @@ def test_the_newest_preview_is_never_ordered_by_the_clock(
     engine.refresh()
     previews = engine.previews_of(version.id)
     assert [p["annotation_id"] for p in previews] == [second.id, first.id]
+
+
+def test_a_folder_element_records_what_the_rglob_walk_did(engine, shot, handler, monkeypatch):
+    from tik_manager5.engine import publishing
+
+    version = engine.new_work_version(shot["work"].id, handler)
+    folder = engine.new_preview_folder(version.id)
+    seq = folder / "frames"
+    (seq / "nested").mkdir(parents=True)
+    for frame in range(1001, 1004):
+        (seq / f"main.{frame}.jpg").write_bytes(b"jpg%d" % frame)
+    (seq / "nested" / "main.1001.exr").write_bytes(b"exr")
+    (seq / ".hidden").write_bytes(b"dot")
+    try:
+        (seq / "link.jpg").symlink_to(seq / "main.1001.jpg")
+        (seq / "broken.jpg").symlink_to(seq / "missing.jpg")
+        (seq / "linked_dir").symlink_to(seq / "nested", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pass  # no symlinks here
+    expected = []
+    for single in sorted(seq.rglob("*")):  # the walk this replaced
+        if single.is_file():
+            sha, size = publishing.hash_file(single)
+            expected.append({"path": engine.ctx.rel_path(single), "sha256": sha, "size": size})
+
+    def no_stat(path):
+        raise AssertionError(f"{path} was stat'ed before hashing")
+
+    monkeypatch.setattr(publishing, "hash_file", no_stat)  # folder children need no stat
+    record = engine.record_preview(version.id, folder, [("frames", seq)])
+    files = record.body["value"]["files"]
+    assert [{k: f[k] for k in ("path", "sha256", "size")} for f in files] == expected

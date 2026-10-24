@@ -1067,14 +1067,18 @@ class Publishing:
                     continue
                 if current and current.get("publish_version_id") == record.id:
                     continue
-                # The old folder is swapped out and removed; a failed write removes the
-                # new one, which links ``record``'s files.
+                # The old folder is swapped out and removed; only a failed write removes
+                # the new one, which links ``record``'s files (a successful one removes
+                # none of them, so its package is not walked again).
                 if (folder / sp.BRANCH_FOLDERS[branch]).exists():
                     removing(current)
-                unlinked.add(record.id)
-                sp.write_stable_folder(
-                    folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
-                )
+                try:
+                    sp.write_stable_folder(
+                        folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
+                    )
+                except BaseException:
+                    unlinked.add(record.id)
+                    raise
             except Exception as exc:  # a file held open (Windows), a share gone away
                 LOG.warning("could not refresh %s of %s: %s", branch, publish_id, exc)
                 problems.append(f"{sp.BRANCH_FOLDERS[branch]}: {exc}")
