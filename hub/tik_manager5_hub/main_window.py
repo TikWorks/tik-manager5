@@ -882,6 +882,7 @@ class MainWindow(
         except HubError as exc:
             self.fail(exc, "Could not read its history")
             return
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # non-modal: free it on close
         dialog.show()
 
     # -- loading -------------------------------------------------------------------------

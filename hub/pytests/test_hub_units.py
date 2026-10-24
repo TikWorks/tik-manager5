@@ -688,3 +688,44 @@ def test_only_a_real_fork_is_called_one():
         "Saved from a publish version (Work from Publish)."
     )
     assert origin_text({}, 1, numbers) == ""
+
+
+def test_the_inventory_refresh_waits_for_a_running_scene_call(qtbot):
+    """Refresh stayed clickable during an update: its answer re-enabled every row button
+    while the DCC was still updating."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QPushButton
+
+    from tik_manager5_hub.views.inventory_dialog import InventoryDialog
+
+    jobs = []
+
+    class Background:
+        def run(self, fetch, done, failed):
+            jobs.append((fetch, done))
+
+    stale = {
+        "publish_version_id": "pv",
+        "label": "model_Model_main (Model)",
+        "known": True,
+        "number": 1,
+        "nodes": ["model_GRP"],
+        "out_of_date": True,
+        "live_number": 2,
+        "versions": [{"id": "pv", "number": 1}, {"id": "pv2", "number": 2}],
+    }
+    answer = {"ok": True, "message": "Updated.", "inputs": [stale], "updates": 1}
+    dialog = InventoryDialog(SimpleNamespace(call=lambda method, **p: answer, dcc={}), Background())
+    qtbot.addWidget(dialog)
+    dialog.show_inventory({"inputs": [stale], "updates": 1})
+    assert dialog.refresh_button.isEnabled()
+    dialog.findChild(QPushButton, "update:pv").click()
+    assert not dialog.refresh_button.isEnabled() and not dialog.update_all.isEnabled()
+    pending = len(jobs)
+    dialog.refresh_button.click()
+    assert len(jobs) == pending  # no second scene call starts
+    while jobs:
+        fetch, done = jobs.pop(0)
+        done(fetch())
+    assert dialog.refresh_button.isEnabled()

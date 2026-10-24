@@ -92,7 +92,9 @@ def test_new_plugin_writes_a_template_and_lists_it(window, studio, qtbot, monkey
     dialog.new_plugin()
     qtbot.waitUntil(lambda: (studio / "farm_notify.py").is_file(), timeout=30000)
     qtbot.waitUntil(lambda: any(r[1].startswith("Farm notify") for r in _rows(dialog)))
-    assert "Wrote " in dialog.message.text() or "Folders:" in dialog.message.text()
+    # The reload keeps where the template went and how to try it above the folders line.
+    text = dialog.message.text()
+    assert "Wrote " in text and "tik plugins test farm_notify" in text and "Folders:" in text
 
 
 def test_the_menu_opens_the_view(window, studio, qtbot, monkeypatch):

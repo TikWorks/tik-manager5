@@ -101,11 +101,11 @@ class InventoryDialog(QDialog):
         outer.addWidget(self.message)
         footer = QHBoxLayout()
         footer.addStretch(1)
-        refresh = QPushButton("Refresh")
-        refresh.clicked.connect(self.load)
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self.load)
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
-        footer.addWidget(refresh)
+        footer.addWidget(self.refresh_button)
         footer.addWidget(close)
         outer.addLayout(footer)
 
@@ -135,6 +135,7 @@ class InventoryDialog(QDialog):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.update_all.setEnabled(not busy and bool(self._stale()))
+        self.refresh_button.setEnabled(not busy)  # one scene call at a time
         for widget in self.table.findChildren(QPushButton) + self.table.findChildren(QComboBox):
             widget.setEnabled(not busy and widget.property("usable") is not False)
 

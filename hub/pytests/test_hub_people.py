@@ -175,6 +175,8 @@ def test_access_tab_greyed_actions_and_read_only_settings(
 
 
 def test_history_and_plugin_approval(qtbot, window, studio_world, login, dialogs):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     from tik_manager5_hub.views.history_dialog import HistoryDialog
 
     # Every tree menu offers History...; it lists the creation and each rename.
@@ -191,6 +193,16 @@ def test_history_and_plugin_approval(qtbot, window, studio_world, login, dialogs
     whats = [dialog.table.item(r, 3).text() for r in range(dialog.table.rowCount())]
     assert whats == ["Created", "Renamed"]
     assert dialog.table.item(1, 1).text() == "arda" and dialog.table.item(1, 4).text() == "Shots2"
+    dialog.close()
+
+    # History... from the menu frees its dialog on close (each one stayed under the window).
+    for _ in range(2):
+        window.show_history(node)
+        opened = [d for d in window.findChildren(HistoryDialog) if d.isVisible()]
+        assert len(opened) == 1
+        opened[0].reject()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not [d for d in window.findChildren(HistoryDialog) if d is not dialog]
 
     # A studio plugin waits for approval on Settings > Studio > Plugin approval.
     (studio_world["folder"] / "plugins").mkdir()

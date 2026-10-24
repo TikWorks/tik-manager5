@@ -74,9 +74,11 @@ def paths_text(paths: dict[str, list[str]]) -> str:
 def parse_args(text: str) -> list[str]:
     """The arguments a profile's text names; quotes group words on every OS. On Windows a
     backslash separates folders and is never an escape, so a quoted Windows path stays whole
-    and loses only its quotes (Windows' own non-POSIX split kept them in the argument)."""
+    and loses only its quotes (Windows' own non-POSIX split kept them in the argument). A
+    ``#`` is an ordinary character, never a comment."""
     lexer = shlex.shlex(text, posix=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     if sys.platform.startswith("win"):
         lexer.escape = ""
     try:

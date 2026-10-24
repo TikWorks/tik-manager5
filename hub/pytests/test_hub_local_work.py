@@ -415,3 +415,28 @@ def test_a_row_refresh_keeps_where_the_file_is(qtbot):
     panel.update_rows(panel.versions, lambda v: {**v, "open_by_names": ["anil"]})
     tip = panel.versions.item(0).toolTip()
     assert "Only on ws12" in tip and "Not sent" in tip
+
+
+def test_unsent_work_shows_the_oldest_version_in_local_time(qtbot):
+    """The report's oldest is a zoned ISO time: Oldest shows it in local time, like every
+    other view (it printed the UTC clock as if it were local)."""
+    from types import SimpleNamespace
+
+    from tik_manager5_hub.views.display import local_time
+    from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+
+    oldest = "2026-10-24T09:12:33.123000+00:00"
+
+    class Background:
+        def run(self, fetch, done, failed):
+            done(fetch())
+
+    def call(method, **params):
+        if method == "local.report":
+            return {"groups": [{"owner": "anil", "host": "ws1", "versions": [], "oldest": oldest}]}
+        return {}
+
+    dialog = LocalFilesDialog(SimpleNamespace(call=call), Background())
+    qtbot.addWidget(dialog)
+    dialog.load_report()
+    assert dialog.report.topLevelItem(0).text(2) == local_time(oldest)

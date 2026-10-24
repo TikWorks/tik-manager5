@@ -309,6 +309,18 @@ def test_arguments_with_quotes_round_trip(platform, monkeypatch):
         assert parse_args(args_text(args)) == args
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_typed_hash_is_an_argument_not_a_comment(platform, monkeypatch):
+    """An unquoted ``#`` dropped itself and every argument after it."""
+    monkeypatch.setattr(sys, "platform", platform)
+    assert parse_args("-color #ff0000 -noAutoloadPlugins") == [
+        "-color",
+        "#ff0000",
+        "-noAutoloadPlugins",
+    ]
+    assert parse_args("-file shot#10.ma -batch") == ["-file", "shot#10.ma", "-batch"]
+
+
 def test_the_launch_profiles_settings_page(qtbot, opened):
     from tik_manager5_hub.views.settings_dialog import SettingsDialog
 
