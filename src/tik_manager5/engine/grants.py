@@ -595,6 +595,15 @@ class Grants:
             and g.body.get("scope_id") == top
             and str(g.body.get("principal_id")) in owners
         ]
+        if not left and not self.in_studio:
+            # A personal project's creator owns it through ``created_by``, not a grant.
+            project = self._engine().index.find(top)
+            if (
+                project is not None
+                and project.created_by in owners
+                and project.created_by != str(removing.body.get("principal_id"))
+            ):
+                return
         if not left:
             raise PermissionDenied("that would leave no owner: make someone else owner first")
 

@@ -210,3 +210,19 @@ def test_the_studio_choice_is_reused_for_an_accepted_project(tmp_path, studios, 
         assert engine.studio_choice().why == "accepted"
     # The first lookup may still see the file it rewrote itself; after that it is reused.
     assert len(calls) <= 2
+
+
+def test_tik_studio_is_never_saved_to_the_known_studios(tmp_path, studios, monkeypatch):
+    x, _mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    assert KnownStudios.load().find(x.uid).folder() == str(x.folder)
+    UserSettings.load().set("general", "studio_folder", "")
+    mirror = tmp_path / "mirror"
+    shutil.copytree(str(x.folder), str(mirror))  # a copy of Studio X: the same uid
+    monkeypatch.setenv("TIK_STUDIO", str(mirror))
+    choice = engine.studio_choice(force=True)
+    assert choice.why == "accepted" and str(choice.studio.folder) == str(mirror)
+    assert KnownStudios.load().find(x.uid).folder() == str(x.folder)
+    monkeypatch.delenv("TIK_STUDIO")
+    assert engine.studio_choice(force=True).studio.folder == x.folder

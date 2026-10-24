@@ -178,3 +178,14 @@ def test_a_personal_project_keeps_its_own_roles(tree):
     artist = {"label": "Artist", "capabilities": ["create_structure"]}
     admin.annotate(project.id, field_for("roles", "artist"), artist)
     assert "create_structure" in rights.capabilities(ARTIST, tree["w20"].id)
+
+
+def test_a_personal_project_creator_counts_as_a_remaining_owner(tree):
+    grants = Grants(engine=tree["admin"])
+    grants.set_role("bob", "owner")
+    assert grants.owners() == ["admin", "bob"]
+    grants.set_role("bob", "lead")  # the creator still owns the project
+    assert grants.owners() == ["admin"]
+    grants.set_role("bob", "owner")
+    grants.set_role("bob", None)
+    assert grants.owners() == ["admin"]
