@@ -250,7 +250,9 @@ class NukeHandler(DccHandler):
         nuke = _nuke()
         knob = nuke.root()["project_directory"]
         if str(knob.value() or "").rstrip("/") != root:
+            was_modified = nuke.modified()  # a clean script stays clean (no save prompt)
             knob.setValue(root)
+            nuke.root().setModified(was_modified)
             done.append("Set the project directory to %s" % root)
         _REMAP.clear()
         _REMAP.update(remap)

@@ -389,6 +389,67 @@ def test_scene_refresh_and_inventory_update(hou, published):
     assert HoudiniHandler().replace_input(live.path(), "/elsewhere/x.abc") is False
 
 
+def test_inventory_update_skips_versions_without_the_element(hou, project):
+    # v001 has no USD; a USD loader on v002 still moves to v003 instead of being replaced.
+    engine = project["engine"]
+    hou.env["JOB"] = str(project["root"])
+    session = Session(engine, HoudiniHandler())
+    made = session.new_work(project["category"].id, "hero", "model")
+    assert made.ok, made.message
+    versions = []
+    for number in (1, 2, 3):
+
+        def extract(directory, number=number):
+            abc = directory / "hero.abc"
+            abc.write_text(f"abc v{number}")
+            elements = [ExtractedElement("alembic", abc)]
+            if number > 1:
+                usd = directory / "hero.usd"
+                usd.write_text(f"usd v{number}")
+                elements.append(ExtractedElement("usd", usd))
+            return elements
+
+        versions.append(engine.publish(made.work_version.id, extract, "alembic"))
+    lop = loader(
+        hou,
+        "/stage/tik_import1",
+        loaders.LOP_TYPE,
+        tik_publish_id=versions[0].parent_id,
+        tik_follow="pinned",
+        tik_number=2,
+        tik_element="usd",
+    )
+    assert loaders.update(lop) == ""
+    v3_usd = str(engine.ctx.abs_path(versions[2].body["elements"][1]["path"]))
+    assert HoudiniHandler().replace_input(lop.path(), v3_usd) is True
+    assert lop.parm("tik_follow").eval() == "pinned"
+    assert lop.parm("tik_number").eval() == 3
+    assert lop.parm(STAMP_ID_PARM).eval() == versions[2].id
+
+
+def test_scene_refresh_leaves_an_unchanged_loader_alone(hou, published, monkeypatch):
+    # Re-resolving to the same version on scene open sets nothing: no unsaved changes.
+    geo_object(hou, "geo1")
+    live = loader(hou, "/obj/geo1/live", tik_publish_id=published["publish_id"])
+    assert loaders.refresh_scene() == 1
+    touched = []
+    real_set, real_lock = Parm.set, Parm.lock
+
+    def record_set(self, value, **kwargs):
+        touched.append(("set", self.name()))
+        return real_set(self, value, **kwargs)
+
+    def record_lock(self, on):
+        touched.append(("lock", self.name()))
+        return real_lock(self, on)
+
+    monkeypatch.setattr(Parm, "set", record_set)
+    monkeypatch.setattr(Parm, "lock", record_lock)
+    assert loaders.refresh_scene() == 1
+    assert touched == []
+    assert live.parm("tik_abc_file").unexpandedString().startswith("$JOB/")
+
+
 def test_build_assets_defines_both_loaders(hou, tmp_path):
     path = loaders.build_assets(str(tmp_path / "otls"))
     assert path.endswith("otls/tik_manager5_loaders.hda")

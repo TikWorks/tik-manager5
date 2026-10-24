@@ -100,10 +100,18 @@ def _value(node, name: str, default: Any = "") -> Any:
     return parm.eval() if parm is not None else default
 
 
+def _raw(parm) -> Optional[str]:
+    """A string parameter's unexpanded value (``$JOB/...``), else None."""
+    try:
+        return parm.unexpandedString()
+    except Exception:  # not a string parameter (hou.OperationFailed)
+        return None
+
+
 def _set(node, name: str, value: Any) -> None:
     """Set a parameter only when it changes (no needless dirty scene), locked ones too."""
     parm = node.parm(name)
-    if parm is None or parm.eval() == value:
+    if parm is None or parm.eval() == value or _raw(parm) == value:
         return
     locked = getattr(parm, "locked", False) or (hasattr(parm, "isLocked") and parm.isLocked())
     if locked:
@@ -311,7 +319,10 @@ def retarget(node, abs_path: str) -> bool:
         role = str(_value(node, "tik_element") or "")
         current, _entry_found, _path = resolve(node)
         for record in engine.index.publish_versions(publish_id, include_deleted=True):
-            entry = _entry(record, role)
+            try:
+                entry = _entry(record, role)
+            except LookupError:  # this version has no such element: not the one wanted
+                continue
             found = os.path.normcase(os.path.abspath(str(engine.ctx.abs_path(entry.get("path")))))
             if wanted in (found, os.path.dirname(found)) or wanted.startswith(found + os.sep):
                 if record.id != current.id:

@@ -412,6 +412,11 @@ class HoudiniHandler(DccHandler):
             group.append(template)
             node.setParmTemplateGroup(group)
         parm = node.parm(name)
+        try:
+            if parm.unexpandedString() == value:
+                return  # unchanged: no needless dirty scene
+        except Exception:  # not a string parameter (hou.OperationFailed)
+            pass
         parm.lock(False)
         parm.set(value)
         parm.lock(True)

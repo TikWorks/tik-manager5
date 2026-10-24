@@ -113,6 +113,32 @@ def test_nuke_sets_the_project_directory_and_a_filename_filter(monkeypatch):
     assert remap("/elsewhere/a.exr") == "/elsewhere/a.exr"
 
 
+def test_nuke_project_directory_keeps_the_modified_flag(monkeypatch):
+    # Setting the knob dirties a real script; a clean one must stay clean (no save prompt
+    # when the next open closes it), and a modified one stays modified.
+    from tik_bridge.handlers import nuke as nuke_handler
+
+    from .fake_nuke import Knob
+
+    nuke = make_nuke()
+    nuke.addFilenameFilter = lambda _fn: None
+    monkeypatch.setitem(sys.modules, "nuke", nuke)
+    monkeypatch.setattr(nuke_handler, "_REMAP_FILTER", [])
+
+    class DirtyingKnob(Knob):
+        def setValue(self, value):  # noqa: N802
+            super().setValue(value)
+            nuke.root_node.modified = True
+
+    for was_modified in (False, True):
+        nuke.root_node.knobs["project_directory"] = DirtyingKnob("project_directory")
+        nuke.root_node.modified = was_modified
+        done = nuke_handler.NukeHandler().set_project_context("/mnt/projects/show", {})
+        assert done == ["Set the project directory to /mnt/projects/show"]
+        assert nuke.root()["project_directory"].value() == "/mnt/projects/show"
+        assert nuke.modified() is was_modified
+
+
 def test_blender_remaps_file_paths_now_and_after_each_load(monkeypatch):
     from tik_bridge.handlers import blender as blender_handler
 
