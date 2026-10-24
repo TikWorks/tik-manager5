@@ -436,3 +436,65 @@ def test_file_store_default(tmp_path):
     assert [k["id"] for k in kids["records"]] == [subproject["id"]]
     polled = rpc.call("events.poll", {"handle": other["handle"]})
     assert [e["actor"] for e in polled["events"]] == ["arda@ws1", "arda@ws1"]
+
+
+def test_events_poll_reads_the_logs_outside_the_project_lock(api, opened, monkeypatch):
+    """An idle long poll holds the project lock only to absorb what it found."""
+    from .test_hub_views import _lock_free
+
+    project = api.project(opened["handle"])
+    store = project.engine.store
+    tip = opened["call"]("events.cursor")["cursor"]
+    lock_free, real = [], store.read_events
+
+    def read(after=None):
+        lock_free.append(_lock_free(project.lock))
+        return real(after)
+
+    monkeypatch.setattr(store, "read_events", read)
+    assert opened["call"]("events.poll", after=tip)["events"] == []
+    assert lock_free == [True]
+
+
+def test_events_cursor_reads_past_the_index_only(rpc, api, tmp_path, opened, monkeypatch):
+    """events.cursor catches the index up instead of re-reading every log from the start,
+    and still ends at another writer's newest event."""
+    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    rpc.call(
+        "create.task", {"handle": other["handle"], "parent_id": opened["shot"]["id"], "name": "x"}
+    )
+    store = api.project(opened["handle"]).engine.store
+    expected: dict[str, int] = {}
+    for event in store.read_events():
+        expected[event.actor] = max(expected.get(event.actor, 0), event.seq)
+    asked, real = [], store.read_events
+    monkeypatch.setattr(store, "read_events", lambda after=None: asked.append(after) or real(after))
+    assert opened["call"]("events.cursor") == {"cursor": expected}
+    assert "anil@ws1" in expected and asked and all(asked)
+
+
+def test_events_cursor_from_a_local_cache(tmp_path):
+    """With the index in a Local Cache, events.cursor is its marks after a refresh."""
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+
+    from .conftest import ARDA
+
+    root = tmp_path / "show"
+    root.mkdir()
+    mine = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=tmp_path / "caches"))
+    handle = mine.call("project.open", {"project_root": str(root)})["handle"]
+    project = mine.call("create.project", {"handle": handle, "name": "Show"})
+    theirs = Dispatcher(SidecarApi(Principal("anil"), host="ws2"))
+    other = theirs.call("project.open", {"project_root": str(root)})["handle"]
+    theirs.call(
+        "create.subproject",
+        {"handle": other, "parent_id": project["id"], "name": "SEQ", "subproject_type": "sequence"},
+    )
+    store = mine.api.project(handle).engine.store
+    expected: dict[str, int] = {}
+    for event in store.read_events():
+        expected[event.actor] = max(expected.get(event.actor, 0), event.seq)
+    assert set(expected) == {"arda@ws1", "anil@ws2"}
+    assert mine.call("events.cursor", {"handle": handle}) == {"cursor": expected}
+    mine.call("project.close", {"handle": handle})
+    theirs.call("project.close", {"handle": other})

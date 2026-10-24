@@ -8,6 +8,7 @@ deleting its file changes speed, never results.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from tik_manager5.cache.local import LocalCache
@@ -37,6 +38,9 @@ class CacheIndex:
 
     def rebuild(self):
         return self.cache.rebuild()
+
+    def cursor(self) -> dict[str, int]:
+        return self.cache.marks()
 
     def add(self, record: Record, event: Event | None = None) -> None:
         self.cache.add(record, (event.actor, event.seq) if event is not None else None)
@@ -128,8 +132,8 @@ class CacheIndex:
     def conflicts(self, target_id: str, field: str) -> list[Record]:
         return self.cache.conflicts(target_id, field)
 
-    def conflicted_fields(self) -> list[tuple[str, str]]:
-        return self.cache.conflicted_fields()
+    def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
+        return self.cache.conflicted_fields(target_ids)
 
     def annotations(self, target_id: str, field: str) -> list[Record]:
         """Every annotation of ``field`` on the target, as ``ProjectIndex.annotations``."""

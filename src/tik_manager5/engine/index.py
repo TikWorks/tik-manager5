@@ -150,12 +150,18 @@ class IndexPort(Protocol):
         """The concurrent heads of ``field`` (winner first), or [] when there is no conflict."""
         ...
 
-    def conflicted_fields(self) -> list[tuple[str, str]]:
+    def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
         """Every (target id, field) whose ``conflicts`` is not empty, sorted. Annotation
-        fields only (``metadata.<key>`` included); a target need not be indexed."""
+        fields only (``metadata.<key>`` included); a target need not be indexed. With
+        ``target_ids``, only those targets (None: the whole project)."""
         ...
 
     def notes(self, record_id: str) -> list[Record]: ...
+
+    def cursor(self) -> dict[str, int]:
+        """The per-actor seq of the last event absorbed (a copy): the end of every log as
+        of the last refresh."""
+        ...
 
     def event_of(self, record_id: str) -> tuple[str, int | None]:
         """(actor, seq) of the record's ``record.created`` event: the writer and its own
@@ -249,6 +255,11 @@ class ProjectIndex:
             self._absorb_events(self.store.read_events(self._cursor))
             for record_id in list(self._pending):
                 self._fetch(record_id)
+
+    def cursor(self) -> dict[str, int]:
+        """The per-actor seq of the last event absorbed (a copy)."""
+        with self._lock:
+            return dict(self._cursor)
 
     def _absorb_events(self, events: Iterable[Event]) -> None:
         for event in events:
@@ -417,16 +428,22 @@ class ProjectIndex:
         res, records = self._resolve(target_id, field)
         return [records[a.id] for a in res.heads] if res.conflicted else []
 
-    def conflicted_fields(self) -> list[tuple[str, str]]:
-        """Every conflicted (target id, field), sorted.
+    def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
+        """Every conflicted (target id, field), sorted; only ``target_ids``' when given.
 
         Only a (target, field) written by two or more actors can have competing heads (each
         actor contributes at most its latest annotation), so only those are resolved.
         """
         with self._lock:
+            if target_ids is None:
+                scope = list(self._annotations.items())
+            else:
+                scope = [
+                    (t, self._annotations[t]) for t in set(target_ids) if t in self._annotations
+                ]
             candidates = [
                 (target_id, field)
-                for target_id, fields in self._annotations.items()
+                for target_id, fields in scope
                 for field, records in fields.items()
                 if len({self._actor_of(r) for r in records}) > 1
             ]

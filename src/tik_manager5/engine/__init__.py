@@ -1814,7 +1814,24 @@ class Engine:
         Ordered by the writer's ``since``, then actor.
         """
         self.authorize("read", work_id)
-        seen = self.presence.observe(work_id, self.store.read_presence(work_id))
+        return self.judge_open(
+            work_id,
+            self.store.read_presence(work_id),
+            include_self=include_self,
+            include_stale=include_stale,
+        )
+
+    def judge_open(
+        self,
+        work_id: str,
+        notes: Iterable[Presence],
+        *,
+        include_self: bool = False,
+        include_stale: bool = False,
+    ) -> list[OpenBy]:
+        """``who_has_open`` for notes already read from the store (one observation), for a
+        caller that read many works' notes at once. No authorize: the caller did."""
+        seen = self.presence.observe(work_id, notes)
         mine = self.store.actor
         out = [
             o

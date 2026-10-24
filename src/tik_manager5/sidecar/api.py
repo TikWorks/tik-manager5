@@ -25,7 +25,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -36,6 +37,7 @@ from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS as RESERVED
 from tik_manager5.core.annotations import tracker_field
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
 from tik_manager5.engine.deletion import deleted_info
@@ -1283,10 +1285,13 @@ def _conflicts_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | N
         return record_dict(engine.resolve_conflict(p["target_id"], p["field"], p["annotation_id"]))
 
 
-def _conflicted_fields(engine: Engine) -> dict[str, list[str]]:
-    """Target id -> its conflicted fields, sorted (cheap: one index pass)."""
+def _conflicted_fields(
+    engine: Engine, target_ids: Iterable[str] | None = None
+) -> dict[str, list[str]]:
+    """Target id -> its conflicted fields, sorted (cheap: one index pass), for the whole
+    project or only ``target_ids``."""
     out: dict[str, list[str]] = {}
-    for target_id, field_name in engine.index.conflicted_fields():
+    for target_id, field_name in engine.index.conflicted_fields(target_ids):
         out.setdefault(target_id, []).append(field_name)
     return out
 
@@ -2260,7 +2265,10 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
         engine.refresh_for_read()
         index = engine.index
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
-        conflicted = _conflicted_fields(engine)
+        conflicted = _conflicted_fields(engine, [r.id for r in found])
+        # Where each file is, from records alone (decision 0014): one call for all the
+        # rows, so the hubs' presence is read once, not once per unsent version.
+        storage = engine.local.storage_state([r.id for r in found])
         live_inputs: dict[str, Any] = {}
         for work_version in found:
             scene = _project_file(
@@ -2289,8 +2297,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
-                    # Where its file is, from records alone (decision 0014).
-                    "storage": engine.local.storage_state([work_version.id]).get(work_version.id),
+                    "storage": storage.get(work_version.id),
                     **_latest_preview(engine, previews_of(index, work_version)),
                     **_quick_checks(index, work_version),
                 }
@@ -2436,7 +2443,8 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         live = engine.resolve(publish.id)
         promoted = engine.resolve(publish.id, via="promoted")
         found = index.publish_versions(publish.id, include_deleted=bool(p["include_deleted"]))
-        conflicted = _conflicted_fields(engine)
+        conflicted = _conflicted_fields(engine, [pv.id for pv in found])
+        storage = engine.local.storage_state([pv.id for pv in found])  # one presence read
         stable = _stable_folders(engine, publish.id, check, {"live": live, "promoted": promoted})
         live_inputs: dict[str, Any] = {}
         for pv in found:
@@ -2461,7 +2469,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),
-                    "storage": engine.local.storage_state([pv.id]).get(pv.id),
+                    "storage": storage.get(pv.id),
                 }
             )
     return {
@@ -2530,6 +2538,10 @@ def _open_by_dict(seen: OpenBy, index) -> dict[str, Any]:
     }
 
 
+#: Works' presence folders ``presence.who_has_open`` reads at once (as the store's readers).
+_PRESENCE_READERS = 16
+
+
 @method(
     "presence.who_has_open",
     "Who has these works open, judged by this sidecar's presence tracker (live, assumed "
@@ -2558,8 +2570,21 @@ def _presence_who(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     works: dict[str, list[dict[str, Any]]] = {}
     with project.lock:
         for work_id in ids:
-            seen = engine.who_has_open(
-                work_id, include_self=p["include_self"], include_stale=p["include_stale"]
+            engine.authorize("read", work_id)
+        store = engine.store
+    # Each work's notes are a folder listing on the share: read them in parallel and
+    # outside the project lock (store reads are thread-safe), then judge them under it.
+    if len(ids) > 1:
+        with ThreadPoolExecutor(
+            max_workers=_PRESENCE_READERS, thread_name_prefix="tik-presence"
+        ) as pool:
+            notes = list(pool.map(store.read_presence, ids))
+    else:
+        notes = [store.read_presence(work_id) for work_id in ids]
+    with project.lock:
+        for work_id, found in zip_equal(ids, notes):
+            seen = engine.judge_open(
+                work_id, found, include_self=p["include_self"], include_stale=p["include_stale"]
             )
             works[work_id] = [_open_by_dict(s, engine.index) for s in seen]
     return {"works": works}
@@ -2673,11 +2698,10 @@ def _check_cursor(after: Any) -> dict[str, int]:
 
 
 def _tip(engine: Engine) -> dict[str, int]:
-    cursor: dict[str, int] = {}
-    for event in engine.store.read_events():
-        if event.seq > cursor.get(event.actor, 0):
-            cursor[event.actor] = event.seq
-    return cursor
+    # A full refresh (never read_max_age's) reads every log to its end, past the index's
+    # cursor only; the cursor then holds each actor's last seq, with no history re-read.
+    engine.refresh()
+    return engine.index.cursor()
 
 
 @method(
@@ -2723,8 +2747,12 @@ def _events_poll(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     while True:
         with project.lock:
             engine.authorize("read", None)
-            events = engine.store.read_events(after)
-            if events:
+            store = engine.store
+        # The logs are read outside the project lock (store reads are thread-safe), so an
+        # idle long poll holds it only to absorb what it found.
+        events = store.read_events(after)
+        if events:
+            with project.lock:
                 engine.refresh()
         if events or time.monotonic() >= deadline:
             break

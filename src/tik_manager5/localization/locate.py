@@ -434,16 +434,25 @@ class Localizer:
     def latest_reachable(self, work_id: str) -> tuple[Record | None, list[Record]]:
         """The newest work version of ``work_id`` this machine can open, and the newer ones
         it cannot (saved on another machine and not sent, lost...), newest first."""
+        record, skipped = self.latest_reachable_located(work_id)
+        return record, [r for r, _ in skipped]
+
+    def latest_reachable_located(
+        self, work_id: str
+    ) -> tuple[Record | None, list[tuple[Record, Location]]]:
+        """``latest_reachable`` with the Location of each newer version it could not
+        reach, so a caller need not locate them again."""
         versions = sorted(
             self.engine.index.work_versions(work_id),
             key=lambda r: int(r.body.get("number", 0)),
             reverse=True,
         )
-        skipped: list[Record] = []
+        skipped: list[tuple[Record, Location]] = []
         for record in versions:
-            if self.locate(record.id).reachable:
+            location = self.locate(record.id)
+            if location.reachable:
                 return record, skipped
-            skipped.append(record)
+            skipped.append((record, location))
         return None, skipped
 
     def overview(self) -> dict[str, Any]:

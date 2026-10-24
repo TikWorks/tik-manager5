@@ -254,12 +254,14 @@ def _local_latest_reachable(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any
     with project.lock:
         engine.refresh()
         engine.authorize("read", p["work_id"])
-        record, newer = engine.local.latest_reachable(p["work_id"])
+        record, newer = engine.local.latest_reachable_located(p["work_id"])
+        for r, _ in newer:
+            engine.authorize("read", r.id)  # as Engine.locate does
         return {
             "record": record_dict(record) if record is not None else None,
             "newer": [
-                {**engine.locate(r.id).to_dict(), "number": int(r.body.get("number", 0))}
-                for r in newer
+                {**location.to_dict(), "number": int(r.body.get("number", 0))}
+                for r, location in newer
             ],
         }
 
@@ -396,6 +398,10 @@ class _Transfers:
         self.results: list[dict[str, Any]] = []
         self.progress: dict[str, Any] = {}
         self._engine = None
+        # local.jobs' unsent summary while the worker runs, and the job states it was
+        # computed for (see _jobs_payload).
+        self.summary: dict[str, Any] | None = None
+        self.summary_key: tuple | None = None
 
     def running(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
@@ -459,10 +465,19 @@ def _transfers(api: SidecarApi, project: Any) -> _Transfers:
 
 
 def _jobs_payload(engine: Any, worker: _Transfers) -> dict[str, Any]:
+    jobs = engine.transfer_jobs()
+    running = worker.running()
+    # The summary refreshes and scans every version. The hub polls this every second while
+    # transfers run, so then it is computed again only when a job's state changed (a send
+    # finished); once the worker stops, every call computes it afresh.
+    key = tuple((j.id, j.state) for j in jobs)
+    if not running or worker.summary is None or key != worker.summary_key:
+        worker.summary = engine.unsent_summary()
+        worker.summary_key = key
     return {
-        "jobs": [j.to_dict() for j in engine.transfer_jobs()],
-        "summary": engine.unsent_summary(),
-        "running": worker.running(),
+        "jobs": [j.to_dict() for j in jobs],
+        "summary": worker.summary,
+        "running": running,
         "progress": dict(worker.progress),
         "results": list(worker.results),
     }

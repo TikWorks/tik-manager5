@@ -65,6 +65,10 @@ CACHE_SCHEMA_VERSION = 5
 #: Records read at once when catching up.
 _FETCHERS = 8
 
+#: Ids bound in one ``IN (...)`` query, under SQLITE_MAX_VARIABLE_NUMBER (999 on the older
+#: sqlite builds Python 3.9 hosts bundle).
+_IN_CHUNK = 500
+
 #: Events a cache reads past the store's snapshot before it writes a new one.
 SNAPSHOT_AFTER = 200
 
@@ -883,16 +887,30 @@ class LocalCache:
         res = self._resolution(self._conn(), target_id, field)
         return self._get_all(a.id for a in res.heads) if res.conflicted else []
 
-    def conflicted_fields(self) -> list[tuple[str, str]]:
-        """Every (target id, annotation field) with competing heads, sorted.
+    def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
+        """Every (target id, annotation field) with competing heads, sorted; only
+        ``target_ids``' when given (None: the whole project).
 
         Only fields written by two or more actors can conflict, so only those are resolved.
         """
         conn = self._conn()
-        rows = conn.execute(
-            "SELECT target_id, field FROM annotations GROUP BY target_id, field "
-            "HAVING COUNT(DISTINCT actor) > 1 ORDER BY target_id, field"
-        ).fetchall()
+        if target_ids is None:
+            rows = conn.execute(
+                "SELECT target_id, field FROM annotations GROUP BY target_id, field "
+                "HAVING COUNT(DISTINCT actor) > 1 ORDER BY target_id, field"
+            ).fetchall()
+        else:
+            ids = sorted(set(target_ids))
+            rows = []
+            for start in range(0, len(ids), _IN_CHUNK):
+                chunk = ids[start : start + _IN_CHUNK]
+                rows += conn.execute(
+                    "SELECT target_id, field FROM annotations "
+                    f"WHERE target_id IN ({','.join('?' * len(chunk))}) "
+                    "GROUP BY target_id, field HAVING COUNT(DISTINCT actor) > 1",
+                    chunk,
+                ).fetchall()
+            rows.sort()
         return [
             (t, f)
             for t, f in rows

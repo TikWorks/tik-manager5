@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tik_manager5.core.records import Record
 from tik_manager5.engine.errors import BatchRefused
 from tik_manager5.sidecar.api import Dispatcher
 from tik_manager5.sidecar.errors import InvalidParams, error_for
@@ -569,3 +570,94 @@ def test_a_list_reads_each_input_publish_once(api, opened, monkeypatch):
     rows = c("work_versions.details", work_id=work_id)["work_versions"]
     assert [row["out_of_date"] for row in rows] == [0, 1, 1, 1, 1]
     assert reads.count(f"live/{pub2.parent_id}") == 1
+
+
+def test_details_read_storage_and_conflicts_once_for_the_works_versions(api, opened, monkeypatch):
+    """One storage_state call for all the rows (one presence read), and conflicts only
+    for the work's own versions, not the whole project."""
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    versions = [engine.new_work_version(work_id, FakeSceneHandler()) for _ in range(3)]
+    expected = engine.local.storage_state([v.id for v in versions])
+    states, scopes = [], []
+    real_state, real_conflicts = engine.local.storage_state, engine.index.conflicted_fields
+    monkeypatch.setattr(
+        engine.local, "storage_state", lambda ids: states.append(list(ids)) or real_state(ids)
+    )
+    monkeypatch.setattr(
+        engine.index,
+        "conflicted_fields",
+        lambda ids=None: scopes.append(ids) or real_conflicts(ids),
+    )
+    details = c("work_versions.details", work_id=work_id)["work_versions"]
+    assert states == [[v.id for v in versions]] and scopes == states
+    assert [d["storage"] for d in details] == [expected[v.id] for v in versions]
+
+
+def test_details_report_conflicts_of_their_own_versions_only(api, rpc, opened, tmp_path):
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    mine = engine.new_work_version(work_id, FakeSceneHandler())
+    task = c("create.task", parent_id=opened["seq"]["id"], name="lay", categories=["Lo"])
+    (category,) = c("records.children", parent_id=task["id"], kind="category")["records"]
+    other_work = c("create.work", category_id=category["id"], name="blk", dcc="maya")
+    theirs = engine.new_work_version(other_work["id"], FakeSceneHandler())
+    anil = api.project(
+        rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})["handle"]
+    ).engine
+    for target in (mine, theirs):
+        for eng, status in ((engine, "wip"), (anil, "review")):
+            body = {"field": "status", "value": status, "supersedes": []}
+            eng.ctx.write(Record.new("annotation", target.id, eng.principal.id, body))
+    details = c("work_versions.details", work_id=work_id)["work_versions"]
+    assert [d["conflicts"] for d in details] == [["status"]]
+    other = c("work_versions.details", work_id=other_work["id"])["work_versions"]
+    assert [d["conflicts"] for d in other] == [["status"]]
+
+
+def test_presence_reads_works_in_parallel_outside_the_project_lock(api, opened, monkeypatch):
+    """Each work's notes are a folder listing on the share: they are read side by side,
+    and another request can take the project lock meanwhile."""
+    import threading
+
+    from tik_manager5.core.ids import new_id
+
+    project = api.project(opened["handle"])
+    engine = project.engine
+    work_id = opened["work"]["id"]
+    engine.open_presence(work_id, dcc="maya")
+    ids = [work_id] + [new_id() for _ in range(5)]
+    both = threading.Barrier(2, timeout=5)  # two reads at once, or it breaks
+    lock_free, real = [], engine.store.read_presence
+
+    def read(scope_id):
+        if scope_id in ids[:2]:
+            both.wait()
+        lock_free.append(_lock_free(project.lock))
+        return real(scope_id)
+
+    monkeypatch.setattr(engine.store, "read_presence", read)
+    works = opened["call"]("presence.who_has_open", work_ids=ids)["works"]
+    assert list(works) == ids and all(lock_free) and len(lock_free) == len(ids)
+    assert [s["dcc"] for s in works[work_id]] == ["maya"]
+    assert all(works[i] == [] for i in ids[1:])
+
+
+def _lock_free(lock) -> bool:
+    """Whether another thread could take ``lock`` now (an RLock lets its holder in)."""
+    import threading
+
+    got = []
+
+    def probe():
+        free = lock.acquire(blocking=False)
+        if free:
+            lock.release()
+        got.append(free)
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    thread.join()
+    return got[0]

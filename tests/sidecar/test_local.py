@@ -159,3 +159,58 @@ def test_the_transfer_queue_runs_on_its_own_engine(api, opened, monkeypatch, tmp
         opened["call"]("local.queue", record_ids=[second.id], kind="move")
     summary = opened["call"]("local.overview")["summary"]
     assert summary["count"] == 0 and summary["level"] == "none"
+
+
+def test_jobs_compute_the_summary_again_only_when_a_job_moves(api, opened, monkeypatch, tmp_path):
+    """local.jobs is polled every second while transfers run: the unsent summary (a full
+    refresh and a scan of every version) is computed again only when a job's state
+    changed, and on every call once the worker is idle."""
+    from tests.engine.conftest import FakeSceneHandler
+    from tik_manager5.sidecar.local import _transfers
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    project = api.project(opened["handle"])
+    engine = project.engine
+    engine.local.forget_settings()
+    version = engine.new_work_version(opened["work"]["id"], FakeSceneHandler(content="one"))
+    (job,) = engine.queue_transfers("send", [version.id])
+    worker = _transfers(api, project)
+    monkeypatch.setattr(worker, "running", lambda: True)
+    computed = []
+    real = engine.unsent_summary
+    monkeypatch.setattr(engine, "unsent_summary", lambda: computed.append(1) or real())
+
+    first = opened["call"]("local.jobs")
+    second = opened["call"]("local.jobs")
+    assert len(computed) == 1
+    assert first["summary"] == second["summary"] and first["summary"]["count"] == 1
+    engine.local.queue().cancel([job.id])
+    assert opened["call"]("local.jobs")["jobs"][0]["state"] == "cancelled"
+    assert len(computed) == 2
+
+    monkeypatch.setattr(worker, "running", lambda: False)
+    idle = opened["call"]("local.jobs")
+    opened["call"]("local.jobs")
+    assert len(computed) == 4
+    assert idle["summary"] == real() and idle["running"] is False
+
+
+def test_latest_reachable_locates_each_version_once(api, opened, monkeypatch):
+    record = _local_version(api, opened)
+    engine = api.project(opened["handle"]).engine
+    located = []
+    real = engine.local.locate
+    monkeypatch.setattr(
+        engine.local, "locate", lambda rid, role=None: located.append(rid) or real(rid, role)
+    )
+    found = opened["call"]("local.latest_reachable", work_id=opened["work"]["id"])
+    assert [(n["number"], n["where"], n["host"]) for n in found["newer"]] == [
+        (7, "elsewhere", "ws2")
+    ]
+    assert located == [record.id]

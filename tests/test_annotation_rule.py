@@ -84,6 +84,12 @@ def _answers(index, targets):
         out[(tid, "label()")] = index.label(tid)
         out[(tid, "deleted()")] = index.is_deleted(tid)
     out["conflicted_fields()"] = index.conflicted_fields()
+    # Scoped to some targets (an unknown id among them): the same pairs, only theirs.
+    subset = [targets[0], targets[-1], "not-indexed"]
+    scoped = index.conflicted_fields(subset)
+    assert scoped == [c for c in out["conflicted_fields()"] if c[0] in subset]
+    assert index.conflicted_fields([]) == []
+    out["conflicted_fields(subset)"] = scoped
     return out
 
 
@@ -162,3 +168,19 @@ def test_same_writes_resolve_identically(tmp_path, seed, scan_only):
     # A cache built before the writes and caught up only through refresh() agrees.
     early.rebuild() if scan_only else early.refresh()
     assert _answers(early, targets) == expected
+
+
+def test_scoped_conflicted_fields_past_sqlite_variable_limit(tmp_path):
+    """More target ids than one IN (...) query binds: the cache asks in chunks."""
+    backend = MemoryBackend()
+    arda = Engine(MemoryStore("arda@ws", backend), tmp_path, Principal("arda"))
+    anil = Engine(MemoryStore("anil@ws", backend), tmp_path, Principal("anil"))
+    project = arda.create_project("Demo")
+    target = arda.create_subproject(project.id, "F", "asset").id
+    for eng, status in ((arda, "wip"), (anil, "review")):
+        body = {"field": "status", "value": status, "supersedes": []}
+        eng.ctx.write(Record.new("annotation", target, eng.principal.id, body))
+    cache = CacheIndex(LocalCache(tmp_path / "cache.sqlite", MemoryStore("reader@x", backend)))
+    ids = [f"missing-{i:05d}" for i in range(1200)] + [target]
+    assert cache.conflicted_fields(ids) == [(target, "status")] == cache.conflicted_fields()
+    assert ProjectIndex(MemoryStore("r2@x", backend)).conflicted_fields(ids) == [(target, "status")]
