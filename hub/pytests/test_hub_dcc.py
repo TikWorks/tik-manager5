@@ -1117,3 +1117,87 @@ def test_a_reload_with_nothing_to_publish_turns_publish_off(qtbot):
     assert win.header.text() == "Nothing to publish"
     assert not any(b.isEnabled() for b in buttons)
     assert win.table.rowCount() == 0
+
+
+def test_typing_notes_does_not_plan_again(maya_window, dialogs, monkeypatch):
+    """The dry-run plan depends on the work or category, the name and the format, never
+    the notes: typing notes asks the sidecar nothing, pressing OK plans afresh."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    calls = []
+    real = window.api.call
+
+    def counting(method, **params):
+        calls.append(method)
+        return real(method, **params)
+
+    monkeypatch.setattr(window.api, "call", counting)
+    seen = {}
+
+    def type_notes(dialog, method, edit_key=None):
+        dialog.recheck()
+        asked = calls.count(method)
+        assert asked >= 1
+        text = dialog.plan_text.text()
+        for char in "Typed one key at a time":
+            dialog.fields["notes"].insertPlainText(char)
+        assert calls.count(method) == asked
+        assert dialog.plan_text.text() == text
+        if edit_key:  # the name changes the plan: one more ask
+            dialog.fields[edit_key].setText("other")
+            assert calls.count(method) == asked + 1
+            asked += 1
+        dialog.ok_button.pressed.emit()
+        dialog.recheck()
+        seen[method] = calls.count(method) - asked
+
+    def ingest(dialog):
+        type_notes(dialog, "work_versions.plan_next")
+
+    dialogs.answers = [{"_before": ingest}]
+    window.ingest_version()
+    window.settle()
+    assert seen["work_versions.plan_next"] == 1
+
+    def save(dialog):
+        type_notes(dialog, "work_versions.plan_new", "name")
+
+    dialogs.answers = [{"name": "typed", "_before": save}]
+    window.save_new_work()
+    window.settle()
+    assert seen["work_versions.plan_new"] == 1
+
+
+def test_a_refused_plan_is_asked_again(maya_window, dialogs, monkeypatch):
+    """A plan the sidecar refuses (the work is deleted, say) disables OK, so it is not
+    kept: the next keystroke, notes included, asks again and can find it fixed."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    calls = []
+    real = window.api.call
+
+    def refusing(method, **params):
+        if method == "work_versions.plan_next":
+            calls.append(method)
+            if len(calls) == 1:
+                return {"ok": False, "problem": "The work is deleted: restore it first."}
+        return real(method, **params)
+
+    monkeypatch.setattr(window.api, "call", refusing)
+    seen = {}
+
+    def ingest(dialog):
+        calls.clear()
+        dialog.recheck()
+        seen["refused"] = dialog.ok_button.isEnabled()
+        dialog.fields["notes"].insertPlainText("a")
+        dialog.fields["notes"].insertPlainText("b")
+        seen["asked"] = len(calls)
+        seen["ok"] = dialog.ok_button.isEnabled()
+
+    dialogs.answers = [{"_before": ingest}]
+    window.ingest_version()
+    window.settle()
+    assert seen == {"refused": False, "asked": 2, "ok": True}

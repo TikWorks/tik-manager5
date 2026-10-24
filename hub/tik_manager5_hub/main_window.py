@@ -164,6 +164,14 @@ class MainWindow(
         self.works: list[dict[str, Any]] = []
         self.presence: dict[str, list[dict[str, Any]]] = {}
         self._versions_token = 0
+        #: What the details asked the engine about each listed publish version (its
+        #: source_text, promote_refused and used_by), by id, so a redraw does not ask
+        #: again. A row's data comes back as a fresh copy, so this cannot live on it.
+        #: Emptied whenever the versions are read again.
+        self._version_extras: dict[str, dict[str, Any]] = {}
+        #: (version id, key) of those questions still in flight, so a redraw meanwhile
+        #: does not ask twice.
+        self._version_asking: set[tuple[str, str]] = set()
         self._open_token = 0
         self._opening = ""  # the project being opened, by name
         self._opening_root = ""  # ... and its folder
@@ -1084,6 +1092,7 @@ class MainWindow(
         responsive however many versions there are; a newer selection drops older answers."""
         self.update_dcc_buttons()
         self._versions_token += 1
+        self._version_extras, self._version_asking = {}, set()
         token = self._versions_token
         if work is None:
             self.works_panel.set_versions([])
@@ -1324,6 +1333,7 @@ class MainWindow(
             }
             self.details.show_work_version(work, version, people)
         else:
+            version = {**version, **self._version_extras.get(version["id"], {})}
             if "source_text" not in version and version.get("source_id"):
                 self._load_source_text(work, version)
             self.details.show_publish_version(work, version)
@@ -1334,10 +1344,10 @@ class MainWindow(
 
     def _load_used_by(self, version: dict[str, Any]) -> None:
         """Which works use the shown publish version's work, off the UI thread, for the
-        panel's Dependencies fold. Kept on the version, so a redraw does not ask again."""
-        if "used_by" in version or not self.api.is_open:
+        panel's Dependencies fold. Kept by id, so a redraw does not ask again."""
+        if "used_by" in version or not self.api.is_open or self._asking(version, "used_by"):
             return
-        api, vid = self.api, version["id"]
+        api, vid, token = self.api, version["id"], self._versions_token
 
         def fetch():
             return api.call(
@@ -1345,49 +1355,83 @@ class MainWindow(
             )
 
         def show(result):
-            version["used_by"] = result
+            self._keep_extra(token, vid, "used_by", result)
             self.details.set_used_by(vid, result)
 
-        self.background.run(fetch, show, lambda _exc: self.details.set_used_by(vid, None))
+        def failed(_exc):
+            self._keep_extra(token, vid, "used_by", None, keep=False)
+            self.details.set_used_by(vid, None)
+
+        self.background.run(fetch, show, failed)
 
     def _gate_promote(self, version: dict[str, Any]) -> None:
         """Ask the engine, off the UI thread, whether this person may promote the shown
         publish version; a refusal turns the panel's Promote off with its reason."""
         if not self.api.is_open or version.get("is_promoted") or "promote_refused" in version:
             return
-        api, vid = self.api, version["id"]
+        if self._asking(version, "promote_refused"):
+            return
+        api, vid, token = self.api, version["id"], self._versions_token
 
         def fetch():
             checks = [{"action": "promote_publish_version", "target_id": vid}]
             return api.call("access.can", checks=checks)["results"][0]
 
         def show(result):
-            version["promote_refused"] = (
-                "" if result.get("allowed", True) else str(result.get("reason") or "")
-            )
-            if version["promote_refused"]:
-                self.details.gate_promote(vid, version["promote_refused"])
+            refused = "" if result.get("allowed", True) else str(result.get("reason") or "")
+            self._keep_extra(token, vid, "promote_refused", refused)
+            if refused:
+                self.details.gate_promote(vid, refused)
 
-        self.background.run(fetch, show, lambda _exc: None)
+        def failed(_exc):
+            self._keep_extra(token, vid, "promote_refused", None, keep=False)
+
+        self.background.run(fetch, show, failed)
 
     def _load_source_text(self, work: dict[str, Any], version: dict[str, Any]) -> None:
         """``Work version vNNN`` for a publish version's details, read off the UI thread
         (the read waits for the project, which a background fetch may hold), then shown
         if that version is still the one selected."""
-        version["source_text"] = ""
+        if self._asking(version, "source_text"):
+            return
         api, source_id = self.api, version["source_id"]
+        vid, token = version["id"], self._versions_token
 
         def fetch():
             return api.call("records.get", record_id=source_id)
 
         def show(source):
             number = ((source or {}).get("body") or {}).get("number")
-            version["source_text"] = f"Work version v{number:03d}" if number else ""
+            text = f"Work version v{number:03d}" if number else ""
+            self._keep_extra(token, vid, "source_text", text)
             shown = self.works_panel.selected_version() or {}
-            if version["source_text"] and shown.get("id") == version.get("id"):
-                self.details.show_publish_version(work, version)
+            if text and shown.get("id") == vid:
+                # The row as it is now (its files checked meanwhile), not the old copy.
+                extras = self._version_extras.get(vid, {})
+                self.details.show_publish_version(work, {**shown, **extras, "source_text": text})
 
-        self.background.run(fetch, show, lambda _exc: None)
+        def failed(_exc):
+            self._keep_extra(token, vid, "source_text", None, keep=False)
+
+        self.background.run(fetch, show, failed)
+
+    def _asking(self, version: dict[str, Any], key: str) -> bool:
+        """True when ``key`` of ``version`` is already being asked; else mark it asked."""
+        asking = (str(version["id"]), key)
+        if asking in self._version_asking:
+            return True
+        self._version_asking.add(asking)
+        return False
+
+    def _keep_extra(self, token: int, vid: str, key: str, value: Any, keep: bool = True):
+        """Keep an answer about publish version ``vid`` for later redraws, unless the
+        versions were read again since it was asked (``token``). ``keep`` False: the
+        question failed, so the next redraw asks again."""
+        if token != self._versions_token:
+            return
+        self._version_asking.discard((vid, key))
+        if keep:
+            self._version_extras.setdefault(vid, {})[key] = value
 
     def settle(self, timeout: float = 15.0) -> bool:
         """Process events until no background read is in flight (tests, benchmarks and

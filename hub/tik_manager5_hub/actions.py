@@ -2066,6 +2066,7 @@ class DccActions:
             )
         self._add_plan_card(dialog)
         dcc = str((self.api.dcc or {}).get("name") or "")
+        cache = self._plan_cache(dialog)
 
         def validate(d):
             category_id = chosen()
@@ -2076,16 +2077,24 @@ class DccActions:
             if typed.strip() and name_problem(typed, "work name"):
                 self._show_plan(d, None)
                 return ""  # the name's own problem shows under it
+            name = d.value("name").strip()
+            fmt = d.value("format") or default or None
+            key = (category_id, name, fmt)
+            if cache.get("key") == key:
+                return self._show_plan(d, cache["plan"])
+            cache.clear()
             try:
                 plan = self.api.call(
                     "work_versions.plan_new",
                     category_id=category_id,
-                    name=d.value("name").strip(),
+                    name=name,
                     dcc=dcc,
-                    file_format=d.value("format") or default or None,
+                    file_format=fmt,
                 )
             except HubError as exc:
                 return self._show_plan(d, {"ok": False, "problem": exc.message})
+            if plan.get("ok"):
+                cache.update(key=key, plan=plan)
             return self._show_plan(d, plan)
 
         dialog.validate = validate
@@ -2104,20 +2113,36 @@ class DccActions:
 
     def _plan_next(self: MainWindow, dialog: FormDialog, work_id: str | None, default: str):
         """Show the next work version of ``work_id`` in the dialog as it changes."""
+        cache = self._plan_cache(dialog)
 
         def validate(d) -> str:
             if not work_id:
                 return ""
             fmt = d.value("format") if "format" in d.fields else default
+            key = (work_id, fmt or default or None)
+            if cache.get("key") == key:
+                return self._show_plan(d, cache["plan"])
+            cache.clear()
             try:
-                plan = self.api.call(
-                    "work_versions.plan_next", work_id=work_id, file_format=fmt or default or None
-                )
+                plan = self.api.call("work_versions.plan_next", work_id=work_id, file_format=key[1])
             except HubError as exc:
                 return self._show_plan(d, {"ok": False, "problem": exc.message})
+            if plan.get("ok"):
+                cache.update(key=key, plan=plan)
             return self._show_plan(d, plan)
 
         dialog.validate = validate
+
+    def _plan_cache(self: MainWindow, dialog: FormDialog) -> dict[str, Any]:
+        """Where a dialog keeps its last dry-run plan, so typing notes asks the sidecar
+        nothing (the plan never depends on them). It empties when OK is pressed and when a
+        problem shows, so the check before saving, and the one after a failed save, plan
+        afresh with what other machines claimed meanwhile. A failed plan is never kept: its
+        problem disables OK, so only the next keystroke can ask again (say after a restore)."""
+        cache: dict[str, Any] = {}
+        dialog.ok_button.pressed.connect(cache.clear)
+        dialog.problem_shown.connect(lambda _text: cache.clear())
+        return cache
 
     def increment_version(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")
