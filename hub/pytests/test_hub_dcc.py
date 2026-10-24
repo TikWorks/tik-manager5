@@ -762,6 +762,38 @@ def test_a_scene_change_refreshes_without_blocking_the_window(maya_window, qtbot
     window.api.raw = real_raw
 
 
+def test_live_updates_read_the_tree_and_the_dcc_off_the_window_thread(maya_window, qtbot):
+    """Every event others write (and every tracker sync) reloads: the tree and the DCC's
+    state are read on a worker, so a busy share or a busy Maya does not stall the window."""
+    import threading
+
+    window, _info, _runtime = maya_window
+    real_call, real_raw = window.api.call, window.api.raw
+    threads = {}
+
+    def call(method, **params):
+        threads.setdefault(method, threading.current_thread())
+        return real_call(method, **params)
+
+    def raw(method, **params):
+        threads.setdefault(method, threading.current_thread())
+        return {**real_raw(method, **params), "scene": "saved-by-the-update.ma"}
+
+    window.api.call, window.api.raw = call, raw
+    try:
+        window._reload_timer.timeout.emit()
+        qtbot.waitUntil(
+            lambda: (window.dcc_state or {}).get("scene") == "saved-by-the-update.ma",
+            timeout=10000,
+        )
+        window.settle()
+    finally:
+        window.api.call, window.api.raw = real_call, real_raw
+    assert threads["project.tree"] is not threading.main_thread()
+    assert threads["dcc.state"] is not threading.main_thread()
+    assert window.status_text.text() != "Refreshing..." and window.refresh_button.isEnabled()
+
+
 def test_work_version_menu_puts_import_reference_under_for_testing(maya_window):
     window, info, _runtime = maya_window
     window.reveal(info["hero_model_category_id"], info["hero_model_work_id"])

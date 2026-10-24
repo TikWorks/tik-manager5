@@ -101,6 +101,46 @@ def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local,
     assert [(r["record_id"], r["note"]) for r in asked] == [(theirs.id, "for lighting")]
 
 
+def test_a_redraw_of_the_selected_version_does_not_locate_it_again(local, monkeypatch):
+    """Each local.locate refreshes under the project lock and checks files on the share:
+    redraws of the same selection (files checked, presence, a theme) reuse the answer; a
+    new selection or a new list of versions asks again."""
+    window, info, theirs = local["window"], local["info"], local["theirs"]
+    located = []
+    real = window.api.call
+
+    def call(method, **params):
+        if method == "local.locate":
+            located.append(params["record_id"])
+        return real(method, **params)
+
+    monkeypatch.setattr(window.api, "call", call)
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    selected = window.works_panel.selected_version()
+    assert selected["newer_elsewhere"] and located.count(selected["id"]) == 1
+    window.reload_views_only()
+    window.settle()
+    assert located.count(selected["id"]) == 1
+    card = window.details.findChild(QFrame, "local_state")
+    assert card is not None and "Newer: " in card.findChild(type(window.status_text)).text()
+    # Another version, then back: asked again.
+    rows = _rows(window.works_panel.versions)
+    window.works_panel.versions.setCurrentRow(
+        next(i for i, v in enumerate(rows) if v["id"] == theirs.id)
+    )
+    window.settle()
+    window.works_panel.versions.setCurrentRow(
+        next(i for i, v in enumerate(rows) if v["id"] == selected["id"])
+    )
+    window.settle()
+    assert located.count(theirs.id) >= 1 and located.count(selected["id"]) == 2
+    # The versions listed again: asked again.
+    window.on_work_selected(window.works_panel.selected_work())
+    window.settle()
+    assert located.count(selected["id"]) == 3
+
+
 def test_the_owner_sees_the_request_and_sends(local):
     window, mine = local["window"], local["mine"]
     local["anil"].request_send(mine["id"], "need it")

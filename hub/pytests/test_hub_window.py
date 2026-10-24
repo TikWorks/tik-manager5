@@ -642,3 +642,26 @@ def test_a_slow_open_finishing_after_a_later_one_does_not_take_the_api(
     assert window.api.handle == handle_b
     assert closed == [result_a[0]["handle"]]
     assert window.stack.currentIndex() == 1
+
+
+def test_a_late_background_tree_read_does_not_undo_a_newer_reload(window, project):
+    """A live update reads the tree on a worker; an action's reload meanwhile reads it on
+    the window's thread. The older answer arriving last is dropped, and a Refresh it
+    overtook does not stay "Refreshing..."."""
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    held = []
+    real = window.background
+    window.background = type("Held", (), {"run": lambda _s, *job: held.append(job)})()
+    window.refresh()
+    window.refresh(quiet=True)
+    window.background = real
+    assert window.status_text.text() == "Refreshing..."
+    window.reload()
+    nodes = window.nodes
+    assert nodes
+    for _fetch, done, _failed in held:
+        done({"nodes": []})
+    assert window.nodes is nodes and window.tree_panel.nodes
+    assert window.status_text.text() == "" and window.refresh_button.isEnabled()

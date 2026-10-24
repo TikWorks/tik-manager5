@@ -177,7 +177,7 @@ class MainWindow(
         self._event_poller: Poller | None = None
         self._dcc_poller: Poller | None = None
         self._reload_timer = QTimer(self, singleShot=True, interval=300)
-        self._reload_timer.timeout.connect(self.reload)
+        self._reload_timer.timeout.connect(self._live_reload)
         self.setWindowTitle("Tik Manager 5")
         self.resize(1440, 880)
 
@@ -880,6 +880,7 @@ class MainWindow(
         """Read the tree again and refresh what is shown, keeping every selection."""
         if not self.api.is_open:
             return
+        self._tree_token += 1  # a background read still on its way is older than this one
         try:
             self.nodes = self.api.call(
                 "project.tree", include_deleted=self.tree_panel.show_deleted.isChecked()
@@ -891,32 +892,56 @@ class MainWindow(
         if self.api.dcc:  # someone may have saved a newer version of the open work
             self.refresh_dcc_state()
 
-    def refresh(self) -> None:
-        """Refresh: read the tree again off the UI thread, keeping every selection."""
+    def _live_reload(self) -> None:
+        # Live updates and tracker syncs: the tree and the DCC's state are read off the
+        # window's thread, so others saving does not stall the hub (or its DCC, TM5-44).
+        self.refresh(quiet=True)
+
+    def refresh(self, quiet: bool = False) -> None:
+        """Refresh: read the tree again off the UI thread, keeping every selection.
+        ``quiet``: no "Refreshing..." and the button stays as it is."""
         if not self.api.is_open:
             return
         self._tree_token += 1
         token, root = self._tree_token, self.api.project_root
         include_deleted = self.tree_panel.show_deleted.isChecked()
-        self.refresh_button.setEnabled(False)
-        self.set_status("Refreshing...")
+        if not quiet:
+            self.refresh_button.setEnabled(False)
+            self.set_status("Refreshing...")
 
         def done(result):
-            self.refresh_button.setEnabled(self.api.is_open)
+            if not quiet:
+                self.refresh_button.setEnabled(self.api.is_open)
             if token != self._tree_token or self.api.project_root != root:
+                # A newer read (a live update, an action's reload) does not say it is done.
+                if not quiet and self.status_text.text() == "Refreshing...":
+                    self.set_status("")
                 return
             self.nodes = result["nodes"]
             self.tree_panel.set_nodes(self.nodes)
-            self.set_status("")
+            if quiet:
+                if self.api.dcc:  # someone may have saved a newer version of the open work
+                    self.refresh_dcc_state_later()
+            else:
+                self.set_status("")
 
         def failed(exc):
-            self.refresh_button.setEnabled(self.api.is_open)
+            if not quiet:
+                self.refresh_button.setEnabled(self.api.is_open)
             if token == self._tree_token:
                 self.fail(exc, "Could not read the project")
+            elif not quiet and self.status_text.text() == "Refreshing...":
+                self.set_status("")
 
-        self.background.run(
-            lambda: self.api.call("project.tree", include_deleted=include_deleted), done, failed
-        )
+        try:
+            self.background.run(
+                lambda: self.api.call("project.tree", include_deleted=include_deleted),
+                done,
+                failed,
+            )
+        except RuntimeError:  # the worker pool was shut down: the window is closing
+            if not quiet:
+                raise
 
     def reload_views_only(self) -> None:
         for view in (self.tree_panel.tree, self.works_panel.works, self.works_panel.versions):

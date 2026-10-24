@@ -455,22 +455,40 @@ class LocalWorkActions:
         Import and Reference say why they cannot run when the file is out of reach."""
         if version is None:
             return
+        # The answer is kept for redraws of the same selection in the same list (files
+        # checked, presence, ingestors): each locate refreshes under the project lock. A
+        # new selection or a new list of versions asks again.
+        key = (self._versions_token, version["id"])
+        memo = getattr(self, "_located", None)
+        if memo is not None and memo[0] != key:
+            memo = self._located = None
         state = version.get("storage") or {}
         if local_badge(state) is None and not version.get("newer_elsewhere"):
             return
+        if memo is not None:
+            # None: the first answer is on its way and draws the card itself.
+            self._local_card(version if memo[1] is None else {**version, "location": memo[1]})
+            return
         api, version_id = self.api, version["id"]
+        self._located = (key, None)
 
         def fetch():
             return api.call("local.locate", record_id=version_id)
 
         def show(found):
+            if getattr(self, "_located", None) == (key, None):
+                self._located = (key, found)
             selected = self.works_panel.selected_version()
             if selected is None or selected.get("id") != version_id:
                 return
             self._local_card({**selected, "location": found})
 
+        def failed(_exc):
+            if getattr(self, "_located", None) == (key, None):
+                self._located = None  # the next redraw asks again
+
         self._local_card(version)
-        self._local_run(fetch, show, lambda _exc: None)
+        self._local_run(fetch, show, failed)
 
     def _local_card(self: MainWindow, version: dict[str, Any]) -> None:
         details = self.details
