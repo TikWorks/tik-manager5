@@ -756,6 +756,33 @@ def test_a_hub_the_dcc_opened_closes_when_the_dcc_dies(qtbot, settings, tmp_path
         win.background.shutdown()
 
 
+def test_a_broken_dcc_reply_is_dcc_unreachable(tmp_path):
+    """A DCC that hangs up mid-reply is reported as gone (DccUnreachable), not as a raw
+    exception the hub does not expect."""
+    import socket
+    import threading
+
+    from tik_manager5.sidecar.discovery import write_discovery
+    from tik_manager5_hub.api import HubError, connect_dcc
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+        listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    write_discovery(tmp_path, {"port": listener.getsockname()[1], "token": "t", "pid": 0})
+    with pytest.raises(HubError) as info:
+        connect_dcc(str(tmp_path), timeout=10)
+    assert info.value.type == "DccUnreachable"
+
+
 def test_dcc_gone_needs_the_process_to_be_gone():
     import os
 

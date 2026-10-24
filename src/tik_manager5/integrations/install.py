@@ -546,7 +546,7 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
                 setup.install_addon(str(target.folder / "addons"), str(bridge), engine_path),
                 setup.install_enabler(str(target.folder / "startup")),
             ]
-    except (OSError, RuntimeError, ImportError) as exc:
+    except (OSError, RuntimeError, ImportError, UnicodeError) as exc:
         return Action(target.dcc, target.label, "failed", note=str(exc))
     return Action(target.dcc, target.label, "installed", [str(p) for p in paths])
 
@@ -657,7 +657,7 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
                 if path.is_file():
                     path.unlink()
                     removed.append(str(path))
-    except (OSError, ImportError) as exc:
+    except (OSError, ImportError, UnicodeError) as exc:
         return Action(target.dcc, target.label, "failed", note=str(exc))
     return Action(target.dcc, target.label, "removed" if removed else "not installed", removed)
 

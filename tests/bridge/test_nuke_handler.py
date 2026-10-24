@@ -187,6 +187,31 @@ def test_nuke_setup_blocks(tmp_path):
         compile(command, "<menu>", "exec")
 
 
+def test_nuke_setup_files_are_utf8_and_keep_other_bytes(tmp_path):
+    """init.py is Python source, read as UTF-8: a non-ASCII bridge path is written as
+    UTF-8 whatever the locale, and an artist's file in another encoding keeps its bytes
+    through install and uninstall instead of failing to decode."""
+    from tik_bridge import nuke_setup
+
+    nuke_dir = tmp_path / ".nuke"
+    nuke_dir.mkdir()
+    artist = "# \u00c1 \u65e5\u672c\n".encode() + b"# M\xfcller (cp1252)\nx = 1\n"
+    (nuke_dir / "init.py").write_bytes(artist)
+    init_path, _menu_path = nuke_setup.install(
+        str(nuke_dir), bridge_path="C:/Users/M\u00fcller/bridge", engine_path=""
+    )
+    data = Path(init_path).read_bytes()
+    assert data.startswith(artist)
+    assert "'C:/Users/M\u00fcller/bridge'" in data[len(artist) :].decode("utf-8")
+    nuke_setup.uninstall(str(nuke_dir))
+    assert (nuke_dir / "init.py").read_bytes() == artist
+
+    site = tmp_path / "site"
+    site_init, _ = nuke_setup.write_site_folder(str(site), "C:/Users/M\u00fcller/bridge", "")
+    compile(Path(site_init).read_bytes(), "init.py", "exec")
+    assert "M\u00fcller" in Path(site_init).read_bytes().decode("utf-8")
+
+
 def test_nuke_menu_install(nuke):
     from tik_bridge.nuke_setup import menu
 

@@ -496,6 +496,34 @@ def test_cli_install_errors(tmp_path):
     assert dcc_command.run_install(args, host) == 0
 
 
+def test_a_dcc_whose_files_do_not_decode_fails_alone(tmp_path, monkeypatch):
+    """A setup module that cannot decode a startup file reports that DCC as failed; the
+    other DCCs are still installed and uninstalled."""
+    import importlib
+
+    install_module = importlib.import_module("tik_manager5.integrations.install")
+    host = linux_host(tmp_path)
+    found = detect(host)
+    real = install_module._setup_module
+
+    class Broken:
+        @staticmethod
+        def install(*_args):
+            raise UnicodeDecodeError("utf-8", b"\xfc", 0, 1, "invalid start byte")
+
+        uninstall = install
+
+    monkeypatch.setattr(
+        install_module,
+        "_setup_module",
+        lambda bridge, dcc: Broken if dcc == "nuke" else real(bridge, dcc),
+    )
+    actions = install(host, ["nuke", "blender"], found, BRIDGE, "")
+    assert [(a.dcc, a.status) for a in actions] == [("nuke", "failed"), ("blender", "installed")]
+    actions = uninstall(host, ["nuke", "blender"], found, BRIDGE)
+    assert [(a.dcc, a.status) for a in actions] == [("nuke", "failed"), ("blender", "removed")]
+
+
 def test_bridge_setup_runs_without_a_dcc(tmp_path):
     """The bridge's own install/uninstall helpers, called as tik dcc install calls them."""
     from tik_bridge import blender_setup, houdini_setup, maya_setup, nuke_setup

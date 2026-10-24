@@ -152,7 +152,12 @@ def _waker(pid: int, hotkey: Any):
 
 def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
     """The sidecar a DCC serves, found through the discovery file in ``runtime_dir``."""
-    from tik_manager5.sidecar.client import SidecarClient, SidecarRpcError, SidecarTransportError
+    from tik_manager5.sidecar.client import (
+        SidecarClient,
+        SidecarError,
+        SidecarRpcError,
+        SidecarTransportError,
+    )
     from tik_manager5.sidecar.discovery import read_discovery
 
     client = SidecarClient.from_discovery(runtime_dir, timeout=timeout)
@@ -178,6 +183,8 @@ def connect_dcc(runtime_dir: str, *, timeout: float = 120.0) -> HubApi:
             raise HubError(exc.message, exc.type, exc.data) from exc
         except SidecarTransportError as exc:
             raise HubError(f"The DCC stopped answering ({exc.message}).", "DccUnreachable") from exc
+        except SidecarError as exc:
+            raise HubError(f"The DCC stopped answering ({exc}).", "DccUnreachable") from exc
 
     api = HubApi(transport, remote=True)
     api.dcc_pid = pid  # to tell a DCC that is gone from one that is busy (TM5-44)
