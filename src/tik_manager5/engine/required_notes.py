@@ -1,10 +1,11 @@
 """Mandatory notes (TM5-158): a project or studio may require notes on publishes, or on
 publishes and every saved work version, with a minimum length.
 
-``publish.notes_required`` is ``off`` (the default, as TM4), ``publish`` or ``always``;
-``publish.notes_min_length`` is the shortest note accepted when they are required. The
-engine checks every publish and save path here, so the hub, the DCC prompts, the CLI and
-an ingest are held to the same rule.
+``publish.notes_required`` is ``off`` (the default, as TM4: notes are optional),
+``publish`` (publishes need them) or ``always`` (work versions too: Save New Work,
+Increment Version, Ingest Version, files copied in); ``publish.notes_min_length`` is the
+shortest note accepted when they are required. The engine checks every publish and save
+path here, so the hub, the DCC prompts, the CLI and an ingest are held to the same rule.
 """
 
 from __future__ import annotations
@@ -13,11 +14,7 @@ from typing import Any
 
 from tik_manager5.engine.errors import NotesRequired
 
-__all__ = ["NOTES_MODES", "check_notes", "notes_rule"]
-
-#: ``off``: notes are optional; ``publish``: publishes need them; ``always``: work
-#: versions too (Save New Work, Increment Version, Ingest Version, files copied in).
-NOTES_MODES = ("off", "publish", "always")
+__all__ = ["check_notes", "notes_rule"]
 
 
 def notes_rule(ctx: Any, what: str) -> int:
