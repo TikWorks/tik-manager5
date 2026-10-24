@@ -32,30 +32,11 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
-    "FIELD_TYPES",
     "Rules",
     "InvalidRules",
     "is_visible",
     "rules_from",
 ]
-
-#: The field types a form draws, each with its editor. ``path`` is a folder and ``file`` a
-#: program (both text with a browse button); ``vector2Int`` and friends are TM4's.
-FIELD_TYPES = (
-    "string",
-    "path",
-    "file",
-    "combo",
-    "boolean",
-    "integer",
-    "float",
-    "vector2Int",
-    "vector2Float",
-    "vector3Int",
-    "vector3Float",
-    "list",
-    "dict",
-)
 
 _RULE_KEYS = ("min", "max", "decimals", "placeholder", "required", "visible_if")
 
