@@ -376,14 +376,19 @@ def _tracker_sync(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         link = require_link(engine, p["tracker"])
     port = open_tracker(link.tracker, link.url)
     snapshot = port.pull(link.project_id)
+    sync = Sync(engine, port, link)
+    people = None
+    if not p["dry_run"]:
+        with project.lock:
+            emails = sync.people_emails()
+        people = sync.lookup_people(emails)
     with project.lock:
-        sync = Sync(engine, port, link)
         plan = sync.plan(snapshot)
         if p["dry_run"]:
             out = plan.to_dict()
             out.update(dry_run=True, applied=0, failed=[])
             return out
-        return sync.apply(plan).to_dict()
+        return sync.apply(plan, people).to_dict()
 
 
 @method(

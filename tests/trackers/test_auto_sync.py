@@ -7,11 +7,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tik_manager5.core.annotations import tracker_field
 from tik_manager5.engine import Engine
 from tik_manager5.store.port import ClaimState
 from tik_manager5.trackers import open_tracker, require_link
 from tik_manager5.trackers.auto import auto_sync, last_sync, sync_stream
 from tik_manager5.trackers.findings import hide, restore
+from tik_manager5.trackers.kitsu import KitsuTracker
 from tik_manager5.trackers.links import record_link
 from tik_manager5.trackers.port import TrackerError
 
@@ -101,7 +103,7 @@ def test_offline_keeps_the_last_statuses(linked, logged_in):
 def test_a_failed_sync_abandons_its_claim(linked, logged_in, monkeypatch):
     from tik_manager5.trackers import sync as sync_module
 
-    def broken(self, plan):
+    def broken(self, plan, people=None):
         raise ValueError("disk full")
 
     with monkeypatch.context() as patch:
@@ -170,6 +172,77 @@ def test_a_sync_without_a_cursor_never_matches_an_empty_one(linked, logged_in, m
     again = auto_sync(linked)  # no event yet: still pulls, nothing recorded to compare
     assert "Nothing new" not in again.message
     assert len(linked.store.list_claims(sync_stream("kitsu"))) == 2
+
+
+class HeldLock:
+    """A lock that says whether it is held, to see what runs under it."""
+
+    def __init__(self):
+        self.held = False
+
+    def __enter__(self):
+        self.held = True
+
+    def __exit__(self, *exc):
+        self.held = False
+
+
+def test_people_are_looked_up_on_the_tracker_outside_the_lock(linked, logged_in, monkeypatch):
+    project = linked.index.records("project")[0]
+    bot = next(p for p in logged_in.data["persons"] if p.get("is_bot"))
+    mira = linked.create_principal(project.id, "mira", "user", bot["email"])
+    linked.create_principal(project.id, "nobody", "user", "nobody@elsewhere.test")
+    lock = HeldLock()
+    asked = []
+    person_id = KitsuTracker.person_id
+
+    def watched(self, email):
+        asked.append((email, lock.held))
+        return person_id(self, email)
+
+    monkeypatch.setattr(KitsuTracker, "person_id", watched)
+    assert auto_sync(linked, lock=lock).state == "synced"
+    assert set(asked) == {(bot["email"], False), ("nobody@elsewhere.test", False)}
+    linked.refresh()
+    assert linked.index.value(mira.id, tracker_field("kitsu")) == {
+        "person_id": bot["id"],
+        "email": bot["email"],
+    }
+
+
+def test_a_tracker_failing_mid_lookup_keeps_the_people_it_found(linked, logged_in, monkeypatch):
+    from tik_manager5.trackers.sync import Sync
+
+    project = linked.index.records("project")[0]
+    bot = next(p for p in logged_in.data["persons"] if p.get("is_bot"))
+    mira = linked.create_principal(project.id, "mira", "user", bot["email"])
+    other = linked.create_principal(project.id, "other", "user", "other@studio.test")
+    person_id = KitsuTracker.person_id
+
+    def flaky(self, email):
+        if email == "other@studio.test":
+            raise TrackerError("gone")
+        return person_id(self, email)
+
+    monkeypatch.setattr(KitsuTracker, "person_id", flaky)
+    monkeypatch.setattr(Sync, "people_emails", lambda self: [bot["email"], "other@studio.test"])
+    assert auto_sync(linked).state == "synced"
+    linked.refresh()
+    assert linked.index.value(mira.id, tracker_field("kitsu"))["person_id"] == bot["id"]
+    assert linked.index.value(other.id, tracker_field("kitsu")) is None
+
+
+def test_a_person_added_on_another_machine_is_looked_up(linked, logged_in, root):
+    project = linked.index.records("project")[0]
+    bot = next(p for p in logged_in.data["persons"] if p.get("is_bot"))
+    other = Engine.open(root, ARDA, host="ws2")
+    mira = other.create_principal(project.id, "mira", "user", bot["email"])
+    assert auto_sync(linked).state == "synced"
+    linked.refresh()
+    assert linked.index.value(mira.id, tracker_field("kitsu")) == {
+        "person_id": bot["id"],
+        "email": bot["email"],
+    }
 
 
 def test_another_engine_sees_the_last_sync(linked, logged_in, root):

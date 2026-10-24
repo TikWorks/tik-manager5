@@ -38,6 +38,7 @@ Rules:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -745,14 +746,16 @@ class Sync:
             )
 
     # Applying ---------------------------------------------------------------------------
-    def apply(self, plan: SyncPlan) -> SyncResult:
+    def apply(self, plan: SyncPlan, people: Mapping[str, str] | None = None) -> SyncResult:
         """Write a plan through the engine, as the tracker sync service person
         (``SYNC_PRINCIPAL``, the one a tracker-driven project lets change its structure).
-        A change that fails is reported and skipped, with everything planned under it."""
+        A change that fails is reported and skipped, with everything planned under it.
+        ``people`` is :meth:`lookup_people`'s answer when the caller asked the tracker before
+        taking its lock; without it the tracker is asked here."""
         with self.engine.acting_as(SYNC_PRINCIPAL):
-            return self._apply(plan)
+            return self._apply(plan, people)
 
-    def _apply(self, plan: SyncPlan) -> SyncResult:
+    def _apply(self, plan: SyncPlan, people: Mapping[str, str] | None = None) -> SyncResult:
         engine = self.engine
         result = SyncResult(plan, dry_run=False)
         ids: dict[str, str] = {}
@@ -804,30 +807,60 @@ class Sync:
                             record_id,
                         )
                     )
-        result.people = self._map_people()
+        result.people = self._map_people(people)
         return result
 
-    def _map_people(self) -> int:
-        """Match the project's people to tracker people by email: a ``tracker.<name>``
-        annotation ``{person_id, email}`` on each principal record, so a post can name who
-        published. Returns how many changed. A tracker that cannot say is skipped."""
+    def people_emails(self) -> list[str]:
+        """The emails of the project's live people, each once. It catches the index up first
+        (people added on other machines count) and reads it only, so a caller holding the
+        project's lock can ask the tracker afterwards without it."""
+        self.engine.refresh()
+        index = self.engine.index
+        emails: dict[str, None] = {}
+        for person in index.records("principal"):
+            email = str(person.body.get("email") or "").strip()
+            if email and not index.is_deleted(person.id):
+                emails[email] = None
+        return list(emails)
+
+    def lookup_people(self, emails: list[str]) -> dict[str, str] | None:
+        """Ask the tracker for each email's person id (``""`` when it has none). It never
+        reads the index, so it runs outside the project's lock. A tracker that cannot say
+        gives None; one that fails stops there and gives what it found so far."""
         find = getattr(self.tracker, "person_id", None)
         if find is None:
-            return 0
+            return None
+        found: dict[str, str] = {}
+        for email in emails:
+            try:
+                found[email] = str(find(email) or "")
+            except TrackerError:
+                break
+        return found
+
+    def _map_people(self, found: Mapping[str, str] | None = None) -> int:
+        """Match the project's people to tracker people by email: a ``tracker.<name>``
+        annotation ``{person_id, email}`` on each principal record, so a post can name who
+        published. Returns how many changed. A tracker that cannot say is skipped.
+
+        ``found`` is :meth:`lookup_people`'s answer, asked before the caller took its lock;
+        without it the tracker is asked here. Each principal is read again now, so an email
+        not looked up (changed or added since) waits for the next sync."""
+        if found is None:
+            found = self.lookup_people(self.people_emails())
+            if found is None:
+                return 0
         index = self.engine.index
         changed = 0
         for person in index.records("principal"):
             email = str(person.body.get("email") or "").strip()
             if not email or index.is_deleted(person.id):
                 continue
-            current = index.value(person.id, self.field)
-            current = current if isinstance(current, dict) else {}
-            try:
-                person_id = str(find(email) or "")
-            except TrackerError:
-                return changed
+            person_id = found.get(email, "")
             if not person_id:
                 continue
+            current = index.value(person.id, self.field)
+            current = current if isinstance(current, dict) else {}
             if current.get("person_id") == person_id and current.get("email") == email:
                 continue
             value = {**current, "person_id": person_id, "email": email}

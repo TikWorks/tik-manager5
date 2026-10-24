@@ -207,9 +207,12 @@ def auto_sync(
         return replace(status, state="busy", message=f"Another machine is syncing with {label}.")
     try:
         snapshot = port.pull(link.project_id)
+        sync = Sync(engine, port, link)
         with lock:
-            sync = Sync(engine, port, link)
-            result = sync.apply(sync.plan(snapshot))
+            emails = sync.people_emails()
+        people = sync.lookup_people(emails)
+        with lock:
+            result = sync.apply(sync.plan(snapshot), people)
         with lock:
             project = project_record(engine.index)
         store.promote_claim(stream, number, token, project.id if project else "")
