@@ -229,6 +229,29 @@ def test_theme_and_projects_root_go_to_hub_json(qtbot, window, settings, tmp_pat
     assert isinstance(general.theme, QComboBox)
 
 
+def test_a_rebuild_keeps_unsaved_hub_settings(qtbot, window, settings, tmp_path):
+    """People, Access and Studio actions rebuild the pages: what Apply has not saved yet
+    stays on them, and Apply still saves it."""
+    settings.theme = "dark"
+    dialog = _dialog(qtbot, window)
+    general = dialog.pages["user/general"]
+    general.theme.setCurrentIndex(general.theme.findData("light"))
+    general.plugin_dirs.setPlainText(str(tmp_path))
+    dialog.dcc_page._add_row("maya", "2024", "/x/maya")
+    dialog.dcc_page._add_row("blender", "4.2", "")  # no program picked yet
+    dialog.dccs_changed()
+    dialog.reload("studio/people")
+    general = dialog.pages["user/general"]
+    assert general.theme.currentData() == "light"
+    assert general.plugin_dirs_value() == [str(tmp_path)]
+    assert dialog.dcc_page.executables() == {"maya@2024": "/x/maya"}
+    assert dialog.dcc_page.rows() == [("maya", "2024", "/x/maya"), ("blender", "4.2", "")]
+    assert dialog.summary.text() == "Unsaved changes"
+    assert dialog.apply()
+    assert (settings.theme, settings.plugin_dirs) == ("light", [str(tmp_path)])
+    assert settings.dcc_executables == {"maya@2024": "/x/maya"}
+
+
 def test_plugin_folders_reach_the_dccs_the_hub_starts(qtbot, window, settings, tmp_path):
     import os
 

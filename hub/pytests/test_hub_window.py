@@ -47,6 +47,29 @@ def test_opens_a_project_and_remembers_it(window, project, settings):
     assert top == ["Assets", "Sequences"]
 
 
+def test_a_click_that_also_activates_a_recent_project_opens_it_once(window, project, monkeypatch):
+    """Where a single click activates (KDE), Qt sends itemClicked and itemActivated for the
+    same click: the second must not start a second open of the same project."""
+    root, _info = project
+    jobs = []
+
+    def run(work, done, failed):
+        if work.__qualname__.startswith("MainWindow.open_project."):
+            jobs.append((work, done, failed))
+
+    monkeypatch.setattr(window.background, "run", run)
+    window.start_page.set_recent([str(root)])
+    item = window.start_page.recent.item(0)
+    window.start_page.recent.itemClicked.emit(item)
+    window.start_page.recent.itemActivated.emit(item)
+    assert len(jobs) == 1
+    work, done, _failed = jobs[0]
+    done(work())
+    assert window.project_label.text() == "Demo Show"
+    window.open_project(str(root))  # opening it again later is not blocked
+    assert len(jobs) == 2
+
+
 def test_category_lists_works_and_versions_newest_first(window, project):
     root, info = project
     window.open_project(str(root))

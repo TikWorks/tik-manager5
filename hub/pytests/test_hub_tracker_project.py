@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -50,6 +52,7 @@ def _browser(qtbot, window, kitsu, tmp_path):
 def test_the_browser_lists_searches_and_hides_closed_projects(qtbot, window, kitsu, tmp_path):
     browser = _browser(qtbot, window, kitsu, tmp_path)
     assert browser.load()
+    assert browser.wait()
     shown = [browser.list.item(i) for i in range(browser.list.count())]
     visible = [i.text().splitlines()[0] for i in shown if not i.isHidden()]
     assert visible == ["Sintel Shorts"]
@@ -75,9 +78,35 @@ def test_a_bad_address_says_so(qtbot, window, kitsu, tmp_path):
     assert not browser.load() and "address" in browser.problem.text()
 
 
+def test_listing_waits_off_the_ui_thread(qtbot, window, kitsu, tmp_path):
+    """A slow or unreachable server does not freeze the hub: the list fills when it
+    answers, and List Projects waits meanwhile."""
+    gate = threading.Event()
+
+    class Slow:
+        def raw(self, method, **params):
+            gate.wait(10)
+            return window.api.raw(method, **params)
+
+    browser = TrackerProjectBrowser(
+        Slow(), "kitsu", kitsu.url, background=window.background, cache_dir=tmp_path / "c"
+    )
+    qtbot.addWidget(browser)
+    started = time.monotonic()
+    assert browser.load()
+    assert time.monotonic() - started < 2
+    assert browser.busy and not browser.list_button.isEnabled()
+    assert browser.list.count() == 0
+    gate.set()
+    assert browser.wait()
+    assert browser.list_button.isEnabled()
+    assert browser.select("Sintel Shorts")
+
+
 def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     browser = _browser(qtbot, window, kitsu, tmp_path)
     browser.load()
+    assert browser.wait()
     browser.select("Sintel Shorts")
     browser.use()
     dialog = NewProjectDialog(window.api, str(tmp_path), parent=window)
@@ -113,11 +142,30 @@ def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     assert dialog2.name.text() == "" and not dialog2.tracker_clear.isVisibleTo(dialog2)
 
 
+def test_a_template_picked_after_the_tracker_project_keeps_its_settings(
+    qtbot, window, kitsu, tmp_path
+):
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.load()
+    assert browser.wait()
+    browser.select("Sintel Shorts")
+    browser.use()
+    dialog = NewProjectDialog(window.api, str(tmp_path), parent=window)
+    qtbot.addWidget(dialog)
+    dialog.set_tracker_source(browser.chosen)
+    others = [t["name"] for t in dialog.templates if t["name"] != "Empty Project"]
+    dialog.select_template(others[0])
+    dialog.select_template("Empty Project")  # sets no fps: the tracker project's stays
+    assert dialog.settings["fps"].text() == "24"
+    assert dialog.enabled["fps"].isChecked()
+
+
 def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kitsu, tmp_path):
     from tik_manager5_hub.views.tracker_sync import TrackerFindingsDialog
 
     browser = _browser(qtbot, window, kitsu, tmp_path)
     browser.load()
+    assert browser.wait()
     browser.select("Sintel Shorts")
     browser.use()
     dialog = NewProjectDialog(window.api, str(tmp_path), parent=window)

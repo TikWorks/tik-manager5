@@ -226,11 +226,20 @@ class PeoplePage(_Page):
 
     # -- loading -------------------------------------------------------------------------
     def _call(self, method: str, **params: Any) -> Any:
-        if self.api.is_open and "handle" not in params and "folder" not in params:
+        if "handle" in params and not params["handle"]:
+            # handle=None: studio scope, on the studio this page shows (the open project's,
+            # which can differ from the user's default studio).
+            params.pop("handle")
+            params.setdefault("folder", self.status.get("folder"))
+        elif self.api.is_open and "handle" not in params and "folder" not in params:
             params["handle"] = self.api.handle
         if "handle" not in params and "folder" not in params:
             params["folder"] = self.status.get("folder")
         return self.api.raw(method, **params)
+
+    def _studio_handle(self) -> str | None:
+        """The handle that makes ``settings.set`` write the studio this page shows."""
+        return self.api.handle if self.api.is_open else None
 
     def _load(self) -> None:
         try:
@@ -502,7 +511,12 @@ class PeoplePage(_Page):
             detail,
             action="Change mode",
             apply=lambda _f: self.api.raw(
-                "settings.set", scope="studio", section="access", key="mode", value=mode
+                "settings.set",
+                handle=self._studio_handle(),
+                scope="studio",
+                section="access",
+                key="mode",
+                value=mode,
             ),
         )
         if ok:
@@ -513,6 +527,7 @@ class PeoplePage(_Page):
         try:
             self.api.raw(
                 "settings.set",
+                handle=self._studio_handle(),
                 scope="studio",
                 section="access",
                 key="newcomer_role",

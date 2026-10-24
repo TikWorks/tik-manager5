@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEventLoop, QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -90,6 +92,10 @@ class TrackerProjectBrowser(QDialog):
         self.background = background or Background(workers=3)
         self.cache_dir = cache_dir or thumbnail_cache_dir()
         self._token = 0
+        #: Bumped by each listing or login, and on close: an older answer lands nowhere.
+        self._list_token = 0
+        #: A listing or login is waiting on the tracker's server.
+        self.busy = False
         self.items: dict[str, QListWidgetItem] = {}
 
         outer = QVBoxLayout(self)
@@ -187,32 +193,73 @@ class TrackerProjectBrowser(QDialog):
 
     def done(self, result: int) -> None:  # noqa: A003 - QDialog's name
         self._token += 1  # pictures still loading land nowhere
+        self._list_token += 1  # ... and so does a listing
         if self._own_background:
             self.background.shutdown()
         super().done(result)
 
     # -- listing -------------------------------------------------------------------------------
 
+    def _set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        for widget in (self.list_button, self.login_button, self.url, self.tracker):
+            widget.setEnabled(not busy)
+        if busy:
+            self.setCursor(Qt.CursorShape.WaitCursor)
+        else:
+            self.unsetCursor()
+
+    def _ask(self, fn, done, failed) -> None:
+        """Run ``fn`` (a call to the tracker's server) off the UI thread; ``done`` or
+        ``failed`` follow on it unless the dialog closed or another call started."""
+        self._list_token += 1
+        token = self._list_token
+
+        def answered(result):
+            if token == self._list_token:
+                self._set_busy(False)
+                done(result)
+
+        def refused(exc):
+            if token == self._list_token:
+                self._set_busy(False)
+                failed(exc)
+
+        self._set_busy(True)
+        self.background.run(fn, answered, refused)
+
+    def wait(self, timeout: float = 15.0) -> bool:
+        """Process events until a listing or login has answered (tests and scripted use)."""
+        app = QApplication.instance()
+        deadline = time.monotonic() + timeout
+        while self.busy and time.monotonic() < deadline:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            time.sleep(0.005)
+        return not self.busy
+
     def load(self) -> bool:
-        """List the tracker's projects. False (with the reason shown) when it cannot."""
+        """Start listing the tracker's projects; the list fills when the server answers, off
+        the UI thread. False (with the reason shown) when it cannot start."""
         url = self.url.text().strip()
         if not url:
             self.show_problem("Type the tracker's address first.")
             return False
-        self.setCursor(Qt.CursorShape.WaitCursor)
-        try:
-            found = self.api.raw("tracker.projects", tracker=self.tracker_name, url=url)
-        except HubError as exc:
-            hint = " Use Log In to sign in." if "login" in exc.message.lower() else ""
-            self.show_problem(exc.message + hint)
-            return False
-        finally:
-            self.unsetCursor()
-        self.show_problem("")
-        self.set_projects(found.get("projects") or [])
+        api, tracker = self.api, self.tracker_name
+
+        def listed(found):
+            self.show_problem("")
+            self.set_projects(found.get("projects") or [])
+
+        def failed(exc):
+            message = exc.message if isinstance(exc, HubError) else str(exc)
+            hint = " Use Log In to sign in." if "login" in message.lower() else ""
+            self.show_problem(message + hint)
+
+        self._ask(lambda: api.raw("tracker.projects", tracker=tracker, url=url), listed, failed)
         return True
 
     def log_in(self) -> bool:
+        """Ask for a login, sign in off the UI thread, then list again."""
         url = self.url.text().strip()
         if not url:
             self.show_problem("Type the tracker's address first.")
@@ -230,14 +277,17 @@ class TrackerProjectBrowser(QDialog):
         if not ok:
             return False
         key = {"token": secret} if self.tracker_name == "ftrack" else {"password": secret}
-        try:
-            self.api.raw(
-                "tracker.login", tracker=self.tracker_name, url=url, login=login.strip(), **key
-            )
-        except HubError as exc:
-            self.show_problem(exc.message)
-            return False
-        return self.load()
+        api, tracker, login = self.api, self.tracker_name, login.strip()
+
+        def failed(exc):
+            self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
+
+        self._ask(
+            lambda: api.raw("tracker.login", tracker=tracker, url=url, login=login, **key),
+            lambda _result: self.load(),
+            failed,
+        )
+        return True
 
     def set_projects(self, projects: list[dict[str, Any]]) -> None:
         self._token += 1

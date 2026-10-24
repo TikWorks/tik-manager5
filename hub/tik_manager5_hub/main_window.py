@@ -165,6 +165,7 @@ class MainWindow(
         self._versions_token = 0
         self._open_token = 0
         self._opening = ""  # the project being opened, by name
+        self._opening_root = ""  # ... and its folder
         self._tree_token = 0
         self.last_problem = ""
         #: Where the project being opened was before (``locate_project``, path roots).
@@ -631,8 +632,12 @@ class MainWindow(
             self.set_status(problem, error=True)
             if self._opening:
                 self._opening = ""
+                self._opening_root = ""
                 self._update_project_ui()
             return False
+        if self._opening and self._opening_root == os.path.normpath(root):
+            # Already being opened (a click that also activates the recent item).
+            return True
         # Opening reads the project's new events (all of them the first time on this
         # machine), so it runs off the UI thread; the opening page says what is happening.
         self.stop_live_updates()
@@ -672,6 +677,7 @@ class MainWindow(
                 return
             self.api.adopt(result[0])
             self._opening = ""
+            self._opening_root = ""
             self._show_opened(root, focus, *result)
 
         def failed(exc):
@@ -679,12 +685,14 @@ class MainWindow(
                 return
             self._moved_from = ""
             self._opening = ""
+            self._opening_root = ""
             self._update_project_ui()
             message = exc.message if isinstance(exc, HubError) else str(exc)
             self.last_problem = message
             self.start_page.set_problem(message)
             self.fail(exc, "Could not open the project")
 
+        self._opening_root = os.path.normpath(root)
         self.background.run(work, done, failed)
         return True
 

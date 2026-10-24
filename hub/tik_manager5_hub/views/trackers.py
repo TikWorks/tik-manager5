@@ -694,6 +694,30 @@ class TrackerPage(_Page):
     def has_changes(self) -> bool:
         return bool(self.unlinking) or self.wanted() is not None
 
+    def draft(self) -> dict[str, Any]:
+        """What the page shows for the current tracker, unsaved picks included, for
+        ``restore`` on a rebuilt page."""
+        return {
+            "server": self.server.text(),
+            "project_id": self.project.currentData(),
+            "push": self.push.isChecked(),
+            "publish_status": self.publish_status.text(),
+            "unlinking": set(self.unlinking),
+        }
+
+    def restore(self, draft: dict[str, Any]) -> None:
+        """Show ``draft`` (from ``draft()`` of the page this one replaces) again."""
+        self._filling = True
+        self.server.setText(draft["server"])
+        self.push.setChecked(draft["push"])
+        self.publish_status.setText(draft["publish_status"])
+        index = self.project.findData(draft["project_id"])
+        if draft["project_id"] and index >= 0:
+            self.project.setCurrentIndex(index)
+        self._filling = False
+        self.unlinking = set(draft["unlinking"])
+        self._update_state()
+
     def _changed(self) -> None:
         if self._filling:
             return
@@ -825,6 +849,8 @@ class SyncDialog(QDialog):
         self.result_data: dict[str, Any] | None = None
         self.synced = False
         self.busy = False
+        #: Apply's write is running: the dialog stays open until it answers.
+        self.writing = False
         self.setWindowTitle(f"Sync with {label}")
         self.setModal(True)
         self.resize(760, 640)
@@ -879,10 +905,12 @@ class SyncDialog(QDialog):
 
         def finished(result):
             self.busy = False
+            self._writing(False)
             done(result)
 
         def failed(exc):
             self.busy = False
+            self._writing(False)
             self.show_problem(_message(exc))
             self.summary.setText(f"Could not sync with {self.label}.")
             self.apply_button.setEnabled(False)
@@ -904,7 +932,19 @@ class SyncDialog(QDialog):
     def apply(self) -> None:
         self.show_problem("")
         self.summary.setText(f"Writing the changes from {self.label}...")
+        self._writing(True)
         self._call(False, self._applied)
+
+    def _writing(self, on: bool) -> None:
+        self.writing = on
+        self.cancel_button.setEnabled(not on)
+
+    def reject(self) -> None:
+        # Cancel, Esc and the close box wait for Apply's write: it cannot be taken back,
+        # and closing early would hide that the project changed.
+        if self.writing:
+            return
+        super().reject()
 
     def wait(self, timeout: float = 20.0) -> bool:
         return _wait(lambda: not self.busy, timeout)

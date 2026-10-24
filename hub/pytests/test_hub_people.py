@@ -205,3 +205,31 @@ def test_import_a_tm4_commons(qtbot, window, tmp_path, login):
         assert version_meta({"created_by": "Admin"}).startswith("unknown (TM4: Admin)")
     finally:
         set_author_names({})
+
+
+def test_people_page_works_on_the_studio_it_shows(qtbot, window, studio_world, tmp_path):
+    """The open project's studio (X) is not the user's default (Y): the People page lists
+    and changes X, the studio it shows."""
+    other = tmp_path / "y_common"
+    other.mkdir()
+    window.api.raw("studio.init", folder=str(other), name="Studio Y")
+    UserSettings.load().set("general", "studio_folder", str(other))
+    window.open_project(studio_world["root"])
+    window.settle()
+    window.api.call("principals.create", name="Bea", logins=["bea"])
+
+    dialog = _dialog(qtbot, window, "studio/people")
+    page = dialog.pages["studio/people"]
+    assert page.status.get("folder") == str(studio_world["folder"])
+    names = {page.table.item(r, 0).text() for r in range(page.table.rowCount())}
+    assert "Bea" in names
+    page.newcomer_combo.setCurrentIndex(page.newcomer_combo.findData("observer"))
+    page.change_newcomers()
+    roles = {}
+    for name, handle in (("x", window.api.handle), ("y", None)):
+        resolved = window.api.raw("settings.get", handle=handle)
+        item = next(
+            i for i in resolved["items"] if (i["section"], i["key"]) == ("access", "newcomer_role")
+        )
+        roles[name] = (item.get("scopes") or {}).get("studio")
+    assert roles["x"] == "observer" and roles["y"] != "observer"

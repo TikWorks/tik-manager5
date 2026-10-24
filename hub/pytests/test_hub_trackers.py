@@ -158,6 +158,36 @@ def test_sync_previews_then_applies(window, qtbot, opened, kitsu):
     assert not again.apply_button.isVisible()
 
 
+def test_cancel_waits_for_the_sync_being_written(window, qtbot, opened, kitsu):
+    _link_kitsu(window, qtbot, kitsu)
+
+    class Held:
+        """A background that runs a job only when told to."""
+
+        def __init__(self):
+            self.jobs = []
+
+        def run(self, fn, done, failed):
+            self.jobs.append((fn, done, failed))
+
+        def finish(self):
+            fn, done, _failed = self.jobs.pop(0)
+            done(fn())
+
+    held = Held()
+    dialog = SyncDialog(window.api, "kitsu", "Kitsu", held, parent=window)
+    qtbot.addWidget(dialog)
+    dialog.start()
+    held.finish()
+    dialog.show()
+    dialog.apply()
+    assert not dialog.cancel_button.isEnabled()
+    dialog.reject()  # Esc or the close box while the changes are written
+    assert dialog.isVisible()
+    held.finish()
+    assert dialog.synced and dialog.result() == dialog.DialogCode.Accepted
+
+
 def test_sync_from_the_window(window, qtbot, opened, kitsu, monkeypatch):
     _link_kitsu(window, qtbot, kitsu)
 
@@ -183,6 +213,26 @@ def test_tracker_down_shows_why(window, qtbot, opened, kitsu):
     assert dialog.problem.text()
     assert dialog.summary.text() == "Could not sync with Kitsu."
     assert not dialog.apply_button.isEnabled()
+
+
+def test_a_rebuild_keeps_unsaved_tracker_picks(window, qtbot, opened, kitsu):
+    _link_kitsu(window, qtbot, kitsu)
+    dialog = _settings(window, qtbot)
+    page = dialog.tracker_page
+    page.toggle_unlink()
+    dialog.reload()  # as a People or Studio action does
+    page = dialog.tracker_page
+    assert page.unlinking == {"kitsu"}
+    assert "Will unlink from Kitsu on Apply" in page.state_text.text()
+    page.toggle_unlink()
+    page.publish_status.setText("Waiting For Approval")
+    page._changed()
+    dialog.reload()
+    page = dialog.tracker_page
+    assert page.publish_status.text() == "Waiting For Approval"
+    assert page.has_changes and dialog.apply_button.isEnabled()
+    assert dialog.apply()
+    assert dialog.tracker_page.links["kitsu"]["publish_status"] == "Waiting For Approval"
 
 
 def test_unlink_on_apply(window, qtbot, opened, kitsu):

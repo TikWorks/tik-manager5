@@ -378,7 +378,14 @@ class NewProjectDialog(_Dialog):
             before is not None and self.name.text() == before["project"]["name"]
         ):
             self.name.setText(project["name"])
-        for key, value in (project.get("metadata") or {}).items():
+        self._fill_from_tracker()
+
+    def _fill_from_tracker(self) -> None:
+        """Fill the empty settings boxes from the tracker project started from, if any."""
+        chosen = getattr(self, "tracker_source", None)
+        if chosen is None:
+            return
+        for key, value in (chosen["project"].get("metadata") or {}).items():
             edit = self.settings.get(key)
             if edit is not None and not edit.text().strip():
                 self.set_metadata_text(key, str(value))
@@ -434,6 +441,7 @@ class NewProjectDialog(_Dialog):
         # The template's values start in the boxes, as TM4's New Project showed them.
         for key in self.settings:
             self.set_metadata_text(key, str(metadata.get(key, "")))
+        self._fill_from_tracker()  # where the template sets nothing, as when picked first
         parents: dict[int, QTreeWidgetItem] = {}
         for row in template.get("preview", []):
             depth = int(row.get("depth", 0))
