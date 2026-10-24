@@ -211,3 +211,71 @@ def test_an_entry_point_plugin_is_rebuilt_from_a_module_or_a_factory(tmp_path, m
             "plugin": name,
         }
         assert load_pinned(identity).name == name, value
+
+
+HOOKS = """
+from tik_manager5.plugins import Hook
+
+
+class Fine(Hook):
+    records = ("publish_version",)
+
+    def pre(self, event):
+        pass
+
+
+class Frozen(Hook):
+    records = ("publish_version",)
+
+    def pre(self, event):
+        self.veto("frozen")
+"""
+
+
+def test_a_hook_runs_on_the_farm_and_only_its_veto_fails(tmp_path):
+    folder = tmp_path / "hooks"
+    folder.mkdir()
+    (folder / "farm_hooks.py").write_text(textwrap.dedent(HOOKS))
+    registry = PluginRegistry()
+    registry.load_directory(folder, scope="studio")
+    assert not registry.errors, registry.errors
+    workflow = Workflow(
+        "hooks", steps=(Step("fine", "fine", "action"), Step("frozen", "frozen", "action"))
+    )
+    runner = WorkflowRunner(registry, "standalone")
+    bound = runner.bind(workflow)
+    fine = run_job(step_job(bound.step("fine"), runner.context()))
+    assert fine["state"] == "ok", fine["message"]
+    frozen = run_job(step_job(bound.step("frozen"), runner.context()))
+    assert frozen["state"] == "failed" and "frozen" in frozen["message"]
+
+
+TM4_EXTRACTOR = """
+from tik_manager4.dcc.extract_core import ExtractCore
+
+
+class Notes(ExtractCore):
+    nice_name = "Notes"
+"""
+
+
+def test_an_adapted_tm4_plugin_file_is_adapted_again_on_the_farm(tmp_path, monkeypatch):
+    folder = tmp_path / "maya" / "extract"
+    folder.mkdir(parents=True)
+    (folder / "notes.py").write_text(textwrap.dedent(TM4_EXTRACTOR))
+    registry = PluginRegistry()
+    (info,) = registry.load_directory(folder, tm4_dcc="maya")
+    assert info.version == "tm4"
+    identity = {
+        "origin": info.origin,
+        "source": info.source,
+        "kind": info.kind,
+        "plugin": info.name,
+        "sha256": info.sha256,
+        "dcc": info.dcc,
+        "version": info.version,
+    }
+    for module in [m for m in sys.modules if m.split(".")[0] == "tik_manager4"]:
+        monkeypatch.delitem(sys.modules, module)  # a fresh worker has no compat modules
+    cls = load_pinned(identity)
+    assert (cls.name, cls.version, cls.dcc) == (info.name, "tm4", "maya")

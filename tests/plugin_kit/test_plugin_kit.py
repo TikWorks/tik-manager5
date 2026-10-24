@@ -123,6 +123,34 @@ def test_the_overview_lists_each_plugin_with_scope_version_dccs_and_errors(tmp_p
     )
 
 
+def test_errors_from_a_symlinked_folder_keep_their_scope(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "broken.py").write_text("raise RuntimeError('broken on import')\n")
+    (real / "blocked.py").write_text("X = 1\n")
+    link = tmp_path / "link"
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot make a symlink")
+    broken = plugin_overview(
+        dccs=["standalone"],
+        folders=[PluginFolder("studio", link)],
+        entry_points=False,
+        builtin=False,
+    )
+    assert [(Path(e["source"]).name, e["scope"]) for e in broken["errors"]] == [
+        ("broken.py", "studio")
+    ]
+    blocked = plugin_overview(
+        dccs=["standalone"],
+        folders=[PluginFolder("studio", link, approved=frozenset())],
+        entry_points=False,
+        builtin=False,
+    )
+    assert {e["scope"] for e in blocked["errors"]} == {"studio"}
+
+
 def test_tik_plugins_list(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TIK_STUDIO", str(tmp_path / "studio"))
     _scopes(tmp_path)

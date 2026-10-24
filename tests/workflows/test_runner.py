@@ -321,6 +321,39 @@ def test_a_hook_veto_stops_every_branch_before_a_number_is_claimed(tmp_path, aft
     assert prepared == []
 
 
+class Late(Hook):
+    records = ("publish_version",)
+    stage = "after_extract"
+
+    def pre(self, event):
+        CALLS.append("late:" + ",".join(sorted(e.role for e in event.context.elements)))
+
+
+class Later(Late):
+    pass
+
+
+def test_an_after_extract_hook_waits_for_every_branch(tmp_path):
+    reg = registry(Alembic, Source, Ngons, Late, Later)
+    wf = workflow(
+        Step("ngons", "ngons"),
+        Step("abc", "alembic"),
+        Step("source", "source", after=()),
+    )
+    hooked, added = with_hooks(wf, reg, "maya")
+    assert added == ["Hook late runs as step late.", "Hook later runs as step later."]
+    assert hooked.step("late").after == ("abc", "source")
+    assert hooked.step("later").after is None  # chains on the first
+    result = WorkflowRunner(reg, "maya").run_workflow(hooked, output_dir=tmp_path / "a")
+    assert result.ok, [s.to_dict() for s in result.steps]
+    assert [c for c in CALLS if c.startswith("late")] == ["late:alembic,source"] * 2
+    STATE.update(ngons_fail=True)  # blocks the abc branch only
+    result = WorkflowRunner(reg, "maya").run_workflow(hooked, output_dir=tmp_path / "b")
+    assert result.result("source").state == "ok"
+    assert result.result("late").state == "blocked"
+    assert result.result("later").state == "blocked"
+
+
 def test_conditions_skip_steps(tmp_path):
     wf = workflow(
         Step("source", "source", when=Condition("setting", "tag", "equals", "x")),

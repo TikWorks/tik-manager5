@@ -10,9 +10,9 @@ run in process. A farm's own host does the same with a job queue instead of a ch
 
 The child rebuilds the plugin from the step's pinned identity (``step.identity()``): a
 plugin file is loaded again and its sha256 must match the one pinned, so the code that
-ran is the code the publish version records; a registered or entry point plugin is
-imported by its dotted path. Fix and select actions only exist in process: a remote
-validator's result comes back without them.
+ran is the code the publish version records (an adapted TM4 plugin file is adapted
+again); a registered or entry point plugin is imported by its dotted path. Fix and select
+actions only exist in process: a remote validator's result comes back without them.
 
 Standard library only; Python 3.9 syntax (the DCC bridge imports this package).
 """
@@ -104,8 +104,10 @@ def load_pinned(identity: Mapping[str, Any]) -> type:
                 "the farm runs only the code the publish version records"
             )
         registry = PluginRegistry()
+        # A TM4 plugin file was adapted when it was loaded; adapt it again, for its DCC.
+        tm4_dcc = str(identity.get("dcc") or "*") if identity.get("version") == "tm4" else None
         # The checked bytes run, not a cache or a file swapped since the check.
-        for info in registry.load_file(path, source=data):
+        for info in registry.load_file(path, source=data, tm4_dcc=tm4_dcc):
             if info.kind == kind and info.name == name:
                 return info.plugin
         problems = "; ".join(e.message for e in registry.errors)
@@ -170,7 +172,15 @@ def run_job(job: Mapping[str, Any]) -> dict[str, Any]:
             work_version_id=data.get("work_version_id", ""),
         )
         plugin = cls()
-        info = SimpleNamespace(name=cls.name, label=cls.label or cls.name, plugin=cls)
+        # What a hook's outcome reads from its plugin info, from the pinned identity.
+        info = SimpleNamespace(
+            name=cls.name,
+            label=cls.label or cls.name,
+            plugin=cls,
+            version=str(identity.get("version") or ""),
+            sha256=identity.get("sha256"),
+            scope="",
+        )
         bound = SimpleNamespace(
             id=step["id"], kind=step["kind"], target=step.get("target", ""), info=info
         )

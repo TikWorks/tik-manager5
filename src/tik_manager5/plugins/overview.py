@@ -88,12 +88,17 @@ def _description(cls: type) -> str:
 
 def _scope_of(source: str, folders: Sequence[PluginFolder]) -> str:
     """The scope of the folder ``source`` (a file path, maybe ``path::Class``) is in."""
-    path = os.path.normcase(os.path.abspath(source.split("::", 1)[0]))
+    raw = source.split("::", 1)[0]
+    # An import error names the resolved path, an approval error the folder's: a folder
+    # reached through a symlink or a mapped drive matches either way.
+    paths = {os.path.normcase(f(raw)) for f in (os.path.abspath, os.path.realpath)}
     best = ("", -1)
     for folder in folders:
-        base = os.path.normcase(os.path.abspath(str(folder.path)))
-        if (path == base or path.startswith(base + os.sep)) and len(base) > best[1]:
-            best = (folder.scope, len(base))
+        for f in (os.path.abspath, os.path.realpath):
+            base = os.path.normcase(f(str(folder.path)))
+            inside = any(p == base or p.startswith(base + os.sep) for p in paths)
+            if inside and len(base) > best[1]:
+                best = (folder.scope, len(base))
     return best[0] or ("package" if "=" in source else "")
 
 

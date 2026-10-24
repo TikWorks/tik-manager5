@@ -350,7 +350,8 @@ def with_hooks(
 
     In a built-in workflow (a plain chain) a hook goes where its ``stage`` says: before the
     first extractor, or after the last one. A workflow file gets the missing ones at its
-    start (``before_extract``; every branch waits for them) or its end (``after_extract``).
+    start (``before_extract``; every branch waits for them) or its end (``after_extract``;
+    they wait for every branch).
     Returns the workflow and what was added, for the artist's details.
     """
     listed = {s.plugin for s in workflow.steps if registry_kind(s.kind) in ("", "hook")}
@@ -385,6 +386,13 @@ def with_hooks(
         # number is claimed. The hooks are a plain chain: the last one follows them all.
         gate = before[-1].id
         steps = [s if s.after is None else replace(s, after=(gate, *s.after)) for s in steps]
+    if after and not workflow.builtin:
+        # The first hook at the end follows every branch's last step, so it sees every
+        # element and waits for every branch; the others chain on it.
+        parents = {p for ps in workflow.edges().values() for p in ps}
+        sinks = tuple(s.id for s in workflow.steps if s.id not in parents)
+        if sinks:
+            after[0] = replace(after[0], after=sinks)
     steps = steps[:first] + before + steps[first:last] + after + steps[last:]
     added = [f"Hook {s.plugin} runs as step {s.id}." for s in before + after]
     return replace(workflow, steps=tuple(steps)), added
