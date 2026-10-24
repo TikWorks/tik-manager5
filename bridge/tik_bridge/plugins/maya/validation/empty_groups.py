@@ -20,11 +20,17 @@ class EmptyGroups(Validator):
 
     def check(self, context):
         c = cmds()
+        # exactType: joints, constraints and other transform kinds are not groups.
+        groups = _checks.own(c.ls(exactType="transform", long=True) or [])
+        # One ls for the whole DAG, not a listRelatives per group (this runs after every
+        # save): a group is full when some path ends under it. allPaths, so a child that
+        # is an instance counts under each of its parents.
+        full = {p.rsplit("|", 1)[0] for p in c.ls(dag=True, long=True, allPaths=True) or []}
         empty = [
             node
-            # exactType: joints, constraints and other transform kinds are not groups.
-            for node in _checks.own(c.ls(exactType="transform", long=True) or [])
-            if not c.listRelatives(node, children=True)
+            for node in groups
+            # An underworld path ("...->|curve1") is asked about directly.
+            if not (c.listRelatives(node, children=True) if "->" in node else node in full)
         ]
         if not empty:
             return ValidationResult.ok("No empty groups.")

@@ -20,13 +20,13 @@ TURTLE_NODES = (
 
 def turtle_nodes():
     c = cmds()
-    found = list(c.ls(list(TURTLE_NODES), long=True) or [])
+    found = dict.fromkeys(c.ls(list(TURTLE_NODES), long=True) or [])  # an ordered set
     for kind in ("ilrBakeLayer", "ilrBakeLayerManager", "ilrOptionsNode", "ilrUIOptionsNode"):
         try:
-            found += [n for n in c.ls(type=kind, long=True) or [] if n not in found]
+            found.update(dict.fromkeys(c.ls(type=kind, long=True) or []))
         except RuntimeError:  # the type is unknown without the plugin
             pass
-    return found
+    return list(found)
 
 
 class Turtle(Validator):

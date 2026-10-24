@@ -37,6 +37,7 @@ class FakeCmds(types.ModuleType):
     def __init__(self):
         super().__init__("maya.cmds")
         self.types = {}  # long name -> node type
+        self.intermediate = set()  # long names of intermediate (deformer input) shapes
         self.selected = []
         self.deleted = []
 
@@ -54,6 +55,10 @@ class FakeCmds(types.ModuleType):
         if kind:
             kinds = kind if isinstance(kind, list) else [kind]
             names = [n for n in names if self.types[n] in kinds]
+        if kwargs.get("shapes"):
+            names = [n for n in names if self.types[n] not in ("transform", "joint")]
+        if kwargs.get("noIntermediate"):
+            names = [n for n in names if n not in self.intermediate]
         if kwargs.get("long"):
             return names
         shorts = [n.rsplit("|", 1)[-1] for n in names]
@@ -169,6 +174,79 @@ def test_empty_groups_list_plain_transforms_without_a_node_type_call_each(regist
     assert {"exactType": "transform", "long": True} in seen
 
 
+def test_empty_groups_read_the_dag_in_one_call_and_count_instanced_children(registry, maya):
+    maya.add("|grp")
+    maya.add("|grp|inner")
+    maya.add("|A")
+    maya.add("|B")
+    maya.add("|A|C", "mesh")  # C is instanced under |A and |B: only allPaths lists |B|C
+    seen = []
+    ls = maya.ls
+
+    def all_paths_ls(*args, **kwargs):
+        seen.append(kwargs)
+        found = ls(*args, **kwargs)
+        return found + ["|B|C"] if kwargs.get("dag") and kwargs.get("allPaths") else found
+
+    def no_list_relatives(node, **kwargs):  # noqa: N802
+        raise AssertionError("listRelatives per group: one ls(dag=) already holds it")
+
+    maya.ls, maya.listRelatives = all_paths_ls, no_list_relatives
+    _plugin, _ctx, result = _run(registry, "empty_groups")
+    assert list(result.items) == ["|grp|inner"]
+    assert {"dag": True, "long": True, "allPaths": True} in seen
+
+
+def test_shape_names_skip_intermediate_shapes_without_a_call_per_shape(registry, maya):
+    for path in ("|body", "|prop"):
+        maya.add(path)
+    maya.add("|body|bodyShape1", "mesh")
+    maya.add("|body|bodyShapeOrig", "mesh")
+    maya.intermediate.add("|body|bodyShapeOrig")
+    maya.add("|prop|wrong", "mesh")
+
+    def no_call(*args, **kwargs):
+        raise AssertionError("a call per shape: the long name and ls flags hold the answer")
+
+    maya.getAttr = maya.listRelatives = no_call
+    _plugin, _ctx, result = _run(registry, "shape_names")
+    assert list(result.items) == ["|prop|wrong"]
+
+
+def test_forbidden_nodes_once_each_in_first_seen_order(registry, maya):
+    maya.add("|a", "unknown")
+    maya.add("|b", "polyBlindData")
+    maya.add("|c", "unknown")
+    maya.nodeType = lambda node: maya.types[node]
+    plugin = registry.get("validator", "forbidden_nodes", "maya").plugin()
+    ctx = PluginContext().with_settings({"node_types": ["unknown", "unknown", "polyBlindData"]})
+    result = plugin.run(ctx)
+    assert list(result.items) == ["|a", "|c", "|b"]
+    assert result.message.startswith("3 forbidden nodes")
+
+
+def test_locked_normals_query_each_mesh_once_in_bulk(registry, maya):
+    for path in ("|clean", "|locked", "|empty"):
+        maya.add(path)
+        maya.add(path + "|" + path[1:] + "Shape", "mesh")
+    frozen = {"|clean|cleanShape": [False] * 8, "|locked|lockedShape": [False, True]}
+    calls = []
+
+    def poly_normal_per_vertex(component, **kwargs):
+        calls.append((component, kwargs))
+        mesh = component.split(".", 1)[0]
+        if mesh not in frozen:  # as Maya, for a mesh without faces
+            raise RuntimeError("No valid objects supplied")
+        return frozen[mesh]
+
+    maya.polyNormalPerVertex = poly_normal_per_vertex
+    _plugin, _ctx, result = _run(registry, "locked_normals")
+    assert list(result.items) == ["|locked|lockedShape"]
+    assert len(calls) == 3
+    assert all(c.endswith(".vtxFace[*][*]") for c, _k in calls)
+    assert all(k == {"query": True, "freezeNormal": True} for _c, k in calls)
+
+
 @pytest.mark.parametrize(
     "transform, shape, well_named",
     [
@@ -202,6 +280,26 @@ def _parents(maya, shapes):
     maya.xform = lambda node, **kwargs: (
         [0.0, 0.0, 0.0, 2.0, 2.0, 2.0] if kwargs.get("boundingBox") else [0.0, 0.0, 0.0]
     )
+
+
+@pytest.mark.parametrize(
+    "node, asks_maya",
+    [
+        ("|grp|body|bodyShape", False),
+        ("bodyShape", True),  # a short name holds no parent
+        ("grp|bodyShape", True),  # a partial path holds only the parent's short name
+        ("|top", True),  # a world node: its path has no parent part
+        ("|grp|body|bodyShape->|under", True),  # an underworld node
+    ],
+)
+def test_parent_path_asks_maya_only_when_the_path_does_not_hold_the_parent(maya, node, asks_maya):
+    from tik_bridge.plugins.maya import _checks
+
+    asked = []
+    maya.listRelatives = lambda n, **kwargs: asked.append(n) or ["|from_maya"]
+    parent = _checks.parent_path(node)
+    assert asked == ([node] if asks_maya else [])
+    assert parent == ("|from_maya" if asks_maya else "|grp|body")
 
 
 @pytest.mark.parametrize("name", ["mesh_transforms", "non_centered_pivots"])

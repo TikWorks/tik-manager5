@@ -14,7 +14,7 @@ from tik_manager5.plugins import ValidationResult, Validator
 
 
 def _expected(shape: str) -> str:
-    return _checks.short(_checks.parent_of(shape)) + "Shape"
+    return _checks.short(_checks.parent_path(shape)) + "Shape"
 
 
 def _well_named(shape: str) -> bool:
@@ -34,9 +34,8 @@ class ShapeNames(Validator):
     ignorable = False
 
     def _shapes(self):
-        c = cmds()
-        found = _checks.own(c.ls(shapes=True, long=True) or [])
-        return [s for s in found if not c.getAttr(s + ".intermediateObject")]
+        # noIntermediate in the ls call, not a getAttr per shape (runs after every save).
+        return _checks.own(cmds().ls(shapes=True, long=True, noIntermediate=True) or [])
 
     def check(self, context):
         bad = [s for s in self._shapes() if not _well_named(s)]
@@ -56,4 +55,4 @@ class ShapeNames(Validator):
         return self.check(context)
 
     def select(self, context, result):
-        _checks.select([_checks.parent_of(s) for s in result.items])
+        _checks.select([_checks.parent_path(s) for s in result.items])

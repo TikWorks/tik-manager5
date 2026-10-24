@@ -30,7 +30,7 @@ class MeshTransforms(Validator):
     def check(self, context):
         tolerance = float(context.settings.get("tolerance", 0.0001))
         # Each transform once, in first-seen order (a dict, not a list scan: 20k meshes).
-        transforms = list(dict.fromkeys(_checks.parent_of(m) for m in _checks.own_meshes()))
+        transforms = list(dict.fromkeys(_checks.parent_path(m) for m in _checks.own_meshes()))
         loose = [t for t in transforms if not self._frozen(t, tolerance)]
         if not loose:
             return ValidationResult.ok("Every mesh transform is frozen.")

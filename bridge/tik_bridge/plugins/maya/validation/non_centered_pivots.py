@@ -31,7 +31,7 @@ class NonCenteredPivots(Validator):
     def check(self, context):
         tolerance = float(context.settings.get("tolerance", 0.001))
         # Each transform once, in first-seen order (a dict, not a list scan: 20k meshes).
-        transforms = list(dict.fromkeys(_checks.parent_of(m) for m in _checks.own_meshes()))
+        transforms = list(dict.fromkeys(_checks.parent_path(m) for m in _checks.own_meshes()))
         off = [t for t in transforms if self._off(t, tolerance)]
         if not off:
             return ValidationResult.ok("Every mesh pivot is centred.")

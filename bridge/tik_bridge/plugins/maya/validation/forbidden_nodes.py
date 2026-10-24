@@ -27,14 +27,14 @@ class ForbiddenNodes(Validator):
 
     def _found(self, context):
         c = cmds()
-        found = []
+        found = {}  # an ordered set: first-seen order, no list scan per node
         for kind in context.settings.get("node_types") or []:
             try:
                 nodes = c.ls(type=kind, long=True) or []
             except RuntimeError:  # the type is unknown without its plug-in
                 continue
-            found += [n for n in nodes if n not in found]
-        return found
+            found.update(dict.fromkeys(nodes))
+        return list(found)
 
     def check(self, context):
         found = self._found(context)
