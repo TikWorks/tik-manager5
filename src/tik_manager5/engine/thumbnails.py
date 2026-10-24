@@ -15,6 +15,7 @@ the DCC's (``SceneHandler.thumbnail``) and grabbing the screen is the hub's.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -23,6 +24,8 @@ from typing import Any
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import is_me
+
+LOG = logging.getLogger(__name__)
 
 __all__ = [
     "IMAGE_EXTENSIONS",
@@ -164,6 +167,12 @@ def replace_thumbnail(engine, version_id: str, source_path: str | os.PathLike[st
     with open(path, "rb") as reader, open(target, "xb") as writer:
         shutil.copyfileobj(reader, writer)
     sha, size = hash_file(target)
+    if record.kind == "publish_version" and engine.publishing._write_protect():
+        # Every file of a package is read-only, the thumbnail too (protect.py).
+        from tik_manager5.engine.protect import protect_tree
+
+        for problem in protect_tree(target):
+            LOG.warning("could not make the new thumbnail read-only: %s", problem)
     value = {"path": engine.ctx.rel_path(target), "sha256": sha, "size": size, "source": source}
     return engine.projects.annotate(
         engine.principal, version_id, THUMBNAIL, value, reserved=True, action=action

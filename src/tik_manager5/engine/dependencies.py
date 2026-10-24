@@ -338,13 +338,14 @@ def _version_files(engine: Engine, record: Record) -> list[dict[str, Any]]:
     return out
 
 
-def _verify_file(entry: dict[str, Any]) -> None:
-    """Check one file of the closure on disk: ``exists``, ``ok`` and ``problem``."""
+def _verify_file(entry: dict[str, Any], read_path: Any = None) -> None:
+    """Check one file of the closure on disk: ``exists``, ``ok`` and ``problem``.
+    ``read_path``: where this machine reads it, when not the studio's ``abs_path``."""
     from pathlib import Path
 
     from tik_manager5.engine.publishing import hash_file, hash_tree
 
-    path = Path(entry["abs_path"])
+    path = Path(read_path if read_path is not None else entry["abs_path"])
     entry["exists"] = path.exists()
     if not entry["exists"]:
         entry["ok"], entry["problem"] = False, "missing on disk"
@@ -469,7 +470,11 @@ def dependency_closure(
                     out_files.append(entry)
         if verify:
             for entry in root_node["files"] + out_files:
-                _verify_file(entry)
+                # A local (unsent) one is read from this machine's copy (decision 0014).
+                read_path = None
+                if entry["storage"] == "local":
+                    read_path = engine.ctx.file_path(index.get(entry["record_id"]), entry["path"])
+                _verify_file(entry, read_path)
     every = (root_node.get("files") or []) + out_files
     totals = {
         "records": len(records),

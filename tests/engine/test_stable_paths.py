@@ -82,6 +82,22 @@ def test_promoted_too_and_turning_it_off(engine, shot):
     assert not (folder / "LIVE").exists() and not (folder / "PROMOTED").exists()
 
 
+def test_deleting_a_version_moves_its_stable_folders_off_it(engine, shot):
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
+    folder = engine.publishing.stable_dir(v1.parent_id)
+    engine.promote_publish_version(v2.id)
+    engine.delete_version(v2.id)
+    # As resolve: live drops to the newest one left, nothing promoted is served.
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert (folder / "LIVE" / "hero.abc").read_text() == "alembic v001"
+    assert not (folder / "PROMOTED").exists()
+    # The pointers were left alone: a restore brings both back.
+    engine.restore_version(v2.id)
+    assert _stable(engine, v1.parent_id)["number"] == 2
+    assert _stable(engine, v1.parent_id, "promoted")["number"] == 2
+
+
 def test_a_folder_that_is_not_ours_is_left_alone(engine, shot):
     v1 = _publish(engine, shot, "v001")
     folder = engine.publishing.stable_dir(v1.parent_id)
@@ -272,6 +288,25 @@ def test_packages_whose_links_were_removed_are_protected_again(engine, shot, mon
     assert engine.publishing.refresh_stable_paths(v1.parent_id) == []
     assert roots == [str(package(v1))]
     assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))
+
+
+def test_a_deleted_versions_package_is_protected_again(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
+    if _stable(engine, v1.parent_id)["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+    real = sp.remove_tree
+
+    def as_windows(folder):
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                unprotect(path)
+        real(folder)
+
+    monkeypatch.setattr(sp, "remove_tree", as_windows)
+    engine.delete_version(v2.id)  # LIVE held v002 and drops to v001
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert writable_files(engine.publishing.package_dir(v2)) == []
 
 
 @pytest.mark.parametrize("path", ["unwanted", "pointing_at_nothing"])

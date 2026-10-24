@@ -843,10 +843,23 @@ class Engine:
         """Delete a work version or publish version (an annotation; files stay). Your own
         unpublished work version needs ``write_work_versions``; anything published needs
         ``publish``."""
-        return self.projects.delete_version(self.principal, record_id, reason)
+        record = self.projects.delete_version(self.principal, record_id, reason)
+        self._refresh_stable_paths_of(record_id)
+        return record
 
     def restore_version(self, record_id: str, with_parents: bool = False) -> Record:
-        return self.projects.restore_version(self.principal, record_id, with_parents)
+        record = self.projects.restore_version(self.principal, record_id, with_parents)
+        self._refresh_stable_paths_of(record_id)
+        return record
+
+    def _refresh_stable_paths_of(self, record_id: str) -> None:
+        # LIVE and PROMOTED skip a deleted publish version (as ``resolve`` does): rewrite
+        # them now, not at the next move. The pointers stay, so a restore brings it back.
+        target = self.index.find(record_id)
+        if target is None or target.kind != "publish_version":
+            return
+        for problem in self.publishing.refresh_stable_paths(target.parent_id or ""):
+            _log.warning("stable paths after deleting or restoring %s: %s", record_id, problem)
 
     def add_note(self, record_id: str, text: str) -> Record:
         """Edit a work version's or publish version's notes (a note annotation; a log)."""

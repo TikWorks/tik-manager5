@@ -9,6 +9,7 @@ from tests.grant_helper import grant
 from tik_manager5.core import records
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy, actor_for
+from tik_manager5.engine.protect import writable_files
 from tik_manager5.engine.purge import plan, purge
 from tik_manager5.engine.thumbnails import current_thumbnail
 
@@ -57,6 +58,23 @@ def test_publish_versions_take_one_in_their_package(engine, shot, handler, tmp_p
     package = engine.publishing.package_dir(publish_version)
     assert (tmp_path / path).parent == package and path.endswith(".gif")
     assert current_thumbnail(engine.index, engine.index.get(publish_version.id)) == path
+
+
+@pytest.mark.parametrize("write_protect", [True, False])
+def test_a_publish_versions_new_thumbnail_is_read_only_as_its_package(
+    engine, shot, handler, tmp_path, write_protect
+):
+    engine.set_setting("publish", "write_protect", write_protect)
+    v1 = engine.new_work_version(shot["work"].id, handler)
+    publish_version = engine.publish(v1.id, _extract({"main": ("a.abc", b"x")}), "main")
+    done = engine.replace_thumbnail(publish_version.id, _image(tmp_path), "file")
+    package = engine.publishing.package_dir(publish_version)
+    target = engine.ctx.abs_path(done.body["value"]["path"])
+    # Nothing in a protected package is writable again (``tik verify``'s check).
+    if write_protect:
+        assert writable_files(package) == []
+    else:
+        assert target in writable_files(package)
 
 
 def test_what_is_refused(engine, shot, handler, tmp_path):

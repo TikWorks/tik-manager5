@@ -7,7 +7,7 @@ import pytest
 
 from tik_manager5.engine import Engine, actor_for
 from tik_manager5.engine.errors import PublishError
-from tik_manager5.engine.protect import writable_files
+from tik_manager5.engine.protect import unprotect, writable_files
 from tik_manager5.engine.publishing import live_pointer
 from tik_manager5.engine.settings import UserSettings
 from tik_manager5.localization import send as send_mod
@@ -194,6 +194,26 @@ def test_a_cached_publish_waits_on_this_machine(world):
     assert arda.verify_publish_version(second.id) == []
     (again,) = arda.send([second.id])
     assert again.ok and again.outcome == "already"
+
+
+def test_an_unsent_publish_version_verifies_against_this_machines_copy(world, tmp_path):
+    arda, version = world["arda"], world["version"]
+    _cache_publishes(arda)
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"\x89PNG fake")
+    record = arda.publish(
+        version.id, _extract({"model": ("model.abc", b"one")}), "model", thumbnail=image
+    )
+    assert record.body["storage"] == "local" and record.body["thumbnail_sha256"]
+    # The manifest and thumbnail are only here, as the elements are, until sent.
+    assert arda.verify_publish_version(record.id) == []
+    closure = arda.dependency_closure(record.id, verify=True)
+    assert [f["ok"] for f in closure["root"]["files"]] == [True]
+    rel_dir = record.body["elements"][0]["path"].rsplit("/", 1)[0]
+    manifest = arda.local_area().path(f"{rel_dir}/manifest.json")
+    unprotect(manifest)
+    manifest.write_bytes(b"not json")
+    assert arda.verify_publish_version(record.id) == ["manifest.json is missing or unreadable"]
 
 
 def test_an_unsent_publish_version_is_never_expected_live(world):

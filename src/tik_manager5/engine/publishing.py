@@ -813,7 +813,10 @@ class Publishing:
         self.ctx.authorize(principal, "read_files", publish_version_id)
         record = self.ctx.get(publish_version_id, "publish_version")
         problems = []
-        manifest_path = self.package_dir(record) / MANIFEST_NAME
+        # Read where this machine holds the package: a cached (unsent) one is only here.
+        manifest_path = self.ctx.file_path(
+            record, f"{self._package_rel_dir(record)}/{MANIFEST_NAME}"
+        )
         # A folder's hash tree, by element index: each folder is read once.
         trees_now: dict[int, tuple[str, dict[str, Any]]] = {}
         for index, element in enumerate(record.body.get("elements", [])):
@@ -855,7 +858,7 @@ class Publishing:
                     problems.append(f"{element['role']}: {rel} does not match its hash")
         thumb = record.body.get("thumbnail")
         if thumb and record.body.get("thumbnail_sha256"):
-            path = self.ctx.abs_path(thumb)
+            path = self.ctx.file_path(record, thumb)
             if not path.is_file() or hash_file(path)[0] != record.body["thumbnail_sha256"]:
                 problems.append(f"thumbnail: {thumb} is missing or changed")
         if manifest is not None:
@@ -867,12 +870,15 @@ class Publishing:
 
     def package_dir(self, publish_version: Record) -> Path:
         """Absolute package directory of a publish version record."""
+        return self.ctx.abs_path(self._package_rel_dir(publish_version))
+
+    def _package_rel_dir(self, publish_version: Record) -> str:
+        """Project-relative package directory of a publish version record."""
         publish = self.ctx.get(publish_version.parent_id or "", "publish")
         work = self.ctx.get(publish.parent_id or "", "work")
-        rel = naming.publish_version_dir(
+        return naming.publish_version_dir(
             *self.ctx.work_path_names(work), int(publish_version.body["number"])
         )
-        return self.ctx.abs_path(rel)
 
     # Live and promoted -----------------------------------------------------
     def promote(self, publish_version_id: str, principal: Principal, reason: str = "") -> Record:
@@ -1076,7 +1082,8 @@ class Publishing:
             # Removing a hard link to a read-only file makes Windows clear the attribute,
             # which every link shares: protect the packages whose links were removed again
             # (all of them when a removed folder did not say which it held).
-            for version in self.ctx.index.publish_versions(publish_id):
+            # Deleted ones too: a deleted version's links go when live drops off it.
+            for version in self.ctx.index.publish_versions(publish_id, include_deleted=True):
                 if None not in unlinked and version.id not in unlinked:
                     continue
                 try:
