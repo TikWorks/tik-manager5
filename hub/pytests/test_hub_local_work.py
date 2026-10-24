@@ -158,6 +158,19 @@ def test_the_owner_sees_the_request_and_sends(local):
     assert not window.send_all_button.isVisible()
 
 
+def test_a_request_names_a_work_outside_the_selected_category(local):
+    """Found: the banner read "anil asked for a work v001" unless the requested work's
+    category was the one selected."""
+    window, info, mine = local["window"], local["info"], local["mine"]
+    local["anil"].request_send(mine["id"], "")
+    window.tree_panel.select(info["layout_category_id"])
+    window.reload()
+    window.settle()
+    assert mine["parent_id"] not in {w["id"] for w in window.works}
+    text = window.requests_banner.findChildren(type(window.status_text))[0].text()
+    assert text == f"anil asked for {window.tree_panel.nodes[mine['parent_id']]['label']} v001"
+
+
 def _wait_for_the_queue(qtbot, window):
     def finished():
         window.settle()

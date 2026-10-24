@@ -393,7 +393,8 @@ class LocalWorkActions:
                 widget.deleteLater()
             elif item.layout() is not None:
                 _clear(item.layout())
-        works = {w["id"]: w for w in self.works}
+        # Every work of the tree: self.works holds only the selected node's.
+        works = {n["id"]: n for n in self.nodes if n.get("kind") == "work"}
         shown = requests[:3]
         for request in shown:
             row = QHBoxLayout()

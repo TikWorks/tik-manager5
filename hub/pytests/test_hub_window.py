@@ -644,6 +644,88 @@ def test_a_slow_open_finishing_after_a_later_one_does_not_take_the_api(
     assert window.stack.currentIndex() == 1
 
 
+def _spy_handles(api, monkeypatch):
+    """The handles ``api`` was called with, and the ones it closed."""
+    seen, closed = [], []
+    raw = api.raw
+
+    def spying(method, **params):
+        if "handle" in params:
+            seen.append(params["handle"])
+        if method == "project.close":
+            closed.append(params["handle"])
+        return raw(method, **params)
+
+    monkeypatch.setattr(api, "raw", spying)
+    return seen, closed
+
+
+def _swap_while_opening(window, project, monkeypatch, swap):
+    """Open the project, swap the window's api with ``swap`` while the open's reads are
+    done but not yet adopted, then let everything finish."""
+    root, _info = project
+    jobs = []
+    monkeypatch.setattr(
+        window.background, "run", lambda fn, done=None, failed=None: jobs.append((fn, done, failed))
+    )
+    assert window.open_project(str(root))
+    work, done, _failed = jobs[0]
+    result = work()
+    swap()
+    assert len(jobs) == 2  # it opens again, through the new api
+    done(result)  # dropped: its handle is the old sidecar's
+    jobs.pop()[0]()  # ... which closes it there
+    work, done, _failed = jobs[1]
+    done(work())
+    return root, result[0]["handle"]
+
+
+def test_a_dcc_attaching_while_a_project_opens_reopens_it_through_the_dcc(
+    window, project, monkeypatch
+):
+    """Found: Maya launched from the hub attaching while a slow project opened. The open's
+    handle (the hub's own sidecar's) went into Maya's api, and every call failed with an
+    unknown handle."""
+    from tik_manager5_hub.api import local_api
+
+    own = window.api
+    dcc = local_api(read_max_age=0.0)  # a sidecar of its own, its own handles
+    dcc.hello()
+    own_seen, own_closed = _spy_handles(own, monkeypatch)
+    dcc_seen, _ = _spy_handles(dcc, monkeypatch)
+    try:
+        root, handle = _swap_while_opening(
+            window, project, monkeypatch, lambda: window.adopt_launched_dcc(dcc)
+        )
+        assert window.api is dcc and dcc.project_root == str(root)
+        assert handle in own_closed and handle not in dcc_seen
+        assert dcc.handle not in own_seen
+        assert window.stack.currentIndex() == 1
+    finally:
+        dcc.close_project()
+
+
+def test_a_launched_dcc_exiting_while_a_project_opens_reopens_it_on_the_hubs_own(
+    window, project, monkeypatch
+):
+    """The mirror: the launched DCC closing while a project opened through it."""
+    from tik_manager5_hub.api import local_api
+
+    dcc = window.api
+    own = local_api(read_max_age=0.0)
+    own.hello()
+    window._own_api = own
+    dcc_seen, dcc_closed = _spy_handles(dcc, monkeypatch)
+    own_seen, _ = _spy_handles(own, monkeypatch)
+    try:
+        root, handle = _swap_while_opening(window, project, monkeypatch, window.detach_launched_dcc)
+        assert window.api is own and own.project_root == str(root)
+        assert handle in dcc_closed and handle not in own_seen
+        assert own.handle not in dcc_seen
+    finally:
+        own.close_project()
+
+
 def test_a_late_background_tree_read_does_not_undo_a_newer_reload(window, project):
     """A live update reads the tree on a worker; an action's reload meanwhile reads it on
     the window's thread. The older answer arriving last is dropped, and a Refresh it

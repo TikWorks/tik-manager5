@@ -655,33 +655,37 @@ class MainWindow(
         # The worker opens a handle of its own and the UI thread adopts it only while this
         # open is still the latest: a slow open finishing after a later one must neither
         # close that one's handle nor leave the api on a project the window does not show.
+        # The handle belongs to this api's sidecar: a launched DCC attaching (or exiting)
+        # meanwhile swaps self.api, and the handle means nothing to the other sidecar.
+        api = self.api
+
         def work():
-            opened = self.api.raw("project.open", project_root=str(Path(root)))
+            opened = api.raw("project.open", project_root=str(Path(root)))
             handle = opened["handle"]
             try:
-                tree = self.api.raw("project.tree", handle=handle, include_deleted=include_deleted)
+                tree = api.raw("project.tree", handle=handle, include_deleted=include_deleted)
             except BaseException:
-                self._close_handle(handle)
+                self._close_handle(handle, api)
                 raise
             try:  # read here, not on the UI thread: each read waits on a NAS
-                opened = dict(opened, settings=self.api.raw("settings.get", handle=handle))
+                opened = dict(opened, settings=api.raw("settings.get", handle=handle))
             except Exception:  # noqa: BLE001 - an older sidecar: keep the defaults
                 pass
             return opened, tree["nodes"]
 
         def done(result):
-            if token != self._open_token:
+            if token != self._open_token or self.api is not api:
                 handle = result[0]["handle"]
-                self.background.run(lambda: self._close_handle(handle))
+                self.background.run(lambda: self._close_handle(handle, api))
                 return
-            self.api.adopt(result[0])
+            api.adopt(result[0])
             self._opening = ""
             self._opening_root = ""
             self._show_opened(root, focus, *result)
             self.warm_installed_dccs()  # for its Launch menus (a DCC installed since shows)
 
         def failed(exc):
-            if token != self._open_token:
+            if token != self._open_token or self.api is not api:
                 return
             self._moved_from = ""
             self._opening = ""
@@ -696,10 +700,11 @@ class MainWindow(
         self.background.run(work, done, failed)
         return True
 
-    def _close_handle(self, handle: str) -> None:
-        """Close ``handle``, an open nobody adopted; a failure leaves nothing to do."""
+    def _close_handle(self, handle: str, api: Any = None) -> None:
+        """Close ``handle``, an open nobody adopted, on ``api`` (default the window's), the
+        one that opened it; a failure leaves nothing to do."""
         try:
-            self.api.raw("project.close", handle=handle)
+            (api or self.api).raw("project.close", handle=handle)
         except HubError:
             pass
 

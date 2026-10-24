@@ -292,7 +292,7 @@ class LaunchActions:
         if self.api.dcc:
             self.set_status(f"{name} started; it runs on its own (this hub follows another DCC).")
             return False
-        root = self.api.project_root if self.api.is_open else ""
+        root = self._root_to_reopen()
         if self.api.is_open:
             self.close_project()
         self._own_api = self.api
@@ -312,6 +312,19 @@ class LaunchActions:
             timer.start()
         return True
 
+    def _root_to_reopen(self: MainWindow) -> str:
+        """The project to open again through the api about to take over: the open one, or
+        the one still being opened. An open in flight is dropped (its handle belongs to the
+        old api's sidecar) so that it opens again, not "already being opened"."""
+        if self.api.is_open:
+            return self.api.project_root
+        root = self._opening_root
+        if root:
+            self._open_token += 1
+            self._opening = ""
+            self._opening_root = ""
+        return root
+
     def _launched_exited(self: MainWindow, api: Any, process: Any, timer: QTimer) -> None:
         if process.poll() is None:
             return
@@ -326,7 +339,7 @@ class LaunchActions:
         if own is None:
             return
         name = display_name((self.api.dcc or {}).get("name"))
-        root = self.api.project_root if self.api.is_open else ""
+        root = self._root_to_reopen()
         self.stop_dcc()
         self.disown()
         if self.api.is_open:
