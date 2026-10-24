@@ -498,8 +498,56 @@ def test_schema_version_one_cache_is_rebuilt(tmp_path, store):
     conn.close()
     cache = LocalCache(path, store)
     cache.refresh()
-    assert CACHE_SCHEMA_VERSION == 4
+    assert CACHE_SCHEMA_VERSION == 5
     assert cache.work_version_by_scene_path("a/main_v001.ma") == v1
+
+
+def test_annotation_targets_use_the_field_index(tmp_path, store, bob):
+    """A field lookup searches an index led by field instead of scanning every annotation."""
+    _project_, shot, task, _category, _work = _project(store)
+    other = make(store, "subproject", shot.parent_id, {"name": "sh020", "subproject_type": "shot"})
+    annotate(store, task, "status", "wip")
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    assert cache.annotation_targets("parent") == set()
+    assert cache.annotation_targets("status") == {task.id}
+
+    # Another machine moves the task: seen after a refresh.
+    annotate(bob, task, "parent", other.id, by="bob", host="ws2")
+    cache.refresh()
+    assert cache.annotation_targets("parent") == {task.id}
+    plan = (
+        cache._conn()
+        .execute(
+            "EXPLAIN QUERY PLAN SELECT DISTINCT target_id FROM annotations WHERE field=?",
+            ("parent",),
+        )
+        .fetchall()
+    )
+    assert any("annotations_field" in str(row) for row in plan)
+    assert not any("SCAN annotations" in str(row) for row in plan)
+
+
+def test_cache_never_computes_record_revisions(tmp_path, store, monkeypatch):
+    """The cache stores no revision hash, so indexing never re-serializes a record."""
+    _project_, _shot, _task, _category, work = _project(store)
+    v1 = _work_version(store, work, 1)
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    before = cache.records()
+    v2 = _work_version(store, work, 2)
+
+    def _no_revision(self):
+        raise AssertionError("the cache computed a record revision")
+
+    monkeypatch.setattr(Record, "revision", property(_no_revision))
+    cache.refresh()
+    assert cache.records() == sorted([*before, v2], key=lambda r: r.id)
+    assert cache.rebuild().rebuilt
+    assert cache.records() == sorted([*before, v2], key=lambda r: r.id)
+    assert cache.children(work.id) == sorted([v1, v2], key=lambda r: r.id)
+    columns = [r[1] for r in cache._conn().execute("PRAGMA table_info(records)")]
+    assert "revision" not in columns
 
 
 def test_refreshes_asked_at_once_share_one_read(tmp_path, store):

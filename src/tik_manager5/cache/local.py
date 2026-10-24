@@ -60,7 +60,7 @@ log = logging.getLogger(__name__)
 
 #: Bump whenever the table layout or the meaning of a column changes. A cache file with any
 #: other version is deleted and rebuilt, never migrated.
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 5
 
 #: Records read at once when catching up.
 _FETCHERS = 8
@@ -85,7 +85,6 @@ CREATE TABLE records (
     host TEXT NOT NULL,
     body_json TEXT NOT NULL,
     meta_json TEXT NOT NULL,
-    revision TEXT NOT NULL,
     actor TEXT NOT NULL,
     seq INTEGER,
     number INTEGER,
@@ -118,6 +117,7 @@ CREATE TABLE annotations (
     supersedes_json TEXT NOT NULL
 );
 CREATE INDEX annotations_target_field ON annotations (target_id, field);
+CREATE INDEX annotations_field ON annotations (field, target_id);
 CREATE TABLE pending (
     record_id TEXT PRIMARY KEY,
     actor TEXT NOT NULL,
@@ -708,9 +708,9 @@ class LocalCache:
         label = _base_label(record)
         conn.execute(
             "INSERT INTO records (id, kind, parent_id, schema_version, created_by, created_at, "
-            "host, body_json, meta_json, revision, actor, seq, number, label, label_fold, "
+            "host, body_json, meta_json, actor, seq, number, label, label_fold, "
             "scene_key, work_version_id) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET "
             "actor=CASE WHEN excluded.seq IS NULL THEN records.actor ELSE excluded.actor END, "
             "seq=COALESCE(excluded.seq, records.seq)",
@@ -724,7 +724,6 @@ class LocalCache:
                 record.host,
                 _dumps(record.body),
                 _dumps(record.meta),
-                record.revision,
                 actor,
                 seq,
                 _number(record),
