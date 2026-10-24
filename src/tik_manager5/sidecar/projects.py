@@ -45,18 +45,6 @@ from tik_manager5.sidecar.errors import INVALID_VALUE, InvalidParams, RpcError, 
 
 __all__ = ["ProjectNotCreated", "NotATM4Project", "ImportJob"]
 
-#: The TM5 record kinds a TM4 import makes, in the order a person reads them.
-PREVIEW_KINDS = (
-    "subproject",
-    "task",
-    "category",
-    "work",
-    "work_version",
-    "publish",
-    "publish_version",
-    "principal",
-)
-
 
 class ProjectNotCreated(RpcError):
     """``project.create`` refused: ``data.code`` is ``project.check_new``'s code."""

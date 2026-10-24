@@ -218,12 +218,11 @@ class SidecarServer:
         dispatcher: Dispatcher,
         *,
         port: int = 0,
-        token: str | None = None,
         max_body: int = DEFAULT_MAX_BODY,
         idle_timeout: float | None = None,
     ):
         self.dispatcher = dispatcher
-        self.token = token or new_token()
+        self.token = new_token()
         self.max_body = max_body
         self.idle_timeout = idle_timeout if idle_timeout and idle_timeout > 0 else None
         self.stop_event = threading.Event()

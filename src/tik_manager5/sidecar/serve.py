@@ -90,11 +90,8 @@ def _watch_stdin(server: SidecarServer) -> None:
     server.request_stop()
 
 
-def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
-    """Run the sidecar until it is told to stop. Returns the exit code.
-
-    ``api`` lets an embedding process (or a test) supply its own ``SidecarApi``.
-    """
+def run(argv: list[str] | None = None) -> int:
+    """Run the sidecar until it is told to stop. Returns the exit code."""
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=getattr(logging, str(args.log_level).upper(), logging.WARNING),
@@ -104,16 +101,15 @@ def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
     from tik_manager5.support import logs
 
     logs.start("sidecar")
-    if api is None:
-        principal = (
-            Principal(args.principal, args.principal_name or args.principal, "user")
-            if args.principal
-            else default_principal()
-        )
-        if args.test_mode and args.principal:
-            api = SidecarApi(principal, service=args.service)
-        else:
-            api = SidecarApi(None, service=args.service, requested=args.principal)
+    principal = (
+        Principal(args.principal, args.principal_name or args.principal, "user")
+        if args.principal
+        else default_principal()
+    )
+    if args.test_mode and args.principal:
+        api = SidecarApi(principal, service=args.service)
+    else:
+        api = SidecarApi(None, service=args.service, requested=args.principal)
     server = SidecarServer(
         Dispatcher(api),
         port=args.port,
