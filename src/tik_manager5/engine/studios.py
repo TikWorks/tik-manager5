@@ -252,14 +252,13 @@ def choose_studio(
     principal: Principal,
     host: str,
     *,
-    known: KnownStudios | None = None,
     fresh: bool = False,
 ) -> StudioChoice:
     """The studio a project uses (see the module docstring). Reads only, except that a
     studio found through the binding's roots hint joins the known studios."""
     override = os.environ.get(STUDIO_ENV, "").strip()
     default = _default_folder()
-    known = known if known is not None else KnownStudios.load()
+    known = KnownStudios.load()
     folders: list[str] = []
     for folder in [override, default] + [e.folder() for e in known.entries]:
         if folder and folder not in folders:

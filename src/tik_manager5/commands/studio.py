@@ -150,12 +150,12 @@ def _studio(folder: str | None) -> Studio:
 def _acting_studio(folder: str | None, user: str | None = None) -> Studio:
     """The studio, as the person this login is there (decision 0013). ``--user`` or
     ``TIK_USER`` is honoured only where the studio's access mode allows it."""
-    from tik_manager5.engine.identity import resolve
+    from tik_manager5.engine.identity import USER_ENV, resolve
 
     reader = _studio(folder)
     if reader.record() is None:
         raise CommandError(f"{reader.folder} is not a studio (tik studio init FOLDER --name NAME)")
-    requested = user or os.environ.get("TIK_USER") or None
+    requested = user or os.environ.get(USER_ENV) or None
     try:
         me = resolve(reader, requested=requested, mode=reader.mode(), service=False).principal
     except PermissionDenied as exc:

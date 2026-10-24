@@ -74,10 +74,6 @@ class SeatView:
     #: of ``inputs``, the publish versions (whose files may be read)
     input_versions: frozenset[str] = frozenset()
 
-    @property
-    def active(self) -> bool:
-        return bool(self.assignments)
-
     def can_read(self, record_id: str) -> bool:
         return (
             record_id in self.subtree

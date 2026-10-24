@@ -10,8 +10,8 @@ role edit applies at once.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from tik_manager5.engine.auth import CAPABILITIES, CONFIGURE_GROUP, expand
@@ -23,7 +23,6 @@ __all__ = [
     "LEVELS",
     "TM4_LEVEL_ROLES",
     "role_definitions",
-    "role_capabilities",
     "lowest_role_with",
 ]
 
@@ -39,7 +38,6 @@ class Role:
     preset: bool = False
     tm4: str = ""
     order: int = 100
-    extra: Mapping[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -193,20 +191,10 @@ def role_definitions(*layers: Mapping[str, Any] | None) -> dict[str, Role]:
     return dict(sorted(roles.items(), key=lambda kv: (kv[1].order, kv[0])))
 
 
-def role_capabilities(name: str | None, roles: Mapping[str, Role] | None = None) -> frozenset[str]:
-    """The capabilities role ``name`` holds; nothing for an unknown or empty name."""
-    if not name:
-        return frozenset()
-    role = (roles or PRESETS).get(str(name))
-    return role.capabilities if role is not None else frozenset()
-
-
-def lowest_role_with(
-    capability: str, roles: Mapping[str, Role] | None = None, among: Iterable[str] = ()
-) -> Role | None:
+def lowest_role_with(capability: str, roles: Mapping[str, Role] | None = None) -> Role | None:
     """The lowest role holding ``capability`` (TM4's level order, custom roles between),
     for the sentence a refusal says: 'needs Lead'."""
     roles = roles or PRESETS
-    names = list(among) or [n for n in roles if not n.startswith("tik-") and n != "external"]
+    names = [n for n in roles if not n.startswith("tik-") and n != "external"]
     found = [roles[n] for n in names if n in roles and capability in roles[n].capabilities]
     return min(found, key=lambda r: (r.order, len(r.capabilities)), default=None)

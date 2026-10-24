@@ -123,15 +123,6 @@ class Refusal:
             out += f" Ask {', '.join(self.granters[:3])}."
         return out + " (Guardrails: prevents mistakes, not a lock.)"
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "capability": self.capability,
-            "role": self.role,
-            "holders": list(self.holders),
-            "granters": list(self.granters),
-            "where": self.where,
-        }
-
 
 class Rights:
     """What people may do in one project (``engine``) or in a studio alone."""
@@ -815,12 +806,6 @@ def grant_dict(
         "recovery": grant.body.get("recovery"),
         "created_by": grant.created_by,
     }
-
-
-def os_identity() -> tuple[str, str]:
-    from tik_manager5.engine.identity import host_name, os_login
-
-    return os_login(), host_name()
 
 
 #: What a change can take away: every capability but reading.

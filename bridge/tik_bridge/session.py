@@ -377,7 +377,7 @@ def open_engine(
     if _python() < ENGINE_MIN_PYTHON:
         return RemoteEngine()  # raises EngineUnavailable with the reason
     from tik_manager5.engine import Engine, Principal
-    from tik_manager5.engine.identity import apply, host_name, os_login
+    from tik_manager5.engine.identity import USER_ENV, apply, host_name, os_login
     from tik_manager5.store.fs import FileStore
 
     login = os_login()
@@ -385,7 +385,7 @@ def open_engine(
     root = metadata_root or os.path.join(project_root, METADATA_DIR)
     store = FileStore(root, "%s@%s" % (login, host))
     engine = Engine(store, project_root, Principal(login, display_name or login))
-    apply(engine, requested=user or os.environ.get("TIK_USER") or None)
+    apply(engine, requested=user or os.environ.get(USER_ENV) or None)
     return engine
 
 

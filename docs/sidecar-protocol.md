@@ -1636,7 +1636,7 @@ Identity = {principal: {id, name, type}, login: string, host: string,
             source: "person" | "newcomer" | "login" | "requested" | "explicit",
             assured: boolean,          // false when the login is not the evidence
             acting_for: string,        // the service acting for principal, or ""
-            studio_uid: string, notes: string[]}
+            studio_uid: string}
 Person = {id: Id, name: string, type: "user" | "service" | "external", email: string,
           initials: string, logins: string[], aliases: string[], restricted: boolean,
           active: boolean, display_name: string}   // "Name (inactive)" once deactivated

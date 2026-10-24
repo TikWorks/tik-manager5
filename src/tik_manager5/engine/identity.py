@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import socket
 import sys
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.errors import PermissionDenied
@@ -40,6 +40,7 @@ __all__ = [
     "Identity",
     "IdentityRefused",
     "SERVICE_ENV",
+    "USER_ENV",
     "os_login",
     "host_name",
     "resolve",
@@ -112,7 +113,6 @@ class Identity:
     assured: bool = True
     acting_for: str = ""
     studio_uid: str = ""
-    notes: tuple[str, ...] = field(default=())
 
     def meta(self) -> dict[str, Any]:
         """``meta.identity`` for records written through a service: who asked, who wrote."""
@@ -131,7 +131,6 @@ class Identity:
             "assured": self.assured,
             "acting_for": self.acting_for,
             "studio_uid": self.studio_uid,
-            "notes": list(self.notes),
         }
 
 

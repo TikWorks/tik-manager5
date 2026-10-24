@@ -64,9 +64,9 @@ def cli_principal(user: str | None = None) -> Principal:
     """Who a read-only command names in its store actor: ``--user``, ``TIK_USER``, else the
     login from the process token. Commands that write use :func:`open_engine`, which
     resolves the studio person (decision 0013)."""
-    from tik_manager5.engine.identity import os_login
+    from tik_manager5.engine.identity import USER_ENV, os_login
 
-    name = user or os.environ.get("TIK_USER") or os_login() or "tik"
+    name = user or os.environ.get(USER_ENV) or os_login() or "tik"
     return Principal(name)
 
 
@@ -81,13 +81,13 @@ def open_engine(
     where the project's access mode allows it; elsewhere the command stops with why."""
     from tik_manager5.core.errors import PermissionDenied
     from tik_manager5.engine import Engine
-    from tik_manager5.engine.identity import apply, host_name, login_principal
+    from tik_manager5.engine.identity import USER_ENV, apply, host_name, login_principal
 
     engine = Engine.open(
         project_root, login_principal(), metadata_root=metadata_root, host=host_name()
     )
     try:
-        apply(engine, requested=user or os.environ.get("TIK_USER") or None)
+        apply(engine, requested=user or os.environ.get(USER_ENV) or None)
     except PermissionDenied as exc:
         raise CommandError(str(exc)) from None
     return engine
