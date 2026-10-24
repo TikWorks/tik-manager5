@@ -671,7 +671,7 @@ class MainWindow(
                 opened = dict(opened, settings=api.raw("settings.get", handle=handle))
             except Exception:  # noqa: BLE001 - an older sidecar: keep the defaults
                 pass
-            return opened, tree["nodes"]
+            return opened, tree["nodes"], include_deleted
 
         def done(result):
             if token != self._open_token or self.api is not api:
@@ -741,7 +741,12 @@ class MainWindow(
         self.open_project(chosen)
 
     def _show_opened(
-        self, root: str, focus: str | None, opened: dict[str, Any], nodes: list[dict]
+        self,
+        root: str,
+        focus: str | None,
+        opened: dict[str, Any],
+        nodes: list[dict],
+        read_deleted: bool = False,
     ) -> None:
         projects = opened.get("projects") or []
         project_id = projects[0].get("id") if projects else None
@@ -758,13 +763,13 @@ class MainWindow(
         self._update_project_ui()
         self.reset_local_work()  # before the tree, whose nodes read the new overview
         self.project_id = project_id
-        if self.restore_project_layout(project_id) and not any(
-            n.get("deleted") for n in nodes
-        ):  # Show deleted was on: read the tree with the deleted nodes
+        restored = self.restore_project_layout(project_id)
+        if restored != read_deleted:  # the worker read the tree under the last project's box
             try:
-                nodes = self.api.call("project.tree", include_deleted=True)["nodes"]
+                nodes = self.api.call("project.tree", include_deleted=restored)["nodes"]
             except HubError:
-                pass
+                if not restored:
+                    nodes = [n for n in nodes if not n.get("deleted")]
         self.nodes = nodes
         self.tree_panel.me = self.me_id()  # My tasks, the ring on your avatar (TM5-176)
         self.tree_panel.set_nodes(self.nodes)
@@ -1110,7 +1115,12 @@ class MainWindow(
             else:
                 versions = [self._decorate_publish_version(v) for v in found]
             versions.sort(key=lambda v: v["number"], reverse=True)
-            versions, chosen = self.local_versions(versions, select_version)
+            select = select_version
+            if select is None:  # a reload keeps the user's pick; the default is for a new list
+                current = (self.works_panel.selected_version() or {}).get("id")
+                if current and any(v["id"] == current for v in versions):
+                    select = current
+            versions, chosen = self.local_versions(versions, select)
             self.works_panel.set_versions(versions, chosen)
 
         def failed(exc):

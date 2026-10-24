@@ -427,13 +427,18 @@ class LocalWorkActions:
         """Badges on the rows; with nothing asked for, the newest version this machine can
         open is selected (a newer one may be on another machine, not sent)."""
         versions = [with_storage(v) for v in versions]
-        if select or not versions or versions[0].get("kind") != "work_version":
+        if not versions or versions[0].get("kind") != "work_version":
             return versions, select
         newest = versions[0]
         if not unreachable(newest):
             return versions, select
         reachable = next((v for v in versions if not unreachable(v)), None)
         if reachable is None:
+            return versions, select
+        newer = [v for v in versions if v["number"] > reachable["number"]]
+        reachable = {**reachable, "newer_elsewhere": [v["number_text"] for v in newer]}
+        versions = [reachable if v["id"] == reachable["id"] else v for v in versions]
+        if select:  # a version asked for, or the user's pick kept over a reload
             return versions, select
         state = newest.get("storage") or {}
         where = (
@@ -445,9 +450,6 @@ class LocalWorkActions:
             f"{newest['number_text']} {where}; {reachable['number_text']} is the newest "
             "you can open."
         )
-        newer = [v for v in versions if v["number"] > reachable["number"]]
-        reachable = {**reachable, "newer_elsewhere": [v["number_text"] for v in newer]}
-        versions = [reachable if v["id"] == reachable["id"] else v for v in versions]
         return versions, reachable["id"]
 
     def show_local_state(self: MainWindow, version: dict[str, Any] | None) -> None:
@@ -534,8 +536,8 @@ class LocalWorkActions:
         if why:
             details.disable_unreachable(why)
 
-    def _local_choices(self, where, found, state) -> list[tuple[str, str, str]]:
-        me = str((self.api.project or {}).get("actor") or "").split("@", 1)[0]
+    def _local_choices(self: MainWindow, where, found, state) -> list[tuple[str, str, str]]:
+        me = self.me_id()  # a login may hold '@' itself (akutlu@studio.local)
         mine = state.get("owner") == me
         out = []
         if where == "local" and state.get("unsent"):

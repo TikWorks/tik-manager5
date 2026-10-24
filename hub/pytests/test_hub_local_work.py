@@ -76,6 +76,44 @@ def test_badges_counts_and_the_newest_reachable(local):
     window.settle()
 
 
+def test_a_reload_keeps_the_version_picked(local):
+    """The newest reachable version is the default for a new list only: a reload (a
+    teammate's save, a tracker sync) keeps the version the user picked."""
+    window, info, theirs = local["window"], local["info"], local["theirs"]
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    rows = _rows(window.works_panel.versions)
+    for picked in (theirs.id, rows[-1]["id"]):
+        window.works_panel.versions.setCurrentRow(
+            next(i for i, v in enumerate(rows) if v["id"] == picked)
+        )
+        window.settle()
+        window.set_status("")
+        window.reload()
+        window.settle()
+        assert window.works_panel.selected_version()["id"] == picked
+        assert "is the newest you can open" not in window.status_text.text()
+
+
+def test_host_lost_is_not_offered_for_your_own_machine():
+    """The principal id decides who owns a version, even when the login holds '@'."""
+    from types import SimpleNamespace
+
+    from tik_manager5_hub.main_window import MainWindow
+
+    def choices(project, owner):
+        window = SimpleNamespace(api=SimpleNamespace(project=project))
+        window.me_id = lambda: MainWindow.me_id(window)
+        state = {"owner": owner, "host": "ws2", "unsent": True}
+        return [key for key, _, _ in MainWindow._local_choices(window, "elsewhere", {}, state)]
+
+    me = "login:akutlu@studio.local"
+    project = {"actor": f"{me}@ws1", "principal": {"id": me}}
+    assert choices(project, me) == ["ask", "lost"]
+    assert choices({"actor": f"{me}@ws1"}, me) == ["ask", "lost"]
+    assert choices(project, "login:anil") == ["ask", "lost", "host_lost"]
+
+
 def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local, dialogs):
     window, info, theirs = local["window"], local["info"], local["theirs"]
     window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)

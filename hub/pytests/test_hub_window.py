@@ -279,6 +279,37 @@ def test_delete_and_restore_a_subproject(window, project, dialogs):
     assert not next(n for n in window.nodes if n["id"] == lantern["id"])["deleted"]
 
 
+def _set_quietly(box, checked):
+    box.blockSignals(True)
+    box.setChecked(checked)
+    box.blockSignals(False)
+
+
+def test_opening_a_project_follows_its_own_show_deleted(window, project, dialogs):
+    """The worker reads the tree under the box as the last project left it; the opened
+    project's saved box decides what is listed, ticked or not."""
+    window.open_project(str(project[0]))
+    window.settle()
+    lantern = _node(window, "subproject", "Lantern")
+    dialogs.answers = [{}]
+    window.delete_node(lantern)
+    window.settle()
+    box = window.tree_panel.show_deleted
+    window.close_project()  # saves the layout: Show deleted unticked
+    _set_quietly(box, True)  # left ticked by another project
+    window.open_project(str(project[0]))
+    window.settle()
+    assert not box.isChecked()
+    assert all(n["id"] != lantern["id"] for n in window.nodes)
+    _set_quietly(box, True)
+    window.close_project()  # saved ticked
+    _set_quietly(box, False)
+    window.open_project(str(project[0]))
+    window.settle()
+    assert box.isChecked()
+    assert next(n for n in window.nodes if n["id"] == lantern["id"])["deleted"]
+
+
 def test_edit_notes_keeps_the_version_selected(window, project, dialogs):
     root, info = project
     window.open_project(str(root))
