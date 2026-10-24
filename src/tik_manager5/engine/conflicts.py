@@ -11,6 +11,9 @@ rule itself is unchanged. A field its own command writes (``studio``, ``thumbnai
 ``storage``...) is written again as that command would, with the permission that command
 checks (a version's author keeps their own thumbnail, preview or storage); for
 ``promoted`` and ``live_set`` the publish's pointer is then moved to match the kept value.
+A ``parent`` move that loops with a move made on another machine (TM5-171) is listed too,
+with its one value: the record stays where it was created, and keeping the move sends the
+other moves on the loop back where their records were created.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import NotConflicted
+from tik_manager5.engine.index import moves_to_undo
 from tik_manager5.engine.project import Projects
 
 if TYPE_CHECKING:
@@ -74,6 +78,9 @@ class FieldConflict:
     deleted: bool
     field: str
     values: tuple[ConflictValue, ...]
+    #: A ``parent`` move that loops with a move made on another machine: its one value is
+    #: not shown, since the record stays where it was created until one of them moves.
+    looped: bool = False
 
     @property
     def key(self) -> str | None:
@@ -98,9 +105,10 @@ class FieldConflict:
             "deleted": self.deleted,
             "field": self.field,
             "key": self.key,
-            "shown_id": self.shown.annotation_id,
+            "shown_id": None if self.looped else self.shown.annotation_id,
             "values": [v.to_dict() for v in self.values],
             "text": self.text,
+            "looped": self.looped,
         }
 
 
@@ -183,6 +191,13 @@ def _join(parts: list[str]) -> str:
 def describe(conflict: FieldConflict) -> str:
     """The conflict in one sentence, e.g. "Renamed to “Hero” by anil and to “Villain” by
     arda at the same time; showing “Villain”." Values are listed by writer name."""
+    if conflict.looped:
+        value = conflict.values[0]
+        return (
+            f"Moved under {value.text} by {value.by}, which loops with a move made on "
+            "another machine; it stays where it was created until one of them is moved "
+            "again."
+        )
     pairs = sorted(
         zip_equal(conflict.values, _who(conflict.values)), key=lambda p: (p[1], p[0].text)
     )
@@ -232,14 +247,15 @@ class Conflicts:
         index = self.ctx.index
         lineage = index.lineage(target.id)
         path = tuple(self._name(i) for i in reversed(lineage))
+        looped = field == "parent" and len(heads) == 1
         values = tuple(
             ConflictValue(
                 annotation_id=r.id,
                 value=r.body.get("value"),
                 by=r.created_by,
                 host=r.host,
-                shown=i == 0,
-                text=value_text(field, r.body.get("value")),
+                shown=i == 0 and not looped,
+                text=self._value_text(field, r.body.get("value")),
             )
             for i, r in enumerate(heads)
         )
@@ -252,7 +268,15 @@ class Conflicts:
             deleted=index.is_deleted(target.id),
             field=field,
             values=values,
+            looped=looped,
         )
+
+    def _value_text(self, field: str, value: Any) -> str:
+        """``value_text``, with a ``parent`` read as the label it names."""
+        index = self.ctx.index
+        if field == "parent" and isinstance(value, str) and index.find(value) is not None:
+            return _quote(self._name(value))
+        return value_text(field, value)
 
     def list(
         self, principal: Principal, record_id: str | None = None, *, subtree: bool = False
@@ -276,7 +300,7 @@ class Conflicts:
             if not self._readable(principal, target_id):
                 continue
             heads = index.conflicts(target_id, field)
-            if len(heads) > 1:
+            if len(heads) > 1 or (field == "parent" and heads):  # one head: a looped move
                 out.append(self._conflict(target, field, heads))
         return out
 
@@ -297,6 +321,8 @@ class Conflicts:
                 f"may have settled it already. Refresh and look again."
             )
         value = chosen.body.get("value")
+        if field == "parent" and len(heads) == 1:
+            return self._keep_looped_move(principal, index.get(target_id), chosen)
         if field in _POINTER_FIELDS:
             # As Promote and Set Live write it; then the pointer follows the kept value.
             record = self.projects.annotate(
@@ -312,6 +338,24 @@ class Conflicts:
         return self.projects.annotate(
             principal, target_id, field, value, reserved=reserved, action=action
         )
+
+    def _keep_looped_move(self, principal: Principal, target: Record, chosen: Record) -> Record:
+        """Keep a move that loops with moves made on another machine: those moves go back
+        where their records were created (null ``parent`` annotations), so this one stands.
+        Returns the last annotation written."""
+        index = self.ctx.index
+        undo = moves_to_undo(index, target)
+        if not undo:
+            where = index.label(index.parent_of(target.id) or "")
+            raise ValueError(
+                f"{index.label(target.id)!r} cannot move under "
+                f"{self._value_text('parent', chosen.body.get('value'))} without looping: "
+                f"move it again, or keep it under {where!r}"
+            )
+        record = chosen
+        for record_id in undo:
+            record = self.projects.annotate(principal, record_id, "parent", None)
+        return record
 
     def _owning_action(
         self, principal: Principal, target_id: str, field: str, value: Any

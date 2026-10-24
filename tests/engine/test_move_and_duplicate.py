@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from tik_manager5.engine import Numbering, actor_for
 from tik_manager5.engine.errors import NameCollision, ParentDeleted, WrongKind
+
+from .conftest import ARDA
 
 
 @pytest.fixture
@@ -130,3 +133,113 @@ def test_listing_children_scans_the_moved_records_once(engine, tree, index_kind,
     assert [r.id for r in engine.index.children(seq2.id, "subproject")] == moved
     assert [r.id for r in engine.index.children(seq.id, "subproject")] == [others[2].id]
     assert calls == ["parent", "parent"]
+
+
+def _unsynced(make_engine, host, monkeypatch):
+    """An engine on its own machine that has not caught up with the others' moves."""
+    other = make_engine(actor=actor_for(ARDA, host))
+    monkeypatch.setattr(other.index, "refresh", lambda *a, **k: None)
+    return other
+
+
+def test_moves_that_loop_across_machines_leave_both_where_they_were_created(
+    engine, tree, make_engine, monkeypatch
+):
+    """S1 under S2 here and S2 under S1 on a machine that had not seen it: both moves
+    stand, and they would loop. Every machine puts both back where they were created, so
+    nothing drops out of the project, and moving one of them settles it."""
+    project, seq, seq2 = tree["project"], tree["seq"], tree["seq2"]
+    other = _unsynced(make_engine, "ws2", monkeypatch)
+    engine.move(seq.id, seq2.id)
+    other.move(seq2.id, seq.id)
+    for looking in (engine, make_engine(actor=actor_for(ARDA, "ws3"))):
+        looking.index.refresh()
+        index = looking.index
+        under = sorted(r.id for r in looking.children(project.id, "subproject"))
+        assert under == sorted([seq.id, seq2.id])
+        assert index.parent_of(seq.id) == index.parent_of(seq2.id) == project.id
+        assert index.lineage(tree["work"].id)[-1] == project.id
+        assert Numbering.project_of(index, tree["work"].id) == project.id
+        # Both moves are reported, so someone settles it.
+        conflicted = index.conflicted_fields()
+        assert (seq.id, "parent") in conflicted and (seq2.id, "parent") in conflicted
+        assert (seq.id, "parent") in index.conflicted_fields([seq.id])
+        assert [r.body["value"] for r in index.conflicts(seq.id, "parent")] == [seq2.id]
+        listed = {c.target_id: c for c in looking.conflicts() if c.field == "parent"}
+        assert set(listed) == {seq.id, seq2.id}
+        assert listed[seq.id].looped and listed[seq.id].to_dict()["shown_id"] is None
+        assert listed[seq.id].text.startswith("Moved under “SEQ02” by ")
+    with pytest.raises(ValueError, match="moved below it on another machine"):
+        engine.move(seq.id, seq2.id)
+    engine.move(seq2.id, project.id)  # written over: SEQ01's move now stands
+    assert engine.index.parent_of(seq.id) == seq2.id
+    assert engine.index.lineage(tree["work"].id)[-1] == project.id
+    assert not [c for c in engine.index.conflicted_fields() if c[1] == "parent"]
+    assert engine.index.conflicts(seq.id, "parent") == []
+    assert [c for c in engine.conflicts() if c.field == "parent"] == []
+
+
+def test_keeping_a_looped_move_sends_the_other_move_back(engine, tree, make_engine, monkeypatch):
+    project, seq, seq2 = tree["project"], tree["seq"], tree["seq2"]
+    other = _unsynced(make_engine, "ws2", monkeypatch)
+    engine.move(seq.id, seq2.id)
+    other.move(seq2.id, seq.id)
+    engine.index.refresh()
+    (head,) = engine.index.conflicts(seq2.id, "parent")
+    engine.resolve_conflict(seq2.id, "parent", head.id)
+    index = engine.index
+    assert index.parent_of(seq2.id) == seq.id and index.parent_of(seq.id) == project.id
+    assert index.lineage(tree["work"].id)[-1] == project.id
+    assert not [c for c in index.conflicted_fields() if c[1] == "parent"]
+    assert [c for c in engine.conflicts() if c.field == "parent"] == []
+
+
+def test_a_loop_through_a_created_parent_settles_too(engine, tree, make_engine, monkeypatch):
+    """SH010 was created under SEQ01: SEQ01 under SEQ02 here and SEQ02 under SH010 there
+    loop through it."""
+    project, seq, seq2, sh = tree["project"], tree["seq"], tree["seq2"], tree["shot"]
+    other = _unsynced(make_engine, "ws2", monkeypatch)
+    engine.move(seq.id, seq2.id)
+    other.move(seq2.id, sh.id)
+    engine.index.refresh()
+    index = engine.index
+    assert index.parent_of(seq.id) == index.parent_of(seq2.id) == project.id
+    assert index.parent_of(sh.id) == seq.id
+    assert index.lineage(tree["work"].id)[-1] == project.id
+    under = sorted(r.id for r in engine.children(project.id, "subproject"))
+    assert under == sorted([seq.id, seq2.id])
+
+
+def test_a_record_sent_back_that_would_loop_again_is_settled_in_a_second_round(
+    engine, tree, make_engine, monkeypatch
+):
+    """SH010 under SEQ02 here; SEQ02 under SH010 on a machine that had not seen it; SEQ01
+    under SH010 on a third that had seen only the first move. SH010 goes back under SEQ01,
+    which then loops with SEQ01's own move, so SEQ01 goes back too."""
+    project, seq, seq2, sh = tree["project"], tree["seq"], tree["seq2"], tree["shot"]
+    second = _unsynced(make_engine, "ws2", monkeypatch)
+    engine.move(sh.id, seq2.id)
+    third = _unsynced(make_engine, "ws3", monkeypatch)
+    second.move(seq2.id, sh.id)
+    third.move(seq.id, sh.id)
+    for looking in (engine, make_engine(actor=actor_for(ARDA, "ws4"))):
+        looking.index.refresh()
+        index = looking.index
+        assert index.parent_of(seq.id) == index.parent_of(seq2.id) == project.id
+        assert index.parent_of(sh.id) == seq.id
+        assert index.lineage(tree["work"].id)[-1] == project.id
+        assert {i for i, f in index.conflicted_fields() if f == "parent"} == {
+            seq.id,
+            seq2.id,
+            sh.id,
+        }
+    # SEQ01's move cannot stand while SH010, created under it, is below it.
+    (head,) = engine.index.conflicts(seq.id, "parent")
+    with pytest.raises(ValueError, match="without looping"):
+        engine.resolve_conflict(seq.id, "parent", head.id)
+    (head,) = engine.index.conflicts(seq2.id, "parent")
+    engine.resolve_conflict(seq2.id, "parent", head.id)
+    index = engine.index
+    assert index.parent_of(seq2.id) == sh.id and index.parent_of(sh.id) == seq.id
+    assert index.parent_of(seq.id) == project.id
+    assert not [c for c in index.conflicted_fields() if c[1] == "parent"]

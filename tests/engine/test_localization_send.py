@@ -73,6 +73,16 @@ def test_a_bad_folder_refuses_before_the_claim_and_the_save(world):
     assert arda.store.list_claims(world["work"].id) == []
 
 
+def test_a_bad_folder_refuses_new_work_from_file_before_the_work_is_made(world, tmp_path):
+    source = tmp_path / "incoming.ma"
+    source.write_text("from a vendor")
+    arda = world["make"](folder=world["root"] / "inside-the-project")
+    with pytest.raises(LocalCacheProblem, match="Settings > Localization"):
+        arda.create_work_from_file(world["category"].id, "vendor", source)
+    names = [w.body["name"] for w in arda.children(world["category"].id, "work")]
+    assert names == ["hero_Model_main"]  # no empty work holds the name
+
+
 def test_new_work_from_file_saves_locally_too(world, tmp_path):
     source = tmp_path / "incoming.ma"
     source.write_text("from a vendor")

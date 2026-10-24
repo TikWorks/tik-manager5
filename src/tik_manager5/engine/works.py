@@ -47,6 +47,7 @@ from tik_manager5.engine.publishing import (
     inputs_from_paths,
     recorded_scene_sha256,
 )
+from tik_manager5.engine.required_notes import check_notes
 
 __all__ = [
     "DCC_EXTENSIONS",
@@ -197,9 +198,19 @@ class Works:
                     "restore it first"
                 )
 
-        _subprojects, task_name, category_name = self.ctx.category_path_names(category)
+        subprojects, task_name, category_name = self.ctx.category_path_names(category)
         full_name = naming.construct_work_name(task_name, category_name, name)
         work = self._existing(category_id, full_name, dcc)
+        # new_work_version's refusals before a number is claimed (TM5-158 notes, the file
+        # name, a Local Cache Folder that cannot take it), run here too: a new work record
+        # is written below and records are write-once, so a refusal after it would leave
+        # an empty work holding the name.
+        check_notes(self.ctx, notes, "work_version")
+        ext = None if source.is_dir() else naming.normalize_extension(source.suffix)
+        naming.work_file_path(subprojects, task_name, category_name, dcc, full_name, 1, ext)
+        local = getattr(self.work_versions, "local", None)
+        if local is not None:
+            local.save_area(work if work is not None else category)
         if before_claim is not None:
             before_claim(work.id if work is not None else category_id, dcc)
         created = work is None

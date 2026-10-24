@@ -34,6 +34,12 @@ __all__ = [
     "ANNOTATION_FIELDS",
     "MOVABLE_KINDS",
     "logical_parent",
+    "is_looped_move",
+    "looped_head",
+    "looped_moves",
+    "moves_to_undo",
+    "stored_chain",
+    "stored_parent",
     "find_known",
     "ordered_children",
     "is_annotation_field",
@@ -51,16 +57,154 @@ log = logging.getLogger(__name__)
 MOVABLE_KINDS = ("subproject", "task")
 
 
-def logical_parent(index: IndexPort, record: Record, moved: bool = True) -> str | None:
-    """Where ``record`` sits in the tree: its ``parent`` annotation's id when it was moved
-    (and that record is known), else the parent it was created under. ``moved`` False
-    skips the annotation lookup for a record known never to have moved."""
+def stored_parent(index: IndexPort, record: Record, moved: bool = True) -> str | None:
+    """The parent ``record``'s annotations name: its ``parent`` annotation's id when it was
+    moved (and that record is known), else the parent it was created under. ``moved``
+    False skips the annotation lookup for a record known never to have moved. Moves made
+    on two machines can loop; ``logical_parent`` settles that."""
     if moved and record.kind in MOVABLE_KINDS:
         value = index.value(record.id, "parent")
         if isinstance(value, str) and value and value != record.id:
             if index.find(value) is not None:
                 return value
     return record.parent_id
+
+
+def stored_chain(index: IndexPort, record_id: str | None) -> list[str]:
+    """``record_id`` and the ``stored_parent`` chain above it, stopping where it loops."""
+    chain: list[str] = []
+    current = record_id
+    while current is not None and current not in chain:
+        record = index.find(current)
+        if record is None:
+            break
+        chain.append(current)
+        current = stored_parent(index, record)
+    return chain
+
+
+def logical_parent(index: IndexPort, record: Record, moved: bool = True) -> str | None:
+    """Where ``record`` sits in the tree: its ``stored_parent``, unless moves made on
+    machines that had not seen each other's (S1 under S2 here, S2 under S1 there) loop.
+    Then each record on the loop sits under the parent it was created under, again until
+    nothing loops: created parents never loop. The rule reads only the records and their
+    resolved annotations, so every machine settles it the same way, and ``children``,
+    ``lineage`` and ``parent_of`` agree. ``moved`` as in ``stored_parent``."""
+    stored = stored_parent(index, record, moved)
+    if stored == record.parent_id:
+        return stored  # not moved: a created parent is always where it sits
+    # Only a stored chain that loops can put this record anywhere else.
+    seen = {record.id}
+    current: str | None = stored
+    while current is not None and current not in seen:
+        seen.add(current)
+        above = index.find(current)
+        current = stored_parent(index, above) if above is not None else None
+    if current is None:
+        return stored
+    return _settle_loops(index, record)[record.id]
+
+
+def _settle_loops(index: IndexPort, record: Record) -> dict[str, str | None]:
+    """Where each record reachable from ``record`` (through stored and created parents)
+    sits: stored parents, with every moved record on a loop sent back to its created
+    parent, round after round until nothing loops. That set is closed under both kinds
+    of parent, so the answer is the one a walk over the whole project would give."""
+    stored, created = _loop_parents(index, record)
+    return _settle(stored, created)
+
+
+def _loop_parents(
+    index: IndexPort, record: Record
+) -> tuple[dict[str, str | None], dict[str, str | None]]:
+    """(stored, created) parents of every record reachable from ``record`` through both."""
+    stored: dict[str, str | None] = {}
+    created: dict[str, str | None] = {}
+    pending: list[Record] = [record]
+    while pending:
+        current = pending.pop()
+        if current.id in stored:
+            continue
+        stored[current.id] = stored_parent(index, current)
+        created[current.id] = current.parent_id
+        for parent_id in {stored[current.id], current.parent_id}:
+            if parent_id is not None and parent_id not in stored:
+                found = index.find(parent_id)
+                if found is not None:
+                    pending.append(found)
+    return stored, created
+
+
+def _looped(where: dict[str, str | None]) -> set[str]:
+    """The ids on a loop of ``where`` (id -> parent id)."""
+    looped: set[str] = set()
+    done: set[str] = set()
+    for start in sorted(where):
+        path: list[str] = []
+        current_id: str | None = start
+        while current_id in where and current_id not in done and current_id not in path:
+            path.append(current_id)
+            current_id = where[current_id]
+        if current_id in path:
+            looped.update(path[path.index(current_id) :])
+        done.update(path)
+    return looped
+
+
+def _settle(stored: dict[str, str | None], created: dict[str, str | None]) -> dict[str, str | None]:
+    """``stored``, with every record on a loop that is not under its ``created`` parent
+    sent back there, round after round until none is left to send back."""
+    where = dict(stored)
+    while True:
+        back = [i for i in _looped(where) if where[i] != created[i]]
+        if not back:
+            return where
+        for record_id in back:
+            where[record_id] = created[record_id]
+
+
+def is_looped_move(index: IndexPort, record: Record) -> bool:
+    """True when ``record``'s ``parent`` annotation stands but a loop with moves made on
+    another machine keeps it where it was created (``logical_parent``)."""
+    return record.kind in MOVABLE_KINDS and stored_parent(index, record) != logical_parent(
+        index, record
+    )
+
+
+def looped_moves(index: IndexPort, moved: Iterable[str]) -> list[str]:
+    """Of the moved records ``moved`` (ids with a ``parent`` annotation), the ones a loop
+    keeps where they were created, sorted. Both index kinds report each of them as a
+    conflicted ``parent``, so the conflict screens tell someone to settle it."""
+    out = []
+    for record_id in moved:
+        record = index.find(record_id)
+        if record is not None and is_looped_move(index, record):
+            out.append(record_id)
+    return sorted(out)
+
+
+def moves_to_undo(index: IndexPort, record: Record) -> list[str] | None:
+    """The moved records to send back where they were created so that ``record``'s own
+    move stands, sorted; None when no such set of moves would let it stand. Reads the
+    same records and annotations as ``logical_parent``, so it is the same everywhere."""
+    stored, created = _loop_parents(index, record)
+    pinned = dict(created)
+    pinned[record.id] = stored[record.id]  # its move is kept: never sent back
+    where = _settle(stored, pinned)
+    if _looped(where):
+        return None
+    return sorted(i for i in where if i != record.id and where[i] != stored[i])
+
+
+def looped_head(index: IndexPort, target_id: str, field: str) -> list[Record]:
+    """``conflicts`` of a ``parent`` that a loop set aside: its current annotation."""
+    if field != "parent":
+        return []
+    record = index.find(target_id)
+    if record is None or not is_looped_move(index, record):
+        return []
+    current = index.current(target_id, field)
+    return [current] if current is not None else []
 
 
 def find_known(index: IndexPort, record_id: str) -> Record | None:
@@ -165,12 +309,14 @@ class IndexPort(Protocol):
     def latest_per_actor(self, target_id: str, field: str) -> list[Record]: ...
 
     def conflicts(self, target_id: str, field: str) -> list[Record]:
-        """The concurrent heads of ``field`` (winner first), or [] when there is no conflict."""
+        """The concurrent heads of ``field`` (winner first), or [] when there is no conflict.
+        A ``parent`` that a loop set aside (``looped_moves``) gives its one head."""
         ...
 
     def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
         """Every (target id, field) whose ``conflicts`` is not empty, sorted. Annotation
-        fields only (``metadata.<key>`` included); a target need not be indexed. With
+        fields only (``metadata.<key>`` included, and a ``parent`` that a loop set
+        aside); a target need not be indexed. With
         ``target_ids``, only those targets (None: the whole project)."""
         ...
 
@@ -453,30 +599,38 @@ class ProjectIndex:
         return records[res.winner.id] if res.winner is not None else None
 
     def conflicts(self, target_id: str, field: str) -> list[Record]:
-        """Concurrent heads, winner first; [] when one value is unambiguous."""
+        """Concurrent heads, winner first; [] when one value is unambiguous. A ``parent``
+        that a loop with another machine's move set aside (``looped_moves``) gives its
+        one head."""
         res, records = self._resolve(target_id, field)
-        return [records[a.id] for a in res.heads] if res.conflicted else []
+        if res.conflicted:
+            return [records[a.id] for a in res.heads]
+        return looped_head(self, target_id, field)
 
     def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
         """Every conflicted (target id, field), sorted; only ``target_ids``' when given.
 
         Only a (target, field) written by two or more actors can have competing heads (each
-        actor contributes at most its latest annotation), so only those are resolved.
+        actor contributes at most its latest annotation), so only those are resolved. A
+        ``parent`` that a loop with another machine's move set aside is one too.
         """
+        wanted = None if target_ids is None else set(target_ids)
         with self._lock:
-            if target_ids is None:
+            if wanted is None:
                 scope = list(self._annotations.items())
+                moved = set(self._moved)
             else:
-                scope = [
-                    (t, self._annotations[t]) for t in set(target_ids) if t in self._annotations
-                ]
+                scope = [(t, self._annotations[t]) for t in wanted if t in self._annotations]
+                moved = self._moved & wanted
             candidates = [
                 (target_id, field)
                 for target_id, fields in scope
                 for field, records in fields.items()
                 if len({self._actor_of(r) for r in records}) > 1
             ]
-        return sorted(c for c in candidates if self._resolve(*c)[0].conflicted)
+        found = {c for c in candidates if self._resolve(*c)[0].conflicted}
+        found.update((i, "parent") for i in looped_moves(self, moved))
+        return sorted(found)
 
     def _actor_of(self, record: Record) -> str:
         pos = self._event_pos.get(record.id)

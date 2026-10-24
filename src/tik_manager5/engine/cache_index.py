@@ -14,7 +14,14 @@ from typing import Any
 from tik_manager5.cache.local import LocalCache
 from tik_manager5.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik_manager5.core.records import Record
-from tik_manager5.engine.index import IndexPort, ProjectIndex, logical_parent, ordered_children
+from tik_manager5.engine.index import (
+    IndexPort,
+    ProjectIndex,
+    logical_parent,
+    looped_head,
+    looped_moves,
+    ordered_children,
+)
 from tik_manager5.store.port import Event, StorePort
 
 __all__ = ["CacheIndex", "as_index"]
@@ -134,10 +141,16 @@ class CacheIndex:
         return sorted(self.cache.annotations(target_id, field), key=lambda r: r.id)
 
     def conflicts(self, target_id: str, field: str) -> list[Record]:
-        return self.cache.conflicts(target_id, field)
+        return self.cache.conflicts(target_id, field) or looped_head(self, target_id, field)
 
     def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
-        return self.cache.conflicted_fields(target_ids)
+        wanted = None if target_ids is None else set(target_ids)
+        found = set(self.cache.conflicted_fields(wanted))
+        moved = self.cache.annotation_targets("parent")
+        if wanted is not None:
+            moved &= wanted
+        found.update((i, "parent") for i in looped_moves(self, moved))
+        return sorted(found)
 
     def annotations(self, target_id: str, field: str) -> list[Record]:
         """Every annotation of ``field`` on the target, as ``ProjectIndex.annotations``."""

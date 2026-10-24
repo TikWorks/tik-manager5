@@ -41,7 +41,13 @@ from tik_manager5.engine.errors import (
     StructureLocked,
     WrongKind,
 )
-from tik_manager5.engine.index import ANNOTATION_FIELDS, MOVABLE_KINDS, is_annotation_field
+from tik_manager5.engine.index import (
+    ANNOTATION_FIELDS,
+    MOVABLE_KINDS,
+    is_annotation_field,
+    stored_chain,
+    stored_parent,
+)
 from tik_manager5.engine.omit import OMIT_KINDS, OMITTED, REASON_PREFIX
 from tik_manager5.relay.client import check_url
 
@@ -639,11 +645,18 @@ class Projects:
         if not isinstance(value, str) or not value:
             raise ValueError("parent must be the id of a project or subproject")
         parent = self._parent(value, ("project", "subproject"))
-        if value == index.parent_of(target.id):
+        # A move that sits back under its created parent because it looped with a move
+        # made on another machine can still be written over (that settles the loop).
+        if value == index.parent_of(target.id) == stored_parent(index, target):
             raise ValueError(f"it is already under {index.label(value)!r}")
         above = index.lineage(parent.id)
         if target.id in above:
             raise ValueError("a subproject cannot move into itself or below itself")
+        if target.id in stored_chain(index, parent.id):
+            raise ValueError(
+                f"{index.label(parent.id)!r} was moved below it on another machine: move "
+                f"{index.label(parent.id)!r} somewhere else first"
+            )
         if above[-1:] != index.lineage(target.id)[-1:]:
             raise ValueError("it can only move within its own project")
         for record_id in above:

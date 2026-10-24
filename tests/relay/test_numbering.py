@@ -109,6 +109,40 @@ def test_a_local_claim_file_in_the_way_is_skipped(project, relay, settings):
     assert status == {"stream": work.id, "last": 2, "claimed": 1, "abandoned": 1}
 
 
+def test_a_stream_whose_chain_does_not_reach_the_project_still_uses_the_relay(
+    project, relay, settings, monkeypatch
+):
+    """A sync folder that brought a work's record before its task: the lineage stops short
+    of the project record, and the claim still goes through the relay, never claim files
+    alone."""
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    index = engine.index
+    real_lineage = index.lineage
+
+    def short(record_id):
+        return [r for r in real_lineage(record_id) if r != project["project"].id]
+
+    monkeypatch.setattr(index, "lineage", short)
+    assert Numbering.project_of(index, work.id) == project["project"].id
+    claim = engine.ctx.claim_next(work.id, "token", ARDA.id)
+    assert _claim_doc(project["root"], work.id, claim.number)["extra"]["relay"] == "issued"
+
+
+def test_project_of_is_none_only_without_a_project_record():
+    class Empty:
+        def lineage(self, record_id):
+            return [record_id]
+
+        def find(self, record_id):
+            return None
+
+        def records(self, kind=None):
+            return []
+
+    assert Numbering.project_of(Empty(), "w1") is None
+
+
 def test_unreachable_relay_fails_clearly_and_writes_nothing(project, relay, settings):
     engine, work = project["engine"], project["work"]
     _use_relay(project, relay, settings)

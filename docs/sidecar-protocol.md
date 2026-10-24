@@ -861,7 +861,8 @@ is *conflicted*. Nothing is lost; these methods show it and let someone settle i
 whole project; else that record's conflicted fields, and with `subtree` also those of every
 record under it. Records the principal may not read are left out; deleted records are
 included (`deleted: true`), since a conflict on `deleted` itself is one of them. Fields:
-`label`, `status`, `note`, `tag`, `deleted`, `subproject_type` and `metadata.<key>`.
+`label`, `status`, `note`, `tag`, `deleted`, `subproject_type` and `metadata.<key>`, and
+`parent` for a move that loops with a move made on another machine (`looped`).
 
 ```ts
 Conflict = {
@@ -871,15 +872,17 @@ Conflict = {
   deleted: boolean,           // the record is deleted now
   field: string,              // e.g. "label", "metadata.fps"
   key: string | null,         // the metadata key for metadata.<key>
-  shown_id: Id,               // the annotation whose value is shown (values[0])
+  shown_id: Id | null,        // the annotation whose value is shown (values[0]); null when looped
   values: {                   // the competing values, the shown one first, then by descending id
     annotation_id: Id, value: any,
     by: string, host: string, // the writer's principal id and machine
     shown: boolean,
     text: string              // the value as it reads in a sentence: “Hero”, deleted, 25
   }[],
-  text: string                // e.g. "Renamed to “Hero” by anil and to “Villain” by arda at the
+  text: string,               // e.g. "Renamed to “Hero” by anil and to “Villain” by arda at the
                               // same time; showing “Villain”."
+  looped: boolean             // a `parent` move (its one value) that loops with a move made on
+                              // another machine: the record stays where it was created
 }
 ```
 
@@ -891,7 +894,9 @@ annotate path, editing rules and capabilities included (the same as `annotations
 every head it sees, so the field has one value again; the rule itself does not change.
 `NotConflicted` (-32007) when `annotation_id` is not a competing value any more (someone
 settled it meanwhile): refresh and look again. Writing any new value with `annotations.set`
-settles a conflict the same way.
+settles a conflict the same way. Keeping a `looped` move writes null `parent` annotations
+on the other moved records on its loop instead (each goes back where it was created) and
+returns the last of them; refused with a sentence when no such set lets the move stand.
 
 The hub's views carry the cheap part: `TreeNode`, `WorkVersionDetail` and
 `PublishVersionDetail` each have `conflicts: string[]`, the conflicted fields of that record
@@ -1438,7 +1443,10 @@ its original folder.
 a subproject or task under another project or subproject of the same project. The tree
 (`project.tree`'s `parent_id`, with `created_under` naming the original parent), metadata
 inheritance, deletes and permissions follow the new parent. Latest change wins and
-concurrent moves show as a conflict, like any annotation. Refused: into itself or below
+concurrent moves show as a conflict, like any annotation. Concurrent moves of two
+records that loop leave each where it was created, and each shows as a conflicted
+`parent` (`looped: true`, see `conflicts.list`) until one of them is kept or moved again.
+Refused: into itself or below
 itself, outside its project, under a deleted record (`ParentDeleted`), beside a live
 sibling with the same label (`NameCollision`), or onto a category. Moving it back where it
 was created writes null.

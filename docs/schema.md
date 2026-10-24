@@ -130,7 +130,11 @@ annotation (subprojects only) replaces it.
 A subproject or task sits under its `parent_id` until a `parent` annotation moves it
 (TM5-171): the index's `parent_of`, `children`, `lineage` and `ancestors` follow the
 annotation (null moves it back), so the tree, metadata inheritance, deletes and
-permissions follow the move. Paths never do: folders come from the names and the
+permissions follow the move. Moves made on machines that had not seen each other's can
+loop (S1 under S2 on one, S2 under S1 on another): then each record on the loop sits
+under the parent it was created under, again until nothing loops, the same on every
+machine. Each such move shows as a conflicted `parent` with its one value until someone
+keeps one of the moves (the others on the loop go back) or moves one of them again. Paths never do: folders come from the names and the
 `parent_id` chain records were created with, and `folder_children` lists what was created
 under a record, moved away or not, for folder name collisions. A task's categories are
 listed by id until a `category_order` annotation (a list of its category ids) orders them;

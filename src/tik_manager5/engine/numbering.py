@@ -89,12 +89,17 @@ class Numbering:
     # Configuration -------------------------------------------------------------------
     @staticmethod
     def project_of(index: Any, record_id: str) -> str | None:
-        """The project record above ``record_id`` (or itself), if the index knows it."""
+        """The project record above ``record_id`` (or itself). When the chain does not reach
+        it (an ancestor not synced here yet), the store's one project record, as
+        ``EngineContext.project_id`` finds it: a relay project must never drop to claim
+        files on its own. None only for a store with no project record."""
         lineage = index.lineage(record_id)
-        if not lineage:
-            return None
-        top = index.find(lineage[-1])
-        return top.id if top is not None and top.kind == "project" else None
+        if lineage:
+            top = index.find(lineage[-1])
+            if top is not None and top.kind == "project":
+                return top.id
+        projects = index.records("project")
+        return projects[0].id if projects else None
 
     @staticmethod
     def relay_url(index: Any, project_id: str | None) -> str | None:
