@@ -681,6 +681,29 @@ def test_stl_collects_each_transform_once_in_order(registry, maya):
     assert stl.collect() == ["|props|body", "|geo|body", "|cup"]
 
 
+def test_stl_names_differing_only_by_case_get_their_own_files(registry, maya, tmp_path):
+    cmds, _ = maya
+    cmds.meshes = {
+        "|a|BodyShape": ("|a|Body", False),
+        "|b|bodyShape": ("|b|body", False),
+    }
+    plugin, context, out = make(registry, "stl", tmp_path)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    (element,) = outcome.elements
+    assert sorted(element.meta["bundle_info"]) == ["Body", "body_1"]
+    assert sorted(p.name.lower() for p in element.path.iterdir()) == ["body.stl", "body_1.stl"]
+    assert (element.path / "body_1.stl").read_text() == "solid |b|body"
+
+
+def test_stl_file_stem_ignores_case():
+    from tik_bridge.plugins.maya.extract.stl import file_stem
+
+    assert file_stem("|x|body", {"Body": {}}) == "body_1"
+    assert file_stem("|a|X", {"x": {}, "X_1": {}}) == "X_2"
+    assert file_stem("|a|ns:Body", {}) == "ns_Body"
+
+
 def test_stl_without_meshes_skips(registry, maya, tmp_path):
     cmds, _ = maya
     cmds.meshes.clear()
@@ -829,6 +852,17 @@ def test_preview_without_cameras_skips(registry, maya, tmp_path):
     cmds.cameras = {k: v for k, v in cmds.cameras.items() if v[1]}
     plugin, context, out = make(registry, "preview", tmp_path)
     assert extract_with(plugin, out, context).state == "skipped"
+
+
+def test_preview_empty_cameras_setting_means_every_camera(registry, maya, tmp_path):
+    cmds, _ = maya
+    plugin = registry.get("extractor", "preview", "maya").plugin()
+    settings = dict(plugin.default_settings(), cameras=[])
+    plugin, context, out = make(registry, "preview", tmp_path, settings=settings)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    assert len(cmds.named("playblast")) == 1
+    assert sorted(outcome.elements[0].meta["bundle_info"]) == ["renderCam"]
 
 
 def test_preview_unknown_camera_fails(registry, maya, tmp_path):

@@ -4,8 +4,9 @@ STL has no frame range, so every category exports the same way.
 
 Fixed from TM4: intermediate (deformer input) shapes are left out, so one mesh is not
 exported twice; meshes sharing a short name in different groups get unique file names
-instead of overwriting each other; the selection is put back; a scene without meshes or a
-missing stlTranslator plugin skips this extractor.
+instead of overwriting each other (names that differ only by case count as the same, since
+publish folders are often case-insensitive); the selection is put back; a scene without
+meshes or a missing stlTranslator plugin skips this extractor.
 
 Python 3.9 syntax: this runs inside Maya.
 """
@@ -63,10 +64,12 @@ class Stl(Extractor):
 
 
 def file_stem(node: str, taken) -> str:
-    """The node's short name (namespaces as ``_``), numbered when ``taken`` has it."""
+    """The node's short name (namespaces as ``_``), numbered when ``taken`` has it, ignoring
+    case: publish folders on Windows, macOS and most NAS shares are case-insensitive."""
     base = node.split("|")[-1].replace(":", "_")
+    lowered = {key.casefold() for key in taken}
     stem, counter = base, 0
-    while stem in taken:
+    while stem.casefold() in lowered:
         counter += 1
         stem = "%s_%d" % (base, counter)
     return stem
