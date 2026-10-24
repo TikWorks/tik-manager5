@@ -305,9 +305,10 @@ def publish_choices(engine) -> Dict[str, str]:
     for publish in index.records("publish"):
         if index.is_deleted(publish.id) or not index.publish_versions(publish.id):
             continue
-        names = [
-            index.label(r.id) for r in reversed(index.ancestors(publish.id)) if r.kind != "project"
-        ]
+        chain = index.ancestors(publish.id)
+        if any(index.is_deleted(r.id) for r in chain):  # deletion does not cascade
+            continue
+        names = [index.label(r.id) for r in reversed(chain) if r.kind != "project"]
         found["/".join(n.replace("/", "_") for n in names)] = publish.id
     return found
 

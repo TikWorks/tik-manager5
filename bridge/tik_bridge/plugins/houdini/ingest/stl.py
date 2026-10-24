@@ -21,7 +21,9 @@ class Stl(Ingestor):
     label = "Ingest Geometry File"
     dcc = "houdini"
     roles = ()
-    extensions = tuple(e for e in FILE_SOP_EXTENSIONS if e.count(".") == 1)
+    # Extensions are matched on the last suffix only, so ``sim.bgeo.sc`` (Houdini's
+    # default cache) is offered as ``.sc``; ingest() checks the whole extension.
+    extensions = tuple(dict.fromkeys("." + e.rsplit(".", 1)[-1] for e in FILE_SOP_EXTENSIONS))
     modes = ("import", "reference")
 
     def ingest(self, request: IngestRequest, context: PluginContext) -> InputStamp:
@@ -33,8 +35,10 @@ class Stl(Ingestor):
             ]
             if not files:
                 raise PluginFailure("%s holds no geometry files." % path.name)
-        else:
+        elif _split_ext(str(path))[1] in FILE_SOP_EXTENSIONS:
             files = [path]
+        else:  # a bare .sc or .gz, such as an archive.tar.gz
+            raise PluginFailure("%s is not a geometry file a File SOP reads." % path.name)
         for found in files:
             node = dcc.import_file(str(found))
             dcc.write_input_stamp(node, request.publish_version_id, request.number)

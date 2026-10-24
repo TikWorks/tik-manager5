@@ -315,14 +315,31 @@ class NukeHandler(DccHandler):
         return node
 
     def read_input_paths(self) -> List[str]:
-        """The files this script's own Read, ReadGeo and Precomp nodes read."""
+        """The files this script's own Read, ReadGeo and Precomp nodes read, as Nuke
+        reads them: other mounts mapped by the filename filter, relative paths in the
+        project directory (else the script's folder), not in the process's cwd."""
+        nuke = _nuke()
+        knob = nuke.root().knob("project_directory")
+        base = ""
+        if knob is not None:
+            try:
+                base = str(knob.evaluate() or "")
+            except Exception:  # a broken TCL expression
+                base = str(knob.value() or "")
+        if not base:
+            scene = self.current_scene()
+            base = os.path.dirname(scene) if scene else ""
         paths = []
-        for node in _nuke().allNodes(recurseGroups=True):
+        for node in nuke.allNodes(recurseGroups=True):
             if node.Class() not in FILE_READERS or node.knob("file") is None:
                 continue
             value = node["file"].value()
-            if value:
-                paths.append(os.path.abspath(str(value)))
+            if not value:
+                continue
+            value = _remap_filter(str(value))
+            if base and not os.path.isabs(value):
+                value = os.path.join(base, value)
+            paths.append(os.path.abspath(value))
         return paths
 
     def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:

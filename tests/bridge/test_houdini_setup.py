@@ -361,6 +361,19 @@ def test_loader_problems_show_on_the_node(hou, published):
     assert lop.parm("tik_usd_file").eval().endswith("v002/hero.usd")
 
 
+def test_pick_publish_leaves_out_publishes_under_deleted_records(published, project):
+    """Deletion does not cascade: a publish under a deleted shot or work is not offered."""
+    engine = published["engine"]
+    assert loaders.publish_choices(engine)
+    engine.delete(project["shot"].id)
+    assert loaders.publish_choices(engine) == {}
+    engine.restore(project["shot"].id)
+    assert list(loaders.publish_choices(engine).values()) == [published["publish_id"]]
+    work_id = engine.index.get(published["work_version_id"]).parent_id
+    engine.delete_work(work_id)
+    assert loaders.publish_choices(engine) == {}
+
+
 def test_loader_menus_and_picking(hou, published):
     node = loader(hou, "/obj/geo1/tik_import1")
     assert loaders.element_menu(node) == ["", "Entry element"]

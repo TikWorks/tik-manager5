@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tik_bridge.handlers import nuke as nuke_handler
 from tik_bridge.handlers.nuke import STAMP_ID_KNOB, NukeHandler, set_project_directory
 from tik_bridge.nuke_setup import launch, startup
 from tik_bridge.plugins import builtin_folders
@@ -250,6 +251,23 @@ def test_render_bundle_comes_in_whole(registry, nuke, tmp_path):
     assert len(stamped(nuke)) == 2
 
 
+def test_bundle_takes_underscore_framed_sequences(registry, nuke, tmp_path):
+    """``plate_1001.dpx`` is a sequence to the engine, so it is one to the ingest too."""
+    bundle = tmp_path / "plates"
+    bundle.mkdir()
+    for name in ("plate_1001.dpx", "plate_1002.dpx", "beauty.1001.exr", "beauty.1002.exr"):
+        (bundle / name).write_bytes(b"x")
+    (bundle / "notes.txt").write_text("x")
+    ingest(registry, "sequence", bundle)
+    reads = sorted(
+        (n["file"].value(), n["first"].value(), n["last"].value()) for n in nuke.all_nodes
+    )
+    assert reads == [
+        ((bundle / "beauty.####.exr").as_posix(), 1001, 1002),
+        ((bundle / "plate_####.dpx").as_posix(), 1001, 1002),
+    ]
+
+
 def test_still_and_geometry_and_script(registry, nuke, tmp_path):
     still = tmp_path / "ref.jpg"
     still.write_bytes(b"x")
@@ -265,6 +283,23 @@ def test_still_and_geometry_and_script(registry, nuke, tmp_path):
 
 
 # -- the handler's scene inventory ---------------------------------------------------------
+
+
+def test_read_input_paths_resolve_as_nuke_reads_them(nuke, tmp_path, monkeypatch):
+    """A relative Read resolves in the project directory, not the process's cwd; a path
+    saved on another OS is mapped as the filename filter maps it."""
+    handler = NukeHandler()
+    nuke.root()["project_directory"].setValue(str(tmp_path))
+    read = nuke.nodes.Read()
+    read["file"].setValue("publish/plate.####.exr")
+    assert handler.read_input_paths() == [str(tmp_path / "publish" / "plate.####.exr")]
+    read["file"].setValue("Z:/proj/publish/a.exr")
+    monkeypatch.setattr(nuke_handler, "_REMAP", {"Z:/proj": str(tmp_path)})
+    assert handler.read_input_paths() == [str(tmp_path / "publish" / "a.exr")]
+    nuke.root()["project_directory"].setValue("")
+    nuke.root()["name"].setValue(str(tmp_path / "comp" / "main_v001.nk"))
+    read["file"].setValue("plates/bg.exr")
+    assert handler.read_input_paths() == [str(tmp_path / "comp" / "plates" / "bg.exr")]
 
 
 def test_inventory_methods(nuke, tmp_path):

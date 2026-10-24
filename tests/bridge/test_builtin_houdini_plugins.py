@@ -20,6 +20,7 @@ from tik_manager5.plugins import (
     load_plugin_folders,
     run_ingest,
 )
+from tik_manager5.plugins.ingest import bundle_extensions, ingestor_entry, rank_ingestors
 
 from .fake_hou import Node, Parm, geo_object, make_hou
 
@@ -253,6 +254,27 @@ def test_source_of_an_unsaved_scene_goes_through_a_backup(registry, hou, tmp_pat
     assert not list(tmp_path.glob("*_bak1*"))  # moved, not left behind
 
 
+def test_source_in_hython_copies_the_scene_the_handler_saved(registry, hou, tmp_path):
+    """hython reports unsaved changes even right after a save: the handler's own view
+    decides, so a headless publish copies the sealed work version byte for byte."""
+    hou.ui_available = False
+    handler = HoudiniHandler()
+    scene = tmp_path / "work" / "hero_v003.hip"
+    scene.parent.mkdir()
+    handler.save_as(str(scene))
+    hou.hipFile.dirty = True  # what hython reports
+    plugin, context, out = make(registry, "extractor", "source", tmp_path, dcc=handler)
+    (element,) = plugin.extract(out, context)
+    assert element.path.read_bytes() == scene.read_bytes()
+    assert not [c for c in hou.calls if c[0] == "saveAsBackup"]
+
+    hou.node("/obj").createNode("geo", "ball")  # changed since the save
+    out2 = tmp_path / "publish2"
+    out2.mkdir()
+    (element,) = plugin.extract(out2, context)
+    assert [c for c in hou.calls if c[0] == "saveAsBackup"]
+
+
 def test_runner_extracts_all_formats_into_one_folder(registry, hou, tmp_path):
     geo_object(hou, "hero")
     HoudiniHandler()._save_as(str(tmp_path / "hero_v001.hip"))
@@ -389,6 +411,27 @@ def test_geometry_bundle_comes_in_whole(registry, hou, tmp_path):
     empty.mkdir()
     with pytest.raises(PluginFailure, match="holds no geometry"):
         ingest(registry, "stl", empty, role="stl")
+
+
+def test_geometry_ingest_takes_compressed_bgeo(registry, hou, tmp_path):
+    """``.bgeo.sc`` (Houdini's default cache) and ``.bgeo.gz`` are matched on their last
+    suffix; ingest() then checks the whole extension."""
+    plugin = registry.get("ingestor", "stl", "houdini").plugin
+    entries = [ingestor_entry(plugin)]
+    for name in ("sim.bgeo.sc", "sim.bgeo.gz", "sim.bgeo"):
+        path = tmp_path / name
+        path.write_bytes(b"x")
+        assert [e["name"] for e in rank_ingestors(entries, "cache", str(path), "import")] == ["stl"]
+        assert plugin().accepts("cache", path, "import")
+    piece = {"bundled": True, "pieces": {"a": {"path": "a.bgeo.sc", "extension": ".sc"}}}
+    ranked = rank_ingestors(entries, "cache", str(tmp_path), folder=bundle_extensions(piece))
+    assert [e["name"] for e in ranked] == ["stl"]
+    ingest(registry, "stl", tmp_path / "sim.bgeo.sc", role="cache")
+    assert stamped(hou) == {"/obj/sim/sim": "pv-1"}
+    archive = tmp_path / "archive.tar.gz"
+    archive.write_bytes(b"x")
+    with pytest.raises(PluginFailure, match="not a geometry file"):
+        ingest(registry, "stl", archive, role="cache")
 
 
 def test_parm_eval_expands_job(hou):

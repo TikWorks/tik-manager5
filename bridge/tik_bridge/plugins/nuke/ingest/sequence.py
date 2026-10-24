@@ -13,27 +13,27 @@ Python 3.9 syntax: this runs inside Nuke.
 from __future__ import annotations
 
 import os
-import re
 
 from tik_bridge.plugins.nuke import _nuke
+from tik_manager5.engine.sequences import split_frame
 from tik_manager5.plugins import Ingestor, IngestRequest, InputStamp, PluginContext
 from tik_manager5.plugins.api import PluginFailure
 
 IMAGE_EXTENSIONS = (".exr", ".dpx", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".tga", ".hdr")
 MOVIE_EXTENSIONS = (".mov", ".mp4", ".mxf", ".avi")
-_FRAME = re.compile(r"^(?P<base>.+?)\.(?P<frame>-?\d+)\.(?P<ext>[^.]+)$")
 
 
 def _sequences(folder: str):
-    """``{pattern: (first, last)}`` of the numbered files in ``folder``."""
+    """``{pattern: (first, last)}`` of the numbered files in ``folder``, framed as the
+    engine records them (``beauty.1001.exr`` and ``plate_1001.dpx``)."""
     found = {}
     for name in sorted(os.listdir(folder)):
-        match = _FRAME.match(name)
-        if not match or "." + match.group("ext").lower() not in IMAGE_EXTENSIONS:
+        parts = split_frame(name)
+        if parts is None or parts[2].lower() not in IMAGE_EXTENSIONS:
             continue
-        digits = match.group("frame").lstrip("-")
-        pattern = "%s.%s.%s" % (match.group("base"), "#" * len(digits), match.group("ext"))
-        frame = int(match.group("frame"))
+        head, digits, tail = parts
+        pattern = head + "#" * len(digits.lstrip("-")) + tail
+        frame = int(digits)
         first, last = found.get(pattern, (frame, frame))
         found[pattern] = (min(first, frame), max(last, frame))
     return found
