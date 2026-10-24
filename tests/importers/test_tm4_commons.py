@@ -193,6 +193,54 @@ def test_a_role_an_admin_took_away_stays_away_on_a_rerun(commons, login):
     assert Rights(studio).role_names(Principal(pid)) == before
 
 
+def test_the_import_reads_the_studio_a_bounded_number_of_times(
+    tmp_path, commons, login, monkeypatch
+):
+    from tik_manager5.engine import Engine
+
+    users = json.loads((commons / "users.json").read_text())
+    extra = [f"Artist {n:02d}" for n in range(20)]
+    for name in extra:
+        users[name] = {"initials": "x", "pass": "secret-hash", "permissionLevel": 1}
+    (commons / "users.json").write_text(json.dumps(users))
+    plan = tm4_commons.read_commons(commons)
+    refreshes = []
+    real_refresh = Engine.refresh
+
+    def counting(self, *args, **kwargs):
+        refreshes.append(1)
+        return real_refresh(self, *args, **kwargs)
+
+    monkeypatch.setattr(Engine, "refresh", counting)
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    logins = {name: f"artist{n:02d}" for n, name in enumerate(extra)}
+    done = tm4_commons.import_commons(
+        plan, folder, identity_module.login_principal(), logins=logins
+    )
+    # Its own writes expire its reads; it does not read the store again on every lookup.
+    assert len(refreshes) < 15 * len(plan.people)
+    people = People(Studio(folder, identity_module.login_principal(), max_age=0))
+    for n, name in enumerate(extra):
+        person = people.by_login(f"artist{n:02d}")
+        assert person.name == name and f"tm4:{name}" in person.aliases
+    assert {p["tm4_name"] for p in done["people"]} >= set(extra)
+    added = {p["tm4_name"]: p for p in done["people"] if p["tm4_name"] in extra}
+    assert {p["state"] for p in added.values()} == {"added"}
+    assert all(added[name]["bound_login"] == logins[name] for name in extra)
+    assert Rights(people.studio).role_names(Principal("artist07")) == ["artist"]
+
+    # Importing again into the existing studio finds every person it made.
+    again = tm4_commons.import_commons(
+        plan, folder, identity_module.login_principal(), logins=logins
+    )
+    assert [p["id"] for p in again["people"]] == [p["id"] for p in done["people"]]
+    assert {p["state"] for p in again["people"]} == {"exists"}
+    assert len(People(Studio(folder, identity_module.login_principal(), max_age=0)).list()) == (
+        len(people.list())
+    )
+
+
 def _import_project(tmp_path, settings):
     project = tmp_path / "proj"
     shutil.copytree(FIXTURES / "clean", project)

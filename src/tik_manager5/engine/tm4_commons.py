@@ -292,7 +292,8 @@ def import_commons(
         Studio.init(folder, studio_name or plan.name, principal, host=host, meta={"tm4": tm4_meta})
         reader.expire()
     me = resolve(reader, mode=reader.mode(), host=host, service=False).principal
-    studio = Studio(folder, me, host=host, max_age=0)
+    # Cached reads are safe: every write here refreshes first, and its own writes expire it.
+    studio = Studio(folder, me, host=host)
     done: dict[str, Any] = {
         "studio": studio.status(),
         "made": made,
