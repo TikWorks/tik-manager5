@@ -259,17 +259,22 @@ class HubAttach:
 
     # -- TM4's shelf actions ----------------------------------------------------------------
 
+    def engine_for(self, root: str):
+        """The Engine on ``root``, opened once per DCC session and shared by every caller
+        (the menu actions and Blender's panel). Raises ``EngineUnavailable``."""
+        key = os.path.normcase(os.path.abspath(root))
+        engine = self._engines.get(key)
+        if engine is None:  # only an engine that opened is kept: a failure retries
+            engine = self._engines[key] = open_engine(root)
+        return engine
+
     def session(self) -> Optional[Session]:
         """A ``Session`` on the open scene's project, or None when it is not in one."""
         root = self.project_root()
         if not root:
             return None
-        key = os.path.normcase(os.path.abspath(root))
         try:
-            engine = self._engines.get(key)
-            if engine is None:  # only an engine that opened is kept: a failure retries
-                engine = self._engines[key] = open_engine(root)
-            return Session(engine, self.handler_factory())
+            return Session(self.engine_for(root), self.handler_factory())
         except EngineUnavailable as exc:
             self.tell(str(exc))
             return None

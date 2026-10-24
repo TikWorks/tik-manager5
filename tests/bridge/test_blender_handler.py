@@ -199,10 +199,11 @@ def test_blender_context_label_and_addon_install(bpy, project, tmp_path, monkeyp
     import ast
 
     from tik_bridge import blender_setup
-    from tik_bridge.blender_setup import actions
+    from tik_bridge.blender_setup import actions, launch
 
     monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
     monkeypatch.setattr(actions, "_STATE", dict(actions._STATE))
+    monkeypatch.setattr(launch.ATTACH, "_engines", {})
     handler = BlenderHandler()
     assert actions.context_label(handler, refresh=True) == "Untitled scene"
     session = Session(project["engine"], handler)
@@ -219,6 +220,46 @@ def test_blender_context_label_and_addon_install(bpy, project, tmp_path, monkeyp
     paths = ast.literal_eval(assign.value)
     assert Path(paths[0], "tik_bridge").is_dir()
     assert any(isinstance(n, ast.Assign) and n.targets[0].id == "bl_info" for n in tree.body)
+
+
+def test_blender_panel_shares_the_menu_actions_engine(bpy, project, monkeypatch):
+    from tik_bridge import hub_attach
+    from tik_bridge.blender_setup import actions, launch
+    from tik_bridge.session import EngineUnavailable
+
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    monkeypatch.setattr(actions, "_STATE", dict(actions._STATE))
+    monkeypatch.setattr(launch.ATTACH, "_engines", {})
+    monkeypatch.setattr(launch, "_LOG", {"messages": []})
+    opened = []
+    real_open = hub_attach.open_engine
+
+    def counting_open(root):
+        opened.append(root)
+        return real_open(root)
+
+    monkeypatch.setattr(hub_attach, "open_engine", counting_open)
+    handler = BlenderHandler()
+    monkeypatch.setattr(launch.ATTACH, "handler_factory", lambda: handler)
+    assert actions.refresh(handler) == "Untitled scene"
+    assert launch.ATTACH.session().engine is actions._STATE["session"].engine
+    assert len(opened) == 1  # one full read of the project, not one each
+
+    # another machine's write (a second Engine on the same root) still shows
+    other = Session(project["engine"], handler)
+    assert other.new_work(project["category"].id, "main", "first").ok
+    assert actions.refresh(handler).startswith("anim / Animation / v001")
+    assert len(opened) == 1
+
+    def unavailable(root):
+        raise EngineUnavailable("no engine here")
+
+    monkeypatch.setattr(launch.ATTACH, "_engines", {})
+    monkeypatch.setattr(hub_attach, "open_engine", unavailable)
+    monkeypatch.setattr(actions, "_STATE", dict(actions._STATE, session=None, root=None))
+    assert actions.make_session(handler) == (None, "no engine here")
+    assert launch._LOG["messages"] == []  # the panel's line says nothing in the console
+    assert launch.ATTACH._engines == {}  # a failure is not kept
 
 
 def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
