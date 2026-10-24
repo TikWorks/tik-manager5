@@ -95,7 +95,6 @@ class Session:
     project_id: str
     session_id: str
     principal: Principal
-    assignments: tuple[str, ...] = ()
     audit: dict[str, Any] = field(default_factory=dict)
 
 
@@ -307,7 +306,7 @@ class GatewayService:
         except GatewayError as exc:
             exc.seat_id, exc.project_id = claims.seat_id, project_id
             raise
-        return Session(claims.seat_id, project_id, claims.session_id, principal, claims.assignments)
+        return Session(claims.seat_id, project_id, claims.session_id, principal)
 
     # Helpers ------------------------------------------------------------------------
     def _authorize(self, session: Session, action: str, target: str | None) -> ProjectHost:
