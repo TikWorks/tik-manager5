@@ -86,6 +86,8 @@ class PurgeResult:
     purged: list[str] = field(default_factory=list)  # record ids purged
     removed: list[PurgeFile] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)  # files already gone
+    #: Files that could not be removed (in use, read-only, outside the project): path, error.
+    failed: list[dict[str, str]] = field(default_factory=list)
     freed: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -93,6 +95,7 @@ class PurgeResult:
             "purged": list(self.purged),
             "removed": [f.to_dict() for f in self.removed],
             "missing": list(self.missing),
+            "failed": [dict(f) for f in self.failed],
             "freed": self.freed,
         }
 
@@ -185,6 +188,11 @@ def _previews(engine, record) -> list[PurgeFile]:
     ]
 
 
+def _purged(index, record_id: str) -> dict[str, Any] | None:
+    value = index.value(record_id, "purged")
+    return value if isinstance(value, dict) else None
+
+
 def _versions_under(index, record) -> list:
     if record.kind in VERSION_KINDS:
         return [record]
@@ -222,8 +230,11 @@ def plan(
     for kind in PURGE_KINDS:
         for record in index.records(kind):
             info = deleted_info(index, record.id)
-            if info is None or "purged" in info:
+            if info is None:
                 continue
+            done = _purged(index, record.id)
+            if done is not None and not done.get("failed"):
+                continue  # purged already, nothing left over
             lineage = index.lineage(record.id)
             if under_id is not None and under_id not in lineage:
                 continue
@@ -240,9 +251,11 @@ def plan(
                 info["reason"],
             )
             for version in _versions_under(index, record):
-                if isinstance(index.value(version.id, "purged"), dict):
-                    continue
                 files = _version_files(engine, version)
+                done = _purged(index, version.id)
+                if done is not None:  # purged already: only what it could not remove then
+                    left = {f.get("path") for f in done.get("failed") or []}
+                    files = [f for f in files if f.path in left]
                 if files:
                     item.versions[version.id] = files
             if item.versions:
@@ -308,16 +321,27 @@ def purge(
 ) -> PurgeResult:
     """Remove the files of the deleted records ``record_ids`` (as ``plan`` lists them)
     and write their ``purged`` annotations. A record no longer deleted, or not deleted on
-    its own, is skipped. Files already gone are reported in ``missing``."""
+    its own, is skipped. Files already gone are reported in ``missing``; files that could
+    not be removed (open in a DCC, locked) in ``failed``. A version of which anything went
+    gets its ``purged`` annotation all the same, so what went keeps its hash and blocks a
+    restore, and its ``failed`` files are planned again for a later purge. A version of
+    which nothing went gets none and stays restorable; so does the top record when no
+    version under it was purged."""
     wanted = set(record_ids)
     items = [i for i in plan(engine, None, older_than_days, now=now) if i.record_id in wanted]
     result = PurgeResult()
     by = engine.principal.id
+    index = engine.index
     for item in items:
+        purged_versions, item_failed = [], []
         for version_id, files in item.versions.items():
-            removed, missing = [], []
+            removed, missing, failed = [], [], []
             for entry in files:
-                done, size = _remove(engine, entry)
+                try:
+                    done, size = _remove(engine, entry)
+                except (OSError, ValueError) as exc:
+                    failed.append({"path": entry.path, "error": str(exc)})
+                    continue
                 if done is None:
                     missing.append(entry.path)
                     continue
@@ -326,6 +350,11 @@ def purge(
                 _prune_empty(engine.project_root, engine.ctx.abs_path(entry.path).parent)
             result.removed.extend(removed)
             result.missing.extend(missing)
+            result.failed.extend(failed)
+            item_failed.extend(failed)
+            if not (removed or missing):
+                continue  # nothing went: the version is untouched and stays restorable
+            before = _purged(index, version_id) or {}  # an earlier purge that left files
             engine.projects.annotate(
                 engine.principal,
                 version_id,
@@ -333,17 +362,28 @@ def purge(
                 {
                     "at": utc_now(),
                     "by": by,
-                    "files": [f.to_dict() for f in removed],
-                    "missing": missing,
+                    "files": list(before.get("files") or []) + [f.to_dict() for f in removed],
+                    "missing": list(before.get("missing") or []) + missing,
+                    "failed": failed,
                 },
                 reserved=True,
             )
+            purged_versions.append(version_id)
+        if not purged_versions:
+            continue
         if item.record_id not in item.versions:
+            before = _purged(index, item.record_id) or {}
             engine.projects.annotate(
                 engine.principal,
                 item.record_id,
                 "purged",
-                {"at": utc_now(), "by": by, "files": [], "versions": sorted(item.versions)},
+                {
+                    "at": utc_now(),
+                    "by": by,
+                    "files": [],
+                    "versions": sorted(set(before.get("versions") or []) | set(purged_versions)),
+                    "failed": item_failed,
+                },
                 reserved=True,
             )
         result.purged.append(item.record_id)

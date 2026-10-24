@@ -958,9 +958,13 @@ def rename_template_file(
     source = Path(path)
     scope = editable_scope(source)
     template = _renamed(source, name, description, scope)
-    same_file = template.id == template_id_for(source.stem)
-    written = save_template(template, source.parent, overwrite=same_file)
-    if os.path.normcase(str(written)) != os.path.normcase(str(source)):
+    target = source.parent / f"{template.id}.json"
+    # The file itself (``Commercial.json`` on a case-insensitive disk too) is rewritten in
+    # place; another file that already holds the name is never replaced.
+    same_file = target.exists() and os.path.samefile(target, source)
+    keeps_id = template.id == template_id_for(source.stem) and not target.exists()
+    written = save_template(template, source.parent, overwrite=same_file or keeps_id)
+    if not same_file:
         delete_template_file(source)
     return written
 

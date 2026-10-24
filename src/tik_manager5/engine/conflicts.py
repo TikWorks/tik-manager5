@@ -7,16 +7,19 @@ Nothing is lost, but nobody chose the shown value. This module lists those field
 every competing value and who wrote it, says it in plain words, and resolves one by
 writing a new annotation of the chosen value through the ordinary annotate path. That
 annotation supersedes every head its writer saw, so the field has one head again; the
-rule itself is unchanged.
+rule itself is unchanged. A field its own command writes (``studio``, ``thumbnail``,
+``storage``...) is written again as that command would, with the permission that command
+checks (a version's author keeps their own thumbnail, preview or storage); for
+``promoted`` and ``live_set`` the publish's pointer is then moved to match the kept value.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core import metadata as md
-from tik_manager5.core.annotations import tracker_of
+from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS, input_of, tracker_of
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
@@ -25,9 +28,15 @@ from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import NotConflicted
 from tik_manager5.engine.project import Projects
 
+if TYPE_CHECKING:
+    from tik_manager5.engine.publishing import Publishing
+
 __all__ = ["ConflictValue", "FieldConflict", "NotConflicted", "Conflicts", "describe"]
 
 _NOTE_CHARS = 60
+
+#: Fields whose own command moves a pointer after writing them, and that command's action.
+_POINTER_FIELDS = {"promoted": "promote_publish_version", "live_set": "set_live_publish_version"}
 
 
 @dataclass(frozen=True)
@@ -194,9 +203,13 @@ def describe(conflict: FieldConflict) -> str:
 class Conflicts:
     """Lists and resolves conflicted fields, as one principal sees them."""
 
-    def __init__(self, ctx: EngineContext, projects: Projects):
+    def __init__(
+        self, ctx: EngineContext, projects: Projects, publishing: Publishing | None = None
+    ):
         self.ctx = ctx
         self.projects = projects
+        #: Moves ``live/`` and ``promoted/`` after a ``live_set`` or ``promoted`` is kept.
+        self.publishing = publishing
 
     def _readable(self, principal: Principal, record_id: str) -> bool:
         try:
@@ -283,4 +296,44 @@ class Conflicts:
                 f"the {what} of {label!r} has no competing value {annotation_id}; someone "
                 f"may have settled it already. Refresh and look again."
             )
-        return self.projects.annotate(principal, target_id, field, chosen.body.get("value"))
+        value = chosen.body.get("value")
+        if field in _POINTER_FIELDS:
+            # As Promote and Set Live write it; then the pointer follows the kept value.
+            record = self.projects.annotate(
+                principal, target_id, field, value, reserved=True, action=_POINTER_FIELDS[field]
+            )
+            if self.publishing is not None:
+                branch = "promoted" if field == "promoted" else "live"
+                self.publishing.repair_pointers(target_id, branches=(branch,))
+            return record
+        # A field its own command writes: the kept value is one that command wrote already.
+        reserved = field in RESERVED_ANNOTATION_FIELDS or input_of(field) is not None
+        action = self._owning_action(principal, target_id, field, value) if reserved else None
+        return self.projects.annotate(
+            principal, target_id, field, value, reserved=reserved, action=action
+        )
+
+    def _owning_action(
+        self, principal: Principal, target_id: str, field: str, value: Any
+    ) -> str | None:
+        """The action the command that writes ``field`` checks, where it is not the field's
+        own ``annotate.<field>``: a version's author replaces its thumbnail or preview, and
+        sends or marks lost their own file, without ``review`` or ``configure``."""
+        if field not in ("thumbnail", "preview", "storage"):
+            return None
+        record = self.ctx.get(target_id)
+        if field == "thumbnail":
+            from tik_manager5.engine.thumbnails import thumbnail_action
+
+            return thumbnail_action(record, principal)
+        if field == "preview":
+            from tik_manager5.engine.previews import preview_action
+
+            return preview_action(record, principal)
+        # As Send and Mark as Lost check it (localization.send / localization.actions).
+        author = str(record.body.get("author") or record.created_by or "")
+        if author != principal.id:
+            return "configure"
+        if isinstance(value, dict) and value.get("state") == "lost":
+            return "mark_lost"
+        return "publish" if record.kind == "publish_version" else "send_version"

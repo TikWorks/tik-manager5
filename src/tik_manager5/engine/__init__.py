@@ -193,7 +193,7 @@ class Engine:
         self.works = Works(self.ctx, self.projects, self.work_versions)
         self.ingests = Ingests(self.ctx, self.projects)
         self._metadata = Metadata(self.ctx, self.projects)
-        self._conflicts = Conflicts(self.ctx, self.projects)
+        self._conflicts = Conflicts(self.ctx, self.projects, self.publishing)
         self.heartbeat_interval = float(heartbeat_interval)
         self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
         # work id -> the note this engine keeps writing while the work is open

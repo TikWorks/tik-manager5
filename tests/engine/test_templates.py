@@ -457,3 +457,26 @@ def test_the_manager_renames_duplicates_and_trashes(tmp_path, monkeypatch):
     )
     with pytest.raises(InvalidTemplate, match="several TM4 structures"):
         rename_template_file(user / "both.json", "Both")
+
+
+def test_renaming_never_replaces_another_template_of_that_name(tmp_path, monkeypatch):
+    user = template_folder("user")
+    user.mkdir(parents=True, exist_ok=True)
+    (user / "My Show.json").write_text(json.dumps({"name": "My Show", "description": "A"}))
+    other = save_template(parse_template({"name": "my show", "description": "B"}, "my_show"), user)
+    assert other == user / "my_show.json"
+    with pytest.raises(InvalidTemplate, match="already exists"):
+        rename_template_file(user / "My Show.json", "My Show", "A2")
+    assert load_template_file(other)[0].description == "B"
+    assert (user / "My Show.json").exists()
+
+
+def test_editing_a_template_whose_file_name_differs_only_by_case(tmp_path, monkeypatch):
+    user = template_folder("user")
+    user.mkdir(parents=True, exist_ok=True)
+    (user / "Commercial.json").write_text(json.dumps({"name": "Commercial", "description": "A"}))
+    written = rename_template_file(user / "Commercial.json", "Commercial", "edited")
+    # On a case-insensitive disk this is the same file, rewritten in place, not trashed.
+    assert written.exists()
+    assert load_template_file(written)[0].description == "edited"
+    assert [t.description for t in find_templates().templates if t.id == "commercial"] == ["edited"]

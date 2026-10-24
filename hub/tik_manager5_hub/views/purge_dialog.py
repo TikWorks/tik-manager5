@@ -194,5 +194,12 @@ class PurgeDialog(QDialog):
             f"Purged {_count(len(result['purged']), 'item')}, {human_size(result['freed'])} "
             f"freed.{gone}"
         )
+        failed = result.get("failed") or []
+        if failed:
+            paths = ", ".join(f["path"] for f in failed)
+            self.show_problem(
+                f"{_count(len(failed), 'file')} could not be removed (in use, or outside the "
+                f"project): {paths}. Close what holds them and purge again, or remove them by hand."
+            )
         self.purged.emit()
         return True

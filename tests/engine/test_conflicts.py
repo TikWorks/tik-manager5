@@ -9,8 +9,9 @@ import pytest
 
 from tik_manager5.engine import NotConflicted
 from tik_manager5.engine.conflicts import describe
+from tik_manager5.engine.publishing import live_pointer, promoted_pointer
 
-from .conftest import ANIL
+from .conftest import ANIL, FakeSceneHandler
 
 
 def _offline(monkeypatch, *engines):
@@ -156,3 +157,104 @@ def test_conflicts_of_an_unknown_record_raise(make_engine, shot):
 
     with pytest.raises(RecordNotFound):
         make_engine().conflicts("01a0db4d-0000-7000-8000-000000000001")
+
+
+def _publish_versions(engine, shot, count):
+    wv = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+
+    def extract(n):
+        def run(directory):
+            path = directory / "a.abc"
+            path.write_bytes(str(n).encode())
+            return [("m", path)]
+
+        return run
+
+    return [engine.publish(wv.id, extract(n), "m") for n in range(1, count + 1)]
+
+
+@pytest.mark.parametrize(
+    ("field", "command", "branch", "pointer"),
+    [
+        ("live_set", "set_live_publish_version", "live", live_pointer),
+        ("promoted", "promote_publish_version", "promoted", promoted_pointer),
+    ],
+)
+def test_resolving_set_live_or_promote_moves_the_pointer_too(
+    make_engine, shot, monkeypatch, field, command, branch, pointer
+):
+    arda = make_engine()
+    anil = make_engine(ANIL)
+    p1, p2, _p3 = _publish_versions(arda, shot, 3)
+    publish = p1.parent_id
+    anil.refresh()
+    _concurrently(
+        monkeypatch,
+        lambda e: getattr(e, command)(p1.id),
+        lambda e: getattr(e, command)(p2.id),
+        arda,
+        anil,
+    )
+    (conflict,) = arda.conflicts(publish)
+    assert conflict.field == field
+    # Keep the value the pointer does not name now (anil moved it last).
+    assert arda.store.read_pointer(pointer(publish)).value == p2.id
+    kept = next(v for v in conflict.values if v.value["publish_version_id"] == p1.id)
+    settled = arda.resolve_conflict(publish, field, kept.annotation_id)
+    assert settled.body["value"]["publish_version_id"] == p1.id
+    assert arda.conflicts() == []
+    assert arda.store.read_pointer(pointer(publish)).value == p1.id
+    assert arda.publishing.expected_pointers(publish)[branch] == p1.id
+
+
+def test_resolving_a_field_its_own_command_writes(make_engine, shot, monkeypatch):
+    arda = make_engine()
+    anil = make_engine(ANIL)
+    wv = arda.new_work_version(shot["work"].id, FakeSceneHandler())
+    anil.refresh()
+
+    def save_over(digit):
+        # As a save over the work version records its new scene hash.
+        def write(engine):
+            return engine.projects.annotate(
+                engine.principal, wv.id, "scene_sha256", digit * 64, reserved=True
+            )
+
+        return write
+
+    a, b = _concurrently(monkeypatch, save_over("a"), save_over("b"), arda, anil)
+    (conflict,) = arda.conflicts(wv.id)
+    assert conflict.field == "scene_sha256"
+    loser = min([a, b], key=lambda r: r.id)
+    settled = arda.resolve_conflict(wv.id, "scene_sha256", loser.id)
+    assert settled.body["value"] == loser.body["value"]
+    assert arda.conflicts() == []
+
+
+def test_the_author_resolves_their_own_thumbnail_without_review(make_engine, shot, monkeypatch):
+    from tik_manager5.engine import GrantPolicy
+    from tik_manager5.engine.auth import actor_for
+
+    admin = make_engine()
+    project = shot["project"]
+    admin.create_grant(project.id, ANIL.id, project.id, ["write_work_versions"])
+    desk = make_engine(ANIL, policy=GrantPolicy(admin.store))
+    laptop = make_engine(ANIL, actor=actor_for(ANIL, "laptop"), policy=GrantPolicy(admin.store))
+    mine = desk.new_work_version(shot["work"].id, FakeSceneHandler())
+    laptop.refresh()
+
+    def replace(name):
+        def run(engine):
+            path = engine.project_root / "incoming" / f"{name}.png"
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(name.encode())
+            return engine.replace_thumbnail(mine.id, path, "file")
+
+        return run
+
+    a, _b = _concurrently(monkeypatch, replace("desk"), replace("laptop"), desk, laptop)
+    (conflict,) = desk.conflicts(mine.id)
+    assert conflict.field == "thumbnail"
+    settled = desk.resolve_conflict(mine.id, "thumbnail", a.id)  # thumbnail_own, not review
+    assert settled.body["value"] == a.body["value"]
+    assert desk.conflicts() == []
