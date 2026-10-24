@@ -89,7 +89,9 @@ esac
 check_prefix
 if [ "$SRC" != "$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")" ]; then
     rm -rf "$PREFIX.new"
-    cp -R "$SRC" "$PREFIX.new"
+    # -p keeps the source mtimes the shipped .pyc record: the launchers run python -B, so
+    # a .pyc gone stale here would never be rewritten and every launch would recompile.
+    cp -Rp "$SRC" "$PREFIX.new"
     # An upgrade keeps the install defaults (the default studio).
     if [ -f "$PREFIX/defaults.json" ] && [ ! -f "$PREFIX.new/defaults.json" ]; then
         cp "$PREFIX/defaults.json" "$PREFIX.new/defaults.json"

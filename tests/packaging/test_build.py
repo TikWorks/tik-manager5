@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import py_compile
 import re
 import shutil
 import subprocess
@@ -490,6 +491,14 @@ def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
 def test_install_sh_never_deletes_a_prefix_that_is_not_an_install(tmp_path):
     unpacked = tmp_path / "unpacked"
     (unpacked / "src" / "tik_manager5").mkdir(parents=True)
+
+
+def test_install_sh_keeps_the_shipped_bytecode_valid(tmp_path):
+    # The launchers run -B: a .pyc whose recorded source mtime no longer matches is never
+    # rewritten, so the install must keep the mtimes (cp -Rp, not cp -R).
+    unpacked = tmp_path / "unpacked"
+    package = unpacked / "src" / "tik_manager5"
+    package.mkdir(parents=True)
     shutil.copy2(PACKAGING / "linux" / "install.sh", unpacked / "install.sh")
     for rel in ("python/bin/python3", "bin/tik", "bin/tik-hub"):
         stub = unpacked / rel
@@ -535,6 +544,26 @@ def test_install_sh_never_deletes_a_prefix_that_is_not_an_install(tmp_path):
     result = install("--prefix", str(tik), "--uninstall")
     assert result.returncode == 0, result.stderr
     assert not tik.exists()
+
+    module = package / "m.py"
+    module.write_text("VALUE = 1\n")
+    old = 1_000_000_000
+    os.utime(module, (old, old))
+    pyc = Path(py_compile.compile(str(module), doraise=True))
+    env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        ["sh", str(unpacked / "install.sh"), "--prefix", str(tmp_path / "inst")]
+        + ["--bin-dir", str(tmp_path / "bin"), "--no-dcc"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    installed = tmp_path / "inst" / "src" / "tik_manager5" / "m.py"
+    assert int(installed.stat().st_mtime) == old
+    header = (installed.parent / "__pycache__" / pyc.name).read_bytes()
+    assert int.from_bytes(header[8:12], "little") == old
 
 
 # Inno Setup ---------------------------------------------------------------------------
