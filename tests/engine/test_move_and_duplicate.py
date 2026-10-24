@@ -109,3 +109,24 @@ def test_duplicate_copies_structure_and_metadata_never_works(engine, tree):
         engine.duplicate(sh.id, tree["seq2"].id, "SH020")
     task_copy = engine.duplicate(tree["task"].id, sh.id, "anim_v2")[0]
     assert task_copy.kind == "task" and engine.label(task_copy.id) == "anim_v2"
+
+
+def test_listing_children_scans_the_moved_records_once(engine, tree, index_kind, monkeypatch):
+    if index_kind != "cache":
+        pytest.skip("the scan is the local cache's")
+    seq, seq2, sh = tree["seq"], tree["seq2"], tree["shot"]
+    others = [engine.create_subproject(seq.id, f"SH0{n}0", "shot") for n in (2, 3, 4)]
+    for record in [sh, *others[:2]]:
+        engine.move(record.id, seq2.id)
+    cache = engine.index.cache
+    real, calls = cache.annotation_targets, []
+
+    def counting(field):
+        calls.append(field)
+        return real(field)
+
+    monkeypatch.setattr(cache, "annotation_targets", counting)
+    moved = sorted([sh.id, others[0].id, others[1].id])
+    assert [r.id for r in engine.index.children(seq2.id, "subproject")] == moved
+    assert [r.id for r in engine.index.children(seq.id, "subproject")] == [others[2].id]
+    assert calls == ["parent", "parent"]

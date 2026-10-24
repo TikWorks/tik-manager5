@@ -79,13 +79,14 @@ class CacheIndex:
         out = self._created_children(parent_id, kind, include_deleted)
         moved = self.cache.annotation_targets("parent")
         if moved:
-            out = [r for r in out if r.id not in moved or self.parent_of(r.id) == parent_id]
+            # every id in ``moved`` has moved: skip parent_of's own annotation_targets scan
+            out = [r for r in out if r.id not in moved or logical_parent(self, r) == parent_id]
             have = {r.id for r in out}
             for record_id in sorted(moved - have):
                 record = self.find(record_id)
                 if record is None or record.id in have or (kind and record.kind != kind):
                     continue
-                if record.kind == "annotation" or self.parent_of(record_id) != parent_id:
+                if record.kind == "annotation" or logical_parent(self, record) != parent_id:
                     continue
                 if include_deleted or not self.cache.is_deleted(record_id):
                     out.append(record)

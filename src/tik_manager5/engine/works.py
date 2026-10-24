@@ -39,6 +39,8 @@ from tik_manager5.engine.errors import (
     SourceFileError,
 )
 from tik_manager5.engine.publishing import (
+    copy_and_hash_file,
+    copy_and_hash_tree,
     current_scene_sha256,
     hash_file,
     hash_tree,
@@ -94,8 +96,7 @@ class FileCopy:
         return ""
 
     def save_as(self, path: str | os.PathLike[str]) -> str:
-        expected = hash_file(self.source)[0]
-        shutil.copyfile(self.source, path)
+        expected = copy_and_hash_file(self.source, path)[0]  # the source is read once
         copied = hash_file(path)[0]
         if copied != expected:
             raise SourceFileError(
@@ -132,10 +133,9 @@ class FolderCopy(FileCopy):
 
     def save_as(self, path: str | os.PathLike[str]) -> str:
         target = Path(path)
-        expected_sha, _size, expected = hash_tree(self.source)
-        if not expected:
+        if not any(p.is_file() for p in self.source.rglob("*")):
             raise SourceFileError(f"{self.source} has no files")
-        shutil.copytree(self.source, target)
+        expected_sha, _size, expected = copy_and_hash_tree(self.source, target)
         copied_sha, _size, copied = hash_tree(target)
         if copied_sha != expected_sha:
             bad = sorted(r for r in set(expected) | set(copied) if expected.get(r) != copied.get(r))
@@ -346,7 +346,7 @@ def _first_image(source: Path) -> Path | None:
     if source.is_file():
         return source if source.suffix.lower() in IMAGE_EXTENSIONS else None
     for path in sorted(source.rglob("*")):
-        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+        if path.suffix.lower() in IMAGE_EXTENSIONS and path.is_file():  # stat images only
             return path
     return None
 

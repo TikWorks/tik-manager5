@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import shutil
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -59,6 +60,8 @@ __all__ = [
     "PublishTicket",
     "OutOfDate",
     "Publishing",
+    "copy_and_hash_file",
+    "copy_and_hash_tree",
     "hash_file",
     "inputs_from_paths",
     "publish_inputs",
@@ -229,6 +232,39 @@ def hash_tree(folder: str | os.PathLike[str]) -> tuple[str, int, dict[str, list]
     files: dict[str, list] = {}
     for child in sorted(p for p in root.rglob("*") if p.is_file()):
         files[child.relative_to(root).as_posix()] = list(hash_file(child))
+    return _tree_digest(files), sum(n for _sha, n in files.values()), files
+
+
+def copy_and_hash_file(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> tuple[str, int]:
+    """Copy ``src``'s bytes to ``dst`` (as ``shutil.copyfile``: no metadata) and return
+    ``src``'s (sha256 hex, size) as :func:`hash_file` would, reading ``src`` only once."""
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        # copyfile's guard: opening dst for writing would truncate src itself
+        raise shutil.SameFileError(f"{src!r} and {dst!r} are the same file")
+    digest = hashlib.sha256()
+    size = 0
+    with open(src, "rb") as reader, open(dst, "wb") as writer:
+        while chunk := reader.read(_CHUNK):
+            digest.update(chunk)
+            writer.write(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def copy_and_hash_tree(
+    src: str | os.PathLike[str], dst: str | os.PathLike[str]
+) -> tuple[str, int, dict[str, list]]:
+    """``shutil.copytree(src, dst)`` that hashes each file as it copies it: the source
+    tree's :func:`hash_tree` triple, reading every source file only once."""
+    root = Path(src)
+    files: dict[str, list] = {}
+
+    def copy(source: str, target: str) -> str:
+        files[Path(source).relative_to(root).as_posix()] = list(copy_and_hash_file(source, target))
+        shutil.copystat(source, target)  # as copytree's default copy2
+        return target
+
+    shutil.copytree(src, dst, copy_function=copy)
     return _tree_digest(files), sum(n for _sha, n in files.values()), files
 
 
