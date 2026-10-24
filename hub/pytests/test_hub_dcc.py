@@ -1065,6 +1065,40 @@ def test_the_rows_cannot_start_a_second_call_while_one_runs(qtbot):
     assert [b.text() for b in second if b.isEnabled()] == ["Run", "Fix"]
 
 
+def test_a_failed_validate_or_fix_puts_the_checks_back(qtbot):
+    """A validate or fix that fails (the DCC stops answering) ran nothing: the checks it
+    marked running go back to what they were, so Fix, Fix All and Ignore come back on
+    and the window still says what blocks the publish."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    def check_back(win):
+        assert win.checks["first"]["state"] == "failed"
+        assert win.blocking() == ["First", "Second"]
+        assert win.table.cellWidget(0, 1).text() != "Running..."
+        fix = win.table.cellWidget(0, 3).findChildren(QPushButton)
+        assert "Fix" in [b.text() for b in fix if b.isEnabled()]
+        assert win.table.cellWidget(0, 4).findChild(QCheckBox).isEnabled()
+        assert win.fix_all_button.isEnabled()
+
+    background = _HeldBackground()
+    win = PublishWindow(object(), background)
+    qtbot.addWidget(win)
+    win.show_plan(_publish_plan())
+    win.checks["second"]["state"] = "warning"
+    win.validate()
+    assert win.checks["second"]["state"] == "running"
+    background.calls[-1][1](RuntimeError("the DCC went away"))
+    assert win.checks["second"]["state"] == "warning"
+    win.checks["second"]["state"] = "failed"
+
+    for start in (lambda: win.validate(), lambda: win.fix("first"), win.fix_all):
+        win.show_plan(_publish_plan())
+        start()
+        assert win.checks["first"]["state"] == "running"
+        background.calls[-1][1](RuntimeError("the DCC went away"))
+        check_back(win)
+
+
 def test_a_reload_with_nothing_to_publish_turns_publish_off(qtbot):
     """After a failed publish the plan is read again; when the scene is no work version
     any more, Publish, Validate All and Fix All go off and the old checks go."""

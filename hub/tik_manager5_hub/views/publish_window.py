@@ -198,7 +198,13 @@ class PublishWindow(QDialog):
 
     # -- calls -----------------------------------------------------------------------------
 
-    def _call(self, method: str, done: Callable[[Any], None], **params: Any) -> None:
+    def _call(
+        self,
+        method: str,
+        done: Callable[[Any], None],
+        on_failed: Callable[[], None] | None = None,
+        **params: Any,
+    ) -> None:
         self._set_busy(True)
 
         def finished(result: Any) -> None:
@@ -206,6 +212,8 @@ class PublishWindow(QDialog):
             done(result)
 
         def failed(exc: BaseException) -> None:
+            if on_failed is not None:
+                on_failed()  # before the busy redraw, so the rows draw what it put back
             self._set_busy(False)
             self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
 
@@ -280,8 +288,19 @@ class PublishWindow(QDialog):
             return ""
         return f"Writes to {found['abs_folder']}" if found.get("ok") else ""
 
+    def _restore(self, before: dict[str, str]) -> None:
+        """Put back the states a failed call marked running: nothing ran."""
+        for name, state in before.items():
+            check = self.checks.get(name)
+            if check is not None and check.get("state") == "running":
+                check["state"] = state
+
+    def _states(self, names: list[str]) -> dict[str, str]:
+        return {n: self.checks[n].get("state") for n in names if n in self.checks}
+
     def validate(self, plugin: str | None = None) -> None:
         names = [plugin] if plugin else list(self.checks)
+        before = self._states(names)
         for name in names:
             check = self.checks.get(name)
             if check is not None and check.get("state") != "unavailable":
@@ -290,7 +309,7 @@ class PublishWindow(QDialog):
             self._fill_checks()  # once, not once per check
         # Else _call's _set_busy(True) redraws the rows, disabled.
         params: dict[str, Any] = {"plugin": plugin} if plugin else {}
-        self._call("dcc.validate", self._checked, **params)
+        self._call("dcc.validate", self._checked, on_failed=lambda: self._restore(before), **params)
 
     def _checked(self, result: dict[str, Any]) -> None:
         if result.get("scene_hash"):
@@ -309,8 +328,9 @@ class PublishWindow(QDialog):
         self._update_buttons()
 
     def fix(self, plugin: str) -> None:
+        before = self._states([plugin])
         self._set_state(plugin, "running")
-        self._call("dcc.fix", self._checked, plugin=plugin)
+        self._call("dcc.fix", self._checked, on_failed=lambda: self._restore(before), plugin=plugin)
 
     def fix_all(self) -> None:
         names = [n for n, c in self.checks.items() if c["state"] == "failed" and c["fixable"]]
@@ -322,8 +342,9 @@ class PublishWindow(QDialog):
                 self._checked(result)
             if names:
                 name = names.pop(0)
+                before = self._states([name])
                 self._set_state(name, "running")
-                self._call("dcc.fix", step, plugin=name)
+                self._call("dcc.fix", step, on_failed=lambda: self._restore(before), plugin=name)
 
         step()
 

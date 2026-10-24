@@ -752,6 +752,11 @@ class WorksPanel(QFrame):
     def _thumbnail_loaded(self, _path: str) -> None:
         self.versions.viewport().update()
 
+    def forget_missing_animations(self) -> None:
+        """Ask again on the next hover about thumbnails that did not play (Refresh): one
+        read while it was still being written or synced may play now."""
+        self._animated = {p: v for p, v in self._animated.items() if v}
+
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt's name
         if watched is self.versions.viewport():
             if event.type() == QEvent.Type.MouseMove:
@@ -778,9 +783,12 @@ class WorksPanel(QFrame):
             self.versions.viewport().update()
         if not path or not path.lower().endswith(ANIMATED):
             return
-        if path not in self._animated:
-            self._animated[path] = is_animated(path)
-        if self._animated[path]:
+        found = self._animated.get(path)
+        if found is None:
+            found = is_animated(path)
+            if found or os.path.exists(path):  # a missing file may still be syncing
+                self._animated[path] = found
+        if found:
             movie = QMovie(path, parent=self)
             movie.frameChanged.connect(lambda _n, p=path: self._repaint_playing(p))
             delegate.playing = (path, movie)

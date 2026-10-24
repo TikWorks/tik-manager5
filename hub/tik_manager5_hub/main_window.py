@@ -60,7 +60,7 @@ from tik_manager5_hub.views.display import author_name
 from tik_manager5_hub.views.opening_page import OpeningPage
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
-from tik_manager5_hub.views.thumbs import is_image
+from tik_manager5_hub.views.thumbs import is_image, thumbnails
 from tik_manager5_hub.views.tracker_sync import (
     INTERVAL_MS,
     OFFLINE_INTERVAL_MS,
@@ -913,6 +913,9 @@ class MainWindow(
         ``quiet``: no "Refreshing..." and the button stays as it is."""
         if not self.api.is_open:
             return
+        # A thumbnail found missing may have synced in from another machine since.
+        thumbnails().forget_missing()
+        self.works_panel.forget_missing_animations()
         self._tree_token += 1
         token, root = self._tree_token, self.api.project_root
         include_deleted = self.tree_panel.show_deleted.isChecked()

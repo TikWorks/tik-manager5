@@ -417,3 +417,33 @@ def test_the_lightbox_frees_each_animation_it_leaves(qtbot, tmp_path):
     box.accept()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert box.findChildren(QMovie) == [] and box.movie is None
+
+
+def test_a_missing_thumbnail_is_read_again_after_a_refresh(window, project, qtbot, tmp_path):
+    """A thumbnail not there yet (still syncing from another machine) is read again on
+    Refresh, and a GIF missing on the first hover plays once it arrives."""
+    from tik_manager5_hub.views.thumbs import thumbnails
+
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    cache = thumbnails()
+    late = tmp_path / "late.png"
+    assert cache.get(str(late), 32, 32) is None
+    qtbot.waitUntil(lambda: cache.missing(str(late), 32, 32))
+    _png(late)
+    assert cache.get(str(late), 32, 32) is None  # still remembered as missing
+    window.refresh()
+    assert not cache.missing(str(late), 32, 32)
+    assert cache.get(str(late), 32, 32) is None  # queued again
+    qtbot.waitUntil(lambda: cache.get(str(late), 32, 32) is not None)
+
+    panel = window.works_panel
+    gif = tmp_path / "late.gif"
+    panel.play_thumbnail(str(gif))
+    assert panel.versions.itemDelegate().playing is None
+    assert str(gif) not in panel._animated
+    _gif(gif)
+    panel.play_thumbnail(str(gif))
+    assert panel.versions.itemDelegate().playing is not None
+    panel.play_thumbnail(None)
