@@ -126,10 +126,15 @@ class _SharedRotatingFileHandler(logging.handlers.RotatingFileHandler):
     prints a traceback and tries again on every later record, so every line was lost.
     Here the file is moved aside first, before the old ones are shifted (so a refused
     rotation costs no old file); when that is refused, lines keep going to the current
-    file and rotation is tried again after ``ROTATE_RETRY`` seconds.
+    file and rotation is tried again after ``ROTATE_RETRY`` seconds. When shifting the
+    old files is refused after the move, the moved file stays as ``<file>.rotating``
+    and the next attempt finishes that rotation first, so its lines are never lost.
+    Another process's ``.rotating`` is left alone unless it is older than
+    ``ROTATE_RETRY`` (abandoned), so two processes never shift the old files twice.
     """
 
     _retry_at = 0.0
+    _pending = False  # this process left "<file>.rotating" behind
 
     def shouldRollover(self, record: logging.LogRecord) -> bool:
         if time.monotonic() < self._retry_at:
@@ -144,21 +149,46 @@ class _SharedRotatingFileHandler(logging.handlers.RotatingFileHandler):
             self.stream.close()
             self.stream = None  # reopened by the next record
         moving = self.baseFilename + ".rotating"
+        if os.path.exists(moving):
+            # An earlier rotation stopped after moving the file aside: finish it (the
+            # current file rotates at a later one) rather than overwrite its lines. Only
+            # one this process left, or one abandoned (a crash, a back-off); a fresh one
+            # is another process rotating right now and must not be shifted twice.
+            if not self._pending and not self._abandoned(moving):
+                self._retry_at = time.monotonic() + ROTATE_RETRY
+                return
+        else:
+            try:
+                os.replace(self.baseFilename, moving)
+            except FileNotFoundError:
+                return  # another process just rotated it
+            except OSError:
+                self._retry_at = time.monotonic() + ROTATE_RETRY
+                return
         try:
-            os.replace(self.baseFilename, moving)
-        except FileNotFoundError:
-            return  # another process just rotated it
+            for i in range(self.backupCount - 1, 0, -1):
+                source = self.rotation_filename(f"{self.baseFilename}.{i}")
+                if os.path.exists(source):
+                    os.replace(source, self.rotation_filename(f"{self.baseFilename}.{i + 1}"))
+            first = self.rotation_filename(self.baseFilename + ".1")
+            if os.path.exists(first):
+                os.remove(first)
+            self.rotate(moving, first)
         except OSError:
+            # An old file is held open (a diagnostics bundle, an editor): ".rotating"
+            # waits on disk and the next attempt finishes it.
+            self._pending = True
             self._retry_at = time.monotonic() + ROTATE_RETRY
             return
-        for i in range(self.backupCount - 1, 0, -1):
-            source = self.rotation_filename(f"{self.baseFilename}.{i}")
-            if os.path.exists(source):
-                os.replace(source, self.rotation_filename(f"{self.baseFilename}.{i + 1}"))
-        first = self.rotation_filename(self.baseFilename + ".1")
-        if os.path.exists(first):
-            os.remove(first)
-        self.rotate(moving, first)
+        self._pending = False
+
+    @staticmethod
+    def _abandoned(path: str) -> bool:
+        # Same machine, same file: its age says only whether anyone still works on it.
+        try:
+            return time.time() - os.path.getmtime(path) > ROTATE_RETRY
+        except OSError:
+            return False
 
 
 def setup(

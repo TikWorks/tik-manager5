@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import time
 
 from tik_manager5.support import logs
 
@@ -129,3 +130,70 @@ def test_a_rotation_another_process_blocks_waits_and_loses_nothing(tmp_path, mon
     logging.getLogger("tik_manager5").info("after")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["maya.jsonl", "maya.jsonl.1"]
     assert [r["message"] for r in _lines(path)] == ["after"]
+
+
+def test_a_refused_shift_keeps_the_moved_file_for_the_next_rotation(tmp_path, monkeypatch):
+    """The current file was moved aside, then shifting maya.jsonl.1 is refused (a
+    diagnostics bundle has it open). The moved lines wait in '.rotating' and the next
+    rotation finishes it instead of overwriting them."""
+    logs.setup("maya", "info", directory=tmp_path, max_bytes=500, backups=3)
+    handler = logs._STATE["handler"]
+    errors = []
+    monkeypatch.setattr(handler, "handleError", errors.append)
+    log = logging.getLogger("tik_manager5")
+    for i in range(10):
+        log.info("before %d", i)
+    assert (tmp_path / "maya.jsonl.1").exists()
+    real_replace = os.replace
+
+    def held(source, dest):
+        if os.fspath(source).endswith(".jsonl.1"):
+            raise PermissionError(13, "in use by another process")
+        return real_replace(source, dest)
+
+    monkeypatch.setattr(os, "replace", held)
+    for i in range(5):
+        log.info("held %d", i)
+    assert errors == []
+    rotating = tmp_path / "maya.jsonl.rotating"
+    assert rotating.exists() and handler._retry_at > 0
+    monkeypatch.setattr(os, "replace", real_replace)
+    handler._retry_at = 0.0  # the minute has passed
+    for i in range(20):
+        log.info("after %d", i)
+        if not rotating.exists():
+            break
+    assert not rotating.exists() and errors == []
+    messages = [r["message"] for p in tmp_path.glob("maya.jsonl*") for r in _lines(p)]
+    assert all(f"held {i}" in messages for i in range(5))
+
+
+def test_another_process_rotating_right_now_is_left_alone(tmp_path):
+    """A fresh '.rotating' this process did not leave is another process in the middle
+    of its rotation: shifting the old files too would delete one early and leave no .1."""
+    logs.setup("maya", "info", directory=tmp_path, max_bytes=500, backups=3)
+    handler = logs._STATE["handler"]
+    (tmp_path / "maya.jsonl.1").write_text("one\n", encoding="utf-8")
+    (tmp_path / "maya.jsonl.2").write_text("two\n", encoding="utf-8")
+    (tmp_path / "maya.jsonl.rotating").write_text("theirs\n", encoding="utf-8")
+    handler.doRollover()
+    assert (tmp_path / "maya.jsonl.rotating").read_text(encoding="utf-8") == "theirs\n"
+    assert (tmp_path / "maya.jsonl.1").read_text(encoding="utf-8") == "one\n"
+    assert (tmp_path / "maya.jsonl.2").read_text(encoding="utf-8") == "two\n"
+    assert not (tmp_path / "maya.jsonl.3").exists()
+
+
+def test_an_abandoned_rotating_file_is_finished(tmp_path):
+    """A '.rotating' older than ROTATE_RETRY was left by a process that crashed: its lines
+    become .1 rather than wait forever."""
+    logs.setup("maya", "info", directory=tmp_path, max_bytes=500, backups=3)
+    handler = logs._STATE["handler"]
+    (tmp_path / "maya.jsonl.1").write_text("one\n", encoding="utf-8")
+    rotating = tmp_path / "maya.jsonl.rotating"
+    rotating.write_text("theirs\n", encoding="utf-8")
+    old = time.time() - logs.ROTATE_RETRY - 5
+    os.utime(rotating, (old, old))
+    handler.doRollover()
+    assert not rotating.exists()
+    assert (tmp_path / "maya.jsonl.1").read_text(encoding="utf-8") == "theirs\n"
+    assert (tmp_path / "maya.jsonl.2").read_text(encoding="utf-8") == "one\n"

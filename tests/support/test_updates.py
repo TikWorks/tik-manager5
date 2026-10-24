@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import urllib.request
 
@@ -23,9 +24,12 @@ GITHUB = [
         "html_url": "https://example.test/5.1.2",
         "body": "Fixes",
         "assets": [
-            {"name": "TikManager5-5.1.2.exe", "browser_download_url": "https://dl.test/i.exe"},
             {
-                "name": "TikManager5-5.1.2.exe.sha256",
+                "name": "TikManager5-5.1.2-win-x64-setup.exe",
+                "browser_download_url": "https://dl.test/i.exe",
+            },
+            {
+                "name": "TikManager5-5.1.2-win-x64-setup.exe.sha256",
                 "browser_download_url": "https://dl.test/i.exe.sha256",
             },
         ],
@@ -78,7 +82,8 @@ def test_versions_sort_like_releases():
     assert updates.is_newer("5.1.2", "5.0.0.dev0") and not updates.is_newer("5.0.0", "5.0.0")
 
 
-def test_stable_channel_skips_prereleases_and_beta_takes_them():
+def test_stable_channel_skips_prereleases_and_beta_takes_them(monkeypatch):
+    monkeypatch.setattr(updates, "_platform_tag", lambda: "win-x64")
     fetch = _fetcher({updates.DEFAULT_FEED: GITHUB})
     stable = updates.check({"check": True}, "5.0.0", fetch=fetch)
     assert stable["status"] == "newer" and stable["release"]["version"] == "5.1.2"
@@ -89,6 +94,42 @@ def test_stable_channel_skips_prereleases_and_beta_takes_them():
     assert beta["release"]["version"] == "5.2.0b1"
     same = updates.check({"check": True}, "5.1.2", fetch=fetch)
     assert same["status"] == "current"
+
+
+#: What package.yml attaches to a release: every platform's files and the server archives.
+RELEASE_ASSETS = [
+    "TikManager5-5.1.2-osx-arm64.dmg",
+    "TikManager5-5.1.2-osx-x64.dmg",
+    "TikManager5-5.1.2-win-x64-setup.exe",
+    "tik-manager5-5.1.2-linux-x64.tar.gz",
+    "tik-manager5-server-5.1.2-linux-x64.tar.gz",
+    "tik-manager5-server-5.1.2-win-x64.zip",
+]
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "expected"),
+    [
+        ("win32", "AMD64", "TikManager5-5.1.2-win-x64-setup.exe"),
+        ("darwin", "arm64", "TikManager5-5.1.2-osx-arm64.dmg"),
+        ("darwin", "x86_64", "TikManager5-5.1.2-osx-x64.dmg"),
+        ("linux", "x86_64", "tik-manager5-5.1.2-linux-x64.tar.gz"),
+        ("linux", "aarch64", ""),
+    ],
+)
+def test_a_github_release_offers_this_platforms_installer(system, machine, expected):
+    names = [n for a in RELEASE_ASSETS for n in (a, f"{a}.sha256")]
+    release = {
+        "tag_name": "v5.1.2",
+        "assets": [{"name": n, "browser_download_url": f"https://dl.test/{n}"} for n in names],
+    }
+    tag = updates._platform_tag(system, machine)
+    (row,), _ = updates.releases_from([release], platform_tag=tag or "")
+    if expected:
+        assert row["installer"] == f"https://dl.test/{expected}"
+        assert row["sha256_url"] == f"https://dl.test/{expected}.sha256"
+    else:  # no installer is built for it: only the release page is offered
+        assert row["installer"] == "" and row["sha256_url"] == ""
 
 
 def test_the_studio_approves_one_version(tmp_path):
@@ -127,6 +168,27 @@ def test_offline_and_broken_feeds_are_a_status_not_an_exception():
     assert updates.check({"check": True, "feed": url}, "5.0.0", fetch=junk)["status"] == "error"
     missing = {"check": True, "feed": "/no/such/feed.json"}
     assert updates.check(missing, "5.0.0")["status"] == "offline"
+    for error in (http.client.IncompleteRead(b"x", 10), http.client.BadStatusLine("x")):
+        cut = _fetcher({url: error})
+        assert updates.check({"check": True, "feed": url}, "5.0.0", fetch=cut)["status"] == (
+            "offline"
+        )
+    bad_port = {"check": True, "feed": "http://127.0.0.1:80a/feed.json"}
+    assert updates.check(bad_port, "5.0.0")["status"] == "offline"  # InvalidURL, no connection
+
+
+def test_a_truncated_download_is_an_update_error(tmp_path):
+    config = {"check": True}
+    cut = _fetcher({"https://dl.test/i.exe": http.client.IncompleteRead(b"x", 10)})
+    with pytest.raises(updates.UpdateError, match="download"):
+        updates.download(
+            config, {"installer": "https://dl.test/i.exe", "sha256": "a" * 64}, tmp_path, fetch=cut
+        )
+    bad = _fetcher({"https://dl.test/i.exe.sha256": http.client.BadStatusLine("x")})
+    release = {"installer": "https://dl.test/i.exe", "sha256_url": "https://dl.test/i.exe.sha256"}
+    with pytest.raises(updates.UpdateError, match="SHA-256"):
+        updates.download(config, release, tmp_path, fetch=bad)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_download_keeps_only_an_installer_whose_sha256_matches(tmp_path):
