@@ -24,7 +24,7 @@ import json
 import os
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from tik_bridge.handlers.base import DccHandler, FrameRanges, remap_path
+from tik_bridge.handlers.base import DccHandler, FrameRanges, remap_path, repathable
 
 __all__ = [
     "NukeHandler",
@@ -352,9 +352,12 @@ class NukeHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point a Read, ReadGeo or Precomp at ``abs_path`` (its other knobs stay); pasted
-        nodes cannot be repathed."""
+        nodes cannot be repathed, nor can a node be pointed at a bundle folder or a range
+        (the session brings those in again)."""
         node = self._node(node)
         if node.Class() not in FILE_READERS or node.knob("file") is None:
+            return False
+        if not repathable(abs_path):
             return False
         node["file"].fromUserText(str(abs_path).replace("\\", "/"))
         return True

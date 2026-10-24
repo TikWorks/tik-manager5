@@ -3022,6 +3022,7 @@ class Session:
                 return ActionResult("update", False, message)
             abs_path = os.path.join(abs_path, *str(pieces[piece]["path"]).split("/"))
         number = int(target.body.get("number", 0))
+        ingestor = info.get("ingestor") or None
         rest = []
         try:
             for node in nodes:
@@ -3029,15 +3030,20 @@ class Session:
                     self.handler.write_input_stamp(node, to, number)
                 else:
                     rest.append(node)
+            loaded = [e["name"] for e in self.ingestors()] if rest and ingestor else []
+            if loaded and ingestor not in loaded:
+                # It came in some other way (a Houdini Tik Import loader): bringing it
+                # in again would fail, so it is not removed.
+                return ActionResult(
+                    "update", False, "Could not move it to v%03d in place." % number
+                )
             for node in rest:
                 self.handler.remove_input(node)
         except Exception as exc:  # the DCC's own error, shown in the hub
             return ActionResult("update", False, str(exc) or type(exc).__name__, error=exc)
         if rest:
             following = follows if follows and to == self._branch_target(record, follows) else None
-            again = self.ingest(
-                to, mode, role, info.get("ingestor") or None, piece=piece, follow=following
-            )
+            again = self.ingest(to, mode, role, ingestor, piece=piece, follow=following)
             if not again.ok:
                 return ActionResult(
                     "update",

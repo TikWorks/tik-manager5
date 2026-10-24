@@ -65,6 +65,10 @@ def test_inventory_methods_on_loader_nodes(hou, tmp_path):
     v2 = tmp_path / "hero_v002.abc"
     assert handler.replace_input(sop, str(v2)) is True
     assert hou.nodes[sop].parm("fileName").unexpandedString() == "$JOB/hero_v002.abc"
+    # A bundle's folder or a TM4 range is not one file: the session brings it in again.
+    assert handler.replace_input(sop, str(tmp_path)) is False
+    assert handler.replace_input(sop, str(tmp_path / "cam.1001-1100#.bgeo.sc")) is False
+    assert hou.nodes[sop].parm("fileName").unexpandedString() == "$JOB/hero_v002.abc"
     merged = handler.ingest(str(tmp_path / "fx.hip"), "pv-2", 1)
     assert handler.replace_input(merged[0], str(v2)) is False
 
@@ -396,6 +400,65 @@ def test_scene_refresh_and_inventory_update(hou, published):
     assert live.parm("tik_number").eval() == 1
     assert live.parm(STAMP_ID_PARM).eval() == v1.id
     assert HoudiniHandler().replace_input(live.path(), "/elsewhere/x.abc") is False
+
+
+def test_inventory_update_keeps_a_loader_following_the_live_folder(hou, published, monkeypatch):
+    # With Stable paths on, the inventory hands a LIVE loader the LIVE folder's file: the
+    # loader re-resolves in place (no remove, no re-ingest through a plugin it is not).
+    from tik_manager5.engine import stable_paths as sp
+
+    engine, pid = published["engine"], published["publish_id"]
+    v1, v2 = published["versions"]
+    engine.set_setting("publish", "stable_paths", "live")
+    engine.publishing.refresh_stable_paths(pid)
+    geo_object(hou, "geo1")
+    live = loader(hou, "/obj/geo1/live", tik_publish_id=pid)
+    assert loaders.update(live) == ""
+    held = sp.read_stable(engine.publishing.stable_dir(pid), "live")["elements"]["alembic"]
+    in_live = str(Path(engine.publishing.stable_dir(pid)) / "LIVE" / held["path"])
+    assert HoudiniHandler().replace_input(live.path(), in_live) is True
+    assert live.parm("tik_follow").eval() == "live"
+    assert live.parm(STAMP_ID_PARM).eval() == v2.id
+
+    # The same through the session, from a stale v001 stamp.
+    handler = HoudiniHandler()
+    handler.write_input_stamp(live.path(), v1.id, 1)
+    result = Session(engine, handler).update_input(v1.id)
+    assert result.ok, result.message
+    assert live.path() in hou.nodes
+    assert live.parm("tik_follow").eval() == "live"
+    assert live.parm(STAMP_ID_PARM).eval() == v2.id
+
+    # A loader that cannot move in place is never removed: no ingestor brings it back.
+    monkeypatch.setattr(loaders, "retarget", lambda node, abs_path: False)
+    handler.write_input_stamp(live.path(), v1.id, 1)
+    result = Session(engine, handler).update_input(v1.id)
+    assert not result.ok and "in place" in result.message
+    assert live.path() in hou.nodes
+
+
+def test_loader_reads_this_machines_local_copy(hou, published, tmp_path):
+    pid = published["publish_id"]
+    v1, v2 = published["versions"]
+    engine = loaders.engine_for(str(published["engine"].project_root))
+    local = tmp_path / "local"
+    engine.ctx.locator = lambda record, rel: local / rel
+    geo_object(hou, "geo1")
+    node = loader(hou, "/obj/geo1/live", tik_publish_id=pid)
+    v2_rel = v2.body["elements"][0]["path"]
+    assert loaders.resolve(node)[2] == str(local / v2_rel)
+    assert loaders.update(node) == ""
+    assert node.parm("tik_abc_file").eval() == str(local / v2_rel)
+
+    # The inventory passes the local copy's path (session._element): it pins v001.
+    v1_rel = v1.body["elements"][0]["path"]
+    assert HoudiniHandler().replace_input(node.path(), str(local / v1_rel)) is True
+    assert node.parm("tik_follow").eval() == "pinned"
+    assert node.parm("tik_number").eval() == 1
+    # The share's path still names a version too.
+    node.parm("tik_follow").set("live")
+    assert HoudiniHandler().replace_input(node.path(), str(engine.ctx.abs_path(v1_rel))) is True
+    assert node.parm(STAMP_ID_PARM).eval() == v1.id
 
 
 def count_refreshes(monkeypatch):

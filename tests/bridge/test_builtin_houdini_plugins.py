@@ -149,6 +149,33 @@ def test_objects_setting_picks_by_pattern(registry, hou, tmp_path):
         plugin.extract(out, context)
 
 
+def test_objects_pattern_never_picks_the_sops_inside_an_object(registry, hou, tmp_path):
+    geo_object(hou, "hero")
+    Node(hou, "/obj/hero/file1", "file")
+    Node(hou, "/obj/hero/OUT", "null")
+    Node(hou, "/obj/rig", "subnet")
+    Node(hou, "/obj/rig/hero_prop", "geo")
+    Node(hou, "/obj/rig/hero_prop/OUT", "null")
+    settings = registry.get("extractor", "alembic", "houdini").plugin().default_settings()
+    settings["objects"] = "/obj/hero* /obj/rig/hero*"
+    plugin, context, out = make(registry, "extractor", "alembic", tmp_path, settings=settings)
+    plugin.extract(out, context)
+    merge = hou.last_parms["/obj/__tik_export_alembic/object_merge1"]
+    assert [merge[f"objpath{i}"] for i in range(1, merge["numobj"] + 1)] == [
+        "/obj/hero",
+        "/obj/rig/hero_prop",
+    ]
+    settings["objects"] = "OUT"  # a bare name matches objects, not SOPs
+    plugin, context, out = make(registry, "extractor", "alembic", tmp_path, settings=settings)
+    with pytest.raises(PluginFailure, match="No object matches"):
+        plugin.extract(out, context)
+    settings = registry.get("extractor", "stl", "houdini").plugin().default_settings()
+    settings["objects"] = "/obj/hero*"
+    plugin, context, out = make(registry, "extractor", "stl", tmp_path, settings=settings)
+    (element,) = plugin.extract(out, context)
+    assert sorted(p.name for p in element.path.iterdir()) == ["hero.stl"]
+
+
 def test_nothing_to_export_skips(registry, hou, tmp_path):
     plugin, context, out = make(registry, "extractor", "usd", tmp_path)
     with pytest.raises(PluginSkipped, match="no displayed geometry"):

@@ -193,7 +193,8 @@ def resolve(node, refresh: bool = True) -> Tuple[Any, Mapping[str, Any], str]:
             "Nothing is promoted yet." if via == "promoted" else "The publish has no versions."
         )
     entry = _entry(record, str(_value(node, "tik_element") or ""))
-    abs_path = os.path.abspath(str(engine.ctx.abs_path(entry.get("path"))))
+    # This machine's fresh local copy when it holds one (decision 0014), else the share.
+    abs_path = os.path.abspath(str(engine.ctx.file_path(record, str(entry.get("path") or ""))))
     sequence = entry.get("sequence")
     if isinstance(sequence, Mapping) and sequence.get("first_file"):
         abs_path = os.path.join(abs_path, *str(sequence["first_file"]).split("/"))
@@ -315,22 +316,43 @@ def pick(kwargs) -> Optional[str]:
     return choices[picked[0]]
 
 
+def _under(path: str, folder: str) -> bool:
+    """``path`` is ``folder`` or inside it (both normcased absolute paths)."""
+    return path == folder or path.startswith(folder + os.sep)
+
+
 def retarget(node, abs_path: str) -> bool:
     """Make the loader read the version whose element is ``abs_path`` (the scene
     inventory's Update). A version that is not the one it follows pins it."""
+    from tik_manager5.engine import stable_paths as sp
+
     try:
         engine = engine_for(project_root(node))
         publish_id = str(_value(node, "tik_publish_id") or "")
         wanted = os.path.normcase(os.path.abspath(abs_path))
         role = str(_value(node, "tik_element") or "")
         current, _entry_found, _path = resolve(node)
+        follow = str(_value(node, "tik_follow") or "live")
+        if follow in sp.BRANCH_FOLDERS:
+            # The inventory hands a LIVE or PROMOTED loader its branch folder only when
+            # the version wanted is the one that branch holds: it re-resolves to it.
+            branch = os.path.join(
+                str(engine.publishing.stable_dir(publish_id)), sp.BRANCH_FOLDERS[follow]
+            )
+            if _under(wanted, os.path.normcase(os.path.abspath(branch))):
+                return not update(node, refresh=False)  # resolve() above refreshed
         for record in engine.index.publish_versions(publish_id, include_deleted=True):
             try:
                 entry = _entry(record, role)
             except LookupError:  # this version has no such element: not the one wanted
                 continue
-            found = os.path.normcase(os.path.abspath(str(engine.ctx.abs_path(entry.get("path")))))
-            if wanted in (found, os.path.dirname(found)) or wanted.startswith(found + os.sep):
+            rel = str(entry.get("path") or "")
+            # The local copy (decision 0014) or the share: either names this version.
+            found = [
+                os.path.normcase(os.path.abspath(str(path)))
+                for path in (engine.ctx.file_path(record, rel), engine.ctx.abs_path(rel))
+            ]
+            if any(wanted == os.path.dirname(f) or _under(wanted, f) for f in found):
                 if record.id != current.id:
                     _set(node, "tik_follow", "pinned")
                     _set(node, "tik_number", int(record.body.get("number", 0)))

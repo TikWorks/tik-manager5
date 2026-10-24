@@ -277,12 +277,48 @@ def test_inventory_methods(nuke, tmp_path):
     assert nuke.toNode(read)["file"].value().endswith("v2/plate.####.exr")
     blur = Node(nuke, "Blur", "Blur1")
     assert handler.replace_input(blur, "/x") is False
+    # A bundle's folder or a TM4 range is not one file: the session brings it in again.
+    assert handler.replace_input(read, str(tmp_path)) is False
+    assert handler.replace_input(read, str(tmp_path / "cam.1001-1100#.jpg")) is False
+    assert nuke.toNode(read)["file"].value().endswith("v2/plate.####.exr")
     handler.select_nodes([read])
     assert nuke.toNode(read).selected
     handler.remove_input(read)
     assert nuke.toNode(read) is None
     with pytest.raises(LookupError):
         handler.remove_input("Nothing1")
+
+
+def test_inventory_update_brings_a_render_bundle_in_again(nuke, project):
+    from tik_manager5.plugins import ExtractedElement
+
+    engine = project["engine"]
+    session = Session(engine, NukeHandler())
+    made = session.new_work(project["category"].id, "comp", "comp")
+    assert made.ok, made.message
+    versions = []
+    for number in (1, 2):
+
+        def extract(directory, number=number):
+            bundle = directory / "render"
+            bundle.mkdir()
+            for frame in (1, 2):
+                (bundle / f"Write1.{frame:04d}.exr").write_text(f"v{number}")
+            (bundle / "Write2.0001.jpg").write_text(f"v{number}")
+            return [ExtractedElement("render", bundle)]
+
+        versions.append(engine.publish(made.work_version.id, extract, "render"))
+    v1, v2 = versions
+    result = session.ingest(v1.id, "import", element="render")
+    assert result.ok, result.message
+    assert len(stamped(nuke)) == 2
+
+    result = session.update_input(v1.id)
+    assert result.ok, result.message
+    reads = sorted(n["file"].value() for n in nuke.all_nodes if n.node_class == "Read")
+    assert [r.rsplit("/", 1)[-1] for r in reads] == ["Write1.####.exr", "Write2.####.jpg"]
+    assert all("/v002/" in r for r in reads), reads
+    assert set(stamped(nuke).values()) == {v2.id}
 
 
 def test_project_directory_follows_the_script(nuke, project):
