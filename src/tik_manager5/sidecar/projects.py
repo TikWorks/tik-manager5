@@ -259,8 +259,8 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     store = api.store_factory(root, actor)
     engine = Engine(store, root, principal, AllowAllPolicy() if api.trusted else None)
     if not api.trusted:
-        requested = p["principal"]
-        api.resolve_identity(engine, parse_principal(requested).id if requested else None)
+        requested = parse_principal(p["principal"])
+        api.resolve_identity(engine, requested.id if requested is not None else api.requested)
     settings = {} if template is None else {"template": {"id": template.id, "name": template.name}}
     project = engine.create_project(check.name, settings, personal=bool(p["personal"]))
     structure = []
@@ -585,7 +585,7 @@ def _tm4_import(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
         def resolve():
             engine = Engine(store, root, principal)
-            api.resolve_identity(engine, requested.id if requested is not None else None)
+            api.resolve_identity(engine, requested.id if requested is not None else api.requested)
             return engine.store, engine.principal.id
 
     with api.jobs_lock:

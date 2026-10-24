@@ -94,7 +94,8 @@ def test_policy_and_startup_principal_are_only_requests(login, tmp_path):
     root.mkdir()
     api = SidecarApi(host="ws1", requested="anil")
     rpc = Dispatcher(api)
-    rpc.call("project.create", {"parent_folder": str(tmp_path), "name": "show"})
+    created = rpc.call("project.create", {"parent_folder": str(tmp_path), "name": "show"})
+    assert created["project"]["created_by"] == "anil"  # as project.open below
     with pytest.raises(PermissionDenied, match="access mode"):
         rpc.call("project.open", {"project_root": str(root), "policy": "grants"})
     # No studio, open mode: the request is honoured, and says so.

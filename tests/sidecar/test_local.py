@@ -214,3 +214,66 @@ def test_latest_reachable_locates_each_version_once(api, opened, monkeypatch):
         (7, "elsewhere", "ws2")
     ]
     assert located == [record.id]
+
+
+def test_the_transfer_worker_writes_as_the_resolved_identity(backend, monkeypatch, tmp_path):
+    """The worker's records carry meta.identity as the project's do (decision 0013), and
+    its AccessPolicy reads its own engine, not the project's."""
+    from tests.engine.conftest import FakeSceneHandler
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+    from tik_manager5.sidecar.local import _transfers
+    from tik_manager5.store.memory import MemoryStore
+
+    monkeypatch.setattr(identity_module, "os_login", lambda: "arda")
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    api = SidecarApi(
+        store_factory=lambda root, actor: MemoryStore(actor, backend), host="ws1", requested="anil"
+    )
+    rpc = Dispatcher(api)
+    handle = rpc.call("project.open", {"project_root": str(tmp_path)})["handle"]
+    project = api.project(handle)
+    engine = project.engine
+    assert engine.identity.source == "requested"  # no studio, open mode: honoured
+    project_id = rpc.call("create.project", {"handle": handle, "name": "Demo"})["id"]
+    task = rpc.call(
+        "create.task",
+        {"handle": handle, "parent_id": project_id, "name": "anim", "categories": ["Animation"]},
+    )
+    (category,) = rpc.call(
+        "records.children", {"handle": handle, "parent_id": task["id"], "kind": "category"}
+    )["records"]
+    work = rpc.call(
+        "create.work",
+        {"handle": handle, "category_id": category["id"], "name": "main", "dcc": "maya"},
+    )
+    rpc.call(
+        "settings.apply",
+        {
+            "handle": handle,
+            "changes": [
+                {
+                    "scope": "project",
+                    "section": "localization",
+                    "key": "policy",
+                    "value": "required",
+                }
+            ],
+        },
+    )
+    engine.local.forget_settings()
+    version = engine.new_work_version(work["id"], FakeSceneHandler(content="one"))
+    (job,) = rpc.call("local.queue", {"handle": handle, "record_ids": [version.id]})["jobs"]
+    worker = _transfers(api, project)
+    worker.thread.join()
+    state = {j["id"]: j for j in rpc.call("local.jobs", {"handle": handle})["jobs"]}
+    assert state[job["id"]]["state"] == "done"
+    reader = MemoryStore("reader@ws1", backend)
+    (storage,) = [
+        r
+        for r in reader.iter_records("annotation")
+        if r.parent_id == version.id and r.body.get("field") == "storage"
+    ]
+    assert storage.meta["identity"] == engine.identity.meta()
+    own = worker.engine()
+    assert own.ctx.policy is not engine.ctx.policy and own.ctx.policy.engine is own

@@ -37,7 +37,7 @@ then use `python -m tik_manager5.sidecar`.)
 | `--runtime-dir` | per-user (below) | Where the discovery file goes. |
 | `--idle-timeout` | `0` (never) | Exit after this many seconds with no request in flight and none received. |
 | `--parent-stdin` | off | Exit when stdin reaches end of file. The hub launches with a stdin pipe and never writes to it; when the hub dies the OS closes the pipe and the sidecar exits. |
-| `--principal` | none | Who to act as when `project.open` names no one: only a request, honoured in access mode `open` or for a service person (below). Without it, who acts comes from the OS login (`access.whoami`). |
+| `--principal` | none | Who to act as when `project.open`, `project.create` or `tm4.import` names no one: only a request, honoured in access mode `open` or for a service person (below). Without it, who acts comes from the OS login (`access.whoami`). |
 | `--service` | off | A service (the farm): when its login is a studio `service` person it may act for others; records carry `meta.identity`. |
 | `--test-mode` | off | Tests only: `--principal`, RPC `principal` and `policy` are trusted as given. |
 | `--max-body` | `1048576` | Largest accepted request body in bytes. |

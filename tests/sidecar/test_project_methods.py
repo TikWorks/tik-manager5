@@ -241,6 +241,16 @@ def test_import_in_an_untrusted_sidecar_takes_the_principal_only_as_a_request(tm
     assert all(r.meta["identity"]["source"] == "requested" for r in records)
 
 
+def test_import_with_no_principal_acts_as_the_sidecars_request(tm4):
+    # --principal on the sidecar: the import resolves who acts as project.open does.
+    rpc = Dispatcher(SidecarApi(host="ws1", requested="mallory"))
+    status = wait_for(rpc, rpc.call("tm4.import", {"tm4_path": str(tm4)})["job"])
+    assert status["state"] == "done", status
+    records = _imported_records(tm4)
+    assert records  # created_by stays the TM4 author; meta.identity says who imported
+    assert all(r.meta["identity"]["source"] == "requested" for r in records)
+
+
 def test_import_in_an_untrusted_sidecar_refuses_a_principal_outside_open_mode(tm4, monkeypatch):
     monkeypatch.setattr("tik_manager5.engine.access.mode_for", lambda engine: "guardrails")
     rpc = Dispatcher(SidecarApi(host="ws1"))

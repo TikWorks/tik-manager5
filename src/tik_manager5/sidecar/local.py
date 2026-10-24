@@ -410,12 +410,16 @@ class _Transfers:
         if self._engine is None:
             from tik_manager5.engine import Engine
             from tik_manager5.engine.auth import GrantPolicy
+            from tik_manager5.engine.grants import AccessPolicy
+            from tik_manager5.engine.identity import adopt
 
             main = self.project.engine
             store = self.api.store_factory(self.project.project_root, self.project.actor)
             policy = main.ctx.policy
             if isinstance(policy, GrantPolicy):
                 policy = GrantPolicy(store)
+            elif isinstance(policy, AccessPolicy):
+                policy = AccessPolicy()  # bound to the worker's engine, not the project's
             self._engine = Engine(
                 store,
                 self.project.project_root,
@@ -424,6 +428,10 @@ class _Transfers:
                 host=main.ctx.host,
                 local_files=main.local.folder,
             )
+            if main.identity is not None:
+                # Same person, same evidence: records carry meta.identity when the
+                # project's engine stamps them (decision 0013).
+                adopt(self._engine, main.identity)
             self._engine.local.queue_clock = main.local.queue_clock
         return self._engine
 
