@@ -18,17 +18,26 @@ def missing():
     from tik_bridge.handlers.max import _source_of
 
     rt = _max.rt()
+    # Many nodes share one file (every object of an XRef'd .max, every shape of an
+    # Alembic import, a bitmap reused across materials): stat each path once per call.
+    gone = {}
+
+    def is_gone(path):
+        if path not in gone:
+            gone[path] = not os.path.exists(path)
+        return gone[path]
+
     for texture in rt.getClassInstances(rt.BitmapTexture):
         path = str(texture.filename or "")
-        if path and not os.path.exists(path):
+        if path and is_gone(path):
             yield path, ""
     for index in range(1, int(rt.xrefs.getXRefFileCount()) + 1):
         path = str(rt.xrefs.getXRefFile(index).filename or "")
-        if path and not os.path.exists(path):
+        if path and is_gone(path):
             yield path, ""
     for node in list(rt.objects):
         path = _source_of(node.baseObject)
-        if path and not os.path.exists(path):
+        if path and is_gone(path):
             yield path, node.name
 
 

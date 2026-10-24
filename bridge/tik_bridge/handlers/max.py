@@ -394,8 +394,12 @@ class MaxHandler(DccHandler):
         rt = _rt()
         rt.clearSelection()
         found = []
+        seen = set()
         for node in nodes:
-            found.extend(n for n in _descendants(node) if n not in found)
+            for n in _descendants(node):
+                if n.handle not in seen:
+                    seen.add(n.handle)
+                    found.append(n)
         if found:
             rt.select(found)
 

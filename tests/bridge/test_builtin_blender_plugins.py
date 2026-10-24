@@ -258,6 +258,21 @@ def test_runner_publishes_every_extract(registry, bpy, tmp_path):
     }, [o.message for o in outcomes]
 
 
+def test_export_objects_keeps_first_seen_order_once_and_in_the_layer(bpy):
+    from tik_bridge.plugins.blender import _blender
+
+    props = make_collection("props")
+    bpy.context.scene.collection.children.link(props)
+    cup = add_object(bpy, "cup", collection=props)
+    plate = add_object(bpy, "plate", collection=props)
+    plate_b = add_object(bpy, "plate_b")
+    stray = Object("plate_stray")  # in bpy.data, not in the view layer
+    bpy.data.objects.append(stray)
+    bpy.data.collections.append(props)
+    assert _blender.export_objects({"objects": "props plate*"}) == [cup, plate, plate_b]
+    assert _blender.export_objects({"objects": "plate* props"}) == [cup, plate, plate_b]
+
+
 # -- validators ------------------------------------------------------------------------------
 
 
@@ -307,6 +322,28 @@ def test_missing_files(registry, bpy, tmp_path):
     assert not result.passed
     assert result.message == "2 files are missing: gone.png, cache.abc"
     assert result.items == ("pCube1", "pCube2")
+
+
+def test_missing_files_walks_a_shared_material_once(registry, bpy, tmp_path):
+    BlenderHandler().save_as(str(tmp_path / "shot.blend"))
+    gone = ID("gone", filepath="/nowhere/gone.png", source="FILE", packed_file=None)
+    bpy.data.images.append(gone)
+    reads = []
+
+    class Material(ID):
+        @property
+        def node_tree(self):
+            reads.append(self.name)
+            return types.SimpleNamespace(nodes=[types.SimpleNamespace(image=self.image)])
+
+    shared = Material("shared", image=gone)
+    clean = Material("clean", image=None)
+    for name, material in (("a", shared), ("b", clean), ("c", shared), ("d", shared)):
+        slots = [types.SimpleNamespace(material=None), types.SimpleNamespace(material=material)]
+        add_object(bpy, name, material_slots=slots)
+    result = check(registry, "missing_files", tmp_path)
+    assert result.items == ("a", "c", "d")
+    assert sorted(reads) == ["clean", "shared"]
 
 
 # -- ingest and the scene inventory -----------------------------------------------------------

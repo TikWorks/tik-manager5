@@ -512,8 +512,12 @@ class BlenderHandler(DccHandler):
 
     def select_nodes(self, nodes) -> None:
         objects = []
+        seen = set()
         for node in nodes:
-            objects.extend(o for o in self.input_objects(node) if o not in objects)
+            for o in self.input_objects(node):
+                if o not in seen:
+                    seen.add(o)
+                    objects.append(o)
         select_objects(objects)
 
     def remove_input(self, node) -> None:

@@ -181,6 +181,8 @@ def test_ingest_stamps_and_inventory(rt, tmp_path):
 
     handler.select_nodes([merged])
     assert [n.name for n in rt.selection] == ["set_root", "chair", "cache", "prop"]
+    handler.select_nodes([merged, rt.getNodeByName("chair"), merged])  # each node once
+    assert [n.name for n in rt.selection] == ["set_root", "chair", "cache", "prop"]
     handler.remove_input(merged)
     assert rt.getNodeByName("chair") is None and rt.selection == []
 
@@ -371,7 +373,7 @@ def check(registry, name, tmp_path, **fields):
     return plugin.run(context)
 
 
-def test_validators(registry, rt, tmp_path):
+def test_validators(registry, rt, tmp_path, monkeypatch):
     result = check(registry, "fps", tmp_path, metadata={"fps": 24})
     assert result.message == "The scene runs at 30 fps; the metadata says 24."
     assert result.fix().passed and rt.frameRate == 24
@@ -394,6 +396,17 @@ def test_validators(registry, rt, tmp_path):
     result = check(registry, "missing_files", tmp_path)
     assert result.message == "2 files are missing: gone.png, gone.abc"
     assert result.items == ("cache",)
+
+    # Every object of an XRef'd .max or Alembic import shares one file: stat it once.
+    rt.textures.append(type("Texture", (), {"filename": str(tmp_path / "gone.png")})())
+    rt.add("cache2", base=Base("AlembicObject", source=str(tmp_path / "gone.abc")))
+    stats = []
+    exists = os.path.exists
+    monkeypatch.setattr(os.path, "exists", lambda p: stats.append(p) or exists(p))
+    result = check(registry, "missing_files", tmp_path)
+    assert result.message == "2 files are missing: gone.png, gone.abc"
+    assert result.items == ("cache", "cache2")
+    assert sorted(stats) == sorted({str(tmp_path / "gone.png"), str(tmp_path / "gone.abc")})
 
 
 def test_ingestors(registry, rt, tmp_path):

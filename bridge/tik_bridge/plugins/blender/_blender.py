@@ -119,15 +119,25 @@ def export_objects(values: Mapping[str, Any]) -> List[Any]:
     in_layer = _layer_objects()
     if patterns:
         picked: List[Any] = []
+        seen = set()
 
         def matches(name: str) -> bool:
             return any(fnmatch.fnmatchcase(name, p) for p in patterns)
 
+        def add(o: Any) -> None:
+            if o not in seen:
+                seen.add(o)
+                picked.append(o)
+
         for collection in data.collections:
             if matches(collection.name):
-                picked.extend(o for o in collection.all_objects if o not in picked)
-        picked.extend(o for o in data.objects if matches(o.name) and o not in picked)
-        picked = [o for o in picked if o in in_layer]
+                for o in collection.all_objects:
+                    add(o)
+        for o in data.objects:
+            if matches(o.name):
+                add(o)
+        layer_set = set(in_layer)
+        picked = [o for o in picked if o in layer_set]
         if not picked:
             raise PluginFailure(
                 "No object or collection in the view layer matches %s." % (" ".join(patterns))
