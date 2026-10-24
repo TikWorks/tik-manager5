@@ -56,6 +56,27 @@ def test_init_binds_and_show_says_why(tmp_path, capsys):
     assert code == 1 and "not a studio" in err
 
 
+def test_init_founds_the_studio_as_the_login_not_tik_user(tmp_path, capsys, monkeypatch):
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.engine.identity import login_principal
+    from tik_manager5.engine.people import People
+    from tik_manager5.engine.settings import Studio
+
+    monkeypatch.setattr(identity_module, "os_login", lambda: "arda")
+    monkeypatch.setenv("TIK_USER", "Someone")
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    code, _, err = _run(capsys, "studio", "init", folder, "--name", "Studio X")
+    assert code == 0, err
+    people = People(Studio(folder, login_principal("arda"), max_age=0))
+    founder = people.by_login("arda")
+    assert founder is not None
+    assert [p for p in people.list() if not p.logins] == []
+    monkeypatch.delenv("TIK_USER")
+    code, _, err = _run(capsys, "studio", "rename", folder, "Studio Y")
+    assert code == 0, err
+
+
 def test_rename_honours_tik_user_only_in_open_mode(tmp_path, capsys, monkeypatch):
     from tik_manager5.engine import identity as identity_module
 

@@ -23,7 +23,7 @@ from pathlib import Path
 from tik_manager5.commands._common import CommandError, cli_principal
 from tik_manager5.core.errors import PermissionDenied, TikError
 from tik_manager5.engine import METADATA_DIR
-from tik_manager5.engine.identity import host_name
+from tik_manager5.engine.identity import host_name, login_principal
 from tik_manager5.engine.settings import Studio, short_uid, studio_folder
 from tik_manager5.engine.studios import KnownStudios
 
@@ -40,7 +40,6 @@ def register(subparsers) -> None:
     init = sub.add_parser("init", help="make a folder a studio")
     init.add_argument("folder", help="the studio folder (it must exist)")
     init.add_argument("--name", required=True, help="the studio's name, such as 'Studio X'")
-    init.add_argument("--user", help=argparse.SUPPRESS)
     init.set_defaults(func=run_init)
 
     show = sub.add_parser("show", help="the studio's uid, name and state")
@@ -182,7 +181,9 @@ def _print_status(status: dict, as_json: bool = False) -> None:
 
 def run_init(args: argparse.Namespace) -> int:
     try:
-        studio = Studio.init(args.folder, args.name, cli_principal(args.user), host=host_name())
+        # The founder is the login running init, never TIK_USER: an owner no login is
+        # bound to could not act in the new (guardrails mode) studio.
+        studio = Studio.init(args.folder, args.name, login_principal(), host=host_name())
         KnownStudios.load().remember(studio)
     except (TikError, ValueError) as exc:
         raise CommandError(str(exc)) from None
@@ -245,7 +246,7 @@ def run_rename(args: argparse.Namespace) -> int:
 
 def run_recover_owner(args: argparse.Namespace) -> int:
     from tik_manager5.engine.grants import Grants
-    from tik_manager5.engine.identity import login_principal, os_login
+    from tik_manager5.engine.identity import os_login
     from tik_manager5.engine.people import People
 
     studio = Studio(args.folder, login_principal(), host=host_name(), max_age=0)
@@ -366,7 +367,6 @@ def run_approve_plugins(args: argparse.Namespace) -> int:
 
 def run_import_tm4(args: argparse.Namespace) -> int:
     from tik_manager5.engine import tm4_commons
-    from tik_manager5.engine.identity import login_principal
 
     commons = Path(args.commons)
     if not commons.is_dir():
