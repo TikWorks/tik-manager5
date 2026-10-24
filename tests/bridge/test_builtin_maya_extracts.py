@@ -169,6 +169,8 @@ class FakeCmds:
         if kwargs.get("selection"):
             return list(self.selection)
         if kwargs.get("type") == "mesh":
+            if kwargs.get("noIntermediate"):
+                return [m for m, (_, middle) in self.meshes.items() if not middle]
             return list(self.meshes)
         if kwargs.get("type") == "camera":
             return list(self.cameras)
@@ -702,6 +704,19 @@ def test_stl_file_stem_ignores_case():
     assert file_stem("|x|body", {"Body": {}}) == "body_1"
     assert file_stem("|a|X", {"x": {}, "X_1": {}}) == "X_2"
     assert file_stem("|a|ns:Body", {}) == "ns_Body"
+
+
+def test_stl_file_stem_with_kept_casefolded_set_names_the_same():
+    from tik_bridge.plugins.maya.extract.stl import file_stem
+
+    nodes = ["|a|Body", "|b|body", "|c|BODY_1", "|d|body_1", "|e|BODY"]
+    old, new, lowered = {}, {}, set()
+    for node in nodes:
+        old[file_stem(node, old)] = {}
+        stem = file_stem(node, new, lowered)
+        new[stem] = {}
+        lowered.add(stem.casefold())
+    assert list(new) == list(old) == ["Body", "body_1", "BODY_1_1", "body_1_2", "BODY_2"]
 
 
 def test_stl_without_meshes_skips(registry, maya, tmp_path):

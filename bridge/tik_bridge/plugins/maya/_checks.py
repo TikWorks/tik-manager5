@@ -41,7 +41,12 @@ def startup_nodes() -> set:
 
 def own(nodes: Iterable[str]) -> List[str]:
     """``nodes`` without referenced and startup nodes, order kept."""
-    skip = referenced() | startup_nodes()
+    nodes = list(nodes)
+    if not nodes:
+        return []  # ls([]) with flags can list the whole scene
+    # Filter the candidates only, not every node of every reference (this runs after
+    # every save, and referenced rigs hold far more nodes than the candidates).
+    skip = set(cmds().ls(nodes, referencedNodes=True, long=True) or []) | startup_nodes()
     return [n for n in nodes if n not in skip]
 
 

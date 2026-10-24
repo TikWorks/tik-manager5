@@ -14,7 +14,7 @@ Python 3.9 syntax: this runs inside Maya.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 from tik_bridge.plugins.maya import _extract, _maya
 from tik_manager5.plugins.api import ExtractedElement, Extractor, PluginContext, PluginSkipped
@@ -44,9 +44,10 @@ class Stl(Extractor):
         folder = _extract.output_folder(self, output_dir, context)
         cmds = _maya.cmds()
         bundle: Dict[str, Dict[str, Any]] = {}
+        lowered: Set[str] = set()  # bundle's stems casefolded, kept beside it
         with _maya.keep_selection():
             for transform in transforms:
-                stem = file_stem(transform, bundle)
+                stem = file_stem(transform, bundle, lowered)
                 target = folder / (stem + ".stl")
                 cmds.select(transform, replace=True)
                 try:
@@ -60,14 +61,18 @@ class Stl(Extractor):
                 except RuntimeError as exc:
                     raise _extract.failure(self.label, exc) from exc
                 bundle[stem] = {"extension": ".stl", "path": target.name, "sequential": False}
+                lowered.add(stem.casefold())
         return [self.element(folder, bundled=True, bundle_info=bundle)]
 
 
-def file_stem(node: str, taken) -> str:
+def file_stem(node: str, taken, lowered: Optional[Set[str]] = None) -> str:
     """The node's short name (namespaces as ``_``), numbered when ``taken`` has it, ignoring
-    case: publish folders on Windows, macOS and most NAS shares are case-insensitive."""
+    case: publish folders on Windows, macOS and most NAS shares are case-insensitive.
+    ``lowered`` is ``taken`` casefolded, when the caller keeps it (one mesh after another
+    would otherwise casefold the whole bundle each time)."""
     base = node.split("|")[-1].replace(":", "_")
-    lowered = {key.casefold() for key in taken}
+    if lowered is None:
+        lowered = {key.casefold() for key in taken}
     stem, counter = base, 0
     while stem.casefold() in lowered:
         counter += 1

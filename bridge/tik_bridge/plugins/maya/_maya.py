@@ -77,9 +77,8 @@ def unique_name(name: str) -> str:
 
 def meshes() -> List[str]:
     """Every mesh shape in the scene, intermediate shapes left out."""
-    c = cmds()
-    found = c.ls(type="mesh", long=True)
-    return [m for m in found or [] if not c.getAttr(m + ".intermediateObject")]
+    # noIntermediate in the one ls call, not a getAttr per mesh.
+    return list(cmds().ls(type="mesh", long=True, noIntermediate=True) or [])
 
 
 def transform_of(shape: str) -> str:

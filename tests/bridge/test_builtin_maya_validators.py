@@ -38,6 +38,7 @@ class FakeCmds(types.ModuleType):
         super().__init__("maya.cmds")
         self.types = {}  # long name -> node type
         self.intermediate = set()  # long names of intermediate (deformer input) shapes
+        self.referenced = set()  # long names of nodes that come from a reference
         self.selected = []
         self.deleted = []
 
@@ -45,7 +46,14 @@ class FakeCmds(types.ModuleType):
         self.types[path] = kind
 
     def ls(self, *args, **kwargs):
-        if kwargs.get("referencedNodes") or kwargs.get("defaultNodes") or kwargs.get("selection"):
+        if kwargs.get("referencedNodes"):
+            if args and args[0] == []:
+                raise AssertionError("ls([]) with flags lists the whole scene")
+            if not args:  # every node of every reference
+                return sorted(self.referenced)
+            wanted = args[0] if isinstance(args[0], list) else [args[0]]
+            return [n for n in wanted if n in self.referenced]
+        if kwargs.get("defaultNodes") or kwargs.get("selection"):
             return []
         kind = kwargs.get("type") or kwargs.get("exactType")  # the fake's types are exact
         names = list(self.types)
@@ -195,6 +203,32 @@ def test_empty_groups_read_the_dag_in_one_call_and_count_instanced_children(regi
     _plugin, _ctx, result = _run(registry, "empty_groups")
     assert list(result.items) == ["|grp|inner"]
     assert {"dag": True, "long": True, "allPaths": True} in seen
+
+
+def test_fast_checks_leave_referenced_nodes_out_without_listing_every_reference(registry, maya):
+    maya.add("|grp")  # empty, the artist's
+    maya.add("|rig:grp")  # empty, referenced
+    maya.add("|rig:body")
+    maya.add("|rig:body|wrongShape", "mesh")  # badly named, referenced
+    maya.add("|a")
+    maya.add("|a|dup")
+    maya.add("|rig:b")
+    maya.add("|rig:b|dup")  # clashes, referenced
+    maya.referenced = {"|rig:grp", "|rig:body", "|rig:body|wrongShape", "|rig:b", "|rig:b|dup"}
+    seen = []
+    maya.ls = lambda *args, ls=maya.ls, **kwargs: seen.append((args, kwargs)) or ls(*args, **kwargs)
+    assert list(_run(registry, "empty_groups")[2].items) == ["|grp", "|a|dup"]
+    assert _run(registry, "shape_names")[2].passed
+    assert list(_run(registry, "unique_names")[2].items) == ["|a|dup"]
+    referenced_calls = [args for args, kwargs in seen if kwargs.get("referencedNodes")]
+    assert referenced_calls and all(referenced_calls), "ls(referencedNodes=True) of everything"
+
+
+def test_own_of_nothing_asks_maya_nothing(maya):
+    from tik_bridge.plugins.maya import _checks
+
+    maya.ls = lambda *args, **kwargs: pytest.fail("ls called for no candidates")
+    assert _checks.own([]) == []
 
 
 def test_shape_names_skip_intermediate_shapes_without_a_call_per_shape(registry, maya):
