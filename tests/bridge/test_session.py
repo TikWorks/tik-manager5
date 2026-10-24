@@ -1186,6 +1186,25 @@ def test_the_context_knows_the_latest_version_and_ingest_records_its_source(
     assert source["path"] == str(outside) and len(source["sha256"]) == 64 and source["host"]
 
 
+def test_the_context_reads_only_the_newest_live_version(project, handler):
+    """The context asks the index for the newest live work version instead of listing
+    every version of the work (it runs on every heartbeat); a deleted one is skipped."""
+    engine = project["engine"]
+    session = Session(engine, handler, launcher=lambda args, env: None, hub_finder=lambda: None)
+    first = session.new_work(project["category"].id, "main").work_version
+    second = session.increment_version().work_version
+    third = session.increment_version().work_version
+    engine.delete_version(third.id)
+    session.open_work_version(first.id)
+    asked = []
+    latest = engine.index.latest_work_version
+    engine.index.latest_work_version = lambda work_id: asked.append(work_id) or latest(work_id)
+    ctx = session.context()
+    assert first.parent_id in asked
+    assert ctx.latest_number == 2 and ctx.latest_id == second.id
+    assert ctx.latest_author == second.body["author"] and not ctx.is_latest
+
+
 def test_plugin_settings_stack_with_their_sources_in_the_provenance(wf_session, project):
     """TM5-169: the project's plugins settings, metadata bound by declaration, and the
     artist's edit for this publish, each recorded with where it came from."""

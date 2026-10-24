@@ -646,13 +646,12 @@ class Session:
     def _latest_of(self, work_id: str) -> dict:
         """``latest_number``, ``latest_id`` and ``latest_author`` of a work. Never raises."""
         try:
-            versions = self.engine.index.work_versions(work_id)
+            latest = self.engine.index.latest_work_version(work_id)
         except Exception as exc:
-            LOG.debug("could not list the versions of %s: %s", work_id, exc)
+            LOG.debug("could not read the latest version of %s: %s", work_id, exc)
             return {}
-        if not versions:
+        if latest is None:
             return {}
-        latest = max(versions, key=lambda v: int(v.body.get("number", 0)))
         return {
             "latest_number": int(latest.body.get("number", 0)),
             "latest_id": latest.id,
