@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tik_manager5.engine import Numbering, actor_for
-from tik_manager5.engine.errors import NameCollision, ParentDeleted, WrongKind
+from tik_manager5.engine.errors import BatchRefused, NameCollision, ParentDeleted, WrongKind
 
 from .conftest import ARDA
 
@@ -243,3 +243,19 @@ def test_a_record_sent_back_that_would_loop_again_is_settled_in_a_second_round(
     assert index.parent_of(seq2.id) == sh.id and index.parent_of(sh.id) == seq.id
     assert index.parent_of(seq.id) == project.id
     assert not [c for c in index.conflicted_fields() if c[1] == "parent"]
+
+
+def test_duplicate_refuses_a_subproject_and_task_sharing_a_label_before_writing(engine, tree):
+    # A task renamed to its sibling subproject's label is allowed (folders keep their
+    # creation names), but the copy is made from labels: refuse it before any write.
+    project = tree["project"].id
+    hero = engine.create_subproject(project, "Hero", "asset")
+    engine.create_subproject(hero.id, "props", "asset")
+    rig = engine.create_task(hero.id, "rig", ["Rig"])
+    engine.rename(rig.id, "props")
+    labels = [engine.label(r.id) for r in engine.children(project, "subproject")]
+    count = len(engine.index.records())
+    with pytest.raises(BatchRefused, match="'props'"):
+        engine.duplicate(hero.id, project, "Hero2")
+    assert [engine.label(r.id) for r in engine.children(project, "subproject")] == labels
+    assert len(engine.index.records()) == count

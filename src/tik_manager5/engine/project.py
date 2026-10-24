@@ -378,11 +378,7 @@ class Projects:
         self.ctx.index.refresh()
         task = self._parent(task_id, ("task",))
         self._check_lock(principal, task.id, "assign people")
-        lineage = self.ctx.index.lineage(task.id)
-        assignee = self.ctx.index.find(principal_id)
-        if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
-            if not self._studio_person(principal_id) and not self._login_here(principal_id):
-                raise WrongKind(f"{principal_id} is not a principal of this project")
+        self._check_assignee(task.id, principal_id)
         caps = sorted(set(ASSIGNMENT_CAPABILITIES if capabilities is None else capabilities))
         unknown = set(caps) - CAPABILITIES
         if unknown:
@@ -399,6 +395,15 @@ class Projects:
             "inputs": refs,
         }
         return self.ctx.write(Record.new("assignment", task.id, principal.id, body))
+
+    def _check_assignee(self, task_id: str, principal_id: str) -> None:
+        """Refuse ``principal_id`` unless it is a principal of the task's project, a live
+        studio person or (with no studio) a login."""
+        lineage = self.ctx.index.lineage(task_id)
+        assignee = self.ctx.index.find(principal_id)
+        if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
+            if not self._studio_person(principal_id) and not self._login_here(principal_id):
+                raise WrongKind(f"{principal_id} is not a principal of this project")
 
     def _assigned(self, principal: Principal, task_id: str) -> bool:
         """``principal`` has a live assignment to the task."""

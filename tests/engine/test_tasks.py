@@ -8,7 +8,7 @@ import pytest
 from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.errors import BatchRefused, WrongKind
 from tik_manager5.engine.tasks import assignable_people, assignees, initials_of, task_status
 
 from .conftest import ANIL
@@ -40,6 +40,9 @@ def test_a_project_with_no_studio_assigns_logins_but_not_odd_ids(engine, shot):
     assert [p["id"] for p in assignees(engine)[shot["task"].id]] == ["anil"]
     with pytest.raises(WrongKind):
         engine.assign([shot["task"].id], ["anil@ws1"])  # an actor, never a person
+    with pytest.raises(WrongKind):
+        engine.assign([shot["task"].id], ["mia", "anil@ws1"])  # checked before any write
+    assert [p["id"] for p in assignees(engine)[shot["task"].id]] == ["anil"]
 
 
 def test_a_windows_login_with_its_machine_is_assigned_and_named_without_it(engine, shot):
@@ -94,6 +97,29 @@ def test_the_people_on_a_task_move_it_along_but_only_the_lead_marks_it_done(make
     anil.refresh()
     with pytest.raises(PermissionDenied, match="assign"):
         anil.set_task_status([task.id], "in_progress")  # no longer on it
+
+
+def test_a_status_batch_with_one_refused_task_changes_none_of_them(make_engine, shot):
+    admin = make_engine()
+    project, task = shot["project"], shot["task"]
+    other = admin.create_task(shot["shot"].id, "comp", ["Comp"])
+    third = admin.create_task(shot["shot"].id, "light", ["Light"])
+    admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
+    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
+    admin.assign([task.id], [ANIL.id])
+    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
+    with pytest.raises(PermissionDenied, match="assign"):
+        anil.set_task_status([task.id, other.id], "in_progress")  # not on the other
+    assert task_status(anil.index, task.id) == "not_started"
+    with pytest.raises(BatchRefused) as caught:
+        anil.set_task_status([task.id, other.id, third.id], "in_progress")
+    assert [i for i, _why in caught.value.problems] == [other.id, third.id]
+    admin.assign([other.id], [ANIL.id])
+    admin.set_task_status([other.id], "done")
+    anil.refresh()
+    with pytest.raises(PermissionDenied, match="assign"):
+        anil.set_task_status([task.id, other.id], "review")  # reopening is the lead's
+    assert task_status(anil.index, task.id) == "not_started"
 
 
 def test_the_picker_offers_the_acting_person_first_and_the_logins_seen(make_engine, shot):

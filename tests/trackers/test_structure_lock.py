@@ -8,6 +8,7 @@ import pytest
 from tik_manager5.core.annotations import tracker_field
 from tik_manager5.engine.auth import SYNC_PRINCIPAL
 from tik_manager5.engine.errors import StructureLocked
+from tik_manager5.engine.tasks import assignees
 from tik_manager5.sidecar import errors as codes
 from tik_manager5.sidecar.api import Dispatcher, SidecarApi
 from tik_manager5.trackers import link_project, require_link
@@ -197,3 +198,24 @@ def test_assignments_and_status_on_a_linked_task_are_the_trackers(driven):
         driven.assign([shot.id], ["arda"])
     with pytest.raises(StructureLocked, match="change its status there"):
         driven.set_task_status([shot.id], "in_progress")
+
+
+def test_a_batch_with_a_linked_task_changes_none_of_the_tasks(driven):
+    shot = find(driven, "Shots/SQ010/SH0010")
+    with driven.override_lock("a task Kitsu does not track"):
+        local = driven.create_task(find(driven, "Shots/SQ010").id, "previz")
+        driven.assign([shot.id], ["arda"])
+    driven.assign([local.id], ["arda"])
+    with pytest.raises(StructureLocked, match="change its status there"):
+        driven.set_task_status([local.id, shot.id], "in_progress")
+    with pytest.raises(StructureLocked, match="assign people there"):
+        driven.assign([local.id, shot.id], ["anil"])
+    with pytest.raises(StructureLocked, match="unassign people there"):
+        driven.unassign([local.id, shot.id], ["arda"])
+    with driven.override_lock("a second person on the linked task"):
+        driven.assign([shot.id], ["anil"])
+    with pytest.raises(StructureLocked, match="unassign people there"):
+        driven.unassign([shot.id], ["arda", "anil"])  # one refusal for the one task
+    driven.refresh()
+    assert driven.index.value(local.id, "task_status") is None
+    assert [p["id"] for p in assignees(driven)[local.id]] == ["arda"]

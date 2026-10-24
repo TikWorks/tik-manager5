@@ -99,6 +99,9 @@ class UserSettings:
 
     values: dict[str, dict[str, Any]] = field(default_factory=dict)
     path: Path | None = None
+    #: The file as read. A section, key or value this build does not know (a newer
+    #: build's, sharing the file) stays in it when another key is set or unset.
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: str | os.PathLike[str] | None = None) -> UserSettings:
@@ -119,7 +122,7 @@ class UserSettings:
                     values.setdefault(name, {})[key] = st.check_value(name, key, value, "user")
                 except (st.InvalidSetting, md.InvalidMetadata):
                     continue
-        return cls(values, target)
+        return cls(values, target, data if isinstance(data, dict) else {})
 
     def get(self, section: str, key: str, default: Any = None) -> Any:
         return self.values.get(section, {}).get(key, default)
@@ -128,6 +131,9 @@ class UserSettings:
         """Set and save; returns the checked value."""
         checked = st.check_value(section, key, value, "user")
         self.values.setdefault(section, {})[key] = checked
+        if not isinstance(self.raw.get(section), dict):
+            self.raw[section] = {}
+        self.raw[section][key] = checked
         self.save()
         return checked
 
@@ -140,14 +146,24 @@ class UserSettings:
         keys.pop(key, None)
         if not keys:
             self.values.pop(section, None)
+        raw = self.raw.get(section)
+        if isinstance(raw, dict):
+            raw.pop(key, None)
+            if not raw:
+                self.raw.pop(section, None)
         self.save()
 
     def save(self) -> None:
-        """Write the file (temp file, then rename)."""
+        """Write the file (temp file, then rename): the checked values over what was read,
+        so entries this build does not know are kept."""
+        out = dict(self.raw)
+        for section, keys in self.values.items():
+            raw = out.get(section)
+            out[section] = {**(raw if isinstance(raw, dict) else {}), **keys}
         target = self.path or user_settings_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".tmp")
-        tmp.write_text(json.dumps(self.values, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.write_text(json.dumps(out, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(tmp, target)
 
 

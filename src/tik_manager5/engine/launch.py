@@ -201,11 +201,22 @@ def version_constraint(
     return ""
 
 
-def _expand(text: str, env: Mapping[str, str]) -> str:
+def _env_key(env: Mapping[str, str], name: str, fold_case: bool) -> str:
+    """The key ``name`` is in ``env``: on Windows variable names ignore case (``Path`` is
+    ``PATH``), so an existing key spelled differently is the one meant."""
+    if fold_case and name not in env:
+        upper = name.upper()
+        for key in env:
+            if key.upper() == upper:
+                return key
+    return name
+
+
+def _expand(text: str, env: Mapping[str, str], fold_case: bool = False) -> str:
     """``$NAME`` and ``${NAME}`` from ``env``; an unknown name stays as written."""
 
     def one(match: re.Match) -> str:
-        name = match.group(1) or match.group(2)
+        name = _env_key(env, match.group(1) or match.group(2), fold_case)
         return env[name] if name in env else match.group(0)
 
     return _VARIABLE.sub(one, text)
@@ -220,11 +231,13 @@ def launch_environment(
     plugin_dirs: Sequence[str] = (),
     base: Mapping[str, str] | None = None,
     pathsep: str = os.pathsep,
+    fold_case: bool = os.name == "nt",
 ) -> dict[str, str]:
     """The environment a DCC starts with: ``base`` (this process's), then the project, the
     task, the runtime folder to attach through and the profile's name, then the profile's
     ``env`` (``${TIK_PROJECT_ROOT}``, ``$HOME`` expand) and its ``paths`` ahead of what each
-    variable holds. ``plugin_dirs`` go ahead of ``TIK_PLUGIN_PATH``."""
+    variable holds. ``plugin_dirs`` go ahead of ``TIK_PLUGIN_PATH``. ``fold_case``
+    (Windows): a profile's ``Path`` is the ``PATH`` already there, not a second one."""
     from tik_manager5.plugins.folders import PLUGIN_PATH_ENV
 
     env = dict(os.environ if base is None else base)
@@ -238,15 +251,17 @@ def launch_environment(
     if profile is not None:
         env[PROFILE_ENV] = profile.name
         for name, value in profile.env.items():
-            env[name] = _expand(value, env)
+            env[_env_key(env, name, fold_case)] = _expand(value, env, fold_case)
         for name, folders in profile.paths.items():
-            ahead = [_expand(f, env) for f in folders]
-            current = env.get(name, "")
-            env[name] = pathsep.join(ahead + ([current] if current else []))
+            ahead = [_expand(f, env, fold_case) for f in folders]
+            key = _env_key(env, name, fold_case)
+            current = env.get(key, "")
+            env[key] = pathsep.join(ahead + ([current] if current else []))
     folders = [d for d in plugin_dirs if d and d.strip()]
     if folders:
-        current = env.get(PLUGIN_PATH_ENV, "")
-        env[PLUGIN_PATH_ENV] = pathsep.join(folders + ([current] if current else []))
+        key = _env_key(env, PLUGIN_PATH_ENV, fold_case)
+        current = env.get(key, "")
+        env[key] = pathsep.join(folders + ([current] if current else []))
     return env
 
 

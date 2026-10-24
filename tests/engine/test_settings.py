@@ -93,6 +93,25 @@ def test_user_settings_round_trip_and_drop_bad_values(tmp_path):
     assert studio_folder(UserSettings.load(path)) is None
 
 
+def test_user_settings_keep_what_this_build_does_not_know(tmp_path):
+    # A newer build sharing the file wrote a section, a key and a value this one rejects.
+    path = tmp_path / "settings.json"
+    newer = {
+        "future_section": {"a": 1},
+        "general": {"future_key": True},
+        "viewers": {"usd_viewer": 3},
+    }
+    path.write_text(json.dumps(newer))
+    user = UserSettings.load(path)
+    assert user.values == {} and user.get("general", "future_key") is None
+    user.set("general", "studio_folder", "/mnt/studio")
+    on_disk = json.loads(path.read_text())
+    assert on_disk == {**newer, "general": {"future_key": True, "studio_folder": "/mnt/studio"}}
+    assert UserSettings.load(path).values == {"general": {"studio_folder": "/mnt/studio"}}
+    user.unset("general", "studio_folder")
+    assert json.loads(path.read_text()) == newer
+
+
 def test_studio_folder_falls_back_to_the_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("TIK_STUDIO", str(tmp_path))
     assert studio_folder() == tmp_path
