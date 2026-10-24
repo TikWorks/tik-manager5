@@ -132,6 +132,13 @@ _RECORD_COLUMNS = (
 )
 
 
+def _close_quietly(conn: sqlite3.Connection) -> None:
+    try:
+        conn.close()
+    except sqlite3.Error:  # pragma: no cover - best effort
+        pass
+
+
 @dataclass(frozen=True)
 class RefreshSummary:
     """What one ``refresh()`` or ``rebuild()`` did."""
@@ -216,8 +223,7 @@ class LocalCache:
         self._snapshot_covered: int | None = None
         self._snapshot_thread: threading.Thread | None = None
         self._local = threading.local()
-        # Each thread's connection, with its thread: a dead thread's one is closed when
-        # the next thread connects (the sidecar runs a thread per request).
+        # Every open connection with the thread it belongs to (one per thread, see ``_conn``).
         self._conns: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._conns_lock = threading.Lock()
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -252,15 +258,15 @@ class LocalCache:
             conn = self._connect()
             self._local.conn = conn
             with self._conns_lock:
+                # A thread that has ended can never reach its connection again, so close it
+                # here. A server that starts a thread per request (the sidecar) otherwise
+                # leaks two file handles per request until ``close``.
                 live = []
                 for thread, old in self._conns:
                     if thread.is_alive():
                         live.append((thread, old))
-                        continue
-                    try:
-                        old.close()  # opened with check_same_thread=False; no one uses it now
-                    except sqlite3.Error:  # pragma: no cover - best effort
-                        pass
+                    else:
+                        _close_quietly(old)
                 live.append((threading.current_thread(), conn))
                 self._conns = live
         return conn
@@ -269,10 +275,7 @@ class LocalCache:
         self.wait_for_snapshot()
         with self._conns_lock:
             for _thread, conn in self._conns:
-                try:
-                    conn.close()
-                except sqlite3.Error:  # pragma: no cover - best effort
-                    pass
+                _close_quietly(conn)
             self._conns.clear()
         self._local = threading.local()
 

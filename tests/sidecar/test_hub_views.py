@@ -352,6 +352,28 @@ def test_projects_index_in_a_local_cache(tmp_path):
     assert names == ["Show"]
 
 
+def test_a_local_cache_keeps_no_connection_per_request_and_closes_with_its_handle(tmp_path):
+    """The server answers each request on a new thread: a thread that ended leaves no open
+    SQLite connection behind, and project.close releases the file handles at once."""
+    import threading
+
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+
+    root = tmp_path / "show"
+    root.mkdir()
+    rpc = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=tmp_path / "caches"))
+    handle = rpc.call("project.open", {"project_root": str(root)})["handle"]
+    rpc.call("create.project", {"handle": handle, "name": "Show"})
+    cache = rpc.api.project(handle).engine.index.cache
+    for _ in range(20):
+        thread = threading.Thread(target=rpc.call, args=("project.tree", {"handle": handle}))
+        thread.start()
+        thread.join()
+    assert len(cache._conns) <= 2
+    rpc.call("project.close", {"handle": handle})
+    assert cache._conns == []
+
+
 def test_cache_files_differ_per_project_and_actor(tmp_path):
     from tik_manager5.cache.location import cache_file
 

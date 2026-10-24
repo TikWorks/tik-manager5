@@ -224,6 +224,32 @@ def test_import_failure_is_reported_by_the_job(rpc, tm4, monkeypatch):
     assert status["error"] == {"message": "disk full", "type": "RpcError"}
 
 
+def _imported_records(tm4):
+    from tik_manager5.sidecar.api import file_store_factory
+
+    return list(file_store_factory(tm4, "reader@ws1").iter_records("work_version"))
+
+
+def test_import_in_an_untrusted_sidecar_takes_the_principal_only_as_a_request(tm4):
+    # Open mode honours it, but the records say the login was not the evidence.
+    rpc = Dispatcher(SidecarApi(host="ws1"))
+    job = rpc.call("tm4.import", {"tm4_path": str(tm4), "principal": "mallory"})["job"]
+    status = wait_for(rpc, job)
+    assert status["state"] == "done", status
+    records = _imported_records(tm4)
+    assert records
+    assert all(r.meta["identity"]["source"] == "requested" for r in records)
+
+
+def test_import_in_an_untrusted_sidecar_refuses_a_principal_outside_open_mode(tm4, monkeypatch):
+    monkeypatch.setattr("tik_manager5.engine.access.mode_for", lambda engine: "guardrails")
+    rpc = Dispatcher(SidecarApi(host="ws1"))
+    job = rpc.call("tm4.import", {"tm4_path": str(tm4), "principal": "mallory"})["job"]
+    status = wait_for(rpc, job)
+    assert status["state"] == "failed" and "mallory" in status["error"]["message"]
+    assert _imported_records(tm4) == []
+
+
 def test_methods_need_no_handle():
     from tik_manager5.sidecar.api import REGISTRY
 

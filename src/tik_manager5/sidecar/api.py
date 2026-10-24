@@ -286,6 +286,18 @@ class OpenProject:
     engine: Engine
     actor: str
     lock: threading.RLock = field(default_factory=threading.RLock)
+    #: The ``LocalCache`` the api opened for this handle (None: in memory, or attached),
+    #: closed with the handle so its SQLite file handles go at once.
+    cache: Any = None
+
+    def release(self) -> None:
+        if self.cache is None:
+            return
+        with self.lock:  # never under a request that is still reading it
+            try:
+                self.cache.close()
+            except (OSError, sqlite3.Error) as exc:  # pragma: no cover - best effort
+                LOG.warning("closing the local cache of %s failed: %s", self.project_root, exc)
 
     def describe(self) -> dict[str, Any]:
         store_root = getattr(self.engine.store, "root", None)
@@ -360,13 +372,21 @@ class SidecarApi:
             engine_policy = AllowAllPolicy()
         else:
             engine_policy = None  # the project's access mode decides (AccessPolicy)
-        engine = Engine(
-            store, root, principal, engine_policy, index=self._cache_for(root, actor, store)
-        )
-        engine.read_max_age = self.read_max_age
-        if not self.trusted:
-            self.resolve_identity(engine, requested.id if requested is not None else self.requested)
-        return self.attach(engine, actor=engine.store.actor)
+        cache = self._cache_for(root, actor, store)
+        try:
+            engine = Engine(store, root, principal, engine_policy, index=cache)
+            engine.read_max_age = self.read_max_age
+            if not self.trusted:
+                self.resolve_identity(
+                    engine, requested.id if requested is not None else self.requested
+                )
+        except BaseException:
+            if cache is not None:
+                cache.close()
+            raise
+        project = self.attach(engine, actor=engine.store.actor)
+        project.cache = cache
+        return project
 
     def resolve_identity(self, engine: Engine, requested: str | None = None):
         """Make ``engine`` act as whoever this login is in its project's studio."""
@@ -406,7 +426,11 @@ class SidecarApi:
 
     def close(self, handle: str) -> bool:
         with self._lock:
-            return self._projects.pop(handle, None) is not None
+            project = self._projects.pop(handle, None)
+        if project is None:
+            return False
+        project.release()
+        return True
 
     def projects(self) -> list[OpenProject]:
         with self._lock:
@@ -414,7 +438,10 @@ class SidecarApi:
 
     def close_all(self) -> None:
         with self._lock:
+            projects = list(self._projects.values())
             self._projects.clear()
+        for project in projects:
+            project.release()
 
 
 def default_principal() -> Principal:

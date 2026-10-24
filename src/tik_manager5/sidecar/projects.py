@@ -526,12 +526,16 @@ class ImportJob:
             }
 
 
-def _run_import(job: ImportJob, importer, store, principal_id: str) -> None:
+def _run_import(job: ImportJob, importer, store, principal_id: str, resolve=None) -> None:
+    """``resolve`` (an untrusted sidecar) returns the store and person id to write as."""
+
     def progress(done: int, total: int) -> None:
         with job.lock:
             job.done, job.total = done, total
 
     try:
+        if resolve is not None:
+            store, principal_id = resolve()
         result = importer.apply(store, principal_id, progress)
     except Exception as exc:  # noqa: BLE001 - the job reports every failure
         mapped = error_for(exc)
@@ -584,6 +588,18 @@ def _tm4_import(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             f"{root} already holds a TM5 project ({', '.join(foreign)}) that was not "
             "imported from TM4. Open it instead."
         )
+    resolve = None
+    if not api.trusted:
+        # As project.create: the RPC principal is only a request, and the import writes as
+        # whoever this login is in the project's studio. Resolved in the job, since it reads
+        # every record a re-import already brought over.
+        requested = parse_principal(p["principal"])
+
+        def resolve():
+            engine = Engine(store, root, principal)
+            api.resolve_identity(engine, requested.id if requested is not None else None)
+            return engine.store, engine.principal.id
+
     with api.jobs_lock:
         for other in api.jobs.values():
             if isinstance(other, ImportJob) and other.tm4_path == str(root):
@@ -593,7 +609,7 @@ def _tm4_import(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         api.jobs[job.id] = job
     thread = threading.Thread(
         target=_run_import,
-        args=(job, importer, store, principal.id),
+        args=(job, importer, store, principal.id, resolve),
         name=f"tm4-import-{job.id}",
         daemon=True,
     )
