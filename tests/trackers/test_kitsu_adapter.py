@@ -240,6 +240,27 @@ def test_a_remembered_session_renews_itself_and_ends_without_a_password(fake):
         kitsu.project(fake.project["id"])
 
 
+def test_a_remembered_session_is_checked_once_per_adapter(fake):
+    first = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
+    first.connect()
+    checks = ("GET", "/api/auth/authenticated")
+    before = fake.requests.count(checks)
+    kitsu = KitsuTracker(fake.url, Credentials(LOGIN, **first.session()))
+    users = [kitsu.connect() for _ in range(3)]
+    assert users[0].login == LOGIN and users.count(users[0]) == 3
+    assert fake.requests.count(checks) == before + 1  # not once per post_publish
+    bot = KitsuTracker(fake.url, Credentials(token=BOT_TOKEN))
+    bot.connect()
+    bot.connect()
+    assert fake.requests.count(checks) == before + 2
+    fake.tokens.clear()
+    fake.refresh_tokens.clear()  # the session ends: the next request still finds out
+    with pytest.raises(TrackerAuthError):
+        kitsu.project(fake.project["id"])
+    with pytest.raises(TrackerAuthError):
+        KitsuTracker(fake.url, Credentials(token="stolen")).connect()
+
+
 class _Stalled:
     """A response that was accepted but whose body never arrives (or is cut off)."""
 

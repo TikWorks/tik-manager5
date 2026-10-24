@@ -107,6 +107,9 @@ class KitsuTracker:
         #: Called with ``session()`` whenever the tokens change (sign-in, renewal).
         self.on_session: Callable[[dict[str, str]], None] | None = None
         self._user: TrackerUser | None = None
+        #: A remembered session was checked with the server once (``connect``); later
+        #: requests still find out if it ends.
+        self._verified = False
         self._status_rows: list[dict[str, Any]] | None = None
         self._status_names: dict[str, str] | None = None
         self._persons: dict[str, str] | None = None
@@ -280,12 +283,13 @@ class KitsuTracker:
         resumed = bool(self.credentials.token or self.credentials.refresh_token)
         if not self._token or (self.credentials.token and self._token == self.credentials.token):
             self._login()
-        if self._user is None or resumed:
+        if self._user is None or (resumed and not self._verified):
             answer = self._request("GET", "auth/authenticated")
             user = answer.get("user") if isinstance(answer, dict) else None
             if not isinstance(answer, dict) or not answer.get("authenticated") or not user:
                 raise TrackerAuthError(f"Kitsu at {self.url} did not accept the token")
             self._user = _user(user)
+            self._verified = True
         return self._user
 
     def entity_url(
