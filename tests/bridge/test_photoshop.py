@@ -334,6 +334,45 @@ def test_ingest_stamps_and_inventory(ps, tmp_path):
         handler.ingest(str(texture), "pv", 1, "merge")
 
 
+def test_stamps_and_relinks_fetch_the_xmp_and_layers_once(ps, tmp_path):
+    """The XMP packet can be megabytes and listing layers costs a batchPlay per smart
+    object: a write fetches the XMP once, the inventory once in all, and a relink of a
+    layer the listing found does not list the layers again."""
+    handler = PhotoshopHandler()
+    ps.new_document()
+    layers = []
+    for name in ("a", "b", "c"):
+        layer = handler.ingest(str(tmp_path / (name + ".png")), "pv-" + name, 1, "reference")
+        handler.write_ingest_info(layer, {"mode": "reference", "role": name})
+        layers.append(layer)
+    embedded = handler.ingest(str(tmp_path / "logo.psd"), "pv-logo", 1, "import")
+    del ps.calls[:]
+    handler.write_input_stamp(layers[0], "pv-a", 2)
+    assert ps.calls == ["xmp_get", "xmp_set"]
+    del ps.calls[:]
+    found = {str(node): node for _pv, _n, node in handler.iter_input_stamps()}
+    infos = {name: handler.ingest_info(node) for name, node in found.items()}
+    assert ps.calls.count("xmp_get") == 1
+    assert infos == {
+        "a": {"mode": "reference", "role": "a"},
+        "b": {"mode": "reference", "role": "b"},
+        "c": {"mode": "reference", "role": "c"},
+        "logo": {},
+    }
+    # A write keeps the listed layer's stamp current; a bare layer still reads the XMP.
+    handler.write_ingest_info(found["b"], {"mode": "import"})
+    assert handler.ingest_info(found["b"]) == {"mode": "import"}
+    assert handler.ingest_info(Layer(found["b"].id)) == {"mode": "import"}
+    del ps.calls[:]
+    newer = str(tmp_path / "a_v002.png")
+    assert handler.replace_input(found["a"], newer)
+    assert not handler.replace_input(found["logo"], newer)  # embedded: placed again
+    assert ps.calls.count("layers") == 1  # only the embedded one is looked up
+    assert handler.replace_input(Layer(found["c"].id), newer)  # known by its id alone
+    assert not handler.replace_input(Layer(embedded.id), newer)
+    assert handler.read_input_paths().count(os.path.normpath(newer)) == 2
+
+
 def test_session_over_the_photoshop_handler(ps, project):
     ps.new_document()
     handler = PhotoshopHandler()
