@@ -33,12 +33,7 @@ class Stl(Extractor):
     @staticmethod
     def collect() -> List[str]:
         """The transforms of every mesh in the scene, long names, each once, in order."""
-        found: List[str] = []
-        for shape in _maya.meshes():
-            transform = _maya.transform_of(shape)
-            if transform not in found:
-                found.append(transform)
-        return found
+        return list(dict.fromkeys(_maya.transform_of(shape) for shape in _maya.meshes()))
 
     def extract(self, output_dir: Path, context: PluginContext) -> List[ExtractedElement]:
         transforms = self.collect()

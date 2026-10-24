@@ -22,8 +22,9 @@ class EmptyGroups(Validator):
         c = cmds()
         empty = [
             node
-            for node in _checks.own(c.ls(type="transform", long=True) or [])
-            if c.nodeType(node) == "transform" and not c.listRelatives(node, children=True)
+            # exactType: joints, constraints and other transform kinds are not groups.
+            for node in _checks.own(c.ls(exactType="transform", long=True) or [])
+            if not c.listRelatives(node, children=True)
         ]
         if not empty:
             return ValidationResult.ok("No empty groups.")

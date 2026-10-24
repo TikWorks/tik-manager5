@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from .conftest import run
@@ -198,6 +200,43 @@ def test_udim_crossing_uvs_and_tile_edges(cmds, registry, context):
     cmds.polyEditUV(cube + ".map[*]", uValue=0.5)
     result = check(registry, context, "udim_crossing_uvs")
     assert not result.passed
+
+
+def test_bulk_face_checks_match_a_face_by_face_walk(cmds, registry, context):
+    import math
+
+    from maya.api import OpenMaya
+
+    ngons = registry.get("validator", "ngons", "maya").plugin()
+    udim = registry.get("validator", "udim_crossing_uvs", "maya").plugin()
+    ngon_faces = sys.modules[type(ngons).__module__].ngon_faces
+    crossing_faces = sys.modules[type(udim).__module__].crossing_faces
+    plane = cmds.polyPlane(name="card", subdivisionsX=6, subdivisionsY=6)[0]
+    cmds.polyDelEdge(plane + ".e[8]")
+    cmds.polyDelEdge(plane + ".e[20]")
+    cmds.polyEditUV(plane + ".map[0:10]", uValue=0.6)
+    cmds.polyMapDel(plane + ".f[30:33]")
+    shape = cmds.listRelatives(plane, shapes=True, fullPath=True)[0]
+    selection = OpenMaya.MSelectionList()
+    selection.add(shape)
+    faces = OpenMaya.MItMeshPolygon(selection.getDagPath(0))
+    expected_ngons, expected_crossing = [], []
+    while not faces.isDone():
+        if faces.polygonVertexCount() > 4:
+            expected_ngons.append(faces.index())
+        try:
+            us, vs = faces.getUVs()
+        except RuntimeError:
+            us, vs = [], []
+        if us and (
+            math.floor(min(us) + 1e-5) != math.floor(max(us) - 1e-5)
+            or math.floor(min(vs) + 1e-5) != math.floor(max(vs) - 1e-5)
+        ):
+            expected_crossing.append(faces.index())
+        faces.next()
+    assert expected_ngons and expected_crossing
+    assert ngon_faces(shape) == expected_ngons
+    assert crossing_faces(shape) == expected_crossing
 
 
 def test_unique_names(cmds, registry, context):

@@ -46,7 +46,7 @@ class FakeCmds(types.ModuleType):
     def ls(self, *args, **kwargs):
         if kwargs.get("referencedNodes") or kwargs.get("defaultNodes") or kwargs.get("selection"):
             return []
-        kind = kwargs.get("type")
+        kind = kwargs.get("type") or kwargs.get("exactType")  # the fake's types are exact
         names = list(self.types)
         if args:
             wanted = args[0] if isinstance(args[0], list) else [args[0]]
@@ -150,6 +150,135 @@ def test_empty_groups_leave_joints_alone_and_fix_until_clean(registry, maya):
     assert list(result.items) == ["|grp|inner"]
     fixed = result.fix()
     assert fixed.passed and "|grp" not in maya.types and "|rig|joint1" in maya.types
+
+
+def test_empty_groups_list_plain_transforms_without_a_node_type_call_each(registry, maya):
+    maya.add("|grp")
+    maya.add("|grp|inner")
+    maya.add("|rig")
+    maya.add("|rig|joint1", "joint")
+    seen = []
+    maya.ls = lambda *args, ls=maya.ls, **kwargs: seen.append(kwargs) or ls(*args, **kwargs)
+
+    def no_node_type(node):  # noqa: N802
+        raise AssertionError("nodeType per transform: ls(exactType=) already filters")
+
+    maya.nodeType = no_node_type
+    _plugin, _ctx, result = _run(registry, "empty_groups")
+    assert list(result.items) == ["|grp|inner"]
+    assert {"exactType": "transform", "long": True} in seen
+
+
+@pytest.mark.parametrize(
+    "transform, shape, well_named",
+    [
+        ("body", "bodyShape", True),
+        ("body", "bodyShape1", True),
+        ("body", "bodyShape12", True),
+        ("body", "bodyShape\u0661", True),  # a decimal digit, as \d matched it
+        ("body", "bodyShapeX", False),
+        ("body", "bodyShape1a", False),
+        ("body", "bodyShape\u00b2", False),  # a superscript is not a decimal digit
+        ("body", "bodyShapeOrig", False),
+        ("body", "body", False),
+        ("body", "xbodyShape", False),
+        ("a.b", "a.bShape", True),  # the transform name is not a pattern
+        ("a.b", "aXbShape", False),
+    ],
+)
+def test_shape_names_match_the_transform_plus_digits(registry, transform, shape, well_named):
+    module = sys.modules[type(registry.get("validator", "shape_names", "maya").plugin()).__module__]
+    assert module._well_named(f"|grp|{transform}|{shape}") is well_named
+
+
+def _parents(maya, shapes):
+    """Mesh shapes (in this order) with their transforms; fake transforms read as frozen
+    and centred."""
+    for shape in shapes:
+        maya.add(shape.rsplit("|", 1)[0])
+    for shape in shapes:
+        maya.add(shape, "mesh")
+    maya.getAttr = lambda plug: False if plug.endswith(".intermediateObject") else [(5, 0, 0)]
+    maya.xform = lambda node, **kwargs: (
+        [0.0, 0.0, 0.0, 2.0, 2.0, 2.0] if kwargs.get("boundingBox") else [0.0, 0.0, 0.0]
+    )
+
+
+@pytest.mark.parametrize("name", ["mesh_transforms", "non_centered_pivots"])
+def test_mesh_checks_report_each_transform_once_in_order(registry, maya, name):
+    _parents(maya, ["|b|bShape", "|a|aShape", "|b|bShape1", "|c|cShape", "|a|aShape1"])
+    _p, _c, result = _run(registry, name)
+    assert result.state.value == "failed"
+    assert list(result.items) == ["|b", "|a", "|c"]
+
+
+class FakeOpenMaya(types.ModuleType):
+    """``maya.api.OpenMaya``'s bulk mesh calls, for meshes given as face lists: each face
+    is a list of (u, v) corners, empty for a face without UVs."""
+
+    def __init__(self, meshes):
+        super().__init__("maya.api.OpenMaya")
+        api = self
+
+        class MSelectionList:
+            def __init__(self):
+                self.items = []
+
+            def add(self, item):
+                self.items.append(item)
+
+            def getDagPath(self, index):  # noqa: N802
+                return self.items[index]
+
+        class MFnMesh:
+            def __init__(self, path):
+                self.faces = api.meshes[path]
+
+            def getVertices(self):  # noqa: N802
+                counts = [len(f) for f in self.faces]
+                return counts, list(range(sum(counts)))
+
+            def getUVs(self):  # noqa: N802
+                corners = [c for f in self.faces for c in f]
+                return [u for u, _v in corners], [v for _u, v in corners]
+
+            def getAssignedUVs(self):  # noqa: N802
+                counts = [len(f) for f in self.faces]
+                return counts, list(range(sum(counts)))
+
+        self.meshes = meshes
+        self.MSelectionList = MSelectionList
+        self.MFnMesh = MFnMesh
+
+
+@pytest.fixture
+def open_maya(monkeypatch, maya):
+    api = types.ModuleType("maya.api")
+    api.OpenMaya = FakeOpenMaya({})
+    monkeypatch.setitem(sys.modules, "maya.api", api)
+    monkeypatch.setitem(sys.modules, "maya.api.OpenMaya", api.OpenMaya)
+    sys.modules["maya"].api = api
+    return api.OpenMaya
+
+
+def test_ngons_and_udim_crossing_faces_by_face_index(registry, maya, open_maya):
+    tile = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]  # touches the 1001 edges
+    across_u = [(0.5, 0.0), (1.5, 0.0), (1.5, 1.0), (0.5, 1.0)]
+    across_v = [(0.1, 0.5), (0.2, 0.5), (0.2, 1.5)]
+    pent = [(1.1, 0.1), (1.2, 0.1), (1.3, 0.2), (1.2, 0.3), (1.1, 0.2)]  # inside 1002
+    open_maya.meshes["|geo|geoShape"] = [tile, [], across_u, pent, [], across_v, pent * 2]
+    maya.add("|geo")
+    maya.add("|geo|geoShape", "mesh")
+    maya.getAttr = lambda plug: False
+    module = sys.modules[type(registry.get("validator", "ngons", "maya").plugin()).__module__]
+    assert module.ngon_faces("|geo|geoShape") == [3, 6]
+    udim = registry.get("validator", "udim_crossing_uvs", "maya").plugin()
+    module = sys.modules[type(udim).__module__]
+    assert module.crossing_faces("|geo|geoShape") == [2, 5]
+    _p, _c, result = _run(registry, "ngons")
+    assert result.message == "2 n-gons on 1 mesh."
+    result.select()
+    assert maya.selected == ["|geo|geoShape.f[3]", "|geo|geoShape.f[6]"]
 
 
 def test_fps_against_the_metadata(registry, maya):

@@ -52,10 +52,13 @@ def first_frame(path: str) -> Optional[str]:
     head, tail = re.escape(name[: match.start()]), re.escape(name[match.end() :])
     pattern = re.compile("^%s(-?\\d+)%s$" % (head, tail))
     frames = []
-    for entry in os.listdir(folder or "."):
-        found = pattern.match(entry)
-        if found and os.path.isfile(os.path.join(folder, entry)):
-            frames.append((int(found.group(1)), entry))
+    # scandir: the listing carries each entry's type, so a 2000-frame plate on the NAS
+    # is not stat-ed frame by frame (is_file follows symlinks, as os.path.isfile does).
+    with os.scandir(folder or ".") as entries:
+        for entry in entries:
+            found = pattern.match(entry.name)
+            if found and entry.is_file():
+                frames.append((int(found.group(1)), entry.name))
     if not frames:
         return None
     return os.path.join(folder, min(frames)[1])

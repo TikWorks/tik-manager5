@@ -660,6 +660,27 @@ def test_image_plane_helpers(maya, tmp_path):
     assert image_plane.plane_name("/x/9 lives.png") == "_9_lives"
 
 
+def test_image_plane_first_frame_does_not_stat_every_frame(maya, tmp_path, monkeypatch):
+    sys.path.insert(0, str(INGEST_FOLDER / "ingest"))
+    try:
+        import image_plane
+    finally:
+        sys.path.remove(str(INGEST_FOLDER / "ingest"))
+        sys.modules.pop("image_plane", None)
+    for frame in range(1001, 1051):
+        _file(tmp_path, f"plate.{frame:04d}.png")
+    (tmp_path / "plate.0999.png").mkdir()  # matches the pattern but is not a frame
+    if sys.platform != "win32":
+        (tmp_path / "plate.0998.png").symlink_to(tmp_path / "missing.png")  # dangling
+        (tmp_path / "plate.1000.png").symlink_to(tmp_path / "plate.1050.png")
+    stats = []
+    isfile = image_plane.os.path.isfile
+    monkeypatch.setattr(image_plane.os.path, "isfile", lambda p: stats.append(p) or isfile(p))
+    first = "plate.1000.png" if sys.platform != "win32" else "plate.1001.png"
+    assert image_plane.first_frame(str(tmp_path / "plate.####.png")) == str(tmp_path / first)
+    assert len(stats) <= 1  # the pattern itself, not one per frame on the NAS
+
+
 def test_image_plane_takes_the_recorded_colorspace(registry, maya, handler, tmp_path):
     path = _file(tmp_path, "plate.1001.exr")
     frames = {"first": 1001, "last": 1001, "padding": 4, "pattern": "plate.####.exr"}

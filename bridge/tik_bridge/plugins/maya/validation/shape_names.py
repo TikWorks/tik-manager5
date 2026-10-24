@@ -8,8 +8,6 @@ gives a transform's shapes unique names (TM4 renamed them all to the same name).
 
 from __future__ import annotations
 
-import re
-
 from tik_bridge.plugins.maya import _checks
 from tik_bridge.plugins.maya._maya import cmds, unique_name
 from tik_manager5.plugins import ValidationResult, Validator
@@ -20,7 +18,12 @@ def _expected(shape: str) -> str:
 
 
 def _well_named(shape: str) -> bool:
-    return re.match(r"^%s\d*$" % re.escape(_expected(shape)), _checks.short(shape)) is not None
+    # The expected name plus optional digits; a string test, not a regex compiled per
+    # transform (this runs after every save). isdecimal matches what \d matches.
+    name, expected = _checks.short(shape), _expected(shape)
+    return name.startswith(expected) and (
+        len(name) == len(expected) or name[len(expected) :].isdecimal()
+    )
 
 
 class ShapeNames(Validator):

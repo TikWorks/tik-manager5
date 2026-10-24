@@ -667,6 +667,19 @@ def test_stl_writes_one_file_per_mesh(registry, maya, tmp_path):
     assert cmds.selection == ["|keep_me"]
 
 
+def test_stl_collects_each_transform_once_in_order(registry, maya):
+    cmds, _ = maya
+    cmds.meshes = {
+        "|props|body|bodyShape": ("|props|body", False),
+        "|geo|bodyShape": ("|geo|body", False),
+        "|props|body|bodyShape1": ("|props|body", False),
+        "|geo|bodyShapeOrig": ("|geo|body", True),
+        "|cup|cupShape": ("|cup", False),
+    }
+    stl = registry.get("extractor", "stl", "maya").plugin()
+    assert stl.collect() == ["|props|body", "|geo|body", "|cup"]
+
+
 def test_stl_without_meshes_skips(registry, maya, tmp_path):
     cmds, _ = maya
     cmds.meshes.clear()
