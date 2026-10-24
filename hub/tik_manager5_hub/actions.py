@@ -343,7 +343,7 @@ class StructureActions:
         line.addWidget(toggle)
         line.addStretch(1)
         dialog.body.addLayout(line)
-        editor = MetadataEditor(self.api, parent["id"], "subproject")
+        editor = MetadataEditor(self.api, parent["id"])
         editor.inherit_only = True
         editor.hide()
         editor.changed.connect(dialog.recheck)

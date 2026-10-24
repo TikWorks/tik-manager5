@@ -161,12 +161,11 @@ def run_preflight(
     action: str,
     record_id: str | None = None,
     *,
-    button: str = "Continue",
     skip_fixable: bool = False,
 ) -> bool:
-    """Check the open scene before ``action`` (``save``, ``increment``, ``ingest``,
-    ``new_work``); True to go on. Nothing found goes on without a dialog; a check that
-    cannot run never stops the artist (the DCC refuses a blocking save on its own).
+    """Check the open scene before ``action`` (``increment``, ``ingest``, ``new_work``);
+    True to go on. Nothing found goes on without a dialog; a check that cannot run never
+    stops the artist (the DCC refuses a blocking save on its own).
     ``skip_fixable``: the action sets fps and ranges itself (Save New Work)."""
     params: dict[str, Any] = {"action": action}
     if record_id:
@@ -185,7 +184,7 @@ def run_preflight(
 
     def fix(keys: list[str] | None) -> str:
         fixed: dict[str, Any] = {}
-        if record_id and action not in ("save", "increment"):
+        if record_id and action != "increment":
             fixed["record_id"] = record_id
         if keys is not None:
             fixed["keys"] = keys
@@ -194,5 +193,5 @@ def run_preflight(
             raise HubError(str(result.get("message") or "Could not set the scene."))
         return str((result or {}).get("message") or "")
 
-    dialog = PreflightDialog(window, findings, check, fix, action=button)
+    dialog = PreflightDialog(window, findings, check, fix)
     return dialog.exec() == QDialog.DialogCode.Accepted

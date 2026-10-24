@@ -41,7 +41,7 @@ def test_project_values_are_inherited_and_overridden_below(opened, dialogs):
 
     # SH0010 sees 25 from the project, greyed, with Override.
     shot = _node(opened, "SH0010")
-    editor = MetadataEditor(opened.api, shot["id"], "subproject")
+    editor = MetadataEditor(opened.api, shot["id"])
     editor.load()
     row = editor.rows["fps"]
     assert not row.own and not row.input.isEnabled()
@@ -64,7 +64,7 @@ def test_project_values_are_inherited_and_overridden_below(opened, dialogs):
     assert _resolved(opened, task)["fps"]["source"]["label"] == "SH0010"
 
     # Reset: the shot inherits 25 again.
-    editor = MetadataEditor(opened.api, shot["id"], "subproject")
+    editor = MetadataEditor(opened.api, shot["id"])
     editor.load()
     row = editor.rows["fps"]
     assert row.own and row.button.text() == "Reset"

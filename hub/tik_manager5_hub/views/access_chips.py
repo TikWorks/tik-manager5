@@ -24,12 +24,6 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import set_author_names
 
 
-def studio_chip_text(status: dict[str, Any] | None) -> str:
-    """The engine's own wording (``tik_manager5.engine.access.studio_chip``), so the hub and
-    the DCC panel say the same."""
-    return studio_status_chip(status)[0]
-
-
 def _show(chip: QPushButton, words: str, tone: str, tip: str) -> None:
     """Words in a tone, as every status chip of the header (TM5-173)."""
     chip.setText(words)
@@ -103,12 +97,6 @@ class StudioLockBanner(QFrame):
             return False
         self.located.emit()
         return True
-
-
-def person_chip_text(whoami: dict[str, Any] | None) -> str:
-    """``Anil Yilmaz · Artist · Guardrails``: the engine's chip without the studio part,
-    which the studio chip beside it shows."""
-    return whoami_chip(whoami)[0]
 
 
 class PersonChip(QPushButton):
