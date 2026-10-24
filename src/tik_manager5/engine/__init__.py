@@ -1588,10 +1588,18 @@ class Engine:
         return moved
 
     def resolve(
-        self, publish_id: str, pinned_number: int | None = None, *, via: str = "live"
+        self,
+        publish_id: str,
+        pinned_number: int | None = None,
+        *,
+        via: str = "live",
+        refresh: bool = True,
     ) -> Record | None:
-        """The publish version of ``publish_id`` consumers get (``via`` live or promoted)."""
-        return self.publishing.resolve(publish_id, self.principal, pinned_number, via=via)
+        """The publish version of ``publish_id`` consumers get (``via`` live or promoted).
+        ``refresh=False``: the caller just refreshed, use the index as it is."""
+        return self.publishing.resolve(
+            publish_id, self.principal, pinned_number, via=via, refresh=refresh
+        )
 
     def verify_publish_version(self, publish_version_id: str) -> list[str]:
         return self.publishing.verify(publish_version_id, self.principal)

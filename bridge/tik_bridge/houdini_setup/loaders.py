@@ -174,8 +174,9 @@ def _entry(record, role: str) -> Mapping[str, Any]:
     return picked[0]
 
 
-def resolve(node) -> Tuple[Any, Mapping[str, Any], str]:
-    """``(publish version, element, absolute path)`` the node reads now."""
+def resolve(node, refresh: bool = True) -> Tuple[Any, Mapping[str, Any], str]:
+    """``(publish version, element, absolute path)`` the node reads now. ``refresh=False``
+    resolves from the engine's index as it is (the caller just refreshed it)."""
     publish_id = str(_value(node, "tik_publish_id") or "")
     if not publish_id:
         raise LookupError("Pick a publish.")
@@ -184,7 +185,7 @@ def resolve(node) -> Tuple[Any, Mapping[str, Any], str]:
     pinned = int(_value(node, "tik_number") or 0) if follow == "pinned" else None
     via = "promoted" if follow == "promoted" else "live"
     try:
-        record = engine.resolve(publish_id, pinned, via=via)
+        record = engine.resolve(publish_id, pinned, via=via, refresh=refresh)
     except Exception as exc:  # unknown id, missing number, no access
         raise LookupError(str(exc) or type(exc).__name__) from exc
     if record is None:
@@ -212,13 +213,13 @@ def _reader(node, abs_path: str) -> Tuple[str, Optional[int]]:
     raise LookupError("A SOP loader cannot read %s files." % (ext or "these"))
 
 
-def update(node) -> str:
+def update(node, refresh: bool = True) -> str:
     """Resolve the node, point its reader at the file and stamp it. Returns "" or what
-    is wrong (also shown on the node, in ``tik_resolved``)."""
+    is wrong (also shown on the node, in ``tik_resolved``). ``refresh`` as in ``resolve``."""
     from tik_bridge.handlers.houdini import HoudiniHandler, job_relative
 
     try:
-        record, entry, abs_path = resolve(node)
+        record, entry, abs_path = resolve(node, refresh=refresh)
         parm, index = _reader(node, abs_path)
     except Exception as exc:  # shown on the node; a cook never breaks on it
         message = str(exc) or type(exc).__name__
@@ -256,7 +257,12 @@ def element_menu(node) -> List[str]:
     ``[token, label, ...]`` as Houdini menu scripts return."""
     items = ["", "Entry element"]
     try:
-        record, _entry_found, _path = resolve(node)
+        # Houdini runs this on every pane redraw: no read of every event log on the share
+        # each time. update() and Reload refresh; an index without the publish yet does too.
+        try:
+            record, _entry_found, _path = resolve(node, refresh=False)
+        except Exception:
+            record, _entry_found, _path = resolve(node)
     except Exception:  # no publish picked yet
         return items
     for entry in _elements(record):
@@ -328,7 +334,7 @@ def retarget(node, abs_path: str) -> bool:
                 if record.id != current.id:
                     _set(node, "tik_follow", "pinned")
                     _set(node, "tik_number", int(record.body.get("number", 0)))
-                return not update(node)
+                return not update(node, refresh=False)  # resolve() above refreshed
     except Exception:  # anything unknown: let the inventory bring it in again
         return False
     return False
@@ -340,12 +346,29 @@ def loaders_in_scene() -> List[Any]:
 
 
 def refresh_scene() -> int:
-    """Re-resolve every LIVE and PROMOTED loader (on scene open). Returns how many."""
+    """Re-resolve every LIVE and PROMOTED loader (on scene open). Returns how many.
+    Each project's engine refreshes once for the pass, not once per loader: nothing
+    new is read between two loaders of one pass anyway."""
     count = 0
+    refreshed = {}  # id(engine) -> whether its refresh worked
     for node in loaders_in_scene():
-        if str(_value(node, "tik_follow") or "live") != "pinned":
-            update(node)
-            count += 1
+        if str(_value(node, "tik_follow") or "live") == "pinned":
+            continue
+        fresh = False
+        try:
+            engine = engine_for(project_root(node))
+        except Exception:  # no project: update() reports it on the node
+            engine = None
+        if engine is not None:
+            if id(engine) not in refreshed:
+                try:
+                    engine.refresh()
+                    refreshed[id(engine)] = True
+                except Exception:  # update() refreshes and reports it on the node
+                    refreshed[id(engine)] = False
+            fresh = refreshed[id(engine)]
+        update(node, refresh=not fresh)
+        count += 1
     return count
 
 

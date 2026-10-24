@@ -273,7 +273,12 @@ def published(hou, project):
 
         versions.append(engine.publish(made.work_version.id, extract, "alembic"))
     engine.promote_publish_version(versions[0].id)
-    return {"engine": engine, "versions": versions, "publish_id": versions[0].parent_id}
+    return {
+        "engine": engine,
+        "versions": versions,
+        "publish_id": versions[0].parent_id,
+        "work_version_id": made.work_version.id,
+    }
 
 
 def loader(hou, path, type_name=loaders.SOP_TYPE, **values):
@@ -387,6 +392,66 @@ def test_scene_refresh_and_inventory_update(hou, published):
     assert live.parm("tik_number").eval() == 1
     assert live.parm(STAMP_ID_PARM).eval() == v1.id
     assert HoudiniHandler().replace_input(live.path(), "/elsewhere/x.abc") is False
+
+
+def count_refreshes(monkeypatch):
+    from tik_manager5.engine.index import ProjectIndex
+
+    calls = []
+    real = ProjectIndex.refresh
+
+    def counted(self):
+        calls.append(self)
+        return real(self)
+
+    monkeypatch.setattr(ProjectIndex, "refresh", counted)
+    return calls
+
+
+def test_scene_refresh_reads_the_share_once_per_project(hou, published, monkeypatch):
+    pid = published["publish_id"]
+    v1, v2 = published["versions"]
+    geo_object(hou, "geo1")
+    nodes = [loader(hou, f"/obj/geo1/live{n}", tik_publish_id=pid) for n in range(3)]
+    loader(hou, "/obj/geo1/pinned", tik_publish_id=pid, tik_follow="pinned")
+    promoted = loader(hou, "/obj/geo1/promoted", tik_publish_id=pid, tik_follow="promoted")
+    loaders.update(nodes[0])  # opens the loaders' engine
+    calls = count_refreshes(monkeypatch)
+    assert loaders.refresh_scene() == 4
+    assert len(calls) == 1
+    assert [n.parm(STAMP_ID_PARM).eval() for n in nodes] == [v2.id] * 3
+    assert promoted.parm(STAMP_ID_PARM).eval() == v1.id
+
+    # The inventory's Update resolves once, then repaths without a second refresh.
+    del calls[:]
+    v1_abc = str(published["engine"].ctx.abs_path(v1.body["elements"][0]["path"]))
+    assert HoudiniHandler().replace_input(nodes[0].path(), v1_abc) is True
+    assert len(calls) == 1
+    assert nodes[0].parm("tik_follow").eval() == "pinned"
+    assert nodes[0].parm(STAMP_ID_PARM).eval() == v1.id
+
+
+def test_element_menu_does_not_refresh_once_resolved(hou, published, monkeypatch):
+    node = loader(hou, "/obj/geo1/tik_import1", tik_publish_id=published["publish_id"])
+    assert loaders.update(node) == ""
+    calls = count_refreshes(monkeypatch)
+    roles = ["", "Entry element", "alembic", "alembic (hero.abc)", "usd", "usd (hero.usd)"]
+    assert loaders.element_menu(node) == roles
+    assert loaders.element_menu(node) == roles
+    assert calls == []
+
+    # An index that does not hold the version yet refreshes once for the menu.
+    def extract(directory):
+        abc = directory / "hero.abc"
+        abc.write_text("abc v3")
+        return [ExtractedElement("alembic", abc)]
+
+    v3 = published["engine"].publish(published["work_version_id"], extract, "alembic")
+    del calls[:]  # the publishing engine's own refreshes
+    node.parm("tik_follow").set("pinned")
+    node.parm("tik_number").set(v3.body["number"])
+    assert loaders.element_menu(node) == ["", "Entry element", "alembic", "alembic (hero.abc)"]
+    assert len(calls) == 1
 
 
 def test_inventory_update_skips_versions_without_the_element(hou, project):

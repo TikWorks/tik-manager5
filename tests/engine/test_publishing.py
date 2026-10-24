@@ -257,6 +257,28 @@ def test_resolve_latest_vs_pinned(engine, work_version):
     assert engine.resolve(publish).id == p1.id
 
 
+def test_resolve_without_refresh_uses_the_index_as_it_is(
+    engine, make_engine, work_version, monkeypatch
+):
+    p1 = engine.publish(work_version.id, _extract({"m": ("a", b"1")}), "m")
+    publish = p1.parent_id
+    engine.promote_publish_version(p1.id)
+    other = make_engine(ANIL)
+    other.refresh()
+    p2 = engine.publish(work_version.id, _extract({"m": ("a", b"2")}), "m")
+    calls = []
+    real = other.index.refresh
+    monkeypatch.setattr(other.index, "refresh", lambda: calls.append(1) or real())
+    # The caller refreshed once: resolving again reads no event log (the pointers still
+    # come from the store, so the live one already names p2).
+    assert other.resolve(publish, refresh=False).id == p2.id
+    assert other.resolve(publish, via="promoted", refresh=False).id == p1.id
+    assert other.resolve(publish, 1, refresh=False).id == p1.id
+    assert calls == []
+    assert other.resolve(publish).id == p2.id  # the default still refreshes
+    assert calls == [1]
+
+
 def test_promote_and_resolve_via_promoted(engine, make_engine, work_version):
     p1 = engine.publish(work_version.id, _extract({"m": ("a", b"1")}), "m")
     p2 = engine.publish(work_version.id, _extract({"m": ("a", b"2")}), "m")
