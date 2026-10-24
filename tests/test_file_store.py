@@ -556,7 +556,9 @@ def test_a_store_that_writes_no_packs_still_reads_them(root, packing):
 
 def test_a_pack_has_one_record_per_line(root):
     store = FileStore(root, "a")
-    recs = [Record.new("task", None, "arda") for _ in range(40)]
+    # Folders are the id's last two hex digits and only folders with two or more records
+    # get a pack: 40 records all landed alone about 1 run in 20, so use enough to share.
+    recs = [Record.new("task", None, "arda") for _ in range(200)]
     for rec in recs:
         store.put_record(rec)
     list(store.iter_records())

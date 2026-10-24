@@ -152,6 +152,9 @@ def test_closing_the_browser_skips_pictures_not_fetched_yet(qtbot, tmp_path):
         browser.set_projects(
             [{"id": f"p{i}", "name": f"Show {i}", "thumbnail": True} for i in range(20)]
         )
+        # As a finished listing does: the list now belongs to this tracker and address.
+        browser._source = {"tracker": "kitsu", "label": "Kitsu", "url": "https://k"}
+        browser._load_pictures()
         qtbot.waitUntil(lambda: len(calls) == 1, timeout=5000)
         browser.reject()
         gate.set()
