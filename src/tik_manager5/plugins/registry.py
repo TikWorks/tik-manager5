@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import inspect
+import os
 import sys
 import traceback
 import types
@@ -125,6 +126,9 @@ class PluginRegistry:
         self.shadowed: list[tuple[PluginInfo, PluginInfo]] = []
         #: Files left out on purpose (a TM4 extension), with why: not errors.
         self.skipped: list[PluginLoadError] = []
+        # sha256 by real path while one load_file runs, so a file with several plugin
+        # classes is read once; None outside it, so every other register hashes afresh.
+        self._hash_memo: dict[str, str | None] | None = None
 
     # -- loading -------------------------------------------------------------
 
@@ -148,7 +152,7 @@ class PluginRegistry:
             label=plugin.label or plugin.name,
             origin=origin,
             source=source or f"{plugin.__module__}.{plugin.__qualname__}",
-            sha256=_sha256(src_path),
+            sha256=self._hash(src_path),
             plugin=plugin,
             scope=scope,
         )
@@ -237,6 +241,18 @@ class PluginRegistry:
         """Import one plugin file and register the plugin classes defined in it. With
         ``source`` (the file's bytes, already checked), those bytes run, never a cache."""
         path = Path(path).resolve()
+        outer_memo = self._hash_memo
+        self._hash_memo = {}
+        if source is not None:
+            self._hash_memo[os.path.realpath(str(path))] = hashlib.sha256(source).hexdigest()
+        try:
+            return self._load_file(path, tm4_dcc=tm4_dcc, scope=scope, source=source)
+        finally:
+            self._hash_memo = outer_memo
+
+    def _load_file(
+        self, path: Path, *, tm4_dcc: str | None, scope: str, source: bytes | None
+    ) -> list[PluginInfo]:
         if tm4_dcc is not None:
             from tik_manager5.plugins import tm4_adapter
 
@@ -293,6 +309,14 @@ class PluginRegistry:
         return len(self._plugins)
 
     # -- internals -----------------------------------------------------------
+
+    def _hash(self, path: Path | None) -> str | None:
+        if path is None or self._hash_memo is None:
+            return _sha256(path)
+        key = os.path.realpath(str(path))
+        if key not in self._hash_memo:
+            self._hash_memo[key] = _sha256(path)
+        return self._hash_memo[key]
 
     def _try_register(
         self, cls: type, origin: str, source: str, scope: str = ""

@@ -207,3 +207,29 @@ def test_manifest_is_json_ready(tmp_path, write_plugin):
         "scope",
     }
     assert entry["api_version"] == 1
+
+
+def test_a_file_is_hashed_once_however_many_plugins_it_holds(tmp_path, write_plugin, monkeypatch):
+    from tik_manager5.plugins import registry as registry_module
+
+    good = write_plugin("studio_checks.py", GOOD)
+    calls = []
+    real = registry_module._sha256
+    monkeypatch.setattr(registry_module, "_sha256", lambda p: calls.append(p) or real(p))
+    sha = hashlib.sha256(good.read_bytes()).hexdigest()
+
+    reg = PluginRegistry()
+    loaded = reg.load_directory(tmp_path / "plugins")
+    assert len(loaded) == 2 and len(calls) == 1
+    assert {i.sha256 for i in loaded} == {sha}
+
+    calls.clear()
+    reg = PluginRegistry()
+    loaded = reg.load_directory(tmp_path / "plugins", approved={sha})
+    assert len(loaded) == 2 and calls == []  # the approval check's hash is reused
+    assert {i.sha256 for i in loaded} == {sha}
+
+    # The memo lasts one load: a changed file records its new hash.
+    good.write_text(GOOD + "\n# edited\n")
+    loaded = reg.load_file(good)
+    assert {i.sha256 for i in loaded} == {hashlib.sha256(good.read_bytes()).hexdigest()}
