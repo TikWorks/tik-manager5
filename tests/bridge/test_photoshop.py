@@ -169,6 +169,33 @@ def test_a_new_panel_replaces_the_old(link):
     second.close()
 
 
+def test_a_new_panel_fails_the_calls_sent_to_the_old(link):
+    sock, _status, _ = handshake(link.port, link.token)  # never answers
+    assert link.wait_connected(5)
+    errors = []
+
+    def call():
+        started = time.monotonic()
+        try:
+            link.call("layers", timeout=5)
+        except PhotoshopUnavailable as exc:
+            errors.append((str(exc), time.monotonic() - started))
+        except PhotoshopError as exc:
+            errors.append((f"timed out: {exc}", time.monotonic() - started))
+
+    thread = threading.Thread(target=call)
+    thread.start()
+    time.sleep(0.1)
+    ps = FakePhotoshop(link, version="27.0.0")
+    thread.join(5)
+    assert errors and "Open the Tik Manager panel" in errors[0][0]
+    assert errors[0][1] < 2
+    assert link.connected
+    assert link.call("info")["version"] == "27.0.0"
+    ps.close()
+    sock.close()
+
+
 def test_unmasked_client_frames_are_refused(link):
     sock, _status, _ = handshake(link.port, link.token)
     assert link.wait_connected(5)

@@ -343,6 +343,8 @@ class PhotoshopLink:
             return
         with self._state:
             old, self._client = self._client, sock
+            if old is not None:  # calls sent to the old panel will never be answered
+                self._fail_pending(NOT_CONNECTED)
             self._state.notify_all()
         if old is not None:  # a reloaded panel replaces the old one
             try:
@@ -355,7 +357,7 @@ class PhotoshopLink:
         except (OSError, ConnectionError, ValueError) as exc:
             LOG.info("The Photoshop panel went away: %s", exc)
         finally:
-            gone = False
+            gone = False  # a replaced panel's calls were failed when it was replaced
             with self._state:
                 if self._client is sock:
                     self._client = None
