@@ -456,6 +456,8 @@ class Engine:
             studio = None  # a studio folder that is not a studio yet binds nothing
         from tik_manager5.engine.grants import Grants, Rights, creator_grant_id
 
+        # Refuse a bad name before the studio writes anything (its records are write-once).
+        self.projects._require_text(name, "project name")
         if studio is None:
             # A personal project's creator owns it: its record names them (created_by).
             return self.projects.create_project(self.principal, name, settings)
@@ -686,9 +688,18 @@ class Engine:
         v001 of a new work (or the next work version of the live work of that name and
         DCC), verified by sha256. Returns ``(work, work_version, created)``. The DCC comes
         from the extension unless given; other files and folders are ``standalone``."""
-        return self.works.create_from_file(
-            self.principal, category_id, name, file_path, dcc=dcc, notes=notes, vendor=vendor
+        work, work_version, created = self.works.create_from_file(
+            self.principal,
+            category_id,
+            name,
+            file_path,
+            dcc=dcc,
+            notes=notes,
+            vendor=vendor,
+            before_claim=self._new_work_version_pre_hooks(name, notes),
         )
+        self._after_new_work_version(work_version)
+        return work, work_version, created
 
     def scene_templates(
         self, dcc: str | None = None, category_id: str | None = None
@@ -723,20 +734,42 @@ class Engine:
         )
         if template is None:
             raise ValueError(f"there is no scene template {template_id!r} any more")
-        return self.works.create_from_file(
+        notes = notes or f"From the template {template.label}"
+        work, work_version, created = self.works.create_from_file(
             self.principal,
             category_id,
             name,
             template.path,
             dcc=template.dcc,
-            notes=notes or f"From the template {template.label}",
+            notes=notes,
             template={"id": template.id, "scope": template.scope, "label": template.label},
+            before_claim=self._new_work_version_pre_hooks(name, notes),
         )
+        self._after_new_work_version(work_version)
+        return work, work_version, created
+
+    def _new_work_version_pre_hooks(self, name: str, notes: str) -> Callable[[str, str], None]:
+        """The new_work_version pre hooks of a file copied in, run once its work (or the
+        category a new work goes in) and DCC are known, before anything is written."""
+
+        def run(target_id: str, dcc: str) -> None:
+            found = self.index.find(target_id)
+            # A live work names itself (as for any new work version); a new one by its name.
+            info = {} if found is not None and found.kind == "work" else {"work": name}
+            self._pre_hooks("work_version", "new_work_version", target_id, dcc, notes=notes, **info)
+
+        return run
 
     def continue_from(self, work_version_id: str, notes: str = "") -> Record:
         """Save an old work version as the next one of its work (``derived_from`` it), a
-        verified copy of its file or folder (TM5-160)."""
-        return self.works.continue_from(self.principal, work_version_id, notes)
+        verified copy of its file or folder (TM5-160). Hooks and Auto-send latest apply as
+        for any new work version."""
+        self.authorize("read", work_version_id)
+        old = self.ctx.get(work_version_id, "work_version")
+        self._pre_hooks("work_version", "new_work_version", old.parent_id or "", notes=notes)
+        record = self.works.continue_from(self.principal, work_version_id, notes)
+        self._after_new_work_version(record)
+        return record
 
     def record_info(self, record_id: str) -> dict[str, Any]:
         """Everything about a record for the Info view (``engine.record_info``): envelope,
@@ -1051,9 +1084,14 @@ class Engine:
             ingested_from=ingested_from,
             ingested=ingested,
         )
+        self._after_new_work_version(record)
+        return record
+
+    def _after_new_work_version(self, record: Record) -> None:
+        """What follows every new work version, however it was made: the post hooks, then
+        Auto-send latest."""
         self._post_hooks(record, "new_work_version")
         self._auto_send(record)
-        return record
 
     def _auto_send(self, record: Record) -> None:
         """Auto-send latest (decision 0014): queue a send of a work version saved on this
@@ -1101,9 +1139,16 @@ class Engine:
 
     # Hooks (TM5-170) ---------------------------------------------------------
     def _hook_event(
-        self, record_kind: str, action: str, phase: str, target_id: str, **info: Any
+        self,
+        record_kind: str,
+        action: str,
+        phase: str,
+        target_id: str,
+        dcc: str = "",
+        **info: Any,
     ) -> HookEvent:
-        """An event with what is cheap to know: the work, its category and DCC."""
+        """An event with what is cheap to know: the work, its category and DCC. ``dcc``
+        is the DCC when the target is not under a work yet (a work about to be created)."""
         found = self.index.find(target_id) if target_id else None
         work = found
         if found is not None and found.kind in ("work_version", "publish_version"):
@@ -1116,7 +1161,6 @@ class Engine:
             if parent is not None and parent.kind == "publish":
                 parent = self.index.find(str(parent.body.get("work_id") or parent.parent_id or ""))
             work = parent
-        dcc = ""
         if work is not None and work.kind == "work":
             dcc = str(work.body.get("dcc") or "")
             info.setdefault("work_id", work.id)
@@ -1144,11 +1188,13 @@ class Engine:
         pins = self.hooks.pins("publish_version", "publish", "post", dcc or None)
         return {**workflow, "post_hooks": pins} if pins else workflow
 
-    def _pre_hooks(self, record_kind: str, action: str, target_id: str, **info: Any) -> None:
+    def _pre_hooks(
+        self, record_kind: str, action: str, target_id: str, dcc: str = "", **info: Any
+    ) -> None:
         """Run the pre hooks; a ``Veto`` propagates before anything is claimed."""
         if not self.hooks.subscribed(record_kind, action, "pre"):
             return
-        self.hooks.pre(self._hook_event(record_kind, action, "pre", target_id, **info))
+        self.hooks.pre(self._hook_event(record_kind, action, "pre", target_id, dcc, **info))
 
     def _post_hooks(self, record: Record, action: str) -> list[HookOutcome]:
         """Run the post hooks on a written record, record what they did on it (a ``hooks``

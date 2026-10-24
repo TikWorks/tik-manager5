@@ -8,7 +8,8 @@ import shutil
 import pytest
 
 from tik_manager5.engine import Engine
-from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
+from tik_manager5.engine.errors import InvalidName, ReadOnlyProject, WrongKind
+from tik_manager5.engine.grants import Grants
 from tik_manager5.engine.settings import Studio, UserSettings, acceptance_id
 from tik_manager5.engine.studios import KnownStudios
 
@@ -133,3 +134,17 @@ def test_no_studio_no_binding(tmp_path):
     UserSettings.load().set("general", "studio_folder", str(folder))
     other = _project(tmp_path / "other", "Other")  # a folder that is not a studio binds nothing
     assert other.index.value(other.ctx.project_id(), "studio") is None
+
+
+@pytest.mark.parametrize("name", ["", "   ", None])
+def test_a_bad_project_name_writes_nothing_in_the_studio(tmp_path, studios, name):
+    x, _mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    grants = len(Grants(x).list())
+    root = tmp_path / "show"
+    root.mkdir()
+    engine = Engine.open(root, ARDA, host="ws1")
+    with pytest.raises(InvalidName):
+        engine.create_project(name)
+    assert x.accepted_projects() == []
+    assert len(Grants(x).list()) == grants

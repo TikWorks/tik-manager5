@@ -184,3 +184,12 @@ def test_a_version_purged_at_the_studio_reads_as_purged(world):
     state = arda.storage_state([v2.id])[v2.id]
     assert state["where"] == "missing" and state["state"] == "purged"
     assert "purged" in arda.locate(v2.id).reason
+
+
+def test_continue_from_reads_a_version_saved_on_this_machine(world):
+    arda, work = world["arda"], world["work"]
+    v3 = arda.new_work_version(work.id, FakeSceneHandler(content="three"))
+    assert v3.body["storage"] == "local"
+    v4 = arda.continue_from(v3.id, "again")
+    assert v4.body["derived_from"] == v3.id
+    assert arda.ctx.file_path(v4).read_text() == "three"

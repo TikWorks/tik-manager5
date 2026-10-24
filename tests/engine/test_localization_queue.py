@@ -358,3 +358,16 @@ def test_local_cache_transport(world):
     transport.after_write([scene, arda.local_area().root / ".staging" / "x.abc"])
     assert [j.record_id for j in arda.transfer_jobs()] == [v2.id]
     assert FilesystemTransport().ensure_local(element) == element
+
+
+def test_auto_send_latest_queues_copied_in_and_continued_versions(world):
+    arda, work = world["arda"], world["work"]
+    arda.set_setting("localization", "auto_send_latest", True)
+    source = world["tmp"] / "brief.txt"
+    source.write_text("brief")
+    (category,) = arda.children(arda.get(work.parent_id).parent_id, "category")
+    _work, copied, _ = arda.create_work_from_file(category.id, "brief", source)
+    continued = arda.continue_from(copied.id, "again")
+    assert copied.body["storage"] == continued.body["storage"] == "local"
+    queued = {(j.record_id, j.kind) for j in arda.transfer_jobs(("queued",))}
+    assert queued == {(copied.id, "send"), (continued.id, "send")}
