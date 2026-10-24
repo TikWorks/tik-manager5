@@ -803,12 +803,18 @@ class Publishing:
         record = self.ctx.get(publish_version_id, "publish_version")
         problems = []
         manifest_path = self.package_dir(record) / MANIFEST_NAME
-        for element in record.body.get("elements", []):
+        # A folder's hash tree, by element index: each folder is read once.
+        trees_now: dict[int, tuple[str, dict[str, Any]]] = {}
+        for index, element in enumerate(record.body.get("elements", [])):
             path = self.ctx.file_path(record, element["path"])
             if not (path.is_dir() if element.get("bundled") else path.is_file()):
                 problems.append(f"{element['role']}: {element['path']} is missing")
                 continue
-            sha, size = hash_file(path)
+            if element.get("bundled"):
+                sha, size, files = hash_tree(path)
+                trees_now[index] = (sha, files)
+            else:
+                sha, size = hash_file(path)
             if sha != element["sha256"] or size != element["size"]:
                 problems.append(f"{element['role']}: {element['path']} does not match its hash")
         try:
@@ -818,12 +824,17 @@ class Publishing:
             problems.append(f"{MANIFEST_NAME} is missing or unreadable")
         # A folder that changed: the manifest's hash tree names the files (TM5-167).
         trees = (manifest or {}).get("files") or {}
-        for element in record.body.get("elements", []):
+        for index, element in enumerate(record.body.get("elements", [])):
             tree = trees.get(element["role"])
             path = self.ctx.file_path(record, element["path"])
-            if not tree or not path.is_dir() or hash_file(path)[0] == element["sha256"]:
+            if not tree or not path.is_dir():
                 continue
-            _sha, _size, now = hash_tree(path)
+            if index in trees_now:
+                sha, now = trees_now[index]
+            else:
+                sha, _size, now = hash_tree(path)
+            if sha == element["sha256"]:
+                continue
             for rel in sorted(set(tree) | set(now)):
                 if rel not in now:
                     problems.append(f"{element['role']}: {rel} is missing")
@@ -1002,10 +1013,18 @@ class Publishing:
             publish = self.ctx.get(publish_id, "publish")
         except Exception as exc:
             return [f"stable paths: {exc}"]
+        # Publish versions whose hard links this call removes (None: one it cannot name).
+        unlinked: set[str | None] = set()
+
+        def removing(current: dict[str, Any] | None) -> None:
+            unlinked.add(str((current or {}).get("publish_version_id") or "") or None)
+
         for branch, pointer in (("live", live_pointer), ("promoted", promoted_pointer)):
             try:
+                current = sp.read_stable(folder, branch)
                 if branch not in wanted:
-                    sp.remove_stable_folder(folder, branch)
+                    if sp.remove_stable_folder(folder, branch):
+                        removing(current)
                     continue
                 record = self._pointed(pointer(publish_id), publish_id)
                 if record is None and branch == "live":  # as resolve: the highest one
@@ -1014,21 +1033,29 @@ class Publishing:
                     ]
                     record = max(found, key=lambda r: int(r.body["number"]), default=None)
                 if record is None:
-                    sp.remove_stable_folder(folder, branch)
+                    if sp.remove_stable_folder(folder, branch):
+                        removing(current)
                     continue
-                current = sp.read_stable(folder, branch)
                 if current and current.get("publish_version_id") == record.id:
                     continue
+                # The old folder is swapped out and removed; a failed write removes the
+                # new one, which links ``record``'s files.
+                if (folder / sp.BRANCH_FOLDERS[branch]).exists():
+                    removing(current)
+                unlinked.add(record.id)
                 sp.write_stable_folder(
                     folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
                 )
             except Exception as exc:  # a file held open (Windows), a share gone away
                 LOG.warning("could not refresh %s of %s: %s", branch, publish_id, exc)
                 problems.append(f"{sp.BRANCH_FOLDERS[branch]}: {exc}")
-        if self._write_protect():
+        if self._write_protect() and unlinked:
             # Removing a hard link to a read-only file makes Windows clear the attribute,
-            # which every link shares: protect the packages again.
+            # which every link shares: protect the packages whose links were removed again
+            # (all of them when a removed folder did not say which it held).
             for version in self.ctx.index.publish_versions(publish_id):
+                if None not in unlinked and version.id not in unlinked:
+                    continue
                 try:
                     problems.extend(protect_tree(self.package_dir(version)))
                 except Exception as exc:  # noqa: BLE001
@@ -1097,6 +1124,13 @@ class Publishing:
         self.ctx.authorize(principal, "read", publish_id)
         self.ctx.get(publish_id, "publish")
         self.ctx.index.refresh()
+        return self._resolve_current(publish_id, pinned_number, via=via)
+
+    def _resolve_current(
+        self, publish_id: str, pinned_number: int | None = None, *, via: str = "live"
+    ) -> Record | None:
+        """``resolve`` from the index as it is: no refresh, no authorization (the caller
+        refreshed and checked once for many lookups). The pointer is still read."""
         if pinned_number is not None:
             for record in self.ctx.index.publish_versions(publish_id, include_deleted=True):
                 if int(record.body.get("number", 0)) == pinned_number:
@@ -1135,12 +1169,34 @@ class Publishing:
                 out.append(found)
         return out
 
-    def out_of_date(self, record_id: str, principal: Principal) -> list[OutOfDate]:
+    def out_of_date(
+        self,
+        record_id: str,
+        principal: Principal,
+        *,
+        live: dict[str, Record | None] | None = None,
+    ) -> list[OutOfDate]:
         """Inputs of ``record_id`` that are not their publish's current live publish version
-        (or, for a work version brought in unprotected, its work's newest)."""
+        (or, for a work version brought in unprotected, its work's newest).
+
+        The index is refreshed once, before the first publish is resolved, and each
+        input publish's live pointer read once. ``live``: a dict shared by the calls of
+        one listing, which keeps the publish versions resolved so far; once it holds one,
+        the listing has refreshed."""
+        if live is None:
+            live = {}
+        refreshed = bool(live)
         stale = []
         for used in self.inputs_of(record_id, principal):
-            current = self.resolve(used.parent_id or "", principal)
+            publish_id = used.parent_id or ""
+            self.ctx.authorize(principal, "read", publish_id)
+            self.ctx.get(publish_id, "publish")
+            if publish_id not in live:
+                if not refreshed:
+                    self.ctx.index.refresh()
+                    refreshed = True
+                live[publish_id] = self._resolve_current(publish_id)
+            current = live[publish_id]
             if current is None or current.id != used.id:
                 stale.append(OutOfDate(input=used, current=current))
         # Work versions brought in unprotected (TM5-166): behind when their work moved on.

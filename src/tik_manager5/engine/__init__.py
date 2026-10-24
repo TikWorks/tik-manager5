@@ -1602,8 +1602,12 @@ class Engine:
     def inputs_of(self, record_id: str) -> list[Record]:
         return self.publishing.inputs_of(record_id, self.principal)
 
-    def out_of_date(self, record_id: str) -> list[OutOfDate]:
-        return self.publishing.out_of_date(record_id, self.principal)
+    def out_of_date(
+        self, record_id: str, *, live: dict[str, Record | None] | None = None
+    ) -> list[OutOfDate]:
+        """Inputs of ``record_id`` that are behind; ``live`` is shared by the calls of one
+        listing (``Publishing.out_of_date``)."""
+        return self.publishing.out_of_date(record_id, self.principal, live=live)
 
     def dependencies(self, record_id: str, direction: str = "up", depth: int = 6) -> dict:
         """What ``record_id`` used (``up``) or who uses its work's publish (``down``), as a

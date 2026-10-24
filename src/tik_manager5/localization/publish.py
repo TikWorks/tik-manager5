@@ -21,6 +21,7 @@ here, both keeping element paths project-relative:
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from collections.abc import Iterable, Mapping
@@ -40,6 +41,8 @@ from tik_manager5.localization.storage import body_storage, storage_annotation
 if TYPE_CHECKING:
     from tik_manager5.core.records import Record
     from tik_manager5.engine import Engine
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "PUBLISH_MODES",
@@ -181,6 +184,7 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
     """Send a cached publish version's whole package to the studio, then move ``live``
     forward (never back) and run the publish hooks that waited for it."""
     from tik_manager5.engine import naming, streams
+    from tik_manager5.engine.protect import protect_tree
     from tik_manager5.engine.publishing import live_pointer
     from tik_manager5.localization.actions import write_storage
 
@@ -213,6 +217,13 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
             presence_on=publish.id,
             label=f"sending {what}",
         )
+    if engine.publishing._write_protect():
+        # As commit_publish: the studio's package is read-only (publish.write_protect).
+        try:
+            for problem in protect_tree(engine.ctx.abs_path(rel_dir)):
+                _log.warning("could not make a published file read-only: %s", problem)
+        except OSError as exc:  # a share gone away must not fail a send that arrived
+            _log.warning("could not make %s read-only: %s", rel_dir, exc)
     hashes = _studio_hashes(engine, elements)
     size = sum(element_size for _sha, element_size in hashes.values())
     value: dict[str, Any] = {"state": "origin", "size": size, "machine": engine.ctx.host}

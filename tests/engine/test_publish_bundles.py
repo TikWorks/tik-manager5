@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tik_manager5.engine import publishing
 from tik_manager5.engine.errors import PublishError
 from tik_manager5.engine.protect import unprotect
 from tik_manager5.engine.publishing import hash_file, inputs_from_paths
@@ -79,3 +80,31 @@ def test_an_empty_folder_is_refused(engine, ticket):
     (ticket.directory / "empty").mkdir()
     with pytest.raises(PublishError, match="is empty"):
         engine.commit_publish(ticket, [("preview", ticket.directory / "empty")], "preview")
+
+
+def test_verify_reads_a_folder_once(engine, ticket, monkeypatch):
+    folder, pieces = _playblast(ticket)
+    pv = engine.commit_publish(
+        ticket,
+        [ExtractedElement("preview", folder, {"bundled": True, "bundle_info": pieces})],
+        "preview",
+    )
+    walked = []
+    real = publishing.hash_tree
+
+    def counted(path):
+        walked.append(path)
+        return real(path)
+
+    monkeypatch.setattr(publishing, "hash_tree", counted)
+    assert engine.verify_publish_version(pv.id) == []
+    assert len(walked) == 1  # not again to compare, nor to name the files
+    image = folder / "persp.1001.jpg"
+    unprotect(image)
+    image.write_bytes(b"changed")
+    walked.clear()
+    assert engine.verify_publish_version(pv.id) == [
+        f"preview: {pv.body['elements'][0]['path']} does not match its hash",
+        "preview: persp.1001.jpg does not match its hash",
+    ]
+    assert len(walked) == 1

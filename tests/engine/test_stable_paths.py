@@ -8,7 +8,9 @@ import os
 import pytest
 
 from tik_manager5.core.records import Record
+from tik_manager5.engine import publishing
 from tik_manager5.engine import stable_paths as sp
+from tik_manager5.engine.protect import unprotect, writable_files
 
 from .conftest import FakeSceneHandler
 
@@ -217,3 +219,52 @@ def test_branches_for_is_strict():
     assert sp.branches_for("live_promoted") == ("live", "promoted")
     assert sp.branches_for("none") == () and sp.branches_for("False") == ()
     assert json.loads(json.dumps(sp.MODES)) == ["none", "live", "live_promoted"]
+
+
+def _protected_roots(monkeypatch):
+    roots = []
+    real = publishing.protect_tree
+
+    def recorded(root):
+        roots.append(os.path.abspath(root))
+        return real(root)
+
+    monkeypatch.setattr(publishing, "protect_tree", recorded)
+    return roots
+
+
+def test_a_publish_protects_only_its_own_package(engine, shot, monkeypatch):
+    versions = [_publish(engine, shot, f"v00{n}") for n in (1, 2, 3)]
+    roots = _protected_roots(monkeypatch)
+    v4 = _publish(engine, shot, "v004")
+    packages = [str(engine.publishing.package_dir(v)) for v in versions]
+    assert str(engine.publishing.package_dir(v4)) in roots
+    assert not set(packages) & set(roots)  # the older packages are not walked again
+
+
+def test_packages_whose_links_were_removed_are_protected_again(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1, v2, v3 = (_publish(engine, shot, f"v00{n}") for n in (1, 2, 3))
+    if _stable(engine, v1.parent_id)["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+    real = sp.remove_tree
+
+    def as_windows(folder):
+        # Removing a hard link to a read-only file clears the attribute every link shares.
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                unprotect(path)
+        real(folder)
+
+    monkeypatch.setattr(sp, "remove_tree", as_windows)
+    roots = _protected_roots(monkeypatch)
+    engine.set_live_publish_version(v1.id)  # LIVE held v003
+    package = engine.publishing.package_dir
+    assert set(roots) == {str(package(v1)), str(package(v3))}  # not v002's
+    assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))
+
+    roots.clear()
+    engine.set_setting("publish", "stable_paths", "none")
+    assert engine.publishing.refresh_stable_paths(v1.parent_id) == []
+    assert roots == [str(package(v1))]
+    assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))

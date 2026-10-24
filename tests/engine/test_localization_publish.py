@@ -7,6 +7,7 @@ import pytest
 
 from tik_manager5.engine import Engine, actor_for
 from tik_manager5.engine.errors import PublishError
+from tik_manager5.engine.protect import writable_files
 from tik_manager5.engine.publishing import live_pointer
 from tik_manager5.engine.settings import UserSettings
 from tik_manager5.localization import send as send_mod
@@ -220,3 +221,13 @@ def test_a_cached_package_is_never_sent_over_a_different_one(world):
     (result,) = arda.send([record.id])
     assert not result.ok and "different" in result.message
     assert folder.read_bytes() == b"not it"
+
+
+def test_a_sent_package_is_read_only_at_the_studio(world):
+    arda, version = world["arda"], world["version"]
+    _cache_publishes(arda)
+    record = arda.publish(version.id, _extract({"model": ("model.abc", b"one")}), "model")
+    (result,) = arda.send([record.id])
+    assert result.ok, result.message
+    package = arda.publishing.package_dir(record)
+    assert package.is_dir() and writable_files(package) == []

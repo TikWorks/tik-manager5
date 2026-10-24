@@ -166,3 +166,58 @@ def test_a_work_version_brought_in_is_an_unsafe_input(engine, chain, shot):
     sh010 = next(n for n in down["root"]["children"] if n["work_id"] == shot["work"].id)
     assert sh010["unsafe"] and sh010["work_version"]["uses_kind"] == "work_version"
     assert sh010["work_version"]["id"] == lighting.id and sh010["out_of_date"]
+
+
+def _count_reads(engine, monkeypatch):
+    """Count index refreshes and pointer reads of ``engine``."""
+    calls = {"refresh": 0, "pointers": []}
+    refresh, read_pointer = engine.ctx.index.refresh, engine.ctx.store.read_pointer
+
+    def counted_refresh(*args, **kwargs):
+        calls["refresh"] += 1
+        return refresh(*args, **kwargs)
+
+    def counted_read_pointer(name):
+        calls["pointers"].append(name)
+        return read_pointer(name)
+
+    monkeypatch.setattr(engine.ctx.index, "refresh", counted_refresh)
+    monkeypatch.setattr(engine.ctx.store, "read_pointer", counted_read_pointer)
+    return calls
+
+
+def test_out_of_date_reads_each_publish_once(engine, make_engine, chain, monkeypatch):
+    stamps = [chain["rig_v1"].id, chain["rig_v2"].id, chain["model_v1"].id]
+    wv = engine.new_work_version(chain["anim_wv1"].parent_id, FakeSceneHandler(stamps=stamps))
+    calls = _count_reads(engine, monkeypatch)
+    stale = engine.out_of_date(wv.id)
+    assert [(s.input.id, s.current.id) for s in stale] == [(chain["rig_v1"].id, chain["rig_v2"].id)]
+    # One refresh and one live pointer read per publish, not one each per input.
+    assert calls["refresh"] == 1
+    assert sorted(calls["pointers"]) == sorted(
+        {f"live/{chain['rig_v1'].parent_id}", f"live/{chain['model_v1'].parent_id}"}
+    )
+
+    # A listing shares what it resolved across its rows: the index is not refreshed and
+    # no pointer read again.
+    calls["refresh"], calls["pointers"] = 0, []
+    live: dict = {}
+    for _ in range(3):
+        assert len(engine.out_of_date(wv.id, live=live)) == 1
+    assert calls["refresh"] == 1 and len(calls["pointers"]) == 2
+
+    # Live moved back from another machine: the next call sees it.
+    other = make_engine(actor="arda@ws2")
+    other.set_live_publish_version(chain["rig_v1"].id)
+    stale = engine.out_of_date(wv.id)
+    assert [(s.input.id, s.current.id) for s in stale] == [(chain["rig_v2"].id, chain["rig_v1"].id)]
+
+
+def test_a_tree_refreshes_the_index_once(engine, chain, monkeypatch):
+    calls = _count_reads(engine, monkeypatch)
+    tree = engine.dependencies(chain["anim_wv1"].id, "up")
+    assert tree["out_of_date"] == 1
+    assert calls["refresh"] == 1
+    calls["refresh"] = 0
+    engine.dependencies(chain["rig"].id, "down")
+    assert calls["refresh"] == 1

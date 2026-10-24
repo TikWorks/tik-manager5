@@ -547,3 +547,25 @@ def test_create_tasks_checks_every_parent_first(api, opened):
     assert names == {"anim"}  # nothing created at the root either
     made = c("create.tasks", parent_ids=[project_id, shot_id], name="fx", categories=["FX"])
     assert [t["parent_id"] for t in made["tasks"]] == [project_id, shot_id]
+
+
+def test_a_list_reads_each_input_publish_once(api, opened, monkeypatch):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    work_id = opened["work"]["id"]
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
+    pub1 = engine.publish(v1.id, _extract, "cache")
+    pub2 = engine.publish(v1.id, _extract, "cache")
+    for _ in range(4):
+        engine.new_work_version(work_id, FakeSceneHandler(stamps=[pub1.id]))
+    reads = []
+    real = engine.ctx.store.read_pointer
+
+    def counted(name):
+        reads.append(name)
+        return real(name)
+
+    monkeypatch.setattr(engine.ctx.store, "read_pointer", counted)
+    rows = c("work_versions.details", work_id=work_id)["work_versions"]
+    assert [row["out_of_date"] for row in rows] == [0, 1, 1, 1, 1]
+    assert reads.count(f"live/{pub2.parent_id}") == 1

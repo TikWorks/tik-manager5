@@ -2261,6 +2261,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
         index = engine.index
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
+        live_inputs: dict[str, Any] = {}
         for work_version in found:
             scene = _project_file(
                 engine,
@@ -2284,7 +2285,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "deleted_info": deleted_info(index, work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
                     "inputs": _inputs_of(index, work_version),
-                    "out_of_date": _out_of_date_count(engine, work_version),
+                    "out_of_date": _out_of_date_count(engine, work_version, live_inputs),
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
@@ -2322,13 +2323,14 @@ def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str,
     return {"previews": len(previews), "preview_media": media}
 
 
-def _out_of_date_count(engine: Engine, record: Record) -> int:
+def _out_of_date_count(engine: Engine, record: Record, live: dict[str, Any]) -> int:
     """How many of ``record``'s inputs are behind (``Engine.out_of_date``; TM5-173): the
-    lists badge it. Read from the index, no file is touched."""
+    lists badge it. Read from the index and each input publish's live pointer, once per
+    list (``live`` is shared by its rows)."""
     if not tracked_inputs(engine.index, record):
         return 0
     try:
-        return len(engine.out_of_date(record.id))
+        return len(engine.out_of_date(record.id, live=live))
     except Exception:  # a broken input never hides the version
         return 0
 
@@ -2436,6 +2438,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         found = index.publish_versions(publish.id, include_deleted=bool(p["include_deleted"]))
         conflicted = _conflicted_fields(engine)
         stable = _stable_folders(engine, publish.id, check, {"live": live, "promoted": promoted})
+        live_inputs: dict[str, Any] = {}
         for pv in found:
             body = pv.body
             elements = [
@@ -2453,7 +2456,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
                     "inputs": _inputs_of(index, pv),
-                    "out_of_date": _out_of_date_count(engine, pv),
+                    "out_of_date": _out_of_date_count(engine, pv, live_inputs),
                     "thumbnail_path": _existing(engine, current_thumbnail(index, pv), check),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),

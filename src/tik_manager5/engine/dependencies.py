@@ -59,7 +59,10 @@ class _Walk:
 
     def live(self, publish_id: str) -> Record | None:
         if publish_id not in self._live:
-            self._live[publish_id] = self.engine.resolve(publish_id)
+            # Every walk starts after one index refresh: no refresh per publish.
+            self.engine.authorize("read", publish_id)
+            self.engine.ctx.get(publish_id, "publish")
+            self._live[publish_id] = self.engine.publishing._resolve_current(publish_id)
         return self._live[publish_id]
 
     def work_of(self, record: Record) -> Record | None:
