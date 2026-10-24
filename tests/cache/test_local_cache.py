@@ -190,7 +190,7 @@ def test_deleting_the_cache_changes_nothing_but_speed(tmp_path, store, bob):
     p1 = make(store, "publish_version", publish.id, {"number": 1, "inputs": []})
     p2 = make(bob, "publish_version", publish.id, {"number": 2, "inputs": []}, by="bob", host="ws2")
     v1 = _work_version(store, work, 1, inputs=[p1.id])
-    v2 = _work_version(bob, work, 2, inputs=[p1.id, p2.id], by="bob", host="ws2")
+    _work_version(bob, work, 2, inputs=[p1.id, p2.id], by="bob", host="ws2")
     annotate(store, shot, "label", "Shot Ten")
     annotate(bob, shot, "label", "Bob's name", by="bob", host="ws2")
     annotate(bob, v1, "deleted", True, by="bob", host="ws2")
@@ -202,7 +202,6 @@ def test_deleting_the_cache_changes_nothing_but_speed(tmp_path, store, bob):
     cache.refresh()
     ids = [r.id for r in store.iter_records()]
     before = snapshot(cache, ids)
-    assert cache.inputs_of(v2.id) == [p1.id, p2.id]
     cache.close()
 
     for suffix in ("", "-wal", "-shm"):
@@ -286,7 +285,6 @@ def test_annotations_per_actor_latest_with_two_actors(tmp_path, store, bob):
     cache.refresh()
     expected = max([x, y], key=lambda r: r.id).body["value"]
     assert cache.label(t2.id) == expected
-    assert cache.search("from") == [t2]
 
 
 def test_same_principal_on_two_machines_are_two_actors(tmp_path, backend):
@@ -377,16 +375,7 @@ def test_graph_queries(tmp_path, store):
     cache.refresh()
 
     assert [p.id for p in cache.publish_versions(publish.id)] == [p1.id, p2.id]
-    assert cache.inputs_of(v1.id) == [p2.id, p1.id]
     assert [r.id for r in cache.consumers_of(p1.id)] == sorted([p2.id, v1.id])
-    assert [r.id for r in cache.ancestors(v1.id)] == [
-        work.id,
-        category.id,
-        task.id,
-        shot.id,
-        project.id,
-    ]
-    assert cache.ancestors(project.id) == []
     assert [r.id for r in cache.children(task.id)] == [category.id]
     assert [r.id for r in cache.children(category.id, kind="work")] == [work.id]
     assert [r.id for r in cache.children(work.id)] == sorted([v1.id, publish.id])
@@ -396,9 +385,6 @@ def test_graph_queries(tmp_path, store):
     assert cache.get(v1.id) == v1
     assert cache.get("0190aaaa-0000-7000-8000-000000000000") is None
     assert cache.label(v1.id) is None
-    assert cache.search("SH0") == [shot]
-    assert cache.search("an", kinds=["task"]) == [task]
-    assert cache.search("an", kinds=[]) == []
 
 
 def test_pick_annotation_rule():
@@ -498,7 +484,7 @@ def test_schema_version_one_cache_is_rebuilt(tmp_path, store):
     conn.close()
     cache = LocalCache(path, store)
     cache.refresh()
-    assert CACHE_SCHEMA_VERSION == 5
+    assert CACHE_SCHEMA_VERSION == 6
     assert cache.work_version_by_scene_path("a/main_v001.ma") == v1
 
 

@@ -27,7 +27,6 @@ __all__ = [
     "VIDEO_EXTENSIONS",
     "codec_of",
     "find_ffmpeg",
-    "sequence_to_mp4",
     "sequence_to_video",
     "video_extension",
 ]
@@ -94,22 +93,6 @@ def find_ffmpeg(configured: str | None = None) -> str | None:
             if found.is_file():
                 return str(found)
     return shutil.which("ffmpeg")
-
-
-def sequence_to_mp4(
-    sequence: Mapping[str, Any],
-    folder: str | os.PathLike[str],
-    output: str | os.PathLike[str],
-    *,
-    fps: float = 24.0,
-    crf: int = 23,
-    ffmpeg: str | None = None,
-    timeout: float = 600.0,
-) -> Path:
-    """:func:`sequence_to_video` in H.264."""
-    return sequence_to_video(
-        sequence, folder, output, fps=fps, crf=crf, ffmpeg=ffmpeg, timeout=timeout
-    )
 
 
 def sequence_to_video(

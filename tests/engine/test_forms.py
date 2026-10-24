@@ -80,9 +80,9 @@ def test_visible_if_shows_a_field_only_while_its_conditions_hold():
     rules = forms.rules_from(
         visible_if=[{"key": "format", "equals": "video"}, {"key": "convert", "equals": True}]
     )
-    assert rules.visible({"format": "video", "convert": True})
-    assert not rules.visible({"format": "image", "convert": True})
-    assert not rules.visible({"format": "video", "convert": False})
+    assert forms.is_visible(rules.visible_if, {"format": "video", "convert": True})
+    assert not forms.is_visible(rules.visible_if, {"format": "image", "convert": True})
+    assert not forms.is_visible(rules.visible_if, {"format": "video", "convert": False})
     assert forms.is_visible(rules.to_dict()["visible_if"], {"format": "video", "convert": True})
     assert forms.is_visible([{"key": "a", "equals": [1, 2]}], {"a": 2})
     assert forms.is_visible(None, {})
@@ -100,12 +100,14 @@ def test_settings_keys_carry_their_rules_and_check_them():
         st.check_value("preview", "thumbnail_resolution", [8, 8], "studio")
     # TM4's disables: codec and CRF only for a converted video; viewport options only
     # when the playblast does not keep the artist's viewport.
-    assert crf.rules.visible({"format": "video", "post_conversion": True})
-    assert not crf.rules.visible({"format": "image", "post_conversion": True})
+    assert forms.is_visible(crf.rules.visible_if, {"format": "video", "post_conversion": True})
+    assert not forms.is_visible(crf.rules.visible_if, {"format": "image", "post_conversion": True})
     grid = preview.key("show_grid")
-    assert grid is not None and not grid.rules.visible({"viewport_as_it_is": True})
+    assert grid is not None and not forms.is_visible(
+        grid.rules.visible_if, {"viewport_as_it_is": True}
+    )
     fps = preview.key("show_fps")
-    assert fps is not None and not fps.rules.visible({"huds_as_it_is": True})
+    assert fps is not None and not forms.is_visible(fps.rules.visible_if, {"huds_as_it_is": True})
     # Declared, never guessed: ffmpeg is a program (a browse button), with a placeholder.
     ffmpeg = preview.key("ffmpeg_path")
     assert ffmpeg is not None and ffmpeg.type == "file"

@@ -78,8 +78,6 @@ def snapshot(cache, ids) -> dict:
             getattr(cache.latest_work_version(rid), "id", None),
             [r.id for r in cache.publish_versions(rid)],
             [r.id for r in cache.consumers_of(rid)],
-            cache.inputs_of(rid),
-            [r.id for r in cache.ancestors(rid)],
             [r.id for r in cache.annotations(rid, "label")],
             cache.resolve(rid, "status"),
         )

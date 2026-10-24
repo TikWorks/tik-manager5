@@ -41,7 +41,7 @@ def test_find_ffmpeg_takes_a_quoted_path_and_a_download_folder(tmp_path, monkeyp
 def test_without_ffmpeg_the_conversion_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: None)
     with pytest.raises(media.MediaError, match="ffmpeg was not found"):
-        media.sequence_to_mp4({"pattern": "a.####.jpg", "first": 1}, tmp_path, tmp_path / "a.mp4")
+        media.sequence_to_video({"pattern": "a.####.jpg", "first": 1}, tmp_path, tmp_path / "a.mp4")
 
 
 @needs_ffmpeg
@@ -56,7 +56,7 @@ def test_a_sequence_becomes_an_mp4(tmp_path):
         ],
         check=True,
     )  # fmt: skip
-    out = media.sequence_to_mp4(
+    out = media.sequence_to_video(
         {"pattern": "cam.####.png", "first": 1001, "padding": 4},
         frames,
         tmp_path / "review" / "cam.mp4",
@@ -72,7 +72,7 @@ def test_a_failed_conversion_leaves_no_file(tmp_path):
     (tmp_path / "cam.1001.jpg").write_bytes(b"not an image")
     (tmp_path / "cam.1002.jpg").write_bytes(b"not an image")
     with pytest.raises(media.MediaError, match="cam.####.jpg"):
-        media.sequence_to_mp4(
+        media.sequence_to_video(
             {"pattern": "cam.####.jpg", "first": 1001}, tmp_path, tmp_path / "x.mp4"
         )
     assert not (tmp_path / "x.mp4").exists()

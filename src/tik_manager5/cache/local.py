@@ -60,7 +60,7 @@ log = logging.getLogger(__name__)
 
 #: Bump whenever the table layout or the meaning of a column changes. A cache file with any
 #: other version is deleted and rebuilt, never migrated.
-CACHE_SCHEMA_VERSION = 5
+CACHE_SCHEMA_VERSION = 6
 
 #: Records read at once when catching up.
 _FETCHERS = 8
@@ -93,7 +93,6 @@ CREATE TABLE records (
     seq INTEGER,
     number INTEGER,
     label TEXT,
-    label_fold TEXT,
     deleted INTEGER NOT NULL DEFAULT 0,
     scene_key TEXT,
     work_version_id TEXT
@@ -712,9 +711,8 @@ class LocalCache:
         label = _base_label(record)
         conn.execute(
             "INSERT INTO records (id, kind, parent_id, schema_version, created_by, created_at, "
-            "host, body_json, meta_json, actor, seq, number, label, label_fold, "
-            "scene_key, work_version_id) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "host, body_json, meta_json, actor, seq, number, label, scene_key, work_version_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET "
             "actor=CASE WHEN excluded.seq IS NULL THEN records.actor ELSE excluded.actor END, "
             "seq=COALESCE(excluded.seq, records.seq)",
@@ -732,7 +730,6 @@ class LocalCache:
                 seq,
                 _number(record),
                 label,
-                label.casefold() if label is not None else None,
                 _scene_key(record),
                 _work_version_id(record),
             ),
@@ -780,10 +777,7 @@ class LocalCache:
                 label = name if isinstance(name, str) else None
             deleted_ann = self._resolution(conn, rid, "deleted").winner
             deleted = 1 if deleted_ann is not None and deleted_ann.value is True else 0
-            conn.execute(
-                "UPDATE records SET label=?, label_fold=?, deleted=? WHERE id=?",
-                (label, label.casefold() if label is not None else None, deleted, rid),
-            )
+            conn.execute("UPDATE records SET label=?, deleted=? WHERE id=?", (label, deleted, rid))
 
     # Annotation reads ----------------------------------------------------
     @staticmethod
@@ -988,50 +982,3 @@ class LocalCache:
             "ORDER BY r.id",
             (publish_version_id,),
         )
-
-    def inputs_of(self, record_id: str) -> list[str]:
-        """The publish version ids a work version or publish version lists as ``inputs``,
-        in body order."""
-        return [
-            r[0]
-            for r in self._conn().execute(
-                "SELECT publish_version_id FROM inputs WHERE from_id=? ORDER BY position",
-                (record_id,),
-            )
-        ]
-
-    def ancestors(self, record_id: str) -> list[Record]:
-        """Parent, grandparent, ... up to the root. Stops at a parent not indexed yet."""
-        out: list[Record] = []
-        seen = {record_id}
-        current = self.get(record_id)
-        while current is not None and current.parent_id and current.parent_id not in seen:
-            seen.add(current.parent_id)
-            current = self.get(current.parent_id)
-            if current is not None:
-                out.append(current)
-        return out
-
-    def search(
-        self,
-        text: str,
-        kinds: Iterable[str] | None = None,
-        include_deleted: bool = False,
-        limit: int | None = None,
-    ) -> list[Record]:
-        """Records whose current label contains ``text`` (case-insensitive), by label then id."""
-        sql = f"SELECT {_RECORD_COLUMNS} FROM records WHERE instr(label_fold, ?) > 0"
-        params: list[Any] = [text.casefold()]
-        if kinds is not None:
-            kinds = list(kinds)
-            if not kinds:
-                return []
-            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
-            params.extend(kinds)
-        if not include_deleted:
-            sql += " AND deleted=0"
-        sql += " ORDER BY label_fold, id"
-        if limit is not None:
-            sql += " LIMIT ?"
-            params.append(int(limit))
-        return self._records(sql, params)

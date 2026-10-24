@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-__all__ = ["PREFIX", "SUBSEQUENCE", "SUBSTRING", "WORD_PREFIX", "best_rank", "rank"]
+__all__ = ["PREFIX", "SUBSEQUENCE", "SUBSTRING", "WORD_PREFIX", "best_rank"]
 
 PREFIX, WORD_PREFIX, SUBSTRING, SUBSEQUENCE = 0, 1, 2, 3
 
@@ -38,15 +38,10 @@ def _one(word: str, text: str) -> int | None:
     return None
 
 
-def rank(query: str, text: str) -> int | None:
-    """How well ``text`` matches ``query`` (lower is better); None for no match. An empty
-    query matches everything as a prefix."""
-    return best_rank(query, [text])
-
-
 def best_rank(query: str, texts: Iterable[str]) -> int | None:
-    """The best ``rank`` over several fields (a work's name, DCC, creator...), where each
-    query word may match a different field."""
+    """How well ``texts`` match ``query`` (lower is better; None for no match), taking
+    the best of several fields (a work's name, DCC, creator...), where each query word
+    may match a different field. An empty query matches everything as a prefix."""
     texts = [str(t or "").lower() for t in texts]
     words = str(query or "").lower().split()
     if not words:

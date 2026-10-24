@@ -113,9 +113,6 @@ class Rules:
                 return f"must be at most {_text(self.maximum)}"
         return ""
 
-    def visible(self, values: Mapping[str, Any]) -> bool:
-        return is_visible(self.visible_if, values)
-
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         if self.minimum is not None:

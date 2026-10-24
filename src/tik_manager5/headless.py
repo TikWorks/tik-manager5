@@ -135,7 +135,7 @@ def batch_python(
             f"blender and standalone works. Set TIK_{key.upper()}_BATCH to a batch "
             "interpreter that runs Python files to try another."
         )
-    style, name = BATCH[key]
+    name = BATCH[key][1]
     if key == "standalone":
         return sys.executable
     if detect is None:
