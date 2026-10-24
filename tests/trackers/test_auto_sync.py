@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from tik_manager5.engine import Engine
+from tik_manager5.store.port import ClaimState
 from tik_manager5.trackers import open_tracker, require_link
 from tik_manager5.trackers.auto import auto_sync, last_sync, sync_stream
 from tik_manager5.trackers.findings import hide, restore
@@ -109,6 +110,66 @@ def test_a_failed_sync_abandons_its_claim(linked, logged_in, monkeypatch):
     assert status.state == "failed" and "disk full" in status.message
     assert last_sync(linked.store, "kitsu") is None
     assert auto_sync(linked).state == "synced"  # the next number, not blocked
+
+
+@pytest.mark.parametrize(
+    "error", [OSError(28, "No space left on device"), KeyError("id")], ids=["oserror", "bug"]
+)
+def test_any_failure_abandons_the_claim(linked, logged_in, monkeypatch, error):
+    from tik_manager5.trackers import sync as sync_module
+
+    def broken(self, plan):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_module.Sync, "apply", broken)
+        status = auto_sync(linked)
+    assert status.state == "failed" and status.message
+    assert last_sync(linked.store, "kitsu") is None
+    assert all(
+        c.state == ClaimState.ABANDONED for c in linked.store.list_claims(sync_stream("kitsu"))
+    )
+    assert auto_sync(linked).state == "synced"  # not "busy"
+
+
+def test_a_failed_abandon_still_gives_a_state(linked, logged_in, monkeypatch):
+    from tik_manager5.trackers import sync as sync_module
+
+    def gone(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_module.Sync, "apply", gone)
+        patch.setattr(type(linked.store), "abandon_claim", gone)
+        status = auto_sync(linked)
+    assert status.state == "failed" and "Input/output" in status.message
+
+
+@pytest.mark.parametrize("cursor", ["", None], ids=["no-event-yet", "cannot-say"])
+def test_an_empty_cursor_compares_but_none_never(linked, logged_in, monkeypatch, cursor):
+    from tik_manager5.trackers.kitsu import KitsuTracker
+
+    monkeypatch.setattr(KitsuTracker, "change_cursor", lambda self, project_id: cursor)
+    assert auto_sync(linked).state == "synced"
+    again = auto_sync(linked)
+    claims = linked.store.list_claims(sync_stream("kitsu"))
+    if cursor == "":
+        assert again.state == "up_to_date" and "Nothing new" in again.message
+        assert len(claims) == 1  # nothing pulled, no claim written
+    else:
+        assert len(claims) == 2  # the tracker cannot say: every call pulls
+    assert auto_sync(linked, force=True).last["number"] == len(claims) + 1
+
+
+def test_a_sync_without_a_cursor_never_matches_an_empty_one(linked, logged_in, monkeypatch):
+    from tik_manager5.trackers.kitsu import KitsuTracker
+
+    cursors = iter([None, ""])
+    monkeypatch.setattr(KitsuTracker, "change_cursor", lambda self, project_id: next(cursors))
+    assert auto_sync(linked).state == "synced"  # the tracker could not say
+    again = auto_sync(linked)  # no event yet: still pulls, nothing recorded to compare
+    assert "Nothing new" not in again.message
+    assert len(linked.store.list_claims(sync_stream("kitsu"))) == 2
 
 
 def test_another_engine_sees_the_last_sync(linked, logged_in, root):

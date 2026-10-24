@@ -168,8 +168,10 @@ def auto_sync(
     with _OFFLINE_LOCK:
         _OFFLINE.pop(key, None)
     status.statuses = statuses
-    previous = str(marker.extra.get("cursor") or "") if marker else ""
-    if not force and cursor and previous == cursor:
+    previous = marker.extra.get("cursor") if marker is not None else None
+    # An empty cursor (no event yet) still compares; None (the tracker cannot say) never,
+    # on either side: a sync made without a cursor must not match a later empty one.
+    if not force and cursor is not None and previous is not None and previous == cursor:
         status.message = f"Nothing new on {label} since the last sync."
         return status
 
@@ -196,7 +198,7 @@ def auto_sync(
         "host": getattr(engine.ctx, "host", None) or socket.gethostname(),
         "pid": os.getpid(),
         "tracker": name,
-        "cursor": cursor or "",
+        "cursor": cursor,  # None stays None: "cannot say" is not "no event yet"
         "statuses": statuses,
     }
     try:
@@ -208,13 +210,16 @@ def auto_sync(
         with lock:
             sync = Sync(engine, port, link)
             result = sync.apply(sync.plan(snapshot))
-    except (TikError, ValueError) as exc:
-        store.abandon_claim(stream, number, token, str(exc))
+        with lock:
+            project = project_record(engine.index)
+        store.promote_claim(stream, number, token, project.id if project else "")
+    except Exception as exc:  # noqa: BLE001 - disk full, share gone, an adapter's bug
+        # Never leave the claim CLAIMING, or every machine reads "busy" until it is stale.
+        message = str(exc) or type(exc).__name__
+        with contextlib.suppress(Exception):
+            store.abandon_claim(stream, number, token, message)
         state = "offline" if isinstance(exc, TrackerUnavailable) else "failed"
-        return replace(status, state=state, message=str(exc), statuses=statuses)
-    with lock:
-        project = project_record(engine.index)
-    store.promote_claim(stream, number, token, project.id if project else "")
+        return replace(status, state=state, message=message, statuses=statuses)
     status.last = _describe(last_sync(store, name))
     status.counts = result.plan.counts()
     status.findings = [f.to_dict() for f in result.plan.findings]
