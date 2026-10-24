@@ -81,6 +81,10 @@ class FormDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(460)
         self.fields: dict[str, QWidget] = {}
+        #: Widgets added with ``add_widget``: locked like the fields while ``apply`` runs.
+        self._extras: list[QWidget] = []
+        #: True while ``apply`` runs in the background: nothing re-validates meanwhile.
+        self._running = False
         self.validate: Callable[[FormDialog], str] | None = None
         self.apply: Callable[[FormDialog], Any] | None = None
         self.result_value: Any = None
@@ -316,6 +320,7 @@ class FormDialog(QDialog):
 
     def add_widget(self, widget: QWidget) -> None:
         self.body.addWidget(widget)
+        self._extras.append(widget)
 
     def value(self, key: str) -> Any:
         widget = self.fields[key]
@@ -338,6 +343,8 @@ class FormDialog(QDialog):
     # -- run -----------------------------------------------------------------------------
 
     def recheck(self, *_args) -> None:
+        if self._running:
+            return
         problem = self._field_problem()
         validated = self.validate(self) if self.validate else ""
         problem = problem or validated
@@ -376,8 +383,9 @@ class FormDialog(QDialog):
         label = self.ok_button.text()
         self.ok_button.setText(self.busy_text)
         self.cancel_button.setEnabled(False)
-        for widget in self.fields.values():
+        for widget in [*self.fields.values(), *self._extras]:
             widget.setEnabled(False)
+        self._running = True
         self.show_problem("")
         apply = self.apply
         # Widgets belong to the UI thread: the worker reads a copy of the values.
@@ -388,9 +396,10 @@ class FormDialog(QDialog):
             self.accept()
 
         def failed(exc):
+            self._running = False
             self.ok_button.setText(label)
             self.cancel_button.setEnabled(True)
-            for widget in self.fields.values():
+            for widget in [*self.fields.values(), *self._extras]:
                 widget.setEnabled(True)
             self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
             self.recheck()

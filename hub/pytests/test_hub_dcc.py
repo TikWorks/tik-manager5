@@ -790,3 +790,49 @@ def _version_action(window, text):
         except RuntimeError:  # a submenu Python owned, already gone
             continue
     raise AssertionError(f"no {text!r} in the version menu")
+
+
+def test_create_preview_sends_the_cameras_read_on_the_ui_thread(window, monkeypatch):
+    """Found: the worker making the preview read the camera list widget itself, which the
+    artist could still tick and untick while it ran."""
+    from PySide6.QtWidgets import QDialog
+
+    from tik_manager5_hub.views.dialogs import FormDialog
+
+    window._dcc_state = {"context": {"label": "anim v001", "work_id": "w1"}}
+    sent = {}
+
+    def call(method, **params):
+        if method == "dcc.preview_options":
+            return {
+                "ok": True,
+                "cameras": ["camA", "camB"],
+                "selected": ["camA", "camB"],
+                "start_frame": 1,
+                "end_frame": 10,
+                "resolution": [1920, 1080],
+            }
+        assert method == "dcc.create_preview"
+        sent.update(params)
+        return {"ok": True}
+
+    monkeypatch.setattr(window.api, "call", call)
+    jobs = []
+    monkeypatch.setattr(
+        window.background, "run", lambda fn, done=None, failed=None: jobs.append(fn)
+    )
+    seen = {}
+
+    def run(dialog):
+        cameras = dialog.findChild(PreviewCameras)
+        dialog._on_ok()
+        seen["locked"] = not cameras.isEnabled()
+        cameras.set_checked("camA", False)  # what the user does while it runs
+        seen["held"] = not dialog.ok_button.isEnabled()
+        jobs.pop()()
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(FormDialog, "exec", run)
+    window.create_preview()
+    assert seen["locked"] and seen["held"]
+    assert sent["cameras"] == ["camA", "camB"]

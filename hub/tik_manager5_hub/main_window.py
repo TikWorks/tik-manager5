@@ -9,6 +9,7 @@ starts the right DCC on the scene instead.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
@@ -647,18 +648,29 @@ class MainWindow(
         self.set_status(f"Opening {name}...")
         include_deleted = self.tree_panel.show_deleted.isChecked()
 
+        # The worker opens a handle of its own and the UI thread adopts it only while this
+        # open is still the latest: a slow open finishing after a later one must neither
+        # close that one's handle nor leave the api on a project the window does not show.
         def work():
-            opened = self.api.open_project(root)
-            tree = self.api.call("project.tree", include_deleted=include_deleted)
+            opened = self.api.raw("project.open", project_root=str(Path(root)))
+            handle = opened["handle"]
+            try:
+                tree = self.api.raw("project.tree", handle=handle, include_deleted=include_deleted)
+            except BaseException:
+                self._close_handle(handle)
+                raise
             try:  # read here, not on the UI thread: each read waits on a NAS
-                opened = dict(opened, settings=self.api.raw("settings.get", handle=self.api.handle))
+                opened = dict(opened, settings=self.api.raw("settings.get", handle=handle))
             except Exception:  # noqa: BLE001 - an older sidecar: keep the defaults
                 pass
             return opened, tree["nodes"]
 
         def done(result):
             if token != self._open_token:
+                handle = result[0]["handle"]
+                self.background.run(lambda: self._close_handle(handle))
                 return
+            self.api.adopt(result[0])
             self._opening = ""
             self._show_opened(root, focus, *result)
 
@@ -675,6 +687,13 @@ class MainWindow(
 
         self.background.run(work, done, failed)
         return True
+
+    def _close_handle(self, handle: str) -> None:
+        """Close ``handle``, an open nobody adopted; a failure leaves nothing to do."""
+        try:
+            self.api.raw("project.close", handle=handle)
+        except HubError:
+            pass
 
     def show_opening(self, root: str) -> None:
         """Show that ``root`` is being opened instead of the start page, so the hub comes
@@ -724,6 +743,7 @@ class MainWindow(
         self.tree_panel.nodes = {}
         self.load_display_ratio(opened.get("settings"))
         self._update_project_ui()
+        self.reset_local_work()  # before the tree, whose nodes read the new overview
         self.project_id = project_id
         if self.restore_project_layout(project_id) and not any(
             n.get("deleted") for n in nodes
@@ -800,6 +820,7 @@ class MainWindow(
         self.tracker_status = None
         self.show_tracker_status()
         self.api.close_project()
+        self.reset_local_work()
         self.nodes, self.works = [], []
         self._update_project_ui()
         self.set_status("Closed the project")

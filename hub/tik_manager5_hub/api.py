@@ -76,7 +76,11 @@ class HubApi:
 
     def open_project(self, root: str) -> dict[str, Any]:
         """Open ``root`` (closing the project open before) and return ``project.open``."""
-        opened = self.raw("project.open", project_root=str(Path(root)))
+        return self.adopt(self.raw("project.open", project_root=str(Path(root))))
+
+    def adopt(self, opened: dict[str, Any]) -> dict[str, Any]:
+        """Make ``opened`` (a ``project.open`` answer) the open project, closing the one
+        open before."""
         self.close_project()
         with self._lock:
             self.handle = opened["handle"]

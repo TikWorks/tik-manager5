@@ -566,13 +566,56 @@ def test_a_failed_read_shows_the_start_page_with_why(window, project, monkeypatc
 
     root, _info = project
 
-    def broken(_root):
-        raise HubError("the project's events cannot be read", "Corrupt")
+    raw = window.api.raw
 
-    monkeypatch.setattr(window.api, "open_project", broken)
+    def broken(method, **params):
+        if method == "project.open":
+            raise HubError("the project's events cannot be read", "Corrupt")
+        return raw(method, **params)
+
+    monkeypatch.setattr(window.api, "raw", broken)
     monkeypatch.setattr(window, "fail", lambda *a, **k: None)
     window.show_opening(str(root))
     assert window.open_project(str(root))
     window.settle()
     assert window.stack.currentWidget() is window.start_page
     assert "cannot be read" in window.start_page.problem.text()
+
+
+def test_a_slow_open_finishing_after_a_later_one_does_not_take_the_api(
+    window, project, tmp_path, monkeypatch
+):
+    """Found: opening A (slow), then B from the Projects menu, and B finishing first left
+    the window showing B while A's late open closed B's handle and put the api on A."""
+    import shutil
+
+    root_a, _info = project
+    root_b = tmp_path / "other" / "demo"
+    shutil.copytree(root_a, root_b)
+    jobs = []
+    monkeypatch.setattr(
+        window.background, "run", lambda fn, done=None, failed=None: jobs.append((fn, done, failed))
+    )
+    closed = []
+    raw = window.api.raw
+
+    def spying(method, **params):
+        if method == "project.close":
+            closed.append(params["handle"])
+        return raw(method, **params)
+
+    monkeypatch.setattr(window.api, "raw", spying)
+    assert window.open_project(str(root_a))
+    assert window.open_project(str(root_b))
+    (work_a, done_a, _), (work_b, done_b, _) = jobs
+    done_b(work_b())
+    handle_b = window.api.handle
+    assert window.api.project_root == str(root_b)
+    result_a = work_a()
+    done_a(result_a)
+    while len(jobs) > 2:  # the close of A's unadopted handle
+        jobs.pop()[0]()
+    assert window.api.project_root == str(root_b)
+    assert window.api.handle == handle_b
+    assert closed == [result_a[0]["handle"]]
+    assert window.stack.currentIndex() == 1

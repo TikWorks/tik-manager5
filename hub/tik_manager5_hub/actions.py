@@ -264,7 +264,7 @@ def _presets(
     kind (asset or shot) and those for any task come ticked; the other kind's are offered
     unticked. Without definitions, TM4's defaults.
     """
-    kind = "shot" if (subproject_type or "") in SHOT_TYPES else "asset"
+    kind = "shot" if str(subproject_type or "").strip().lower() in SHOT_TYPES else "asset"
     if categories is None:
         if kind == "shot":
             return [*SHOT_CATEGORIES, *ASSET_CATEGORIES], [
@@ -2249,8 +2249,13 @@ class DccActions:
             size = _resolution(d.value("resolution"))
             return start, end, size
 
+        # The cameras as last validated, read on the UI thread: ``apply`` runs on a worker
+        # and must not touch the list widget (locked while it runs).
+        picked: list[str] = []
+
         def validate(d):
-            if cameras.listed and not cameras.chosen():
+            picked[:] = cameras.chosen()
+            if cameras.listed and not picked:
                 return "Pick at least one camera."
             start, end, size = read(d)
             if start is None or end is None:
@@ -2268,7 +2273,7 @@ class DccActions:
             return _ok(
                 self.api.call(
                     "dcc.create_preview",
-                    cameras=cameras.chosen() or None,
+                    cameras=list(picked) or None,
                     start_frame=start,
                     end_frame=end,
                     resolution=list(size) if size else None,

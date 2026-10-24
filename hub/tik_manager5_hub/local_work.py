@@ -128,6 +128,7 @@ class LocalWorkActions:
     def setup_local_work(self: MainWindow) -> None:
         self.local_overview: dict[str, Any] = {}
         self._local_token = 0
+        self._local_epoch = 0  # bumped only when a project's local work is forgotten
         self._hub_said_open_for = ""
         panel = self.works_panel
         # The status bar (TM5-137): "This machine only: 7 versions, 2.1 GB, oldest 4 days
@@ -316,6 +317,26 @@ class LocalWorkActions:
                 self.show_local_overview(found)
 
         self._local_run(fetch, show, lambda _exc: None)
+
+    def reset_local_work(self: MainWindow) -> None:
+        """Forget the closed project's local work: its counts, Send All and requests must
+        not stay on the start page or act on the next project (whose overview may fail)."""
+        self._local_token += 1  # an overview still on its way is the old project's
+        self._local_epoch += 1  # and so is a transfers poll
+        self.local_overview, self.local_jobs = {}, {}
+        self._queue_was_running = False
+        self._hub_said_open_for = ""
+        self._jobs_timer.stop()
+        self.local_bar.hide()
+        self.send_all_button.setText("Send All")
+        self.send_all_button.setEnabled(True)
+        self.send_all_button.hide()
+        if self.unsent_chip.isChecked():
+            self.unsent_chip.setChecked(False)
+        self.unsent_chip.setVisible(False)
+        self.legend_button.setVisible(False)
+        self.local_files_button.setVisible(False)
+        self._show_requests([])
 
     def show_local_overview(self: MainWindow, found: dict[str, Any]) -> None:
         self.local_overview = found or {}
@@ -607,12 +628,21 @@ class LocalWorkActions:
         if not self.api.is_open:
             self._jobs_timer.stop()
             return
-        api = self.api
+        # Not _local_token: a newer overview must not drop this poll, only a reset may.
+        epoch, api = self._local_epoch, self.api
 
         def fetch():
             return api.call("local.jobs")
 
-        self._local_run(fetch, self.show_local_jobs, lambda _exc: self._jobs_timer.stop())
+        def show(found):
+            if epoch == self._local_epoch:
+                self.show_local_jobs(found)
+
+        def failed(_exc):
+            if epoch == self._local_epoch:
+                self._jobs_timer.stop()
+
+        self._local_run(fetch, show, failed)
 
     def show_local_jobs(self: MainWindow, found: dict[str, Any]) -> None:
         self.local_jobs = found or {}

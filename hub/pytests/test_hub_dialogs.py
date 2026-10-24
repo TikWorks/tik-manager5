@@ -186,3 +186,14 @@ def test_subproject_types_offered_are_the_shipped_ones(window, project, dialogs)
     window.settle()
     assert seen["edit"] == shipped and seen["edit_text"] == "character"
     assert _node(window, "subproject", "Hero")["type"] == "character"
+
+
+def test_new_task_ticks_the_shot_categories_for_a_capitalised_shot_type():
+    """Found: a Type typed as "Shot" said "ticks the shot categories" but New Task ticked
+    the asset ones, since only the hint and the engine lowercased it."""
+    from tik_manager5_hub.actions import _presets
+
+    assert _presets("Shot")[1] == ["Layout", "Animation", "Lighting", "Comp"]
+    defined = {"Layout": {"type": "shot"}, "Model": {"type": "asset"}}
+    assert _presets(" Sequence ", defined)[1] == ["Layout"]
+    assert _presets("Asset", defined)[1] == ["Model"]

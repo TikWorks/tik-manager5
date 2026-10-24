@@ -280,3 +280,28 @@ def test_send_when_idle(qtbot, local):
     window.run_local_queue()
     _wait_for_the_queue(qtbot, window)
     assert window.api.call("local.locate", record_id=local["mine"]["id"])["where"] == "origin"
+
+
+def test_closing_the_project_forgets_its_local_work(local):
+    """Found: after closing a project with unsent versions the status bar and Send All
+    stayed on the start page, and Send All queued the closed project's versions."""
+    window = local["window"]
+    assert window.local_overview.get("mine_here")
+    assert window.send_all_button.isVisibleTo(window)
+    held = []
+    real = window.background
+    window.background = type("Held", (), {"run": lambda _s, *job: held.append(job)})()
+    window.load_local_jobs()  # a transfers poll still on its way when the project closes
+    window.background = real
+    window.close_project()
+    _fetch, show, failed = held[0]
+    show({"running": True, "jobs": [{"state": "running"}], "summary": {"count": 7}})
+    failed(RuntimeError("late"))
+    assert not window._jobs_timer.isActive() and not window._queue_was_running
+    assert window.local_overview == {} and window.local_jobs == {}
+    assert not window.local_bar.isVisibleTo(window)
+    assert not window.send_all_button.isVisibleTo(window)
+    assert not window.requests_banner.isVisibleTo(window)
+    assert not window._local_enabled()
+    window.send_versions(None)
+    assert window.status_text.text() == "Nothing to send."
