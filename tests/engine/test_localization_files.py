@@ -166,6 +166,58 @@ def test_make_available_reads_the_studio_file_once(world, monkeypatch):
     assert sorted(p.name for p in local.parent.iterdir()) == [local.name]
 
 
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_copy_that_cannot_be_put_in_place_leaves_no_temp(world, monkeypatch, recorded):
+    """The rename into place fails (the old copy open on Windows, a full disk): refused,
+    and the verified hidden temp, a full-size copy, is removed, whether the copy was
+    checked against the record's sha256 or hashed at the studio first."""
+    from tik_manager5.localization import files
+
+    anil, v2 = world["anil"], world["v2"]
+    if not recorded:
+        monkeypatch.setattr(files, "_expected", lambda engine, record, role: (None, None))
+    real = os.replace
+
+    def locked(src, dst):
+        if str(src).endswith(".tiksend"):
+            raise PermissionError(13, "in use", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(files.os, "replace", locked)
+    (result,) = anil.make_available([v2.id])
+    assert result.outcome == "refused" and not result.ok
+    local = anil.local_area().path(v2.body["scene_path"])
+    leftovers = [p.name for p in local.parent.iterdir()] if local.parent.exists() else []
+    assert not any(name.endswith(".tiksend") for name in leftovers)
+
+
+def test_a_folder_that_cannot_be_put_in_place_keeps_the_copy_here(tmp_path, monkeypatch):
+    from tik_manager5.localization import files
+
+    local = tmp_path / "cache"
+    local.mkdir()
+    (local / "a.bin").write_bytes(b"old")
+    temp = tmp_path / ".cache.x.tiksend"
+    temp.mkdir()
+    (temp / "a.bin").write_bytes(b"new")
+    real = os.rename
+
+    def locked(src, dst):
+        if str(src) == str(temp):
+            raise PermissionError(13, "in use", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(files.os, "rename", locked)
+    with pytest.raises(PermissionError):
+        files._place(temp, local)
+    assert (local / "a.bin").read_bytes() == b"old"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".cache.x.tiksend", "cache"]
+    monkeypatch.setattr(files.os, "rename", real)
+    files._place(temp, local)
+    assert (local / "a.bin").read_bytes() == b"new"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["cache"]
+
+
 def test_pull_on_open(world):
     anil, v1 = world["anil"], world["v1"]
     opened = anil.open_work_version(v1.id)

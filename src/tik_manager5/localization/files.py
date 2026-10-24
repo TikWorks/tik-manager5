@@ -251,7 +251,6 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                 missing = _first_missing(local.parent)
                 try:
                     temp, size = copy_checked(origin, local, expected, None, progress)
-                    _place(temp, local)
                 except SendRefused as exc:
                     _remove_empty(local.parent, missing)
                     if _studio_differs(origin, expected):
@@ -263,6 +262,13 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                     results.append(PullResult(record.id, role_key, False, "refused", message))
                     continue
                 except (OSError, TikError) as exc:
+                    results.append(PullResult(record.id, role_key, False, "refused", str(exc)))
+                    continue
+                try:
+                    _place(temp, local)
+                except OSError as exc:
+                    _remove(temp)
+                    _remove_empty(local.parent, missing)
                     results.append(PullResult(record.id, role_key, False, "refused", str(exc)))
                     continue
                 db.record_file(
@@ -310,8 +316,13 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                 continue
             try:
                 temp = copy_verified(origin, local, sha, size, progress)
-                _place(temp, local)
             except (OSError, TikError) as exc:
+                results.append(PullResult(record.id, role_key, False, "refused", str(exc)))
+                continue
+            try:
+                _place(temp, local)
+            except OSError as exc:
+                _remove(temp)  # a full-size hidden copy nothing else would reclaim
                 results.append(PullResult(record.id, role_key, False, "refused", str(exc)))
                 continue
             db.record_file(
@@ -332,11 +343,16 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
 
 
 def _place(temp: Path, local: Path) -> None:
-    """Put a verified temp copy at ``local``, over what is there."""
+    """Put a verified temp copy at ``local``, over what is there. A folder that cannot be
+    put in place leaves the copy that was there where it was."""
     if local.is_dir():
         old = _temp_beside(local)
         os.rename(local, old)
-        os.rename(temp, local)
+        try:
+            os.rename(temp, local)
+        except OSError:
+            os.rename(old, local)
+            raise
         _remove(old)
     elif temp.is_dir():
         os.rename(temp, local)
