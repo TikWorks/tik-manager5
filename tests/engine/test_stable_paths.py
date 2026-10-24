@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from tik_manager5.core.records import Record
 from tik_manager5.engine import stable_paths as sp
 
 from .conftest import FakeSceneHandler
@@ -108,6 +109,73 @@ def test_a_refresh_that_fails_never_fails_the_publish(engine, shot, monkeypatch)
     assert v1.body["number"] == 1
     problems = engine.publishing.refresh_stable_paths(v1.parent_id)
     assert problems == ["LIVE: hero.abc is open in Maya"]
+
+
+def _package(tmp_path, files):
+    for rel, data in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(data)
+    elements = [{"role": role, "path": rel} for rel, role in zip(files, ("fbx", "fbx_lod1"))]
+    return Record.new("publish_version", None, "arda", {"number": 3, "elements": elements})
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"v003/lod0/hero_v003.fbx": b"LOD0", "v003/lod1/hero_v003.fbx": b"LOD1"},
+        {"v003/hero_v003.abc": b"versioned", "v003/hero.abc": b"plain"},
+        {"v003/a/Hero.abc": b"upper", "v003/b/hero.abc": b"lower"},
+    ],
+)
+def test_two_elements_with_one_stable_name_never_share_a_file(tmp_path, files):
+    record = _package(tmp_path, files)
+    info = sp.write_stable_folder(tmp_path, "live", record, lambda p: tmp_path / p)
+    for rel, data in files.items():  # the package is never written to
+        assert (tmp_path / rel).read_bytes() == data
+    paths = [info["elements"][role]["path"] for role in ("fbx", "fbx_lod1")]
+    assert len({p.casefold() for p in paths}) == 2
+    assert paths[0] == sp.stable_name(paths[0])  # the first keeps its name
+    for rel, role in zip(files, ("fbx", "fbx_lod1")):
+        assert (tmp_path / "LIVE" / info["elements"][role]["path"]).read_bytes() == files[rel]
+
+
+def test_a_link_never_writes_over_an_existing_file(tmp_path, monkeypatch):
+    source, target = tmp_path / "source.abc", tmp_path / "target.abc"
+    source.write_bytes(b"new")
+    target.write_bytes(b"published")
+    with pytest.raises(FileExistsError):
+        sp._link(source, target)
+    assert target.read_bytes() == b"published"
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("not on this share")
+
+    monkeypatch.setattr(os, "link", refuse)
+    monkeypatch.setattr(os, "symlink", refuse)
+    fresh = tmp_path / "fresh.abc"
+    assert sp._link(source, fresh) == "copy" and fresh.read_bytes() == b"new"
+
+
+def test_a_failed_swap_puts_the_old_folder_back(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1 = _publish(engine, shot, "v001")
+    folder = engine.publishing.stable_dir(v1.parent_id)
+    real = os.replace
+
+    def held_open(src, dst):
+        name = os.path.basename(src)
+        if name.startswith(".LIVE.") and ".old." not in name:
+            raise PermissionError("held open by the indexer")
+        return real(src, dst)
+
+    monkeypatch.setattr(sp.os, "replace", held_open)
+    _publish(engine, shot, "v002")
+    assert engine.publishing.refresh_stable_paths(v1.parent_id) == [
+        "LIVE: held open by the indexer"
+    ]
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert (folder / "LIVE" / "hero.abc").read_text() == "alembic v001"
+    assert sorted(p.name for p in folder.iterdir()) == ["LIVE", "v001", "v002"]
 
 
 def test_clean_auto_live_holds_live_on_an_ignored_check(engine, shot):

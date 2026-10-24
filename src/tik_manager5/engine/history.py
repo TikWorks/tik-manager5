@@ -19,7 +19,7 @@ from typing import Any
 from tik_manager5.core.annotations import annotation_actor
 from tik_manager5.core.records import Record
 
-__all__ = ["history"]
+__all__ = ["causal_order", "history", "newest_first"]
 
 
 def _name(rights, principal_id: str, names: dict[str, str] | None = None) -> str:
@@ -37,7 +37,7 @@ def _actor(record: Record) -> str:
     return annotation_actor(record.created_by, record.host, None)[0]
 
 
-def _ordered(annotations: list[Record]) -> list[tuple[Record, bool]]:
+def causal_order(annotations: list[Record]) -> list[tuple[Record, bool]]:
     """Causal order: within an actor by its own clock, across actors by ``supersedes``.
     Each with whether something else is concurrent with it."""
     by_actor: dict[str, list[Record]] = {}
@@ -107,6 +107,17 @@ def _ordered(annotations: list[Record]) -> list[tuple[Record, bool]]:
     return out
 
 
+def newest_first(index, target_id: str, field: str) -> list[Record]:
+    """Every annotation of ``field`` on the target, causally newest first and the one that
+    resolves (``index.current``) at the front. Never by clock across machines."""
+    annotations = list(index.annotations(target_id, field))
+    out = [record for record, _concurrent in reversed(causal_order(annotations))]
+    winner = index.current(target_id, field)
+    if winner is not None:
+        out.sort(key=lambda record: record.id != winner.id)  # stable: the rest keep order
+    return out
+
+
 def history(engine, record_id: str) -> list[dict[str, Any]]:
     """The record's creation, then every change to it, oldest first (see the module)."""
     engine.authorize("read", record_id)
@@ -151,7 +162,7 @@ def history(engine, record_id: str) -> list[dict[str, Any]]:
             "concurrent": False,
         }
     ]
-    for annotation, concurrent in _ordered(annotations):
+    for annotation, concurrent in causal_order(annotations):
         field = str(annotation.body.get("field", ""))
         entries.append(
             {

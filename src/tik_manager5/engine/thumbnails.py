@@ -56,8 +56,10 @@ def current_thumbnail(index, record: Record) -> str | None:
 def thumbnail_history(index, record: Record) -> list[dict[str, Any]]:
     """Every thumbnail the version had, the current one first: ``{path, by, at, source,
     current}``. The original is ``source: "saved"`` (or ``"published"``)."""
+    from tik_manager5.engine.history import newest_first
+
     out: list[dict[str, Any]] = []
-    for annotation in index.annotations(record.id, THUMBNAIL):
+    for annotation in newest_first(index, record.id, THUMBNAIL):  # ``at`` is shown only
         value = annotation.body.get("value")
         if isinstance(value, dict) and isinstance(value.get("path"), str):
             out.append(
@@ -69,7 +71,6 @@ def thumbnail_history(index, record: Record) -> list[dict[str, Any]]:
                     "annotation_id": annotation.id,
                 }
             )
-    out.sort(key=lambda e: (e["at"], e["annotation_id"]), reverse=True)
     original = record.body.get("thumbnail")
     if isinstance(original, str) and original:
         out.append(

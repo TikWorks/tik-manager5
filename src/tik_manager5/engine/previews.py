@@ -118,10 +118,11 @@ def previews_of(index, record: Record) -> list[dict[str, Any]]:
     sequences, modified, settings}``. ``movies`` are the files a player plays; each
     ``sequences`` entry is one image sequence (``pattern``, ``first_file``, ``first``,
     ``last``, ``count``...) or a single image, paths relative to the project root."""
+    from tik_manager5.engine.history import newest_first
     from tik_manager5.engine.sequences import find_sequences
 
     out = []
-    for annotation in index.annotations(record.id, PREVIEW):
+    for annotation in newest_first(index, record.id, PREVIEW):  # ``at`` is shown only
         value = annotation.body.get("value")
         if not isinstance(value, dict) or not isinstance(value.get("files"), list):
             continue
@@ -157,7 +158,6 @@ def previews_of(index, record: Record) -> list[dict[str, Any]]:
                 "modified": bool(value.get("modified")),
             }
         )
-    out.sort(key=lambda e: (e["at"], e["annotation_id"]), reverse=True)
     return out
 
 

@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import pytest
 
+from tik_manager5.core import records
 from tik_manager5.core.errors import PermissionDenied
-from tik_manager5.engine import GrantPolicy
+from tik_manager5.engine import GrantPolicy, actor_for
 from tik_manager5.engine.purge import plan, purge
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ANIL, ARDA, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -98,3 +99,19 @@ def test_a_purge_takes_the_previews_too(engine, shot, handler, tmp_path):
     assert set(paths) <= {f.path for f in item.files}
     purge(engine, [item.record_id])
     assert not any((tmp_path / p).exists() for p in paths)
+
+
+def test_the_newest_preview_is_never_ordered_by_the_clock(
+    engine, make_engine, shot, handler, monkeypatch
+):
+    version = engine.new_work_version(shot["work"].id, handler)
+    _, first = _run(engine, version.id, label="first")
+    other = make_engine(ARDA, actor=actor_for(ARDA, "other-pc"))
+    monkeypatch.setattr(records, "utc_now", lambda: "2000-01-01T00:00:00Z")  # clock behind
+    _, second = _run(other, version.id, label="second")
+    monkeypatch.undo()
+    assert second.created_at < first.created_at
+    assert first.id in second.body["supersedes"]
+    engine.refresh()
+    previews = engine.previews_of(version.id)
+    assert [p["annotation_id"] for p in previews] == [second.id, first.id]

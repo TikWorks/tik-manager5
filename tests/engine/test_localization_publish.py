@@ -195,6 +195,21 @@ def test_a_cached_publish_waits_on_this_machine(world):
     assert again.ok and again.outcome == "already"
 
 
+def test_an_unsent_publish_version_is_never_expected_live(world):
+    arda, version = world["arda"], world["version"]
+    first = arda.publish(version.id, _extract({"model": ("model.abc", b"one")}), "model")
+    _cache_publishes(arda)
+    second = arda.publish(version.id, _extract({"model": ("model.abc", b"two")}), "model")
+    assert second.body["storage"] == "local"
+    assert arda.publishing.expected_pointers(first.parent_id)["live"] == first.id
+    assert arda.repair_pointers(dry_run=True) == []
+    assert arda.repair_pointers() == []  # no move to a version only this machine has
+    (result,) = arda.send([second.id])
+    assert result.ok, result.message
+    assert arda.publishing.expected_pointers(first.parent_id)["live"] == second.id
+    assert arda.store.read_pointer(live_pointer(first.parent_id)).value == second.id
+
+
 def test_a_cached_package_is_never_sent_over_a_different_one(world):
     arda, version = world["arda"], world["version"]
     _cache_publishes(arda)

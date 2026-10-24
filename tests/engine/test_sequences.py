@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from tik_manager5.engine.sequences import describe_folder, find_sequences, split_frame
+from tik_manager5.engine.sequences import (
+    MAX_MISSING,
+    Sequence,
+    describe_folder,
+    find_sequences,
+    frame_ranges,
+    split_frame,
+)
 
 from .conftest import FakeSceneHandler
 
@@ -90,3 +97,18 @@ def test_a_published_folder_records_its_sequences(engine, shot):
     assert preview["pieces"]["persp"]["sequence"]["count"] == 2
     assert len(preview["sequences"]) == 2
     assert engine.verify_publish_version(pv.id) == []
+
+
+def test_far_apart_frames_never_walk_the_span():
+    (sequence,), _ = find_sequences(["cache_1.json", "cache_1729700000.json"])
+    data = sequence.to_dict()
+    assert data["missing_count"] == 1729699998
+    assert data["missing"] == [[2, 1 + MAX_MISSING]]
+
+
+def test_missing_frames_are_the_first_ones_absent():
+    frames = [1, 2, 5, 9, 10, 400]
+    data = Sequence("a.", ".exr", 4, frames).to_dict()
+    absent = [f for f in range(1, 401) if f not in frames]
+    assert data["missing_count"] == len(absent)
+    assert data["missing"] == frame_ranges(absent[:MAX_MISSING])  # cut inside a gap

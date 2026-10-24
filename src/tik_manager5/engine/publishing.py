@@ -891,6 +891,8 @@ class Publishing:
         for version in versions:  # ordered by claimed number
             if int(version.body["number"]) <= floor:
                 continue
+            if self.unsent(version):
+                continue  # a cached publish version moves live only once sent (0014)
             held = clean_only and out["live"] is not None and _ignored_a_check(version)
             if not held:
                 out["live"] = version.id

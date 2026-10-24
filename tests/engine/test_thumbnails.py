@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import pytest
 
+from tik_manager5.core import records
 from tik_manager5.core.errors import PermissionDenied
-from tik_manager5.engine import GrantPolicy
+from tik_manager5.engine import GrantPolicy, actor_for
 from tik_manager5.engine.purge import plan, purge
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ANIL, ARDA, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -93,3 +94,19 @@ def test_a_purge_takes_the_replaced_thumbnails_too(engine, shot, handler, tmp_pa
     assert path in [f.path for f in item.files]
     purge(engine, [item.record_id])
     assert not (tmp_path / path).exists()
+
+
+def test_the_history_is_never_ordered_by_the_clock(
+    engine, make_engine, shot, handler, tmp_path, monkeypatch
+):
+    version = engine.new_work_version(shot["work"].id, handler)
+    first = engine.replace_thumbnail(version.id, _image(tmp_path), "screen")
+    other = make_engine(ARDA, actor=actor_for(ARDA, "other-pc"))
+    monkeypatch.setattr(records, "utc_now", lambda: "2000-01-01T00:00:00Z")  # clock behind
+    second = other.replace_thumbnail(version.id, _image(tmp_path, "view.jpg"), "viewport")
+    monkeypatch.undo()
+    assert second.created_at < first.created_at
+    engine.refresh()
+    history = engine.thumbnail_history(version.id)
+    assert [h["annotation_id"] for h in history] == [second.id, first.id, None]
+    assert history[0]["current"] and not history[1]["current"]

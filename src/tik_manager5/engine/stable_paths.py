@@ -81,7 +81,10 @@ def _usd_stub(source: Path, stub: Path) -> None:
 
 
 def _link(source: Path, target: Path) -> str:
-    """Put ``source`` at ``target``: a hard link, else a symbolic link, else a copy."""
+    """Put ``source`` at ``target``: a hard link, else a symbolic link, else a copy.
+    Never writes through an existing ``target`` (it may be a hard link into a package)."""
+    if os.path.lexists(target):
+        raise FileExistsError(f"{target} already exists")
     try:
         os.link(source, target)
         return "hardlink"
@@ -92,7 +95,9 @@ def _link(source: Path, target: Path) -> str:
         return "symlink"
     except (OSError, NotImplementedError):
         pass
-    shutil.copy2(source, target)
+    with open(source, "rb") as src, open(target, "xb") as dst:
+        shutil.copyfileobj(src, dst)
+    shutil.copystat(source, target)
     return "copy"
 
 
@@ -112,6 +117,20 @@ def _link_tree(source: Path, target: Path) -> str:
     return "hardlink"
 
 
+def _unique_name(name: str, role: str, used: set[str]) -> str:
+    """``name``, or ``<stem>_<role><ext>`` (then ``_2``, ``_3``...) when another element
+    already took it: two elements must never share a file in the stable folder."""
+    if name.casefold() not in used:
+        return name
+    stem, dot, ext = name.rpartition(".") if "." in name else (name, "", "")
+    base = f"{stem}_{re.sub(r'[^A-Za-z0-9_-]', '_', role) or 'element'}"
+    candidate, count = base + dot + ext, 1
+    while candidate.casefold() in used:
+        count += 1
+        candidate = f"{base}_{count}{dot}{ext}"
+    return candidate
+
+
 def write_stable_folder(
     publish_dir: Path, branch: str, record: Record, abs_path, publish_name: str = ""
 ) -> dict[str, Any]:
@@ -119,26 +138,34 @@ def write_stable_folder(
 
     ``abs_path`` maps a record's project-relative element path to an absolute one. The
     new folder is built beside the old one and swapped in, so a reader sees the old or
-    the new version, never half of each. Returns what ``stable.json`` says."""
+    the new version, never half of each; a failed swap puts the old folder back. Returns
+    what ``stable.json`` says."""
     folder = publish_dir / BRANCH_FOLDERS[branch]
     staging = publish_dir / f".{folder.name}.{new_id()}"
     staging.mkdir(parents=True)
+    old = None
     try:
         elements = {}
+        used: set[str] = {STABLE_FILE}
         for element in record.body.get("elements") or ():
             if not isinstance(element, Mapping):
                 continue
             source = Path(abs_path(element["path"]))
+            role = str(element.get("role", ""))
             name = stable_name(source.name)
-            if source.is_file() and source.suffix.lower() in USD_EXTENSIONS:
+            usd = source.is_file() and source.suffix.lower() in USD_EXTENSIONS
+            if usd:
                 name = name.rsplit(".", 1)[0] + (".usda" if source.suffix == ".usda" else ".usd")
+            name = _unique_name(name, role, used)
+            used.add(name.casefold())
+            if usd:
                 _usd_stub(source, staging / name)
                 via = "usd_sublayer"
             elif source.is_dir():
                 via = _link_tree(source, staging / name)
             else:
                 via = _link(source, staging / name)
-            elements[str(element.get("role", ""))] = {
+            elements[role] = {
                 "path": name,
                 "source": element["path"],
                 "via": via,
@@ -152,13 +179,17 @@ def write_stable_folder(
             "elements": elements,
         }
         (staging / STABLE_FILE).write_text(json.dumps(info, indent=2), encoding="utf-8")
-        old = None
         if folder.exists():
             old = publish_dir / f".{folder.name}.old.{new_id()}"
             os.replace(folder, old)
         os.replace(staging, folder)
     except BaseException:
         _quiet_remove(staging)
+        if old is not None and not os.path.lexists(folder):
+            try:
+                os.replace(old, folder)  # put the previous folder back
+            except OSError:
+                LOG.warning("could not restore %s from %s", folder, old)
         raise
     if old is not None:
         _quiet_remove(old)
