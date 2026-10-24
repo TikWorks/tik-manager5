@@ -579,6 +579,7 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
                 mod.unlink()
                 removed.append(str(mod))
         elif target.dcc == "houdini":
+            # Inline so it needs no bridge; matches houdini_setup.PACKAGE_NAME + ".json".
             package = folder / "tik_bridge.json"
             removed = []
             if package.is_file():

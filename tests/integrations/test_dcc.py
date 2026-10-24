@@ -505,7 +505,7 @@ def test_bridge_setup_runs_without_a_dcc(tmp_path):
 
     package = houdini_setup.install_package(str(tmp_path / "packages"), "/b", "/e")
     assert json.loads(Path(package).read_text())["env"][0]["PYTHONPATH"]["value"] == ["/b", "/e"]
-    assert houdini_setup.uninstall_package(str(tmp_path / "packages")) == package
+    assert Path(package).name == "tik_bridge.json"  # what tik dcc uninstall removes
 
     nuke = tmp_path / "nuke"
     nuke_setup.install(str(nuke), "/b", "")
