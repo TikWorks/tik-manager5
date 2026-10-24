@@ -493,6 +493,45 @@ def test_ingest_chosen_pieces_of_a_bundle(maya_window, qtbot, monkeypatch):
     assert "image_plane True shotCam.1001-1003#.jpg" in log
 
 
+def test_closing_the_bundle_dialog_stops_its_queue(qtbot):
+    from PySide6.QtCore import Qt
+
+    from tik_manager5_hub.views.bundle_dialog import BundleDialog
+
+    class Background:  # holds each job: the DCC is still bringing a piece in
+        def __init__(self):
+            self.jobs = []
+
+        def run(self, fetch, done, failed):
+            self.jobs.append((fetch, done))
+
+    class Api:
+        def __init__(self):
+            self.calls = []
+
+        def call(self, method, **params):
+            self.calls.append((method, params["piece"]))
+            return {"ok": True, "message": "Imported"}
+
+    api, background = Api(), Background()
+    pieces = {name: {"path": f"{name}.1001-1003#.jpg"} for name in ("a", "b", "c")}
+    element = {"role": "preview", "path": "preview", "pieces": pieces}
+    ingestors = [{"name": "plane", "label": "Image Plane", "modes": ["import"]}]
+    dialog = BundleDialog(api, background, {"id": "v1"}, element, ingestors, "Maya")
+    qtbot.addWidget(dialog)
+    changed = []
+    dialog.changed.connect(lambda: changed.append(True))
+    for row in dialog.rows.values():
+        row["tick"].setCheckState(Qt.CheckState.Checked)
+    dialog.ingest_ticked()
+    dialog.reject()  # closed while the first piece is in the DCC
+    while background.jobs:
+        fetch, done = background.jobs.pop(0)
+        done(fetch())
+    assert api.calls == [("dcc.import", "a")]
+    assert not dialog._busy and changed == [True]
+
+
 def test_a_refused_scene_action_shows_why():
     from tik_manager5_hub.actions import _ok, scene_details
     from tik_manager5_hub.api import HubError

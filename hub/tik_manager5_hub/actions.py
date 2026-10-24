@@ -994,6 +994,7 @@ class VersionActions:
             items, start, lambda item: self.thumbnail_caption(item["version"]), parent=self
         )
         box.exec()
+        box.deleteLater()  # freed on the next event-loop pass; nothing keeps a closed lightbox
         return box
 
     def thumbnail_folder(self: MainWindow) -> str:

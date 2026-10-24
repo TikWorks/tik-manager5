@@ -177,10 +177,16 @@ class PurgeDialog(QDialog):
 
     def purge(self) -> bool:
         # Typed digits are not committed until Enter or focus-out; a click on Purge
-        # need not take focus, so commit them here and plan the cutoff as typed.
+        # need not take focus, so commit them here. A cutoff whose plan has not run yet
+        # is planned and shown, never purged unseen (a new plan ticks every item again).
         self.older_than.interpretText()
-        if self._reload.isActive():  # the cutoff changed and its plan has not run yet
-            self.load()
+        if self._reload.isActive():
+            self._reload.stop()
+            if self.load() and self.items:
+                self.summary.setText(
+                    f"{self.summary.text()} The cutoff changed: review the list, then purge."
+                )
+            return False
         chosen = self.checked()
         if not chosen:
             return False

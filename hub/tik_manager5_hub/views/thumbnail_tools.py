@@ -353,9 +353,7 @@ class Lightbox(QDialog):
     def show_item(self, index: int) -> None:
         self.index = max(0, min(index, len(self.items) - 1))
         item = self.items[self.index]
-        if self.movie is not None:
-            self.movie.stop()
-            self.movie = None
+        self._drop_movie()
         path = item.get("path") or ""
         pixmap = QPixmap()
         if is_animated(path):
@@ -387,6 +385,17 @@ class Lightbox(QDialog):
         steps = "  ·  ← → versions" if len(self.items) > 1 else ""
         self.hint.setText(f"Click or Esc to close{steps}  ·  wheel zooms")
         self.setWindowTitle(title or "Thumbnail")
+
+    def _drop_movie(self) -> None:
+        """Stop and free the shown animation, so it decodes nothing and lets go of its file."""
+        if self.movie is not None:
+            self.movie.stop()
+            self.movie.deleteLater()
+            self.movie = None
+
+    def done(self, result: int) -> None:
+        self._drop_movie()  # a closed lightbox animates nothing
+        super().done(result)
 
     def _fit(self) -> None:
         """The whole image in the middle, filling ``FILL`` of the view: a small thumbnail

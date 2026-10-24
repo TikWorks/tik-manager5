@@ -115,6 +115,30 @@ def test_the_lightbox_steps_through_the_versions(window, project, monkeypatch):
     assert box.index == 0  # stops at the ends
 
 
+def test_a_closed_lightbox_animates_nothing(qtbot, tmp_path):
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QMovie
+
+    from tik_manager5_hub.views.thumbnail_tools import Lightbox
+
+    items = [{"path": _gif(tmp_path / f"{n}.gif"), "title": n} for n in ("a", "b")]
+    box = Lightbox(items)
+    qtbot.addWidget(box)
+    first = box.movie
+    assert first.state() == QMovie.MovieState.Running
+    box.keyPressEvent(
+        QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+    )
+    assert first.state() == QMovie.MovieState.NotRunning
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert box.findChildren(QMovie) == [box.movie]  # the stepped-off movie is freed
+    shown = box.movie
+    box.accept()
+    assert box.movie is None and shown.state() == QMovie.MovieState.NotRunning
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert box.findChildren(QMovie) == []
+
+
 def test_region_grabber_crops_at_the_device_pixel_ratio(qtbot):
     from tik_manager5_hub.views.thumbnail_tools import RegionGrabber
 
