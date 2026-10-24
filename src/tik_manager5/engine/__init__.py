@@ -1353,15 +1353,27 @@ class Engine:
         """This person's versions only on this machine: count, size, oldest, level."""
         return self.local.unsent_summary()
 
-    def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
+    def context_for_path(
+        self, abs_path: str | os.PathLike[str], *, refresh: bool = True
+    ) -> OpenContext | None:
         """The work version whose scene file is ``abs_path``, or None. An indexed lookup.
         A path outside the project root as given is tried through links and the path
-        roots (``root_map``), so a remounted or other-OS project is still recognised."""
-        found = self.work_versions.context_for_path(abs_path, self.principal)
-        if found is not None:
-            return found
-        return self.work_versions.context_for_path(
-            abs_path, self.principal, root_map=self.root_map()
+        roots (``root_map``), so a remounted or other-OS project is still recognised.
+
+        The index catches up at most once, on a miss; ``refresh=False`` for a caller
+        that just caught it up."""
+        work_versions = self.work_versions
+        rel = work_versions.rel_for_path(abs_path)
+        if rel is not None:
+            found = work_versions.context_for_rel(rel, self.principal, refresh=refresh)
+            if found is not None:
+                return found
+        mapped = work_versions.rel_for_path(abs_path, self.root_map())
+        if mapped is None:
+            return None
+        # The first lookup already caught the index up when it reached it.
+        return work_versions.context_for_rel(
+            mapped, self.principal, refresh=refresh and rel is None
         )
 
     def root_map(self) -> RootMap:

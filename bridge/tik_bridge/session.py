@@ -619,7 +619,7 @@ class Session:
         if not scene:
             return None
         self.engine.refresh()  # another machine may have published this work version
-        opened = self.engine.context_for_path(scene)
+        opened = self.engine.context_for_path(scene, refresh=False)  # just refreshed
         if opened is None:
             return None
         return self._context_for(self.engine.get(opened.work_version_id))

@@ -617,14 +617,19 @@ def test_session_uses_indexed_scene_lookup(session, project, handler, monkeypatc
     start(session, project)
     calls = []
     real = project["engine"].context_for_path
-    monkeypatch.setattr(project["engine"], "context_for_path", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(
+        project["engine"],
+        "context_for_path",
+        lambda p, **kw: calls.append((p, kw)) or real(p, **kw),
+    )
     monkeypatch.setattr(
         project["engine"].index,
         "records",
         lambda *a, **k: pytest.fail("the session must not scan records to find the scene"),
     )
     assert session.context().number == 1
-    assert calls == [handler.scene]
+    # The session refreshed just before: the lookup does not refresh again on a miss.
+    assert calls == [(handler.scene, {"refresh": False})]
 
 
 class FailingRunner(FakeRunner):

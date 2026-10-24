@@ -240,6 +240,8 @@ class ProjectIndex:
 
     def _clear(self) -> None:
         self._records: dict[str, Record] = {}
+        # kind -> record ids, in the order they were indexed
+        self._by_kind: dict[str, list[str]] = defaultdict(list)
         self._children: dict[str | None, list[str]] = defaultdict(list)
         # target id -> field -> annotation records
         self._annotations: dict[str, dict[str, list[Record]]] = defaultdict(
@@ -266,6 +268,9 @@ class ProjectIndex:
             self._absorb_events(self.store.read_events())
             for record in self.store.iter_records(skip_unreadable=True):
                 self._add(record)
+            # Only the ids the scan missed are fetched one by one (as LocalCache.rebuild).
+            for record_id in list(self._pending):
+                self._fetch(record_id)
 
     def refresh(self) -> None:
         """Catch up with records other writers created, using their event logs."""
@@ -288,8 +293,6 @@ class ProjectIndex:
             self._event_pos[event.record_id] = EventPos(event.actor, event.seq)
             if event.record_id not in self._records:
                 self._pending.add(event.record_id)
-        for record_id in list(self._pending):
-            self._fetch(record_id)
 
     def _fetch(self, record_id: str) -> None:
         try:
@@ -314,6 +317,7 @@ class ProjectIndex:
         if record.id in self._records:
             return
         self._records[record.id] = record
+        self._by_kind[record.kind].append(record.id)
         if record.kind == "annotation":
             field = record.body.get("field")
             if record.parent_id and is_annotation_field(field):
@@ -350,7 +354,9 @@ class ProjectIndex:
 
     def records(self, kind: str | None = None) -> list[Record]:
         with self._lock:
-            return [r for r in self._records.values() if kind is None or r.kind == kind]
+            if kind is None:
+                return list(self._records.values())
+            return [self._records[i] for i in self._by_kind.get(kind, ())]
 
     def count(self) -> int:
         with self._lock:

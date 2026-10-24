@@ -410,3 +410,41 @@ def test_claim_next_refuses_once_attempts_and_budget_are_spent(monkeypatch):
     with pytest.raises(StoreBusy):
         streams.claim_next(store, "s", "tok", "arda", host="h")
     assert store.calls >= streams.MAX_CLAIM_ATTEMPTS
+
+
+def test_context_for_path_catches_up_at_most_once(engine, shot, tmp_path, monkeypatch):
+    """A scene inside the project that is no work version costs one index refresh, and
+    none for a caller that just refreshed; a path outside is still tried through roots."""
+    refreshes = []
+    refresh = engine.ctx.index.refresh
+    monkeypatch.setattr(engine.ctx.index, "refresh", lambda: refreshes.append(1) or refresh())
+    monkeypatch.setattr(engine, "read_max_age", 60.0)  # settings reads add no refresh
+    engine.refresh()
+    refreshes.clear()
+    assert engine.context_for_path(tmp_path / "SEQ01" / "nothing.ma") is None
+    assert len(refreshes) == 1
+    refreshes.clear()
+    assert engine.context_for_path(tmp_path / "SEQ01" / "nothing.ma", refresh=False) is None
+    assert refreshes == []
+    # Outside the root as given: the first lookup never reached the index, the retry
+    # through the path roots catches it up.
+    assert engine.context_for_path(f"/mnt/elsewhere/{tmp_path.name}/x.ma") is None
+    assert len(refreshes) == 0  # no path roots set: outside everywhere
+    v1 = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+    found = engine.context_for_path(tmp_path / v1.body["scene_path"], refresh=False)
+    assert found.work_version_id == v1.id
+
+
+def test_context_for_path_through_path_roots_sees_other_machines(
+    engine, make_engine, shot, tmp_path
+):
+    """The retry through the path roots still catches up when the first lookup did not."""
+    if current_system() == "windows":
+        engine.set_setting("paths", "windows", str(tmp_path.parent))
+        engine.set_setting("paths", "linux", "/mnt/elsewhere")
+    else:
+        engine.set_setting("paths", "linux", f"{tmp_path.parent};/mnt/elsewhere")
+    engine.context_for_path(tmp_path / "warm.ma")  # build the index before Anil saves
+    v1 = make_engine(ANIL).new_work_version(shot["work"].id, FakeSceneHandler())
+    found = engine.context_for_path(f"/mnt/elsewhere/{tmp_path.name}/{v1.body['scene_path']}")
+    assert found is not None and found.work_version_id == v1.id
