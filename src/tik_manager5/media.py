@@ -146,6 +146,8 @@ def sequence_to_video(
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",  # ffmpeg writes paths as UTF-8, whatever the locale
+            errors="replace",  # an undecodable byte must not escape as a ValueError
             timeout=timeout,
             creationflags=flags,
             check=False,

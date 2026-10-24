@@ -237,11 +237,12 @@ def test_append_that_lost_its_lock_takes_a_new_seq(root):
     real_sync = stalled._sync_log_state
     holding = threading.Event()
 
-    def slow_sync(folder):
-        real_sync(folder)
+    def slow_sync(folder, lock=None):
+        synced = real_sync(folder, lock)
         if not holding.is_set():
             holding.set()
             time.sleep(0.6)
+        return synced
 
     stalled._sync_log_state = slow_sync
     got = []
@@ -253,6 +254,44 @@ def test_append_that_lost_its_lock_takes_a_new_seq(root):
     seqs = [e.seq for e in other.read_events()]
     assert sorted(seqs) == [1, 2]
     assert {second.seq, got[0].seq} == {1, 2}
+
+
+def test_append_that_lost_its_lock_keeps_the_breakers_line(root, monkeypatch):
+    # The stalled holder reads the log while the breaker's line is half written. It must
+    # not cut that line as a torn tail once its own lock is gone.
+    from tik_manager5.store.fs import atomic
+
+    stalled = FileStore(root, "a@ws", append_lock_stale_after=0.2)
+    FileStore(root, "a@ws").append_event("first")
+    folder = root / "events" / encode_component("a@ws")
+    segment = folder / "000000000001.jsonl"
+    line = segment.read_bytes().replace(b'"seq":1', b'"seq":2').replace(b"first", b"second")
+    assert b'"seq":2' in line
+    half = len(line) // 2
+    real_read = atomic.read_bytes_shared
+    steps = []
+
+    def read(path):
+        path = os.fspath(path)
+        if path == os.fspath(segment) and not steps:
+            # Meanwhile the breaker took the lock and has written half its line.
+            steps.append("half")
+            (folder / ".append.lock").write_bytes(b"the breaker")
+            with open(segment, "ab") as handle:
+                handle.write(line[:half])
+        elif path.endswith(".append.lock") and steps == ["half"]:
+            # The breaker's write lands; a cut made before this would damage it.
+            steps.append("whole")
+            with open(segment, "ab") as handle:
+                handle.write(line[half:])
+            os.unlink(folder / ".append.lock")
+        return real_read(path)
+
+    monkeypatch.setattr(atomic, "read_bytes_shared", read)
+    event = stalled.append_event("x")
+    assert steps == ["half", "whole"]
+    assert [e.type for e in stalled.read_events()] == ["first", "second", "x"]
+    assert event.seq == 3
 
 
 def test_events_roll_segments_and_resume(root):

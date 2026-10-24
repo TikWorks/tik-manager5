@@ -15,7 +15,8 @@ releases and a new holder takes the lock between a waiter's last read and its
 rename, the waiter removes a fresh lock and two writers can overlap once. That
 needs a holder stalled for ``stale_after`` seconds first, and everything these
 locks protect is either recomputable (pointers) or guarded by a longer
-``stale_after`` and a ``held`` check right before the write (event seq).
+``stale_after`` and a ``held`` check right before the log repair and the
+write (event seq).
 
 Waiting is patient while the lock keeps changing hands. ``timeout`` counts only
 time without progress: every new holder a waiter sees restarts it, so under

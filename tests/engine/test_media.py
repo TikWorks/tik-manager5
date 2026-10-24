@@ -78,6 +78,28 @@ def test_a_failed_conversion_leaves_no_file(tmp_path):
     assert not (tmp_path / "x.mp4").exists()
 
 
+@pytest.mark.skipif(media.sys.platform == "win32", reason="the fake ffmpeg is a script")
+def test_a_failure_with_non_ascii_output_is_a_media_error(tmp_path):
+    # ffmpeg reports the input path as UTF-8 bytes; neither those nor a stray byte the
+    # locale cannot decode may escape as a UnicodeDecodeError past MediaError.
+    fake = tmp_path / "ffmpeg"
+    fake.write_text(
+        f"#!{media.sys.executable}\n"
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[-1]).write_bytes(b'partial')\n"
+        "line = '\u30ad\u30e3\u30e9/a.%04d.jpg: missing'.encode()\n"
+        "sys.stderr.buffer.write(line + b' \\xff\\x81\\n')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    with pytest.raises(media.MediaError, match="\u30ad\u30e3\u30e9/a.%04d.jpg: missing"):
+        media.sequence_to_video(
+            {"pattern": "a.####.jpg", "first": 1}, tmp_path, tmp_path / "x.mp4", ffmpeg=str(fake)
+        )
+    assert not (tmp_path / "x.mp4").exists()
+
+
 def test_codecs_from_the_settings():
     assert media.codec_of("png") == "h264"  # TM4's playblast codec name
     assert media.codec_of("H.265") == "h265" and media.codec_of("ProRes") == "prores"

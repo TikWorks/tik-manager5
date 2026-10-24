@@ -623,3 +623,73 @@ def test_connections_of_finished_threads_are_closed(tmp_path, store):
     assert len(cache._conns) <= 2  # this thread's, and the last one's until the next connects
     assert len(cache.records()) == 5
     cache.close()
+
+
+class _GatedStore(MemoryStore):
+    """Reads the share slowly in the thread named ``slow``: an SMB stall, or a long scan."""
+
+    def __init__(self, actor, backend):
+        super().__init__(actor, backend)
+        self.reading = threading.Event()
+        self.release = threading.Event()
+
+    def _stall(self):
+        if threading.current_thread().name == "slow":
+            self.reading.set()
+            assert self.release.wait(10)
+
+    def iter_records(self, *args, **kwargs):
+        self._stall()
+        yield from super().iter_records(*args, **kwargs)
+
+    def get_record(self, record_id):
+        self._stall()
+        return super().get_record(record_id)
+
+
+def _in_thread(name, fn):
+    got = []
+    thread = threading.Thread(target=lambda: got.append(fn()), name=name, daemon=True)
+    thread.start()
+    return thread, got
+
+
+def test_two_processes_building_one_file_do_not_wait_on_each_others_scan(tmp_path, backend):
+    # The hub and a DCC on one workstation open the same cache file; each has its own
+    # write lock, like two LocalCache objects here. Neither may hold the SQLite write lock
+    # while it reads the share, and the second to finish must not clear the first's build.
+    store = _GatedStore("arda@ws1", backend)
+    _project(store)
+    hub = LocalCache(tmp_path / "c.sqlite", store)
+    dcc = LocalCache(tmp_path / "c.sqlite", store)
+    slow, slow_got = _in_thread("slow", hub.refresh)
+    assert store.reading.wait(5)
+    fast, fast_got = _in_thread("fast", dcc.refresh)
+    fast.join(5)
+    assert fast_got and fast_got[0].rebuilt  # did not wait for the stalled scan
+    store.release.set()
+    slow.join(5)
+    assert slow_got and not slow_got[0].rebuilt  # found it built, caught up instead
+    assert len(hub.records()) == len(dcc.records()) == 5
+    hub.close()
+    dcc.close()
+
+
+def test_a_stalled_catch_up_does_not_block_another_process(tmp_path, backend):
+    store = _GatedStore("arda@ws1", backend)
+    _project(store)
+    hub = LocalCache(tmp_path / "c.sqlite", store)
+    dcc = LocalCache(tmp_path / "c.sqlite", store)
+    hub.refresh()
+    task = make(store, "task", None, {"name": "light"})
+    slow, slow_got = _in_thread("slow", hub.refresh)
+    assert store.reading.wait(5)
+    fast, fast_got = _in_thread("fast", dcc.refresh)
+    fast.join(5)
+    assert fast_got and fast_got[0].new_records == 1
+    store.release.set()
+    slow.join(5)
+    assert slow_got and slow_got[0].new_records == 0  # indexed by the other meanwhile
+    assert hub.get(task.id) is not None and hub.pending() == {}
+    hub.close()
+    dcc.close()

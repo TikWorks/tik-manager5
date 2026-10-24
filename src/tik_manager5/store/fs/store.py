@@ -530,8 +530,7 @@ class FileStore:
             for _ in range(_APPEND_TRIES):
                 lock = FileLock(folder / ".append.lock", stale_after=self._append_stale_after)
                 with lock:
-                    self._sync_log_state(folder)
-                    if not lock.held():
+                    if not self._sync_log_state(folder, lock) or not lock.held():
                         # Stalled long enough for a waiter to break the lock: it may have
                         # written the seq just computed. Take the lock again and re-read.
                         self._log_mark = None
@@ -583,26 +582,33 @@ class FileStore:
         self._log_mark = (path.name, size)
         return event
 
-    def _sync_log_state(self, folder: Path) -> None:
+    def _sync_log_state(self, folder: Path, lock: FileLock | None = None) -> bool:
         """Make ``_next_seq`` match the log on disk, recovering from a crash if needed.
 
         Cheap when nothing changed: one listing and one stat. Otherwise reads
         backwards from the last segment. A torn last line is cut off (this log
-        is ours alone) so the next line starts clean.
+        is ours alone) so the next line starts clean, but only while ``lock`` is
+        still ours and the file has not grown since the read: a holder that
+        stalled until a waiter broke its lock would otherwise cut the waiter's
+        line in flight. Returns False when the repair was skipped for that
+        reason; the caller takes the lock again and re-reads.
         """
         segments = _segments(folder)
         if not segments:
             self._next_seq, self._segment_start, self._log_mark = 1, None, None
-            return
+            return True
         start, last = segments[-1]
         size = last.stat().st_size
         if self._log_mark == (last.name, size):
-            return
+            return True
         for index in range(len(segments) - 1, -1, -1):
             seg_start, seg_path = segments[index]
             raw = atomic.read_bytes_shared(seg_path)
             events, end = _parse_segment(raw)
             if index == len(segments) - 1 and end < len(raw):
+                if (lock is not None and not lock.held()) or seg_path.stat().st_size != len(raw):
+                    self._log_mark = None
+                    return False
                 os.truncate(seg_path, end)
                 size = end
             if events:
@@ -614,6 +620,7 @@ class FileStore:
         self._segment_start = start
         self._next_seq = max(self._next_seq, start)
         self._log_mark = (last.name, size)
+        return True
 
     def read_events(self, after: Mapping[str, int] | None = None) -> list[Event]:
         # Every refresh comes here, and a project has one log per person and machine. On a

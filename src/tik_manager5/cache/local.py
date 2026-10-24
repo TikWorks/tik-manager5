@@ -335,8 +335,7 @@ class LocalCache:
     # State ---------------------------------------------------------------
     @property
     def is_built(self) -> bool:
-        row = self._conn().execute("SELECT value FROM meta WHERE key='complete'").fetchone()
-        return row is not None and row[0] == "1"
+        return self._complete(self._conn())
 
     def marks(self) -> dict[str, int]:
         """The per-actor high-water marks: the last event seq read from each actor."""
@@ -369,14 +368,20 @@ class LocalCache:
             return summary
 
     def _refresh(self) -> RefreshSummary:
+        # The write lock orders this process only. The hub and every DCC on a workstation
+        # share one cache file, so the share is read before ``BEGIN IMMEDIATE``: another
+        # process waits on that transaction for 30 s at most, and a scan or an SMB stall
+        # can take longer.
         with self._write_lock:
             loaded = None
             if not self.is_built:
                 loaded = self._load_snapshot() if self._snapshots else None
                 if loaded is None:
-                    summary = self.rebuild()
-                    self._maybe_write_snapshot()
-                    return summary
+                    summary = self._rebuild(unless_built=True)
+                    if summary is not None:
+                        self._maybe_write_snapshot()
+                        return summary
+                    # Another process built the file meanwhile: catch up from its marks.
             marks = self.marks()
             events = self._store.read_events(after=marks)
             wanted: dict[str, tuple[str, int]] = {}
@@ -385,16 +390,19 @@ class LocalCache:
                     marks[event.actor] = event.seq
                 if event.type == "record.created" and event.record_id:
                     wanted[event.record_id] = (event.actor, event.seq)
+            # Upserts are idempotent and marks only move forward, so reading the pending
+            # rows and the records outside the write transaction is safe.
+            todo = {
+                rid: (actor, seq, n)
+                for rid, actor, seq, n in self._conn().execute(
+                    "SELECT record_id, actor, seq, attempts FROM pending"
+                )
+            }
+            for rid, (actor, seq) in wanted.items():
+                todo[rid] = (actor, seq, todo[rid][2] if rid in todo else 0)
+            fetched = self._prefetch(self._unindexed(todo))
             with self._write() as conn:
-                todo = {
-                    rid: (actor, seq, n)
-                    for rid, actor, seq, n in conn.execute(
-                        "SELECT record_id, actor, seq, attempts FROM pending"
-                    )
-                }
-                for rid, (actor, seq) in wanted.items():
-                    todo[rid] = (actor, seq, todo[rid][2] if rid in todo else 0)
-                new, dropped, dirty = self._fetch_and_index(conn, todo)
+                new, dropped, dirty = self._fetch_and_index(conn, todo, fetched)
                 self._recompute(conn, dirty)
                 self._add_dropped(conn, dropped)
                 self._save_marks(conn, marks)
@@ -416,7 +424,19 @@ class LocalCache:
         either found by the scan or read again by the next refresh (and upserted twice,
         harmlessly). Records that events name but the scan missed go pending.
         """
+        summary = self._rebuild(unless_built=False)
+        assert summary is not None
+        return summary
+
+    def _rebuild(self, *, unless_built: bool) -> RefreshSummary | None:
+        """``rebuild``, reading the whole share before the write transaction begins.
+
+        ``unless_built``: give up (None) when the cache is built already, or becomes built
+        by another process while this one scans; the caller then refreshes from its marks.
+        """
         with self._write_lock:
+            if unless_built and self.is_built:
+                return None
             events = self._store.read_events()
             marks: dict[str, int] = {}
             named: dict[str, tuple[str, int]] = {}
@@ -424,16 +444,19 @@ class LocalCache:
                 marks[event.actor] = max(marks.get(event.actor, 0), event.seq)
                 if event.type == "record.created" and event.record_id:
                     named[event.record_id] = (event.actor, event.seq)
+            records = list(self._store.iter_records(skip_unreadable=True))
+            seen = {record.id for record in records}
+            missing = {
+                rid: (actor, seq, 0) for rid, (actor, seq) in named.items() if rid not in seen
+            }
+            fetched = self._prefetch(list(missing))
             with self._write() as conn:
+                if unless_built and self._complete(conn):
+                    return None
                 self._clear(conn)
-                seen: set[str] = set()
-                for record in self._store.iter_records(skip_unreadable=True):
+                for record in records:
                     self._upsert(conn, record, named.get(record.id))
-                    seen.add(record.id)
-                missing = {
-                    rid: (actor, seq, 0) for rid, (actor, seq) in named.items() if rid not in seen
-                }
-                new, dropped, _ = self._fetch_and_index(conn, missing)
+                new, dropped, _ = self._fetch_and_index(conn, missing, fetched)
                 targets = [
                     r[0]
                     for r in conn.execute(
@@ -455,6 +478,11 @@ class LocalCache:
             )
 
     @staticmethod
+    def _complete(conn: sqlite3.Connection) -> bool:
+        row = conn.execute("SELECT value FROM meta WHERE key='complete'").fetchone()
+        return row is not None and row[0] == "1"
+
+    @staticmethod
     def _clear(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE meta SET value='0' WHERE key='complete'")
         conn.execute("DELETE FROM meta WHERE key='dropped'")
@@ -473,7 +501,8 @@ class LocalCache:
 
     # Snapshot --------------------------------------------------------------
     def _load_snapshot(self) -> int | None:
-        """Build from the store's snapshot; the records loaded, or None when there is none.
+        """Build from the store's snapshot; the records loaded, or None when there is none
+        (or another process built the cache while this one read it).
 
         The caller then catches up from the events past the snapshot's marks.
         """
@@ -496,6 +525,8 @@ class LocalCache:
                 return None
             records.append((record, (actor, seq) if actor is not None else None))
         with self._write() as conn:
+            if self._complete(conn):
+                return None  # built by another process meanwhile
             self._clear(conn)
             for record, event in records:
                 self._upsert(conn, record, event)
@@ -597,20 +628,28 @@ class LocalCache:
                 self._recompute(conn, dirty)
 
     def _fetch_and_index(
-        self, conn: sqlite3.Connection, todo: Mapping[str, tuple[str, int, int]]
+        self,
+        conn: sqlite3.Connection,
+        todo: Mapping[str, tuple[str, int, int]],
+        fetched: Mapping[str, Record | BaseException],
     ) -> tuple[int, int, set[str]]:
+        """Index ``todo`` from ``fetched`` (``_prefetch``): no share reads, since the caller
+        holds the write transaction."""
         new = dropped = 0
         dirty: set[str] = set()
-        fetched = self._prefetch(conn, todo)
         for rid, (actor, seq, attempts) in todo.items():
             if self._learn_event(conn, rid, actor, seq, dirty):
                 conn.execute("DELETE FROM pending WHERE record_id=?", (rid,))
                 continue
             try:
                 got = fetched.get(rid)
+                if got is None:
+                    # Indexed when fetched, gone since (another process rebuilt): retry later.
+                    self._set_pending(conn, rid, actor, seq, "not_ready", attempts)
+                    continue
                 if isinstance(got, BaseException):
                     raise got
-                record = got if got is not None else self._store.get_record(rid)
+                record = got
             except RecordNotReady:
                 self._set_pending(conn, rid, actor, seq, "not_ready", attempts + 1)
                 continue
@@ -642,18 +681,18 @@ class LocalCache:
             new += 1
         return new, dropped, dirty
 
-    def _prefetch(
-        self, conn: sqlite3.Connection, todo: Mapping[str, Any]
-    ) -> dict[str, Record | BaseException]:
-        """Read the records ``todo`` names that are not indexed yet, side by side: catching up
-        after a snapshot or a busy hour reads many, and on a share each read waits."""
-        ids = [
+    def _unindexed(self, ids: Iterable[str]) -> list[str]:
+        conn = self._conn()
+        return [
             rid
-            for rid in todo
+            for rid in ids
             if conn.execute("SELECT 1 FROM records WHERE id=?", (rid,)).fetchone() is None
         ]
-        if len(ids) < 2:
-            return {}
+
+    def _prefetch(self, ids: Sequence[str]) -> dict[str, Record | BaseException]:
+        """Read the records ``ids`` names, side by side: catching up after a snapshot or a
+        busy hour reads many, and on a share each read waits. Called outside any write
+        transaction."""
 
         def get(rid: str) -> Record | BaseException:
             try:
@@ -661,6 +700,8 @@ class LocalCache:
             except (RecordNotReady, RecordNotFound, SchemaTooNew) as exc:
                 return exc
 
+        if len(ids) < 2:
+            return {rid: get(rid) for rid in ids}
         with ThreadPoolExecutor(max_workers=_FETCHERS, thread_name_prefix="tik-fetch") as pool:
             return dict(zip_equal(ids, pool.map(get, ids)))
 
