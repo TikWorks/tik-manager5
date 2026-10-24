@@ -301,10 +301,6 @@ class PluginRegistry:
         found.sort(key=lambda i: i.dcc == "*")
         return found[0]
 
-    def manifest(self, kind: str | None = None, dcc: str | None = None) -> list[dict[str, Any]]:
-        """JSON-ready records of the loaded plugins, for pinning a publish version's toolchain."""
-        return [info.to_dict() for info in self.plugins(kind, dcc)]
-
     def __len__(self) -> int:
         return len(self._plugins)
 

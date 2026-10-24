@@ -260,7 +260,7 @@ def test_a_blocking_failure_stops_extraction_and_claims_nothing(tmp_path):
     assert not result.ok and result.output_dir is None
     # Artists get the plugin's message and its select action; the step id is metadata.
     failed = result.report.blocking[0]
-    assert failed.message == "Two meshes have ngons." and failed.can_select
+    assert failed.message == "Two meshes have ngons." and failed.select is not None
     failed.select()
     assert CALLS[-1] == "select"
 

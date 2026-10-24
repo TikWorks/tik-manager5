@@ -202,8 +202,8 @@ def test_only_ignorable_failures_can_be_ignored(registry):
 def test_fix_and_select_actions(registry):
     report = PublishRunner(registry, "maya").validate(validators=["fixable", "fails"])
     fixable, fails = report.results
-    assert fixable.can_fix and fixable.can_select
-    assert not fails.can_fix and not fails.can_select
+    assert fixable.fix is not None and fixable.select is not None
+    assert fails.fix is None and fails.select is None
     fixable.select()
     assert CALLS[-1] == "select:pCube1"
     fixed = fixable.fix()

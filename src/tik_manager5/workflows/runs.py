@@ -130,16 +130,6 @@ class RunDir:
         """Delete the run directory (after a publish was committed). Never raises."""
         shutil.rmtree(str(self.path), ignore_errors=True)
 
-    def steps(self) -> dict[str, dict[str, Any]]:
-        out = {}
-        folder = self.path / "steps"
-        if folder.is_dir():
-            for path in sorted(folder.glob("*.json")):
-                data = _read(path)
-                if data is not None and isinstance(data.get("step"), str):
-                    out[data["step"]] = data
-        return out
-
 
 def _read(path: Path) -> dict[str, Any] | None:
     try:

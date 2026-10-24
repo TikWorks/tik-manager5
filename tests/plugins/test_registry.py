@@ -190,11 +190,12 @@ def test_register_rejects_non_plugins():
         reg.register(Validator)
 
 
-def test_manifest_is_json_ready(tmp_path, write_plugin):
+def test_plugin_info_to_dict_is_json_ready(tmp_path, write_plugin):
     write_plugin("naming.py", ANY_DCC)
     reg = PluginRegistry()
     reg.load_directory(tmp_path / "plugins")
-    (entry,) = reg.manifest()
+    (info,) = reg.plugins()
+    entry = info.to_dict()
     assert set(entry) == {
         "name",
         "kind",

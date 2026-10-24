@@ -169,8 +169,6 @@ def plugin_overview(
             if winner is not None and winner.plugin is not info.plugin:
                 entry["replaced_by"] = winner.scope or winner.source
         for error in registry.errors:
-            if error.message == "plugin directory does not exist":
-                continue
             entry = errors.get(error.source)
             if entry is None:
                 entry = errors[error.source] = {

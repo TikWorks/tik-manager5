@@ -50,7 +50,6 @@ from tik_manager5.plugins.registry import PluginInfo, PluginRegistry
 
 __all__ = [
     "PLUGIN_PATH_ENV",
-    "SCOPES",
     "EXTENSION_FOLDER",
     "TM4_FOLDERS",
     "PluginFolder",
@@ -64,8 +63,6 @@ __all__ = [
 
 #: Extra plugin folders (``os.pathsep`` separated), loaded after the user's own folder.
 PLUGIN_PATH_ENV = "TIK_PLUGIN_PATH"
-#: Plugin folder scopes, in load order: a later one overrides an earlier one.
-SCOPES = ("builtin", "studio", "project", "user")
 #: TM4's plugin folders inside ``<dcc>/`` (TM4's own DCC folders say ``validate``).
 TM4_FOLDERS = ("validation", "validate", "extract", "ingest")
 #: TM5 extensions inside ``<dcc>/`` (TM4 kept its extensions there too).

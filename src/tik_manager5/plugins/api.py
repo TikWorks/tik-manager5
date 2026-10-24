@@ -139,14 +139,6 @@ class ValidationResult:
         """True unless the state is ``failed``. Warnings pass."""
         return self.state is not ValidationState.FAILED
 
-    @property
-    def can_fix(self) -> bool:
-        return self.fix is not None
-
-    @property
-    def can_select(self) -> bool:
-        return self.select is not None
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "plugin": self.plugin,
@@ -503,10 +495,6 @@ class Hook(Plugin):
     @property
     def has_pre(self) -> bool:
         return _overrides(self, "pre", Hook)
-
-    @property
-    def has_post(self) -> bool:
-        return _overrides(self, "post", Hook)
 
     @classmethod
     def subscribes(cls, record_kind: str, action: str = "") -> bool:

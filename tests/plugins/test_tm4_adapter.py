@@ -65,8 +65,8 @@ def test_ngons_validator_fails_then_selects(registry, tm4_compat):
     assert "sphereShape" in result.message and "cubeShape" not in result.message
     assert result.plugin == "ngons"
     assert result.ignorable and not report.passed
-    assert not result.can_fix  # Ngons.autofixable is False
-    assert result.can_select
+    assert result.fix is None  # Ngons.autofixable is False
+    assert result.select is not None
     result.select()
     assert tm4_compat.selection == ["sphereShape"]
     # The artist may ignore it, as in the TM4 publish dialog.
@@ -87,7 +87,7 @@ def test_fps_validator_reads_metadata_and_fixes(registry, tm4_compat):
     (result,) = runner.validate(ctx, validators=["fps"]).results
     assert result.state is ValidationState.FAILED
     assert "Expected: 25.0" in result.message and "Found: 24.0" in result.message
-    assert result.can_fix
+    assert result.fix is not None
     fixed = result.fix()
     assert tm4_compat.fps == 25.0
     assert fixed.state is ValidationState.OK
