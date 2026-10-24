@@ -139,7 +139,13 @@ class UpdateAllInputs(Extension):
     order = 10
 
     def _behind(self, context: ExtensionContext) -> List[dict]:
-        return [e for e in context.session.inventory() if e.get("out_of_date")]
+        # Only what the scene still stamps: a tracked input whose stamp is gone (or a DCC
+        # that cannot stamp) has nothing for update_input to move (TM5-175).
+        return [
+            e
+            for e in context.session.inventory()
+            if e.get("out_of_date") and e.get("in_scene") is True
+        ]
 
     def available(self, context: ExtensionContext) -> str:
         if context.session is None or not self._behind(context):

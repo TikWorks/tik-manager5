@@ -11,7 +11,7 @@ import pytest
 from tik_bridge import extensions
 from tik_bridge.dcc_host import DccHost
 from tik_bridge.handlers.base import FrameRanges
-from tik_bridge.session import Session
+from tik_bridge.session import ActionResult, Session
 from tik_manager5.plugins import Extension, ExtensionContext, PluginRegistry
 from tik_manager5.plugins.folders import load_plugin_folders, plugin_folders
 from tik_manager5.sidecar.client import SidecarClient
@@ -377,3 +377,42 @@ def test_the_hub_lists_and_runs_tools_through_the_dcc(tmp_path, project, studio)
         assert reloaded["ok"] and handler.reloaded == ["heroRN"]
     finally:
         host.stop()
+
+
+def test_update_all_inputs_leaves_out_inputs_the_scene_no_longer_stamps(project, monkeypatch):
+    """A tracked input whose stamp is gone (merged or deleted, TM5-175) has nothing to
+    update: the tool neither offers nor tries it."""
+    session = _session(project, ToolHandler())
+    entries = [
+        {
+            "publish_version_id": "pv1",
+            "number": 1,
+            "live_number": 2,
+            "label": "model",
+            "out_of_date": True,
+            "in_scene": False,
+        },
+    ]
+    monkeypatch.setattr(session, "inventory", lambda: list(entries))
+    tried = []
+
+    def update_input(pv_id):
+        tried.append(pv_id)
+        return ActionResult("update", True, "Updated.")
+
+    monkeypatch.setattr(session, "update_input", update_input)
+    rows = {e["name"]: e for e in extensions.list_extensions(session)["extensions"]}
+    assert rows["update_all_inputs"]["reason"] == "Every input is up to date."
+    entries.append(
+        {
+            "publish_version_id": "pv2",
+            "number": 3,
+            "live_number": 5,
+            "label": "rig",
+            "out_of_date": True,
+            "in_scene": True,
+        }
+    )
+    done = extensions.run_extension(session, "update_all_inputs")
+    assert done.ok and done.message == "Updated 1 input."
+    assert tried == ["pv2"]

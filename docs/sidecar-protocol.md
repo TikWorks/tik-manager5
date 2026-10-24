@@ -2366,7 +2366,8 @@ category, work_name, scene_path, file_format, label, latest_number, latest_id,
 latest_author, is_latest, latest_text}`: the last five say whether someone saved a newer
 version of the open work (`latest_text` reads "latest is v005 by anil", "" when the open
 version is the newest; TM5-155). `updates` counts the scene's inputs
-that are not their publish's live publish version (the DCC bar's "2 updates").
+that are not their publish's live publish version (the DCC bar's "2 updates"), leaving
+out tracked inputs whose stamp is gone (`in_scene: false`), as `dcc.inventory` does.
 
 #### `dcc.wait`
 `{since?: integer = 0, timeout_ms?: integer = 25000}` (at most 60000) → `{seq, raise}`.

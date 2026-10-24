@@ -95,6 +95,12 @@ def prune_runtime_dirs(base: Optional[str] = None) -> int:
     return removed
 
 
+def _updates(entries) -> int:
+    """How many inventory entries Update can move: out of date and not a tracked input
+    whose stamp is gone from the scene (TM5-175), as the hub's inventory dialog counts."""
+    return sum(1 for e in entries if e["out_of_date"] and e.get("in_scene") is not False)
+
+
 def result_dict(result: ActionResult) -> Dict[str, Any]:
     """An ``ActionResult`` as JSON for the hub."""
     work_version = result.work_version
@@ -395,7 +401,7 @@ class DccHost:
             if handle:
                 try:
                     inputs = self.session(handle).inventory()
-                    updates = sum(1 for e in inputs if e["out_of_date"])
+                    updates = _updates(inputs)
                 except Exception as exc:  # the badge is a hint; never break the state
                     LOG.debug("could not read the scene inventory: %s", exc)
                 found = self.session(handle).context()
@@ -539,7 +545,7 @@ class DccHost:
         session = self.session(handle)
         with self.api.project(handle).lock:
             entries = self._call_in_main(session.inventory)
-        updates = sum(1 for e in entries if e["out_of_date"] and e.get("in_scene") is not False)
+        updates = _updates(entries)
         return {"inputs": entries, "updates": updates}
 
     def extensions(self, handle: str, refresh: bool = False) -> Dict[str, Any]:

@@ -597,3 +597,18 @@ def test_a_replaced_scene_reaches_every_session(tmp_path, handler):
     host._sessions.update({"a": Held("a", fail=True), "b": Held("b")})
     host.scene_replaced()
     assert seen == ["b"]
+
+
+def test_the_updates_badge_leaves_out_inputs_the_scene_no_longer_stamps(host, project, monkeypatch):
+    """dcc.state's badge counts what dcc.inventory and its Update can act on: a tracked
+    input whose stamp is gone (TM5-175) is not an update."""
+    client = _client(host)
+    handle = client.call("project.open", project_root=str(project["root"]))["handle"]
+    entries = [
+        {"publish_version_id": "pv1", "out_of_date": True, "in_scene": False},
+        {"publish_version_id": "pv2", "out_of_date": True, "in_scene": True},
+        {"publish_version_id": "pv3", "out_of_date": False, "in_scene": True},
+    ]
+    monkeypatch.setattr(host.session(handle), "inventory", lambda: list(entries))
+    assert host.inventory(handle)["updates"] == 1
+    assert host.state(handle)["updates"] == 1
