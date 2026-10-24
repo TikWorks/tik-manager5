@@ -429,6 +429,8 @@ class SidecarApi:
     def close(self, handle: str) -> bool:
         with self._lock:
             project = self._projects.pop(handle, None)
+            # A running transfer worker finishes its queue; nothing can reach it any more.
+            self.__dict__.get("local_transfers", {}).pop(handle, None)
         if project is None:
             return False
         project.release()
@@ -442,6 +444,7 @@ class SidecarApi:
         with self._lock:
             projects = list(self._projects.values())
             self._projects.clear()
+            self.__dict__.get("local_transfers", {}).clear()
         for project in projects:
             project.release()
 
@@ -2104,7 +2107,8 @@ def _files_exist(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             continue
         target = Path(os.path.abspath(raw))
         inside = root in target.parents or (area is not None and area in target.parents)
-        out[raw] = bool(inside and (target.is_file() or target.is_dir()))
+        # One stat (a file or a folder: a bundle), a round trip on the share.
+        out[raw] = bool(inside and target.exists())
     return {"exists": out}
 
 

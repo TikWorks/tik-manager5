@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -325,8 +326,24 @@ def test_details_without_file_checks(api, opened, tmp_path, monkeypatch):
 
     scene = detail["abs_path"]
     outside = str(tmp_path.parent / "elsewhere.ma")
-    found = c("files.exist", paths=[scene, scene + ".gone", outside])["exists"]
-    assert found == {scene: True, scene + ".gone": False, outside: False}
+    folder = str(Path(scene).parent)  # a bundle element is a folder
+    found = c("files.exist", paths=[scene, scene + ".gone", outside, folder])["exists"]
+    assert found == {scene: True, scene + ".gone": False, outside: False, folder: True}
+
+    # A missing path costs one stat, not one per kind of entry (a round trip on a share).
+    gone = os.path.abspath(scene + ".gone")
+    stats.clear()
+    os_stats = []
+    real_stat, real_path_stat = os.stat, Path.stat
+    # Which one pathlib calls depends on the Python version: count both.
+    monkeypatch.setattr(
+        os, "stat", lambda path, *a, **k: os_stats.append(str(path)) or real_stat(path, *a, **k)
+    )
+    monkeypatch.setattr(
+        Path, "stat", lambda self, *a, **k: stats.append(str(self)) or real_path_stat(self, *a, **k)
+    )
+    assert c("files.exist", paths=[gone])["exists"] == {gone: False}
+    assert max(stats.count(gone), os_stats.count(gone)) == 1
 
 
 def test_projects_index_in_a_local_cache(tmp_path):

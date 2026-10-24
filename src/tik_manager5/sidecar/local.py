@@ -11,11 +11,15 @@ imported.
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 import threading
 from typing import Any
 
 from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, record_dict
 from tik_manager5.sidecar.errors import InvalidParams
+
+LOG = logging.getLogger(__name__)
 
 RECORD = Param("record_id", "id", description="A work version or publish version.")
 
@@ -398,6 +402,9 @@ class _Transfers:
         self.results: list[dict[str, Any]] = []
         self.progress: dict[str, Any] = {}
         self._engine = None
+        # The worker's own LocalCache on the project's cache file (None: in memory). Its
+        # connections are closed at the end of each run.
+        self._cache = None
         # local.jobs' unsent summary while the worker runs, and the job states it was
         # computed for (see _jobs_payload).
         self.summary: dict[str, Any] | None = None
@@ -415,25 +422,64 @@ class _Transfers:
 
             main = self.project.engine
             store = self.api.store_factory(self.project.project_root, self.project.actor)
-            policy = main.ctx.policy
-            if isinstance(policy, GrantPolicy):
-                policy = GrantPolicy(store)
-            elif isinstance(policy, AccessPolicy):
-                policy = AccessPolicy()  # bound to the worker's engine, not the project's
-            self._engine = Engine(
-                store,
-                self.project.project_root,
-                main.principal,
-                policy,
-                host=main.ctx.host,
-                local_files=main.local.folder,
-            )
+            self._cache = self._open_cache(store)
+            try:
+                index = None
+                if self._cache is not None:
+                    from tik_manager5.engine.cache_index import CacheIndex
+
+                    # Reads only the events past the cache's marks.
+                    index = CacheIndex(self._cache)
+                policy = main.ctx.policy
+                if isinstance(policy, GrantPolicy):
+                    policy = GrantPolicy(index if index is not None else store)
+                elif isinstance(policy, AccessPolicy):
+                    policy = AccessPolicy()  # bound to the worker's engine, not the project's
+                self._engine = Engine(
+                    store,
+                    self.project.project_root,
+                    main.principal,
+                    policy,
+                    index=index,
+                    host=main.ctx.host,
+                    local_files=main.local.folder,
+                )
+            except BaseException:
+                self._close_cache()
+                self._cache = None
+                raise
             if main.identity is not None:
                 # Same person, same evidence: records carry meta.identity when the
                 # project's engine stamps them (decision 0013).
                 adopt(self._engine, main.identity)
             self._engine.local.queue_clock = main.local.queue_clock
         return self._engine
+
+    def _open_cache(self, store):
+        """A LocalCache on the file the project's own cache uses, so the worker's engine
+        does not index every record on the share again; None when the project indexes in
+        memory. A second instance on one file is safe (marks only move forward), and it
+        writes no snapshot: the project's cache does."""
+        path = getattr(self.project.cache, "path", None)
+        if path is None:
+            return None
+        from tik_manager5.cache import LocalCache
+
+        try:
+            return LocalCache(path, store)
+        except (OSError, sqlite3.Error) as exc:
+            LOG.warning("transfers of %s index in memory (%s)", self.project.project_root, exc)
+            return None
+
+    def _close_cache(self) -> None:
+        if self._cache is None:
+            return
+        try:
+            self._cache.close()  # the next use opens a connection again
+        except (OSError, sqlite3.Error) as exc:  # pragma: no cover - best effort
+            LOG.warning(
+                "closing the transfers cache of %s failed: %s", self.project.project_root, exc
+            )
 
     def start(self) -> bool:
         with self.lock:
@@ -459,6 +505,8 @@ class _Transfers:
             results = self.engine().run_transfers(stop=self.stop.is_set, on_progress=on_progress)
         except Exception as exc:  # noqa: BLE001 - reported to the hub, never lost
             results = [{"job": None, "ok": False, "state": "error", "message": str(exc)}]
+        finally:
+            self._close_cache()
         self.progress = {}
         self.results = (self.results + results)[-50:]
 
