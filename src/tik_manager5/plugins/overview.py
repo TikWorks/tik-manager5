@@ -127,9 +127,15 @@ def plugin_overview(
     folders = list(folders)
     plugins: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     errors: dict[str, dict[str, Any]] = {}
+    # Entry points and each folder's own files are the same in every DCC: loaded (read,
+    # hashed, imported) once here, then replayed into each DCC's registry in load order.
+    packages = PluginRegistry()
+    package_infos = packages.load_entry_points() if entry_points else []
+    root_cache: dict = {}
     for dcc in dccs:
         registry = PluginRegistry()
-        load_plugins(registry, dcc, folders=folders, entry_points=entry_points)
+        registry._replay(packages, package_infos)
+        load_plugins(registry, dcc, folders=folders, entry_points=False, root_cache=root_cache)
         winners = {info.key: info for info in registry.plugins()}
         loaded = [info for info in registry.plugins(dcc=dcc)]
         loaded += [old for old, _ in registry.shadowed if old.runs_in(dcc)]

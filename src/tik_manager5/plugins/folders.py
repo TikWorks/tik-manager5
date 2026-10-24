@@ -173,16 +173,31 @@ def _child(folder: Path, name: str) -> Path | None:
 
 
 def load_plugin_folders(
-    registry: PluginRegistry, folders: Iterable[PluginFolder], dcc: str | None
+    registry: PluginRegistry,
+    folders: Iterable[PluginFolder],
+    dcc: str | None,
+    *,
+    root_cache: dict | None = None,
 ) -> list[PluginInfo]:
     """Load ``folders`` in order into ``registry``: each folder's own files, then its
-    ``<dcc>`` folder's, then TM4's ``<dcc>/validation|extract|ingest`` (adapted)."""
+    ``<dcc>`` folder's, then TM4's ``<dcc>/validation|extract|ingest`` (adapted).
+
+    ``root_cache`` (an empty dict, then the same one for the same ``folders`` in every
+    DCC) loads each folder's own files once for all DCCs: only the ``<dcc>`` folders differ
+    between them. Nothing is kept past the dict, so a later load reads the files afresh."""
     loaded: list[PluginInfo] = []
-    for folder in folders:
+    for index, folder in enumerate(folders):
         if not folder.path.is_dir():
             continue
         gate = folder.approved
-        loaded.extend(registry.load_directory(folder.path, scope=folder.scope, approved=gate))
+        if root_cache is None:
+            loaded.extend(registry.load_directory(folder.path, scope=folder.scope, approved=gate))
+        else:
+            if index not in root_cache:
+                scratch = PluginRegistry()
+                found = scratch.load_directory(folder.path, scope=folder.scope, approved=gate)
+                root_cache[index] = (scratch, found)
+            loaded.extend(registry._replay(*root_cache[index]))
         sub = _child(folder.path, dcc) if dcc else None
         if sub is None:
             continue
@@ -238,13 +253,16 @@ def load_plugins(
     project_root: _PathLike | None = None,
     folders: Iterable[PluginFolder] | None = None,
     entry_points: bool = True,
+    *,
+    root_cache: dict | None = None,
 ) -> list[PluginInfo]:
     """Everything a publish in ``dcc`` runs: installed packages' entry points, then the
-    plugin folders (:func:`default_plugin_folders` when ``folders`` is None)."""
+    plugin folders (:func:`default_plugin_folders` when ``folders`` is None).
+    ``root_cache``: see :func:`load_plugin_folders`."""
     loaded: list[PluginInfo] = []
     if entry_points:
         loaded.extend(registry.load_entry_points())
     if folders is None:
         folders = default_plugin_folders(project_root)
-    loaded.extend(load_plugin_folders(registry, folders, dcc))
+    loaded.extend(load_plugin_folders(registry, folders, dcc, root_cache=root_cache))
     return loaded

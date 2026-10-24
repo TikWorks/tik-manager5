@@ -156,11 +156,22 @@ class PluginRegistry:
             plugin=plugin,
             scope=scope,
         )
-        previous = self._plugins.get(info.key)
-        if previous is not None and previous.plugin is not plugin:
-            self.shadowed.append((previous, info))
-        self._plugins[info.key] = info
+        self._add(info)
         return info
+
+    def _replay(self, other: PluginRegistry, loaded: Iterable[PluginInfo]) -> list[PluginInfo]:
+        """Add what ``other``, a fresh registry, loaded (``loaded``, in order) as if it was
+        loaded here: the same plugins, replacements, errors, blocked and skipped files,
+        without importing or hashing anything again. :func:`plugin_overview` loads a folder
+        once this way for every DCC it looks at."""
+        out = []
+        for info in loaded:
+            self._add(info)
+            out.append(info)
+        self.errors.extend(other.errors)
+        self.blocked.extend(other.blocked)
+        self.skipped.extend(other.skipped)
+        return out
 
     def load_entry_points(
         self, group: str = ENTRY_POINT_GROUP, entry_points: Iterable[Any] | None = None
@@ -305,6 +316,12 @@ class PluginRegistry:
         return len(self._plugins)
 
     # -- internals -----------------------------------------------------------
+
+    def _add(self, info: PluginInfo) -> None:
+        previous = self._plugins.get(info.key)
+        if previous is not None and previous.plugin is not info.plugin:
+            self.shadowed.append((previous, info))
+        self._plugins[info.key] = info
 
     def _hash(self, path: Path | None) -> str | None:
         if path is None or self._hash_memo is None:
