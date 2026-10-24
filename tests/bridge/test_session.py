@@ -785,6 +785,29 @@ def test_publish_uses_the_selected_workflow(wf_session, project):
     assert [e["role"] for e in result.publish_version.body["elements"]] == ["scene"]
 
 
+def test_the_publish_plan_resolves_workflow_steps_as_the_publish_does(wf_session, project):
+    """A step without a kind is an extractor when one is loaded, and an extractor this DCC
+    does not have is a line in the details, not an error that keeps the window shut."""
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    library_for(project["engine"]).write(
+        Workflow(
+            name="anim",
+            version=1,
+            steps=(
+                Step("scene", "scene_wf"),
+                Step("check", "ngons_wf"),
+                Step("abc", "alembic", kind="extractor"),
+            ),
+        )
+    )
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", {"Animation": "anim"})
+    plan = wf_session.publish_plan()
+    assert plan["ok"]
+    assert [e["plugin"] for e in plan["extracts"]] == ["scene_wf"]
+    assert "alembic is not available in maya." in plan["details"]
+
+
 def test_publish_with_a_missing_workflow_says_so(wf_session, project):
     project["engine"].set_metadata(project["shot"].id, "publish_workflow", "nope")
     result = wf_session.publish()
@@ -865,6 +888,21 @@ def test_a_path_python_must_be_able_to_run_the_hub(tmp_path, monkeypatch):
     assert asked == ["/opt/py311/python"]  # the alias is never even run
     monkeypatch.setattr(session, "_python_runs_hub", lambda python: True)
     assert session.find_hub_python(str(tmp_path)) == "/opt/py311/python"
+
+
+def test_a_quoted_hub_command_loses_its_quotes_on_windows(monkeypatch):
+    """Windows paths with spaces are quoted in TIK_HUB_COMMAND: the quotes must not reach
+    the hub's arguments, and the backslashes must stay."""
+    from tik_bridge import session
+
+    launched = []
+    monkeypatch.setattr(session.sys, "platform", "win32")
+    command = r'"C:\Program Files\Py\python.exe" "C:\tik hub\run_hub.py" C:\tik\x'
+    result = session.launch_hub(hub_command=command, launcher=lambda a, e: launched.append(a))
+    assert result.ok
+    assert launched == [[r"C:\Program Files\Py\python.exe", r"C:\tik hub\run_hub.py", r"C:\tik\x"]]
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    assert session.split_command("'/opt/my py/python' -m hub") == ["/opt/my py/python", "-m", "hub"]
 
 
 def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):

@@ -264,6 +264,18 @@ def _python_runs_hub(python: str) -> bool:
     return _CHECKED[python]
 
 
+def split_command(command: str) -> List[str]:
+    """``command`` split into arguments the way the platform's shell would. On Windows
+    shlex keeps backslashes only in its non-POSIX mode, which also keeps the quotes around
+    a quoted token ("C:\\Program Files\\..."): one surrounding pair is taken off."""
+    if not sys.platform.startswith("win"):
+        return shlex.split(command)
+    return [
+        arg[1:-1] if len(arg) >= 2 and arg[0] == arg[-1] == '"' else arg
+        for arg in shlex.split(command, posix=False)
+    ]
+
+
 def launch_hub(
     project_root: Optional[str] = None,
     focus_id: Optional[str] = None,
@@ -280,7 +292,7 @@ def launch_hub(
     open scene (``tik-hub --dialog``)."""
     command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
     if command:
-        args = shlex.split(command, posix=not sys.platform.startswith("win"))
+        args = split_command(command)
     else:
         args = (hub_finder or find_hub_command)() or []
     if args and runtime_dir:
@@ -2072,9 +2084,16 @@ class Session:
             validations.append(entry)
         extracts = []
         for step in workflow.steps:
-            if step.kind != "extractor":
+            if step.kind and step.kind != "extractor":
                 continue
-            info = registry.get("extractor", step.plugin, runner.dcc)
+            # A step without a kind is an extractor when one by that name is loaded, as
+            # the publish binds it; a missing extractor is the publish's error, not ours.
+            try:
+                info = registry.get("extractor", step.plugin, runner.dcc)
+            except KeyError:
+                if step.kind:
+                    out.append("%s is not available in %s." % (step.plugin, runner.dcc))
+                continue
             plugin = info.plugin()
             if overrides.get(step.plugin) and not step.settings:
                 step = dataclasses.replace(step, settings=dict(overrides[step.plugin]))
