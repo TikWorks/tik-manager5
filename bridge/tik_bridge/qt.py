@@ -9,8 +9,6 @@ Set ``TIK_QT_API`` to ``PySide6`` or ``PySide2`` to force a binding.
 
 Differences between the two bindings that the bridge hits are smoothed here:
 
-- ``QAction`` and ``QShortcut`` moved from ``QtWidgets`` to ``QtGui`` in Qt 6.
-- ``exec_()`` is ``exec()`` in PySide6 (``exec_`` is deprecated there).
 - ``wrap_instance`` wraps a DCC's main window pointer with the right shiboken.
 - ``QtCore.Qt`` enums: Qt 6 wants the scoped form (``Qt.AlignmentFlag.AlignLeft``);
   ``qt_enum`` resolves either form on both bindings.
@@ -29,11 +27,8 @@ __all__ = [
     "QtGui",
     "QtWidgets",
     "Signal",
-    "Slot",
-    "QAction",
     "available",
     "require",
-    "exec_",
     "qt_enum",
     "wrap_instance",
 ]
@@ -98,15 +93,11 @@ if QT_API is None:
     QtGui = _Missing("QtGui", _reason)
     QtWidgets = _Missing("QtWidgets", _reason)
     Signal = _Missing("Signal", _reason)
-    Slot = _Missing("Slot", _reason)
-    QAction = _Missing("QAction", _reason)
 else:
     QtCore = _core
     QtGui = _gui
     QtWidgets = _widgets
     Signal = QtCore.Signal
-    Slot = QtCore.Slot
-    QAction = QtGui.QAction if QT6 else QtWidgets.QAction
 
 
 def available() -> bool:
@@ -121,12 +112,6 @@ def require() -> None:
             "Tik Manager's panel needs PySide6 or PySide2, and neither could be imported: "
             + _reason
         )
-
-
-def exec_(obj, *args):
-    """Run a dialog, menu or application event loop on either binding."""
-    method = getattr(obj, "exec", None) or obj.exec_
-    return method(*args)
 
 
 def qt_enum(scope: str, member: str):

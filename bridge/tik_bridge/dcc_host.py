@@ -31,44 +31,7 @@ LOG = logging.getLogger(__name__)
 
 _EMPTY_STATE = {"scene": "", "modified": False, "context": None, "updates": 0, "read_only": None}
 
-__all__ = ["DccHost", "DCC_METHODS", "prune_runtime_dirs", "result_dict", "runtime_dir_for"]
-
-#: The ``dcc.*`` method names, in the order ``engine.describe`` lists them.
-DCC_METHODS = (
-    "dcc.state",
-    "dcc.wait",
-    "dcc.raise_hub",
-    "dcc.save_new_work",
-    "dcc.save_selection_as_work",
-    "dcc.capture_thumbnail",
-    "dcc.preview_options",
-    "dcc.create_preview",
-    "dcc.check",
-    "dcc.apply_project_settings",
-    "dcc.increment_version",
-    "dcc.ingest_version",
-    "dcc.publish",
-    "dcc.publish_start",
-    "dcc.publish_plan",
-    "dcc.publish_progress",
-    "dcc.validate",
-    "dcc.fix",
-    "dcc.select",
-    "dcc.load",
-    "dcc.work_from_publish",
-    "dcc.open_read_only",
-    "dcc.ingest_work_version",
-    "dcc.import",
-    "dcc.reference",
-    "dcc.ingestors",
-    "dcc.inventory",
-    "dcc.update_input",
-    "dcc.select_input",
-    "dcc.remove_input",
-    "dcc.reload_input",
-    "dcc.extensions",
-    "dcc.run_extension",
-)
+__all__ = ["DccHost", "prune_runtime_dirs", "result_dict", "runtime_dir_for"]
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
 MAX_WAIT_MS = 60000

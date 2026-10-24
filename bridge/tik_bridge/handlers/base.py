@@ -41,7 +41,6 @@ __all__ = [
     "CAPABILITY_NAMES",
     "DccHandler",
     "FrameRanges",
-    "METADATA_SCENE_KEYS",
     "PROJECT_ENV",
     "remap_path",
     "STAMP_ID_ATTR",
@@ -75,10 +74,6 @@ class FrameRanges(NamedTuple):
 
     def to_list(self) -> List[float]:
         return [self.start, self.min, self.max, self.end]
-
-
-#: The metadata keys a scene takes (TM4's names).
-METADATA_SCENE_KEYS = ("fps", "start_frame", "end_frame", "resolution")
 
 
 def _number(value: Any) -> Optional[float]:

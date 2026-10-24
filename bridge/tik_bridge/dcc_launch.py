@@ -1,8 +1,8 @@
-"""What the Houdini, Nuke and Blender launchers share: session, actions, a floating panel.
+"""A ``Session`` for the open scene (the Blender add-on), and a floating panel.
 
-Maya's launcher (``maya_setup/launch.py``) predates this and keeps its own
-copy of the same steps. The project is ``TIK_PROJECT_ROOT`` or the nearest
-folder above the open scene that holds a ``.tik`` folder.
+The project is ``TIK_PROJECT_ROOT`` or the nearest folder above the open scene
+that holds a ``.tik`` folder. Menu and shelf actions go through
+``hub_attach.HubAttach``.
 
 Python 3.9 syntax.
 """
@@ -14,10 +14,7 @@ from typing import Callable, Optional
 
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
-__all__ = ["ACTIONS", "make_session", "run_action", "show_floating_panel"]
-
-#: The actions a menu, shelf or add-on button can run without the panel.
-ACTIONS = ("save", "increment_version", "publish", "open_hub")
+__all__ = ["make_session", "show_floating_panel"]
 
 
 def make_session(handler, tell: Callable[[str], None]) -> Optional[Session]:
@@ -32,19 +29,6 @@ def make_session(handler, tell: Callable[[str], None]) -> Optional[Session]:
         tell(str(exc))
         return None
     return Session(engine, handler)
-
-
-def run_action(session: Session, action: str, notes: str = ""):
-    """Run one of ``ACTIONS`` and return its ``ActionResult``."""
-    if action == "save":
-        return session.save(notes)
-    if action == "increment_version":
-        return session.increment_version(notes)
-    if action == "publish":
-        return session.publish(notes)
-    if action == "open_hub":
-        return session.open_hub()
-    raise ValueError("unknown action %r" % action)
 
 
 def show_floating_panel(session: Session, parent=None, previous=None):
