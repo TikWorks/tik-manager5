@@ -55,6 +55,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import dataclasses
+import functools
 import logging
 import os
 import shlex
@@ -88,10 +89,34 @@ LOG = logging.getLogger(__name__)
 ENGINE_MIN_PYTHON = (3, 9)
 METADATA_DIR = ".tik"
 HUB_ENV = "TIK_HUB_COMMAND"
+#: ``Engine.read_max_age`` while one action runs (as ``tik_manager5.sidecar.api``'s
+#: ``READ_MAX_AGE``): its reads of the settings reuse the refresh the action began with,
+#: since each refresh reads every event log on the share. Between actions every read
+#: refreshes, as before.
+ACTION_READ_MAX_AGE = 2.0
 
 
 def _python():
     return tuple(sys.version_info[:2])
+
+
+def _one_action(method):
+    """Run a ``Session`` action with ``ACTION_READ_MAX_AGE`` on its engine, then put the
+    engine's own value back. An engine without ``read_max_age`` is left alone."""
+
+    @functools.wraps(method)
+    def action(self, *args, **kwargs):
+        engine = self.engine
+        before = getattr(engine, "read_max_age", None)
+        if not isinstance(before, (int, float)) or before >= ACTION_READ_MAX_AGE:
+            return method(self, *args, **kwargs)  # nested, or a longer window already
+        engine.read_max_age = ACTION_READ_MAX_AGE
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            engine.read_max_age = before
+
+    return action
 
 
 class EngineUnavailable(RuntimeError):
@@ -560,6 +585,8 @@ class Session:
         #: The running (or last) publish's step events, for the publish window.
         self.progress: List[dict] = []
         self._sealed: List[str] = []
+        #: The work version ``_seal`` last found to be its recorded scene hash.
+        self._verified_scene: Optional[str] = None
         self._publish_options: dict = {"skip": [], "settings": {}}
         #: The publish element open read-only (``open_read_only``), while it is open.
         self._read_only: Optional[dict] = None
@@ -585,7 +612,9 @@ class Session:
             return None
         return self._context_for(self.engine.get(opened.work_version_id))
 
-    def _context_for(self, work_version) -> SessionContext:
+    def _context_for(self, work_version, presence: bool = True) -> SessionContext:
+        """``presence``: read who else has the work open (a listing of the share); False
+        leaves ``open_by`` empty, for callers that never show it."""
         index = self.engine.index
         work = index.get(work_version.parent_id)
         category = index.get(work.parent_id)
@@ -609,7 +638,7 @@ class Session:
             work_name=index.label(work.id),
             scene_path=work_version.body.get("scene_path", ""),
             file_format=work_version.body.get("file_format", ""),
-            open_by=tuple(self.others(work.id)),
+            open_by=tuple(self.others(work.id)) if presence else (),
             **self._latest_of(work.id),
         )
 
@@ -770,6 +799,7 @@ class Session:
 
     # -- actions ------------------------------------------------------------------------------
 
+    @_one_action
     def save(self, notes: str = "") -> ActionResult:
         """Save over the open work version, or increment the version when the engine requires it."""
         ctx = self.context()
@@ -867,6 +897,7 @@ class Session:
         LOG.info(text)
         return text
 
+    @_one_action
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
         """TM4's Increment Version: save the next work version of the open work."""
         ctx = self.context()
@@ -889,6 +920,7 @@ class Session:
             "work version." % held.get("label", "read-only"),
         )
 
+    @_one_action
     def ingest_version(
         self, work_id: str, notes: str = "", file_format: Optional[str] = None
     ) -> ActionResult:
@@ -1053,6 +1085,7 @@ class Session:
             details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
         )
 
+    @_one_action
     def new_work(
         self,
         category_id: str,
@@ -1107,6 +1140,7 @@ class Session:
             )
         )
 
+    @_one_action
     def save_selection_as_work(
         self,
         category_id: str,
@@ -1203,6 +1237,7 @@ class Session:
         values.update(overrides.get("preview") or {})
         return values
 
+    @_one_action
     def preview_options(self) -> dict:
         """What Create Preview offers for the open scene: ``cameras`` (every camera the
         extractor sees), ``selected`` (the ones it would use), ``start_frame``,
@@ -1217,8 +1252,7 @@ class Session:
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
-            metadata=self.metadata(ctx.work_id),
-            metadata_from=self.metadata_from(ctx.work_id),
+            **self._metadata_args(ctx.work_id),
             preview=self.preview_settings(),
         )
         try:
@@ -1259,6 +1293,7 @@ class Session:
             "modified": bool(self.handler.is_modified()),
         }
 
+    @_one_action
     def create_preview(
         self,
         cameras: Optional[List[str]] = None,
@@ -1285,8 +1320,7 @@ class Session:
             context = runner.context(
                 category=ctx.category,
                 name=ctx.work_name,
-                metadata=self.metadata(ctx.work_id),
-                metadata_from=self.metadata_from(ctx.work_id),
+                **self._metadata_args(ctx.work_id),
                 preview=self.preview_settings(),
             )
             values = self._preview_values(runner, plugin, ctx, context)
@@ -1337,23 +1371,33 @@ class Session:
     def metadata(self, record_id: str) -> dict:
         """The resolved metadata ``{key: value}`` of a record (a category or work sees its
         task's). Empty when it cannot be read: metadata never blocks an action."""
-        try:
-            return dict(self.engine.metadata(record_id).values)
-        except Exception as exc:
-            LOG.debug("could not read the metadata of %s: %s", record_id, exc)
-            return {}
+        return self._metadata_args(record_id)["metadata"]
 
     def metadata_from(self, record_id: str) -> dict:
         """Which record set each metadata key a record sees (``{"start_frame": "SH010"}``),
         for the settings' sources (TM5-169). Empty when it cannot be read."""
+        return self._metadata_args(record_id)["metadata_from"]
+
+    def _metadata_args(self, record_id: str) -> dict:
+        """``metadata`` and ``metadata_from`` of a record for a plugin context, from one
+        resolve (each resolve reads every event log on the share). Each is empty when it
+        cannot be read."""
         try:
-            return {
-                item.key: str(item.source.label or item.source.kind)
-                for item in self.engine.metadata(record_id)
-            }
+            resolved = self.engine.metadata(record_id)
+        except Exception as exc:
+            LOG.debug("could not read the metadata of %s: %s", record_id, exc)
+            return {"metadata": {}, "metadata_from": {}}
+        try:
+            values = dict(resolved.values)
+        except Exception as exc:
+            LOG.debug("could not read the metadata of %s: %s", record_id, exc)
+            values = {}
+        try:
+            sources = {item.key: str(item.source.label or item.source.kind) for item in resolved}
         except Exception as exc:
             LOG.debug("could not read the metadata sources of %s: %s", record_id, exc)
-            return {}
+            sources = {}
+        return {"metadata": values, "metadata_from": sources}
 
     def plugin_layers(self) -> list:
         """The studio's and the project's ``plugins`` settings, as the runner's layers
@@ -1431,6 +1475,7 @@ class Session:
                 return work
         return None
 
+    @_one_action
     def publish(
         self,
         notes: str = "",
@@ -1530,7 +1575,9 @@ class Session:
         the scene is what it saved, else a new work version saved now. ``fixed``: the
         validators ran since the last check, so only their changes in the open scene are
         looked for (the file is not hashed again). ``(None, failed result)`` when the
-        save failed."""
+        save failed. Sets ``_verified_scene`` to the work version whose file is known to be
+        its recorded hash (it was compared, or just saved)."""
+        self._verified_scene = None
         if self.handler.is_modified():
             why = (
                 "The validators' fixes changed the scene"
@@ -1545,8 +1592,9 @@ class Session:
                 changed = bool(self.engine.scene_changed(ctx.work_version_id))
             except Exception as exc:  # the engine's commit checks again
                 LOG.debug("could not compare the scene of v%03d: %s", ctx.number, exc)
-                changed = False
+                return ctx, None
             if not changed:
+                self._verified_scene = ctx.work_version_id
                 return ctx, None
             why = "The file of v%03d changed after it was saved" % ctx.number
             held = "the scene as it is on disk"
@@ -1558,6 +1606,7 @@ class Session:
             return None, ActionResult("publish", False, "The saved scene could not be found again.")
         out.append("%s; saved the scene as v%03d to publish from." % (why, sealed.number))
         self._sealed.append("v%03d holds %s." % (sealed.number, held))
+        self._verified_scene = sealed.work_version_id
         return sealed, None
 
     def _load_hooks(self) -> None:
@@ -1597,7 +1646,7 @@ class Session:
         if not result.ok or record is None:
             return result
         try:
-            ctx = self._context_for(self.engine.get(record.id))
+            ctx = self._context_for(self.engine.get(record.id), presence=False)
             names = self.quick_validators(ctx)
             if not names:
                 return result
@@ -1605,15 +1654,14 @@ class Session:
             context = runner.context(
                 category=ctx.category,
                 name=ctx.work_name,
-                metadata=self.metadata(ctx.work_id),
-                metadata_from=self.metadata_from(ctx.work_id),
+                **self._metadata_args(ctx.work_id),
                 preview=self.preview_settings(),
             )
             overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
             checks = [
                 self._check(runner, context, name, settings=overrides.get(name)) for name in names
             ]
-            scene = self._scene_hash(ctx)
+            scene = self._recorded_scene_hash(ctx)  # the save has just hashed the file
             self.engine.record_checks(record.id, checks, scene.split(":", 1)[-1] if scene else None)
         except Exception as exc:  # advisory: a broken check never fails a save
             LOG.warning("quick checks after the save failed: %s", exc)
@@ -1719,6 +1767,7 @@ class Session:
             if info.plugin.enabled_by_default and getattr(info.plugin, "target", "scene") == "scene"
         ]
 
+    @_one_action
     def validate(self, plugin: Optional[str] = None) -> ActionResult:
         """Run one scene validator, or all of them, without publishing (the publish
         window's Validate). Each result is in ``checks``."""
@@ -1734,8 +1783,7 @@ class Session:
             context = runner.context(
                 category=ctx.category,
                 name=ctx.work_name,
-                metadata=self.metadata(ctx.work_id),
-                metadata_from=self.metadata_from(ctx.work_id),
+                **self._metadata_args(ctx.work_id),
                 preview=self.preview_settings(),
             )
         overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
@@ -1887,8 +1935,7 @@ class Session:
             category=ctx.category,
             name=ctx.work_name,
             work_version_id=ctx.work_version_id,
-            metadata=self.metadata(ctx.work_id),
-            metadata_from=self.metadata_from(ctx.work_id),
+            **self._metadata_args(ctx.work_id),
             preview=self.preview_settings(),
         )
         workflow = self._workflow_for(runner, ctx, context, out)
@@ -1916,7 +1963,11 @@ class Session:
                 prepare=prepare,
                 ignore=list(reasons),
                 run_dir=run_dir,
-                scene_hash=self._scene_hash(ctx),
+                scene_hash=(
+                    self._recorded_scene_hash(ctx)
+                    if self._verified_scene == ctx.work_version_id
+                    else self._scene_hash(ctx)
+                ),
                 progress=self.progress.append,
             )
         except _PublishStopped as stop:
@@ -2012,6 +2063,7 @@ class Session:
         # Every pre-publish hook runs as an action step, pinned in the provenance (TM5-170).
         return with_hooks(workflow, runner.registry, runner.dcc)[0]
 
+    @_one_action
     def publish_plan(self) -> dict:
         """What a publish of the open work version will do, for the publish window: the
         work and about which publish version it becomes, every check (idle, not run yet)
@@ -2054,8 +2106,7 @@ class Session:
             category=ctx.category,
             name=ctx.work_name,
             work_version_id=ctx.work_version_id,
-            metadata=self.metadata(ctx.work_id),
-            metadata_from=self.metadata_from(ctx.work_id),
+            **self._metadata_args(ctx.work_id),
             preview=self.preview_settings(),
         )
         workflow = self._workflow_for(runner, ctx, context, out)
@@ -2148,13 +2199,28 @@ class Session:
         except OSError:
             return None
 
+    def _recorded_scene_hash(self, ctx) -> Optional[str]:
+        """The scene hash Tik Manager recorded for the open work version (TM5-106), with no
+        read of the file: for callers that have just saved it or checked it against that
+        hash. Hashes the file when nothing was recorded."""
+        from tik_manager5.engine.publishing import recorded_scene_sha256
+
+        try:
+            record = self.engine.index.find(getattr(ctx, "work_version_id", "") or "")
+            recorded = (
+                recorded_scene_sha256(self.engine.ctx, record) if record is not None else None
+            )
+        except Exception as exc:  # the file is read instead
+            LOG.debug("could not read the recorded scene hash: %s", exc)
+            recorded = None
+        return "sha256:" + recorded if recorded else self._scene_hash(ctx)
+
     def _publish_with_runner(self, runner, ctx, notes, reasons, out):
         ignore = list(reasons)
         context = runner.context(
             category=ctx.category,
             name=ctx.work_name,
-            metadata=self.metadata(ctx.work_id),
-            metadata_from=self.metadata_from(ctx.work_id),
+            **self._metadata_args(ctx.work_id),
             preview=self.preview_settings(),
         )
         # Validate before claiming, so a failed check does not burn a publish version number.
@@ -2463,6 +2529,7 @@ class Session:
         dcc = self.handler.name
         return [ingestor_entry(info.plugin) for info in registry.plugins("ingestor", dcc)]
 
+    @_one_action
     def ingest(
         self,
         publish_version_id: str,
@@ -2560,7 +2627,8 @@ class Session:
                 )
             return ActionResult(mode, False, message)
         chosen = ranked[0]
-        ctx = self.context()
+        known = self._known_context()
+        ctx = known[1]
         context = runner.context(
             category=source["category"],
             name=source["work_name"],
@@ -2606,7 +2674,9 @@ class Session:
                 "piece": piece or None,
             },
         )
-        return self._record_ingest(result, publish_version_id, "dcc." + mode, mode, role)
+        return self._record_ingest(
+            result, publish_version_id, "dcc." + mode, mode, role, known=known
+        )
 
     def _stable_element(self, record, entry, branch: str):
         """``(publish version the branch folder holds, the element's path in it)``."""
@@ -2667,6 +2737,7 @@ class Session:
             if any(way) and way not in group["ways"]:
                 group["ways"].append(way)
         stamps = bool(getattr(self.handler, "stamps_inputs", False))
+        began = getattr(self.engine, "_refresh_began", None)
         tracked = self._tracked_ids()
         for group in groups.values():
             group["in_scene"] = True
@@ -2683,7 +2754,8 @@ class Session:
                 }
         if not groups:
             return []
-        self.engine.refresh()
+        if getattr(self.engine, "_refresh_began", began) is began:
+            self.engine.refresh()  # _tracked_ids did not (an untitled scene)
         out = []
         for pv_id, group in groups.items():
             entry = self._inventory_entry(pv_id, group)
@@ -2775,6 +2847,7 @@ class Session:
         entry["label"] = "%s (%s) work version" % (entry["work_name"], entry["category"])
         return entry
 
+    @_one_action
     def ingest_work_version(
         self,
         work_version_id: str,
@@ -2835,6 +2908,7 @@ class Session:
             ranked = rank_ingestors(loaded, "source", abs_path, mode)
             if ingestor:
                 ranked = [e for e in ranked if e["name"] == ingestor]
+        known = None
         if not ranked and not ingestor:
             # No plugin takes it: the DCC handler brings its own scene in.
             result = self._handler_ingest(abs_path, record.id, number, mode, namespace)
@@ -2851,7 +2925,8 @@ class Session:
                     % (self.handler.name.title(), mode, os.path.basename(abs_path)),
                 )
             chosen = ranked[0]
-            ctx = self.context()
+            known = self._known_context()
+            ctx = known[1]
             context = runner.context(
                 category=index.label(category.id) if category is not None else "",
                 name=index.label(work.id),
@@ -2879,9 +2954,12 @@ class Session:
                 index.label(work.id),
                 number,
             )
-            self._record_ingest(result, record.id, "dcc.ingest_work_version", mode, "source")
+            self._record_ingest(
+                result, record.id, "dcc.ingest_work_version", mode, "source", known=known
+            )
         return result
 
+    @_one_action
     def update_input(self, publish_version_id: str, to: Optional[str] = None) -> ActionResult:
         """Move everything stamped with ``publish_version_id`` to ``to`` (default: its
         publish's live publish version). A reference or cache is repathed in place so the
@@ -3083,14 +3161,33 @@ class Session:
             LOG.debug("could not read the tracked inputs: %s", exc)
             return []
 
+    def _known_context(self) -> Tuple[str, Optional[SessionContext]]:
+        """``(scene key, context())`` of the open scene, for ``_record_ingest`` and
+        ``_record_removal`` to reuse later in the same action."""
+        return self._scene_key(), self.context()
+
+    def _context_again(self, known) -> Optional[SessionContext]:
+        """``known``'s context (``_known_context``) while the same scene is open, else
+        ``context()``: the scene's work version does not change while it stays open."""
+        if known is not None and known[0] == self._scene_key():
+            return known[1]
+        return self.context()
+
     def _record_ingest(
-        self, result: ActionResult, input_id: str, route: str, mode: str = "", role: str = ""
+        self,
+        result: ActionResult,
+        input_id: str,
+        route: str,
+        mode: str = "",
+        role: str = "",
+        known=None,
     ) -> ActionResult:
         """Record what was just brought in (``Engine.record_ingest``): on the open work
         version, or held for the work version an unsaved scene becomes. The ingest itself
-        is done either way; a failure to record it is said in ``details``."""
+        is done either way; a failure to record it is said in ``details``. ``known``: a
+        ``_known_context`` from earlier in the action."""
         try:
-            ctx = self.context()
+            ctx = self._context_again(known)
             if ctx is None:
                 self._unsaved_inputs.append((self._scene_key(), input_id))
             else:
@@ -3104,10 +3201,10 @@ class Session:
             ]
         return result
 
-    def _record_removal(self, result: ActionResult, input_id: str) -> ActionResult:
+    def _record_removal(self, result: ActionResult, input_id: str, known=None) -> ActionResult:
         """Record that ``input_id`` left the open scene (Scene Inventory > Remove)."""
         try:
-            ctx = self.context()
+            ctx = self._context_again(known)
             if ctx is None:
                 self._unsaved_inputs = [(k, i) for k, i in self._unsaved_inputs if i != input_id]
             else:
@@ -3124,8 +3221,13 @@ class Session:
     ) -> None:
         """An update or switch: the old version left the scene, the new one came in."""
         if new and new != old:
-            self._record_removal(result, old)
-            self._record_ingest(result, new, "dcc.update_input", mode, role)
+            try:
+                known = self._known_context()
+            except Exception as exc:  # each record says why it could not be made
+                LOG.debug("could not read the open scene's context: %s", exc)
+                known = None
+            self._record_removal(result, old, known=known)
+            self._record_ingest(result, new, "dcc.update_input", mode, role, known=known)
 
     def ingest_file(self, abs_path: str, mode: str = "import") -> ActionResult:
         """Import or reference a plain file through the DCC handler. When the file is a

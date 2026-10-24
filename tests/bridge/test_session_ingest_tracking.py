@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import pytest
 
+from tik_bridge.session import ActionResult
+
 from .test_session_ingest import _publish_model_again, published  # noqa: F401 - fixture
 
 
@@ -117,3 +119,51 @@ def test_plain_files_come_in_either_way(published, handler, project, mode):  # n
     abc = next(e for e in pv.body["elements"] if e["role"] == "alembic")
     path = str(project["engine"].ctx.abs_path(abc["path"]))
     assert session.ingest_file(path, mode).ok and calls == [path]
+
+
+def test_an_ingest_reads_the_open_scene_once(published, handler, monkeypatch):  # noqa: F811
+    session, pv = published
+    engine = session.engine
+    open_wv = session.context().work_version_id
+    counts = {"refresh": 0, "presence": 0}
+    refresh, presence = engine.refresh, engine.store.read_presence
+
+    def counted_refresh():
+        counts["refresh"] += 1
+        return refresh()
+
+    def counted_presence(*args, **kwargs):
+        counts["presence"] += 1
+        return presence(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "refresh", counted_refresh)
+    monkeypatch.setattr(engine.store, "read_presence", counted_presence)
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    assert counts == {"refresh": 2, "presence": 1}  # the element, then the open scene
+    assert pv.id in _tracked(session, open_wv)
+    counts.update(refresh=0, presence=0)
+    assert len(session.inventory()) == 1
+    assert counts["refresh"] == 1
+
+
+def test_an_inventory_of_an_untitled_scene_still_refreshes(published, handler, monkeypatch):  # noqa: F811
+    session, pv = published
+    handler.scene = None
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    calls = []
+    refresh = session.engine.refresh
+    monkeypatch.setattr(session.engine, "refresh", lambda: calls.append(1) or refresh())
+    (entry,) = session.inventory()
+    assert entry["publish_version_id"] == pv.id and calls == [1]
+
+
+def test_an_ingest_records_on_the_scene_open_when_it_ends(published, handler):  # noqa: F811
+    session, pv = published
+    known = session._known_context()
+    assert known[1] is not None
+    handler.scene = None  # File > New after the context was worked out
+    result = session._record_ingest(
+        ActionResult("reference", True, ""), pv.id, "dcc.reference", known=known
+    )
+    assert result.ok and result.details == []
+    assert pv.id in [i for _k, i in session._unsaved_inputs]
