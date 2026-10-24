@@ -479,6 +479,82 @@ def test_revived_in_tm4_after_import(tmp_path):
     assert sorted(values) == [False, True]
 
 
+def test_reimport_applies_values_tm4_changed_back(tmp_path):
+    """A studio still on TM4 deletes, restores and deletes again; changes fps 30, 25, 30;
+    omits a task then makes it active; relabels it. Each re-import mirrors TM4's value,
+    even one an earlier import already wrote, and nothing is written when TM4 is unchanged."""
+    from tik_manager5.engine import Engine, Principal
+
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    structure = root / "tikDatabase" / "project_structure.json"
+    ttask = root / "tikDatabase" / "Assets" / "Characters" / "Bob" / "Bob.ttask"
+    store = MemoryStore("importer")
+
+    def run(deleted, fps, state, nice_name):
+        data = json.loads(structure.read_text())
+        data["subs"][0]["subs"][1]["deleted"] = deleted
+        structure.write_text(json.dumps(data, indent=4))
+        task = json.loads(ttask.read_text())
+        task.update(metadata_overrides={"fps": fps}, state=state, nice_name=nice_name)
+        ttask.write_text(json.dumps(task, indent=4))
+        result = TM4Importer(root, commons=COMMONS).apply(store, "arda")
+        keyed = by_key(store)
+        engine = Engine(store, root, Principal("reader"))
+        props = keyed["subproject:Assets/Props"].id
+        bob = keyed["task:Assets/Characters/Bob/Bob"].id
+        effective = (
+            engine.is_deleted(props),
+            engine.metadata(bob).get("fps"),
+            engine.index.status(bob),
+            engine.index.label(bob),
+        )
+        return result.created.get("annotation", 0), effective
+
+    assert run(True, 30, "omitted", "Bobby")[1] == (True, 30, "omitted", "Bobby")
+    assert run(False, 25, "active", "Bob") == (4, (False, 25, None, "Bob"))
+    assert run(True, 30, "omitted", "Bobby") == (4, (True, 30, "omitted", "Bobby"))
+    assert run(True, 30, "omitted", "Bobby") == (0, (True, 30, "omitted", "Bobby"))
+    plan = TM4Importer(root, commons=COMMONS).plan(store)
+    assert plan.counts == {}
+    props = by_key(store)["subproject:Assets/Props"].id
+    values = [
+        a.body["value"]
+        for a in records(store, "annotation")
+        if a.parent_id == props and a.body["field"] == "deleted"
+    ]
+    assert values == [True, False, True]
+
+
+def test_reimport_keeps_a_tm5_change_until_tm4_changes(tmp_path):
+    """A label set in TM5 after the import survives a re-import while TM4's stays the same;
+    a later TM4 change supersedes it (no conflict)."""
+    from tik_manager5.engine import Engine, Principal, actor_for
+
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    backend = MemoryBackend()
+    TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
+    reader = Principal("arda")
+    tm5 = Engine(MemoryStore(actor_for(reader, "WS09"), backend), root, reader)
+    bob = by_key(tm5.store)["task:Assets/Characters/Bob/Bob"].id
+    tm5.rename(bob, "Bob (TM5)")
+
+    TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
+    tm5.refresh()
+    assert tm5.index.label(bob) == "Bob (TM5)"
+
+    ttask = root / "tikDatabase" / "Assets" / "Characters" / "Bob" / "Bob.ttask"
+    task = json.loads(ttask.read_text())
+    task["nice_name"] = "Bob (TM4)"
+    ttask.write_text(json.dumps(task, indent=4))
+    result = TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
+    assert result.created == {"annotation": 1}
+    tm5.refresh()
+    assert tm5.index.label(bob) == "Bob (TM4)"
+    assert tm5.index.conflicts(bob, "label") == []
+
+
 # --------------------------------------------------------------------------- messy import
 
 
@@ -627,8 +703,62 @@ def test_localized_versions_import_as_local_without_absolute_paths(tmp_path):
         if r.parent_id == keyed[BOB_MODEL.replace("work:", "publish:")].id
     }
     assert pubs[2].body["storage"] == "local" and "storage" not in pubs[1].body
+    # Published from v003, saved on WS02: that machine holds the cache, not the importer's.
+    assert pubs[2].host == "WS02"
     assert all(not e["path"].startswith("C:") for e in pubs[2].body["elements"])
     for record in store.iter_records():
         assert "tik_cache" not in json.dumps({"body": record.body, "meta": record.meta})
     publish_id = pubs[2].parent_id
     assert store.read_pointer(f"live/{publish_id}").value == pubs[1].id
+
+
+def test_localized_publish_with_unhashed_elements_can_be_sent(tmp_path):
+    """A TM4 cache-only publish has elements with no sha256 (they were not on disk at
+    import). Once its package is copied into the project, Send hashes it there and records
+    the real hashes instead of refusing."""
+    from tik_manager5.engine import Engine, Principal
+    from tik_manager5.engine.publishing import hash_file
+
+    root = tmp_path / "clean"
+    shutil.copytree(CLEAN, root)
+    pub_path = root / BOB_MODEL_PUBS / "Bob_Model_main_v002.tpub"
+    pub = json.loads(pub_path.read_text())
+    pub.update(localized=True, localized_path="C:/Users/arda/tik_cache/Clean/publish/v002")
+    pub_path.write_text(json.dumps(pub, indent=4))
+    source = root / pub["path"] / "Bob_Model_main" / "SOURCE_Bob_Model_main_v002.mb"
+    aside = tmp_path / source.name
+    source.rename(aside)
+
+    store = MemoryStore("importer")
+    TM4Importer(root, commons=COMMONS).apply(store, "arda")
+    keyed = by_key(store)
+    publish_id = keyed[BOB_MODEL.replace("work:", "publish:")].id
+    (pv,) = [
+        r
+        for r in records(store, "publish_version")
+        if r.parent_id == publish_id and r.body["number"] == 2
+    ]
+    assert pv.body["storage"] == "local"
+    shas = {e["role"]: e["sha256"] for e in pv.body["elements"]}
+    assert shas["source"] is None and shas["alembic"] is not None
+
+    aside.rename(source)
+    engine = Engine(store, root, Principal("arda"), studio=None, local_files=tmp_path / "c")
+    (result,) = engine.send([pv.id])
+    assert (result.ok, result.outcome) == (True, "sent"), result.message
+    assert engine.locate(pv.id).where == "origin"
+    storage = engine.index.value(pv.id, "storage")
+    assert storage["elements"] == {"source": hash_file(source)[0], "alembic": shas["alembic"]}
+    assert "None" not in json.dumps(storage)
+
+
+def test_package_check_skips_hashes_that_were_never_recorded(tmp_path):
+    from tik_manager5.localization.publish import _check_elements
+
+    folder = tmp_path / "v002"
+    folder.mkdir()
+    (folder / "a.mb").write_text("a")
+    elements = [{"role": "source", "path": "pub/v002/a.mb", "sha256": None, "size": None}]
+    assert _check_elements(folder, "pub/v002", elements) == []
+    elements.append({"role": "abc", "path": "pub/v002/b.abc", "sha256": None, "size": None})
+    assert _check_elements(folder, "pub/v002", elements) == ["abc: b.abc did not arrive"]

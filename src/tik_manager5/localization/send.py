@@ -213,6 +213,8 @@ def send_version(engine: Engine, record_id: str, progress=None) -> SendResult:
         raise SendRefused(f"{what} was marked {state}; it cannot be sent.")
     area = engine.local.area(record)
     rel = str(record.body.get("scene_path") or "")
+    if not rel.strip():
+        raise SendRefused(f"{what} has no file recorded; there is nothing to send.")
     local = area.path(rel) if area is not None else None
     if local is None or not local.exists():
         found = engine.local.locate(record.id)

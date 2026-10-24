@@ -80,8 +80,13 @@ def _check_elements(folder: Path, rel_dir: str, elements: Iterable[Mapping[str, 
         if not target.exists():
             problems.append(f"{element.get('role')}: {inside or path} did not arrive")
             continue
+        expected_sha, expected_size = element.get("sha256"), element.get("size")
+        if expected_sha is None and expected_size is None:
+            continue  # a TM4 element that was not on disk at import: nothing to check
         sha, size = hash_file(target)
-        if sha != element.get("sha256") or size != element.get("size"):
+        if (expected_sha is not None and sha != expected_sha) or (
+            expected_size is not None and size != expected_size
+        ):
             problems.append(f"{element.get('role')}: {inside or path} does not match its hash")
     return problems
 
@@ -208,13 +213,12 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
             presence_on=publish.id,
             label=f"sending {what}",
         )
-    size = sum(int(e.get("size") or 0) for e in elements)
-    value = {
-        "state": "origin",
-        "size": size,
-        "elements": {str(e["role"]): str(e["sha256"]) for e in elements},
-        "machine": engine.ctx.host,
-    }
+    hashes = _studio_hashes(engine, elements)
+    size = sum(element_size for _sha, element_size in hashes.values())
+    value: dict[str, Any] = {"state": "origin", "size": size, "machine": engine.ctx.host}
+    shas = {role: sha for role, (sha, _size) in hashes.items() if sha}
+    if shas:
+        value["elements"] = shas
     written = write_storage(engine, record.id, value, "send_version")
     streams.advance_pointer(
         engine.store,
@@ -226,6 +230,26 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
     engine.publishing.refresh_stable_paths(publish.id)
     engine._after_publish(record)  # the tracker post and other hooks that waited
     return SendResult(record.id, True, f"Sent {what} to the studio.", "sent", size, "", written.id)
+
+
+def _studio_hashes(
+    engine: Engine, elements: Iterable[Mapping[str, Any]]
+) -> dict[str, tuple[str | None, int]]:
+    """Each element's ``(sha256, size)``: as recorded, else (a TM4 element that was not on
+    disk at import) hashed from its copy now at the studio; ``None`` when even that is
+    missing. The record is never changed: these go in the storage annotation only."""
+    from tik_manager5.engine.publishing import hash_file
+
+    out: dict[str, tuple[str | None, int]] = {}
+    for element in elements:
+        role = str(element.get("role"))
+        sha, size = element.get("sha256"), element.get("size")
+        if not sha:
+            path = str(element.get("path") or "")
+            target = engine.ctx.abs_path(path) if path.strip() else None
+            sha, size = hash_file(target) if target is not None and target.exists() else (None, 0)
+        out[role] = (str(sha) if sha else None, int(size or 0))
+    return out
 
 
 def cleanup_staging(staging: Path) -> None:

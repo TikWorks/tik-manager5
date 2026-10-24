@@ -159,6 +159,19 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                 results.append(PullResult(record.id, role or "", False, "refused", str(exc)))
                 continue
             role_key = role_name or ""
+            if not rel.strip():
+                # No file recorded (a TM4 version without a scene path): never copy the
+                # project root over the area root.
+                results.append(
+                    PullResult(
+                        record.id,
+                        role_key,
+                        False,
+                        "refused",
+                        f"{label} has no file recorded; nothing to copy.",
+                    )
+                )
+                continue
             origin = engine.ctx.abs_path(rel)
             local = area.path(rel)
             if not origin.exists():
@@ -490,6 +503,8 @@ def relink(engine: Engine) -> int:
                 try:
                     rel, role_name, _folder = version_rel_path(record, role)
                 except ValueError:
+                    continue
+                if not rel.strip():
                     continue
                 local = area.path(rel)
                 if not local.exists():

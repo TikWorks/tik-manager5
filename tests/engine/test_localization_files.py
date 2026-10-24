@@ -165,6 +165,32 @@ def test_verify_and_relink(world, tmp_path):
     assert anil.local.db().file(anil.ctx.project_id(), v1.id) is not None
 
 
+def test_a_version_with_no_file_is_never_copied_or_relinked(world):
+    """A TM4-imported work version without a scene path: Make Available Locally refuses
+    it instead of copying the project over the area, Send refuses it, and Relink skips it."""
+    from tik_manager5.core.records import Record
+
+    anil = world["anil"]
+    body = dict(world["v2"].body, number=9)
+    body.pop("scene_path")
+    body.pop("scene_sha256", None)
+    bare = anil.ctx.write(Record.new("work_version", world["work"].id, "arda", body))
+    anil.make_available([world["v1"].id])
+    area = anil.local_area()
+    unsent = area.path("Assets/unsent_scene.ma")
+    unsent.parent.mkdir(parents=True, exist_ok=True)
+    unsent.write_text("never sent")
+    (result,) = anil.make_available([bare.id])
+    assert (result.ok, result.outcome) == (False, "refused")
+    assert "no file" in result.message
+    assert unsent.read_text() == "never sent"
+    assert not (area.root / ".purgatory").exists()
+    (sent,) = anil.send([bare.id])
+    assert (sent.ok, sent.outcome) == (False, "refused") and "no file" in sent.message
+    anil.relink_local()
+    assert anil.local.db().file(anil.ctx.project_id(), bare.id) is None
+
+
 def test_unsent_work_report(world):
     anil = world["anil"]
     version = anil.new_work_version(world["work"].id, FakeSceneHandler())
