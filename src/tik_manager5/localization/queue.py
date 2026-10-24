@@ -60,6 +60,8 @@ BACKOFF_BASE = 5.0
 BACKOFF_CAP = 600.0
 #: How often progress is written to the DB (seconds); each write renews the lease.
 PROGRESS_EVERY = 0.5
+#: Finished (done or cancelled) jobs kept after each worker pass; older ones are forgotten.
+KEEP_FINISHED = 200
 
 
 def backoff(attempts: int, rand: Callable[[], float] = random.random) -> float:
@@ -164,9 +166,6 @@ class TransferQueue:
         with self.db.connect() as conn:
             rows = conn.execute(sql + " ORDER BY id", args).fetchall()
         return [Job.from_row(r) for r in rows]
-
-    def pending(self, project_id: str | None = None) -> list[Job]:
-        return self.jobs(project_id, ACTIVE)
 
     # -- working ---------------------------------------------------------------------------
     def lease(
@@ -309,7 +308,7 @@ class TransferQueue:
                 ).rowcount
         return count
 
-    def prune(self, keep: int = 200) -> int:
+    def prune(self, keep: int = KEEP_FINISHED) -> int:
         """Forget all but the newest ``keep`` finished jobs."""
         with self.db.connect(write=True) as conn:
             return conn.execute(
@@ -444,4 +443,5 @@ def run_jobs(
         else:
             state = queue.failed(job.id, owner, message, retry=False)
             out.append({"job": job.id, "ok": False, "state": state, "message": message})
+    queue.prune(KEEP_FINISHED)  # failed jobs stay, to be retried
     return out

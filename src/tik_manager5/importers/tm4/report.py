@@ -68,10 +68,6 @@ class PlanReport:
     def by_code(self, code: str) -> list[Problem]:
         return [p for p in self.problems if p.code == code]
 
-    @property
-    def has_errors(self) -> bool:
-        return any(p.severity == Severity.ERROR for p in self.problems)
-
     def format(self) -> str:
         lines = ["TM4 import plan", "", "Found in TM4:"]
         lines += [f"  {k}: {v}" for k, v in sorted(self.tm4_counts.items())]

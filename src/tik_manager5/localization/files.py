@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -80,12 +80,9 @@ class CleanItem:
     number: int = 0
     kind: str = ""
     last_used: float | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        out = dict(self.__dict__)
-        out.pop("extra")
-        return out
+        return dict(self.__dict__)
 
 
 # Make Available Locally --------------------------------------------------------------

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -36,7 +35,7 @@ from tik_manager5.localization.send import (
     _temp_beside,
     note_temp,
 )
-from tik_manager5.localization.storage import body_storage, storage_annotation
+from tik_manager5.localization.storage import storage_annotation
 
 if TYPE_CHECKING:
     from tik_manager5.core.records import Record
@@ -47,17 +46,12 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "PUBLISH_MODES",
     "deliver_package",
-    "is_unsent_publish",
     "send_publish_version",
 ]
 
 #: How a publish is made: ``direct`` into the project folder, ``staged`` (extracted here,
 #: recorded once at the studio) or ``cached`` (recorded now, sent later).
 PUBLISH_MODES = ("direct", "staged", "cached")
-
-
-def is_unsent_publish(index, record: Record) -> bool:
-    return body_storage(record) == "local" and storage_annotation(index, record.id) is None
 
 
 def _copy_tree(src: Path, dst: Path, progress=None) -> None:
@@ -261,11 +255,3 @@ def _studio_hashes(
             sha, size = hash_file(target) if target is not None and target.exists() else (None, 0)
         out[role] = (str(sha) if sha else None, int(size or 0))
     return out
-
-
-def cleanup_staging(staging: Path) -> None:
-    """Remove a staged package once it is at the studio."""
-    try:
-        shutil.rmtree(staging)
-    except OSError:
-        pass
