@@ -6,7 +6,7 @@
  *
  *   node uxp_harness.js <plugin folder> <log file>
  *
- * Every batchPlay descriptor, status line and alert goes to the log (one JSON per line).
+ * Every batchPlay descriptor and status line goes to the log (one JSON per line).
  * Commands on stdin: "doc <name>", "group", "click <button id>", "event <name>".
  */
 
@@ -115,9 +115,6 @@ const app = {
     doc.path = entry.nativePath;
     doc.saved = true;
     app.activeDocument = doc;
-  },
-  async showAlert(text) {
-    log({ alert: text });
   },
 };
 

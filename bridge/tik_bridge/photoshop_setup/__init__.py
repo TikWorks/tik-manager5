@@ -40,7 +40,6 @@ __all__ = [
     "install",
     "launcher_command",
     "register",
-    "uninstall",
     "unregister",
 ]
 
@@ -182,21 +181,6 @@ def install(
         for name in sorted(os.listdir(plugin)):
             archive.write(os.path.join(plugin, name), name)
     return [plugin, ccx, launcher]
-
-
-def uninstall(folder: Optional[str] = None) -> List[str]:
-    """Remove what :func:`install` wrote; return what was removed."""
-    folder = folder or default_folder()
-    removed = []
-    for name in ("plugin", CCX_FILE, WINDOWS_LAUNCHER, MAC_LAUNCHER):
-        path = os.path.join(folder, name)
-        if os.path.isdir(path):
-            shutil.rmtree(path)
-            removed.append(path)
-        elif os.path.isfile(path):
-            os.remove(path)
-            removed.append(path)
-    return removed
 
 
 def find_upia(platform: Optional[str] = None) -> Optional[str]:

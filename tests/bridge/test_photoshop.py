@@ -586,8 +586,6 @@ def test_install_writes_the_panel_and_its_launcher(tmp_path, platform):
         assert "LSUIElement" in (launcher / "Contents" / "Info.plist").read_text()
     code = photoshop_setup.launcher_command(python, [str(BRIDGE), "/engine"])[2]
     ast.parse(code, feature_version=(3, 9))
-    removed = photoshop_setup.uninstall(str(folder))
-    assert set(removed) == {str(plugin), str(ccx), str(launcher)}
 
 
 def test_launcher_command_starts_the_host(tmp_path):
@@ -777,8 +775,6 @@ def test_the_panels_javascript_over_the_real_link(link, tmp_path):
         assert "selectionModifier" not in selects[0] and "selectionModifier" in selects[1]
         handler.remove_input(logo)
         assert [layer.name for layer in handler.layers()][-1] == "plate"
-        handler.alert("Published.")
-        assert {"alert": "Published."} in panel.entries()
         with pytest.raises(PhotoshopError, match="does not know explode"):
             link.call("explode")
         with pytest.raises(PhotoshopError, match="cannot find"):

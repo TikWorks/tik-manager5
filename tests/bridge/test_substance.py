@@ -502,11 +502,6 @@ def test_install_writes_the_startup_module(tmp_path):
     ast.parse(text, feature_version=(3, 9))
     assert repr(str(BRIDGE).replace("\\", "/")) in text and "'/engine'" in text
     assert "def start_plugin" in text and "def close_plugin" in text
-    assert substance_setup.is_tik_script(path)
-    assert substance_setup.uninstall(str(startup)) == [path]
-    other = startup / "tik_manager5.py"
-    other.write_text("# someone else's\n")
-    assert substance_setup.uninstall(str(startup)) == [] and other.is_file()
 
 
 def test_detect_and_install_substance(tmp_path):
@@ -537,6 +532,10 @@ def test_detect_and_install_substance(tmp_path):
     assert (script / "tik_manager5.py").is_file() and is_installed(host, found)
     removed = uninstall(host, ["substance"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
+    other = script / "tik_manager5.py"
+    other.write_text("# someone else's\n")  # never removes a file it did not write
+    assert [a.status for a in uninstall(host, ["substance"], [found], BRIDGE)] == ["not installed"]
+    assert other.is_file()
 
     custom = Host(
         system="linux",

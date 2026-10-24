@@ -16,7 +16,6 @@ Python 3.9 syntax. Nothing here imports ``krita``.
 from __future__ import annotations
 
 import os
-import shutil
 from typing import List, Optional
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
@@ -28,7 +27,6 @@ __all__ = [
     "enable",
     "install",
     "package_text",
-    "uninstall",
 ]
 
 PLUGIN_NAME = "tik_manager5"
@@ -74,25 +72,22 @@ def package_text(bridge_path: str, engine_path: Optional[str] = None) -> str:
     )
 
 
-def enable(kritarc: str, on: bool = True) -> None:
-    """Set (or remove) ``enable_tik_manager5=true`` under ``[python]`` in ``kritarc``,
-    leaving every other line as it was."""
+def enable(kritarc: str) -> None:
+    """Set ``enable_tik_manager5=true`` under ``[python]`` in ``kritarc``, leaving every
+    other line as it was."""
     try:
         with open(kritarc, encoding="utf-8") as handle:
             lines = handle.read().splitlines()
     except FileNotFoundError:
         lines = []
     lines = [line for line in lines if not line.strip().startswith(ENABLE_KEY + "=")]
-    if on:
-        if "[python]" in (line.strip() for line in lines):
-            index = [line.strip() for line in lines].index("[python]")
-            lines.insert(index + 1, ENABLE_KEY + "=true")
-        else:
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines += ["[python]", ENABLE_KEY + "=true"]
-    elif not lines:
-        return
+    if "[python]" in (line.strip() for line in lines):
+        index = [line.strip() for line in lines].index("[python]")
+        lines.insert(index + 1, ENABLE_KEY + "=true")
+    else:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines += ["[python]", ENABLE_KEY + "=true"]
     parent = os.path.dirname(kritarc)
     if parent and not os.path.isdir(parent):
         os.makedirs(parent)
@@ -121,19 +116,3 @@ def install(
         enable(kritarc)
         written.append(kritarc)
     return written
-
-
-def uninstall(pykrita_dir: str, kritarc: Optional[str] = None) -> List[str]:
-    """Remove what :func:`install` wrote; return what was removed."""
-    removed = []
-    desktop = os.path.join(pykrita_dir, DESKTOP_FILE)
-    package = os.path.join(pykrita_dir, PLUGIN_NAME)
-    if os.path.isfile(desktop):
-        os.remove(desktop)
-        removed.append(desktop)
-    if os.path.isdir(package):
-        shutil.rmtree(package)
-        removed.append(package)
-    if kritarc and os.path.isfile(kritarc):
-        enable(kritarc, on=False)
-    return removed

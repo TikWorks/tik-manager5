@@ -19,7 +19,6 @@ from typing import List, Optional
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
 __all__ = [
-    "PLUGIN_PATH_ENV",
     "SCRIPT_NAME",
     "install",
     "is_tik_script",
@@ -28,8 +27,6 @@ __all__ = [
 ]
 
 SCRIPT_NAME = "tik_manager5.py"
-#: The variable that names the folders ZBrush runs Python plugins from.
-PLUGIN_PATH_ENV = "ZBRUSH_PLUGIN_PATH"
 MARKER = "# Tik Manager 5 for ZBrush: written by tik dcc install."
 
 

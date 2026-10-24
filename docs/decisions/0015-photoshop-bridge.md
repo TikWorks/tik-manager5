@@ -20,7 +20,7 @@ Affinity and other apps with no Python come next, so the answer has to be reusab
 
 - **The panel** (`bridge/tik_bridge/photoshop_setup/uxp`, manifest v5) holds no pipeline
   logic. It answers a dozen generic scene calls (`info`, `save`, `open`, `thumbnail`,
-  `place`, `layers`, `select`, `delete`, `relink`, `xmp_get`, `xmp_set`, `alert`) with
+  `place`, `layers`, `select`, `delete`, `relink`, `xmp_get`, `xmp_set`) with
   Photoshop's DOM and `batchPlay`. Its buttons send the artist's clicks with the notes
   typed in it; Photoshop's document events go to the host, which refreshes an attached
   hub.

@@ -105,9 +105,6 @@ class Trigger3Handler(DccHandler):
         self._write_stamps(written)
         return written
 
-    def _save(self, abs_path: str) -> None:
-        self._save_as(abs_path)
-
     def post_save(self) -> None:
         """Trigger's version control panel shows the new version."""
         self.host.refresh()

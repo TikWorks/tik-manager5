@@ -62,7 +62,6 @@ class FakePhotoshop:
         self.documents = []
         self.active = None
         self.calls = []
-        self.alerts = []
         self.selected = []
         self.received = []
         self.fail = {}
@@ -165,10 +164,6 @@ class FakePhotoshop:
 
     def xmp_set(self, xmp):
         self._doc()["xmp"] = xmp
-        return True
-
-    def alert(self, text):
-        self.alerts.append(text)
         return True
 
     # -- the wire ----------------------------------------------------------------------

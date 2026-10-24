@@ -112,9 +112,6 @@ class GafferHandler(DccHandler):
                 pass
         return abs_path
 
-    def _save(self, abs_path: str) -> None:
-        self._save_as(abs_path)
-
     def save_copy(self, abs_path: str) -> str:
         """The Source extract: the script written to ``abs_path``; it keeps its own name and
         its unsaved state."""

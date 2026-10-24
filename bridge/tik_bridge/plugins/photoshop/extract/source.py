@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List
 
+from tik_bridge.handlers.photoshop import DOCUMENT_EXTENSIONS
 from tik_bridge.plugins import _frames
 from tik_bridge.plugins.photoshop import _photoshop
 from tik_manager5.plugins.api import ExtractedElement, Extractor, PluginContext
@@ -24,7 +25,7 @@ class Source(Extractor):
     label = "Source Document"
     dcc = "photoshop"
     role = "source"
-    extensions = (".psd", ".psb")
+    extensions = DOCUMENT_EXTENSIONS
     uses_publish_version = False
 
     def extract(self, output_dir: Path, context: PluginContext) -> List[ExtractedElement]:

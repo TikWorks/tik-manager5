@@ -375,9 +375,6 @@ def test_install_writes_the_plugin_and_enables_it(tmp_path):
     assert "foo=1" in lines and "enable_other=true" in lines
     krita_setup.install(str(pykrita), str(BRIDGE), "/engine", str(kritarc))
     assert kritarc.read_text().count("enable_tik_manager5") == 1
-    removed = krita_setup.uninstall(str(pykrita), str(kritarc))
-    assert set(removed) == {str(desktop), str(init.parent)}
-    assert "enable_tik_manager5" not in kritarc.read_text()
     fresh = tmp_path / "new" / "kritarc"
     krita_setup.enable(str(fresh))
     assert fresh.read_text() == "[python]\nenable_tik_manager5=true\n"

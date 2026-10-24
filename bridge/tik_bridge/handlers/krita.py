@@ -248,8 +248,8 @@ class KritaHandler(DccHandler):
 
     # -- input stamps ----------------------------------------------------------------------------
 
-    def _inputs(self, doc=None) -> Dict[str, Dict[str, Any]]:
-        doc = doc or self.document()
+    def _inputs(self) -> Dict[str, Dict[str, Any]]:
+        doc = self.document()
         if doc is None or STAMP_ANNOTATION not in list(doc.annotationTypes()):
             return {}
         try:

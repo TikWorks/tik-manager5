@@ -152,9 +152,6 @@ class ZBrushHandler(DccHandler):
         self._remember(abs_path)
         return abs_path
 
-    def _save(self, abs_path: str) -> None:
-        self._save_as(abs_path)
-
     def save_copy(self, abs_path: str) -> str:
         """The Source extract: the saved project file, copied."""
         scene = self.current_scene()

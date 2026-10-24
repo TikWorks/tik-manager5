@@ -4,7 +4,7 @@
  * Tik Manager's Photoshop host (tik_bridge.photoshop_setup.host, in Tik Manager's own
  * Python) over a WebSocket on 127.0.0.1, using the port and token from the host's link
  * file, and answers the host's scene calls (info, save, open, thumbnail, place, layers,
- * select, delete, relink, xmp_get, xmp_set, alert). Its buttons send the artist's
+ * select, delete, relink, xmp_get, xmp_set). Its buttons send the artist's
  * clicks; Photoshop's document events tell an attached hub to refresh.
  *
  * tik.json beside this file is written by "tik dcc install photoshop": where the link
@@ -281,11 +281,6 @@ const methods = {
         },
       ])
     );
-    return true;
-  },
-
-  async alert(p) {
-    await app.showAlert(String(p.text));
     return true;
   },
 };

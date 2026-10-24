@@ -307,9 +307,6 @@ def test_install_writes_the_startup_file(tmp_path):
     text = Path(path).read_text()
     ast.parse(text, feature_version=(3, 9))
     assert "_tik_menu.install(application)" in text
-    assert gaffer_setup.uninstall(str(startup)) == [path]
-    Path(path).write_text("# mine\n")
-    assert gaffer_setup.uninstall(str(startup)) == []
 
 
 def test_detect_and_install_gaffer(tmp_path):
@@ -328,6 +325,10 @@ def test_detect_and_install_gaffer(tmp_path):
     assert is_installed(host, found)
     removed = uninstall(host, ["gaffer"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
+    other = home / "gaffer" / "startup" / "gui" / "tik_manager5.py"
+    other.write_text("# mine\n")  # never removes a file it did not write
+    assert [a.status for a in uninstall(host, ["gaffer"], [found], BRIDGE)] == ["not installed"]
+    assert other.is_file()
 
 
 def test_hub_knows_gaffer_scripts():

@@ -3,8 +3,8 @@
 Nothing here runs inside Photoshop: the handler lives in Tik Manager's own Python
 (``tik_bridge.photoshop_setup.host``) and asks the UXP panel to do each scene step. The
 panel's side is a handful of generic calls (``info``, ``save``, ``open``, ``thumbnail``,
-``place``, ``layers``, ``select``, ``delete``, ``relink``, ``xmp_get``, ``xmp_set``,
-``alert``); what to save and with which options is decided here, so it is tested here.
+``place``, ``layers``, ``select``, ``delete``, ``relink``, ``xmp_get`` and ``xmp_set``);
+what to save and with which options is decided here, so it is tested here.
 
 Ingest places a published image or document as a smart object, linked (Reference: the
 scene inventory relinks it in place to a new version) or embedded (Import). The input
@@ -31,6 +31,7 @@ from tik_bridge import photoshop_link
 from tik_bridge.handlers.base import DccHandler
 
 __all__ = [
+    "DOCUMENT_EXTENSIONS",
     "IMAGE_EXTENSIONS",
     "Layer",
     "PhotoshopHandler",
@@ -41,7 +42,7 @@ __all__ = [
 
 #: What the Image extract and ingest handle.
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".exr", ".bmp")
-#: Documents Photoshop saves (and the Source ingest places).
+#: Documents Photoshop saves (the Source extract writes and the Source ingest places).
 DOCUMENT_EXTENSIONS = (".psd", ".psb")
 
 TIK_NS = "http://tikmanager.com/ns/tm5/1.0/"
@@ -190,7 +191,7 @@ class PhotoshopHandler(DccHandler):
     process serves."""
 
     name = "photoshop"
-    formats = [".psd", ".psb"]
+    formats = list(DOCUMENT_EXTENSIONS)
     #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
     CAPABILITIES = frozenset({"thumbnail", "ingest", "resolution"})
     thumbnails_enabled = True
@@ -387,9 +388,6 @@ class PhotoshopHandler(DccHandler):
         layer = self.place(abs_path, linked=mode == "reference")
         self.write_input_stamp(layer, publish_version_id, number)
         return layer
-
-    def alert(self, message: str) -> None:
-        self.call("alert", text=message)
 
 
 def _int(value: Any) -> int:

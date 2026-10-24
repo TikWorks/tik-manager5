@@ -154,9 +154,6 @@ class Cinema4dHandler(DccHandler):
         _c4d().EventAdd()
         return abs_path
 
-    def _save(self, abs_path: str) -> None:
-        self._save_as(abs_path)
-
     def save_copy(self, abs_path: str) -> str:
         """The Source extract: a clone of the document written to ``abs_path``; the open
         document keeps its name and its unsaved state."""

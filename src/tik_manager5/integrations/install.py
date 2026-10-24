@@ -554,7 +554,9 @@ def uninstall(
 ) -> list[Action]:
     """Remove what ``install`` wrote, from every user folder it could have written to.
 
-    Needs no bridge for anything but Nuke's blocks; without one, Nuke is skipped.
+    Removes the files of Maya, Houdini, 3ds Max, Blender, Krita, Substance, Mari, Gaffer
+    and Photoshop itself; the other DCCs' setup modules know what they wrote, so without a
+    bridge Nuke, Katana, Cinema 4D, ZBrush, Affinity and Trigger are skipped.
     """
     actions: list[Action] = []
     for dcc in dccs:

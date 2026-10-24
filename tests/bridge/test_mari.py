@@ -381,10 +381,6 @@ def test_install_writes_the_script(tmp_path):
     text = Path(path).read_text()
     ast.parse(text, feature_version=(3, 9))
     assert repr(str(BRIDGE).replace("\\", "/")) in text and "_tik_menu.install()" in text
-    assert mari_setup.uninstall(str(scripts)) == [path]
-    other = scripts / "tik_manager5.py"
-    other.write_text("# mine\n")
-    assert mari_setup.uninstall(str(scripts)) == [] and other.is_file()
 
 
 def test_detect_and_install_mari(tmp_path):
@@ -402,6 +398,10 @@ def test_detect_and_install_mari(tmp_path):
     assert is_installed(host, found)
     removed = uninstall(host, ["mari"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
+    other = home / "Documents" / "Mari" / "Scripts" / "tik_manager5.py"
+    other.write_text("# mine\n")  # never removes a file it did not write
+    assert [a.status for a in uninstall(host, ["mari"], [found], BRIDGE)] == ["not installed"]
+    assert other.is_file()
 
 
 def test_hub_knows_mari_files():
