@@ -62,8 +62,12 @@ def _resolve_slow(path: Path, extensions: tuple[str, ...]) -> Path | None:
 def _in_folder(path: Path, extensions: tuple[str, ...]) -> Path | None:
     if not extensions:
         return path
-    inside = sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in extensions)
-    return inside[0] if inside else None
+    # Suffix first, then stat in sorted order only until the first real file: a bundled
+    # element (an image sequence) is not stat'd file by file.
+    for p in sorted(p for p in path.rglob("*") if p.suffix.lower() in extensions):
+        if p.is_file():
+            return p
+    return None
 
 
 def pick_candidates(
