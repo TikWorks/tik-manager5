@@ -98,3 +98,42 @@ def test_purge_deleted_files(window, project, dialogs, monkeypatch):
     window.settle()
     tip = window.tree_panel._items[lantern["id"]].toolTip(0)
     assert "Its files were purged by " in tip
+
+
+def test_purge_plans_once_for_the_cutoff_stopped_on(qtbot, window, project, monkeypatch):
+    from tik_manager5_hub.views.purge_dialog import PurgeDialog
+
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    monkeypatch.setattr(PurgeDialog, "exec", lambda self: 0)
+    dialog = window.purge_deleted()
+    assert not dialog.older_than.keyboardTracking()
+    plans = []
+    real_call = dialog.api.call
+
+    def counting(method, **kwargs):
+        if method == "purge.plan":
+            plans.append(kwargs["older_than_days"])
+        return real_call(method, **kwargs)
+
+    monkeypatch.setattr(dialog.api, "call", counting)
+    for days in (1, 2, 3):
+        dialog.older_than.setValue(days)
+    assert plans == []
+    qtbot.waitUntil(lambda: plans == [3])
+    # Purge pressed before a new cutoff's plan ran: that plan runs first.
+    dialog.older_than.setValue(4)
+    assert dialog.purge() is False  # nothing deleted, so nothing ticked
+    assert plans == [3, 4] and not dialog._reload.isActive()
+    # Typed but not committed (a Purge click need not take focus): planned first.
+    dialog.older_than.lineEdit().selectAll()
+    qtbot.keyClicks(dialog.older_than.lineEdit(), "5")
+    assert dialog.older_than.value() == 4
+    assert dialog.purge() is False
+    assert plans == [3, 4, 5]
+    # A cutoff changed just before closing plans nothing afterwards.
+    dialog.older_than.setValue(6)
+    dialog.reject()
+    qtbot.wait(500)
+    assert plans == [3, 4, 5] and not dialog._reload.isActive()

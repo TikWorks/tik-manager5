@@ -8,7 +8,7 @@ import json
 import pytest
 
 from tik_manager5_hub import app
-from tik_manager5_hub.views.picker_dialog import PickerDialog, tree_rows
+from tik_manager5_hub.views.picker_dialog import NODE_ROLE, PickerDialog, tree_rows
 
 
 @pytest.fixture
@@ -72,6 +72,40 @@ def test_pick_a_publish_or_a_work_version(qtbot, api, project):
     nothing.select_work(info["anim_work_id"])
     assert _rows(nothing) == [] and nothing.path_label.text().endswith("has no version with .tr.")
     assert not nothing.select_work("no-such-work")
+
+
+def _tree_item(dialog, node_id):
+    def find(item):
+        if (item.data(0, NODE_ROLE) or {}).get("id") == node_id:
+            return item
+        return next((f for f in (find(item.child(i)) for i in range(item.childCount())) if f), None)
+
+    return find(dialog.tree.topLevelItem(0))
+
+
+def test_moving_across_works_reads_only_the_one_stopped_on(qtbot, api, project):
+    _root, info = project
+    dialog = PickerDialog(api, "file")
+    qtbot.addWidget(dialog)
+    calls = []
+    real_call = dialog.api.call
+
+    def counting(method, **kwargs):
+        if method == "pick.candidates":
+            calls.append(kwargs["work_id"])
+        return real_call(method, **kwargs)
+
+    dialog.api.call = counting
+    dialog.select_work(info["anim_work_id"])
+    assert calls == [info["anim_work_id"]] and dialog.use_button.isEnabled()  # at once
+    dialog.tree.setCurrentItem(_tree_item(dialog, info["layout_work_id"]))
+    dialog.tree.setCurrentItem(_tree_item(dialog, info["anim_work_id"]))
+    dialog.tree.setCurrentItem(_tree_item(dialog, info["layout_work_id"]))
+    assert len(calls) == 1 and _rows(dialog) == [] and not dialog.use_button.isEnabled()
+    assert dialog.path_label.text() == "Reading versions..."
+    qtbot.waitUntil(lambda: len(calls) == 2)
+    assert calls[-1] == info["layout_work_id"] and _rows(dialog)
+    assert dialog.use_button.isEnabled() and dialog.path_text()
 
 
 def test_filter_hides_what_does_not_match(qtbot, api):
