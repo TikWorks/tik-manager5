@@ -605,6 +605,8 @@ class Session:
         #: Ingests into a scene that is not a work version yet, ``(scene key, input id)``:
         #: recorded on the work version that scene becomes (TM5-175).
         self._unsaved_inputs: List[Tuple[str, str]] = []
+        #: ``context()`` by scene path while ``reusing_context`` is open, else None.
+        self._context_memo: Optional[dict] = None
         _watch_exit(self)
         registry = getattr(runner, "registry", None)
         hooks = getattr(engine, "hooks", None)
@@ -618,11 +620,31 @@ class Session:
         scene = self.handler.get_scene_file()
         if not scene:
             return None
+        memo = self._context_memo
+        if memo is not None and scene in memo:
+            return memo[scene]
         self.engine.refresh()  # another machine may have published this work version
         opened = self.engine.context_for_path(scene, refresh=False)  # just refreshed
-        if opened is None:
-            return None
-        return self._context_for(self.engine.get(opened.work_version_id))
+        found = None
+        if opened is not None:
+            found = self._context_for(self.engine.get(opened.work_version_id))
+        if memo is not None:
+            memo[scene] = found
+        return found
+
+    @contextlib.contextmanager
+    def reusing_context(self):
+        """Within the block, ``context()`` works the open scene out once (one refresh, one
+        presence read) and gives the same answer again: for one read of the scene, such
+        as the host's ``dcc.state``. Outside it, every call reads the share afresh."""
+        if self._context_memo is not None:  # an outer block already holds one
+            yield
+            return
+        self._context_memo = {}
+        try:
+            yield
+        finally:
+            self._context_memo = None
 
     def _context_for(self, work_version, presence: bool = True) -> SessionContext:
         """``presence``: read who else has the work open (a listing of the share); False

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from tik_bridge.dcc_host import DccHost
 from tik_bridge.session import ActionResult
 
 from .test_session_ingest import _publish_model_again, published  # noqa: F401 - fixture
@@ -172,6 +173,62 @@ def test_an_inventory_of_an_untitled_scene_still_refreshes(published, handler, m
     monkeypatch.setattr(session.engine, "refresh", lambda: calls.append(1) or refresh())
     (entry,) = session.inventory()
     assert entry["publish_version_id"] == pv.id and calls == [1]
+
+
+def _state_host(session, handler, tmp_path):
+    host = DccHost(handler, runtime_dir=str(tmp_path / "rt"))
+    host._sessions["h"] = session
+    return host
+
+
+def _count_reads(engine, monkeypatch):
+    counts = {"refresh": 0, "presence": 0}
+    refresh, presence = engine.refresh, engine.who_has_open
+
+    def counted_refresh():
+        counts["refresh"] += 1
+        return refresh()
+
+    def counted_presence(*args, **kwargs):
+        counts["presence"] += 1
+        return presence(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "refresh", counted_refresh)
+    monkeypatch.setattr(engine, "who_has_open", counted_presence)
+    return counts
+
+
+def test_the_dcc_state_reads_the_open_scene_once(published, handler, tmp_path, monkeypatch):  # noqa: F811
+    """dcc.state ran the inventory's context() and its own: two refreshes and two presence
+    reads of the share, on the DCC's main thread, after every save."""
+    session, pv = published
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    host = _state_host(session, handler, tmp_path)
+    expected = host.state("h")
+    _publish_model_again(session)  # another version comes out: the badge must see it
+    counts = _count_reads(session.engine, monkeypatch)
+    state = host.state("h")
+    assert counts == {"refresh": 1, "presence": 1}
+    assert state["updates"] == 1 and expected["updates"] == 0
+    assert state["context"] == expected["context"]
+    # The context is not kept past the read: the next one reads the share again.
+    session.context()
+    assert counts == {"refresh": 2, "presence": 2}
+
+
+def test_the_dcc_state_of_an_untitled_scene_still_refreshes(
+    published,  # noqa: F811
+    handler,
+    tmp_path,
+    monkeypatch,
+):
+    session, pv = published
+    handler.scene = None
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    counts = _count_reads(session.engine, monkeypatch)
+    state = _state_host(session, handler, tmp_path).state("h")
+    assert state["context"] is None and state["updates"] == 0
+    assert counts == {"refresh": 1, "presence": 0}
 
 
 def test_an_ingest_records_on_the_scene_open_when_it_ends(published, handler):  # noqa: F811

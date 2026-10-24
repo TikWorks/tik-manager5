@@ -399,12 +399,16 @@ class DccHost:
             updates = 0
             read_only = None
             if handle:
-                try:
-                    inputs = self.session(handle).inventory()
-                    updates = _updates(inputs)
-                except Exception as exc:  # the badge is a hint; never break the state
-                    LOG.debug("could not read the scene inventory: %s", exc)
-                found = self.session(handle).context()
+                session = self.session(handle)
+                # The inventory works the context out too: one refresh and one presence
+                # read of the share serve both.
+                with session.reusing_context():
+                    try:
+                        inputs = session.inventory()
+                        updates = _updates(inputs)
+                    except Exception as exc:  # the badge is a hint; never break the state
+                        LOG.debug("could not read the scene inventory: %s", exc)
+                    found = session.context()
                 if found is not None:
                     ctx = dataclasses.asdict(found)
                     ctx["open_by"] = [o.text for o in found.open_by]
@@ -412,7 +416,7 @@ class DccHost:
                     ctx["is_latest"] = found.is_latest
                     ctx["latest_text"] = found.latest_text
                 else:
-                    read_only = self.session(handle).read_only()
+                    read_only = session.read_only()
             return {
                 "scene": scene or "",
                 "modified": modified,
