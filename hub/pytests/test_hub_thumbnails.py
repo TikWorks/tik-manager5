@@ -288,3 +288,73 @@ def test_grab_region_offers_every_screen_and_returns_the_hub(qtbot, monkeypatch)
     assert image is region
     assert len(shown) == len(thumbnail_tools.QGuiApplication.screens())
     assert hub.isVisible()
+
+
+def test_the_details_thumbnail_reads_its_file_once_for_every_hover(qtbot, monkeypatch, tmp_path):
+    """Whether the big thumbnail animates is read from its file on the first hover only;
+    a file not synced yet is asked again."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QEnterEvent
+
+    from tik_manager5_hub.views import details_panel
+
+    asked = []
+
+    def counting(path):
+        asked.append(path)
+        return path.endswith("turntable.gif")
+
+    monkeypatch.setattr(details_panel, "is_animated", counting)
+
+    def hover(preview, times):
+        for _ in range(times):
+            point = QPointF(1, 1)
+            preview.enterEvent(QEnterEvent(point, point, point))
+            assert (preview.movie is not None) == preview.path.endswith("turntable.gif")
+            preview.leaveEvent(QEvent(QEvent.Type.Leave))
+            assert preview.movie is None
+
+    for name in ("still.gif", "turntable.gif"):
+        path = _gif(tmp_path / name)
+        preview = details_panel.ThumbPreview(path, "", None)
+        qtbot.addWidget(preview)
+        asked.clear()
+        hover(preview, 3)
+        assert asked == [path]
+
+    missing = str(tmp_path / "syncing.gif")
+    preview = details_panel.ThumbPreview(missing, "", None)
+    qtbot.addWidget(preview)
+    asked.clear()
+    hover(preview, 2)
+    assert asked == [missing, missing]
+
+
+def test_a_playing_thumbnail_repaints_only_its_rows(window, project, monkeypatch, tmp_path):
+    """Each frame of a hover GIF repaints the rows showing it, not the whole list."""
+    from tik_manager5_hub.views.works_panel import ITEM_ROLE
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    _show_anim(window, info)
+    panel = window.works_panel
+    view = panel.versions
+    assert view.count() >= 1
+    gif = _gif(tmp_path / "turntable.gif")
+    item = view.item(0)
+    item.setData(ITEM_ROLE, {**item.data(ITEM_ROLE), "thumb": gif})
+    updated = []
+    viewport = view.viewport()
+    monkeypatch.setattr(viewport, "update", lambda *args: updated.append(args))
+
+    panel.play_thumbnail(gif)
+    movie = view.itemDelegate().playing[1]
+    movie.stop()
+    updated.clear()
+    movie.frameChanged.emit(0)
+    assert updated == [(view.visualItemRect(item),)]
+    updated.clear()
+    panel._repaint_playing(str(tmp_path / "other.gif"))
+    assert updated == []
+    panel.play_thumbnail(None)

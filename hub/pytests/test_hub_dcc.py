@@ -868,3 +868,67 @@ def test_create_preview_sends_the_cameras_read_on_the_ui_thread(window, monkeypa
     window.create_preview()
     assert seen["locked"] and seen["held"]
     assert sent["cameras"] == ["camA", "camB"]
+
+
+def test_the_checks_table_is_drawn_once_per_validate_and_per_poll(qtbot, monkeypatch):
+    """Validate All and a batch of progress events redraw the checks table once each."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    class Api:
+        events: list = []
+
+        def call(self, method, **params):
+            assert method == "dcc.publish_progress"
+            return {"running": True, "events": self.events[params["since"] :]}
+
+    class Background:
+        def run(self, work, done, failed):
+            pass  # the answer never comes back: only the drawing is looked at
+
+    names = [f"check{i}" for i in range(5)]
+    win = PublishWindow(Api(), Background())
+    qtbot.addWidget(win)
+    win.show_plan(
+        {
+            "ok": True,
+            "work_name": "hub",
+            "category": "Animation",
+            "expected_number": 1,
+            "work_version": 1,
+            "validations": [
+                {
+                    "plugin": n,
+                    "label": n.title(),
+                    "state": "unavailable" if n == "check4" else "not run",
+                    "fixable": False,
+                    "selectable": False,
+                    "ignorable": True,
+                }
+                for n in names
+            ],
+        }
+    )
+    drawn = []
+    fill = win._fill_checks
+    monkeypatch.setattr(win, "_fill_checks", lambda: (drawn.append(1), fill()))
+
+    win.validate()
+    assert len(drawn) == 1
+    assert [win.checks[n]["state"] for n in names] == ["running"] * 4 + ["unavailable"]
+
+    Api.events = [
+        {"kind": "validator", "plugin": n, "state": s, "message": f"{n} {s}"}
+        for n in names[:4]
+        for s in ("running", "failed" if n == "check1" else "ok")
+    ] + [{"kind": "extractor", "plugin": "source", "state": "running"}]
+    win._poll()
+    assert len(drawn) == 2 and len(win.events) == 9
+    badges = [win.table.cellWidget(row, 1).text() for row in range(win.table.rowCount())]
+    from tik_manager5_hub.views.publish_window import STATES
+
+    expected = ["ok", "failed", "ok", "ok", "unavailable"]
+    assert badges == [STATES.get(s, (s, ""))[0] for s in expected]
+    assert win.table.item(1, 2).text() == "check1 failed"
+
+    win._poll()  # nothing new: nothing redrawn
+    assert len(drawn) == 2

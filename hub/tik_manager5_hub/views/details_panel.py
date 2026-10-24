@@ -79,6 +79,9 @@ class ThumbPreview(QLabel):
         self.path, self.ratio = path, ratio
         self.image = None
         self.movie: QMovie | None = None
+        # Whether self.path animates, found on the first hover: the file is write-once
+        # (TM5-151), so the answer holds and each hover need not read the file again.
+        self._animated: bool | None = None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if ratio:
             # Its height follows its width through heightForWidth. Setting a fixed height
@@ -183,10 +186,19 @@ class ThumbPreview(QLabel):
             self._place_tools()
             self.tools.show()
             self.tools.raise_()
-        if self.movie is None and is_animated(self.path):
+        if self.movie is None and self._is_animated():
             self.movie = QMovie(self.path, parent=self)
             self.movie.frameChanged.connect(lambda _n: self.update())
             self.movie.start()
+
+    def _is_animated(self) -> bool:
+        if self._animated is None:
+            found = is_animated(self.path)
+            # A file not there yet (still syncing) is asked again on the next hover.
+            if found or not self.path or os.path.exists(self.path):
+                self._animated = found
+            return found
+        return self._animated
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)

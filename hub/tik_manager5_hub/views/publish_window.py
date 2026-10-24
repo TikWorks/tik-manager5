@@ -278,8 +278,10 @@ class PublishWindow(QDialog):
     def validate(self, plugin: str | None = None) -> None:
         names = [plugin] if plugin else list(self.checks)
         for name in names:
-            if self.checks.get(name, {}).get("state") != "unavailable":
-                self._set_state(name, "running")
+            check = self.checks.get(name)
+            if check is not None and check.get("state") != "unavailable":
+                check["state"] = "running"
+        self._fill_checks()  # once, not once per check
         params: dict[str, Any] = {"plugin": plugin} if plugin else {}
         self._call("dcc.validate", self._checked, **params)
 
@@ -434,9 +436,12 @@ class PublishWindow(QDialog):
     def _poll(self) -> None:
         try:
             state = self.api.call("dcc.publish_progress", since=len(self.events))
+            changed = False
             for event in state.get("events") or []:
                 self.events.append(event)
-                self._show_event(event)
+                changed = self._show_event(event, refresh=False) or changed
+            if changed:
+                self._fill_checks()  # once per batch, not once per event
             ended = not state.get("running") and state.get("result") is not None
         except Exception as exc:  # noqa: BLE001 - a bad answer must not keep polling forever
             self._timer.stop()
@@ -448,15 +453,20 @@ class PublishWindow(QDialog):
             self._set_busy(False)
             self._finished(state["result"])
 
-    def _show_event(self, event: dict[str, Any]) -> None:
+    def _show_event(self, event: dict[str, Any], refresh: bool = True) -> bool:
+        """Show one progress event; True when it changed a check. With ``refresh`` off
+        the checks table is left for the caller to redraw once."""
         name, state = event.get("plugin", ""), event.get("state", "")
+        changed = False
         if event.get("kind") == "validator" and name in self.checks:
             check = self.checks[name]
             check["state"] = "ignored" if event.get("ignored") else state
             if "message" in event:
                 check["message"] = event["message"]
                 check["detail"] = event.get("detail", "")
-            self._fill_checks()
+            changed = True
+            if refresh:
+                self._fill_checks()
         elif event.get("kind") == "extractor":
             row = self._extract_row(name)
             if row >= 0:
@@ -467,6 +477,7 @@ class PublishWindow(QDialog):
                 item.setToolTip(event.get("detail") or event.get("message") or "")
                 self.extracts.setItem(row, 2, item)
         self.status.setText(f"{name}: {STATES.get(state, (state, ''))[0]}")
+        return changed
 
     def _finished(self, result: dict[str, Any]) -> None:
         self.result = result
