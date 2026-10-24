@@ -79,6 +79,20 @@ def venv_python() -> Path:
     return VENV_BIN / ("python.exe" if WINDOWS else "python")
 
 
+def venv_runs() -> bool:
+    """Whether the .venv's Python starts: on Windows its python.exe is a copied redirector
+    that is still there after its base Python is removed."""
+    try:
+        return (
+            subprocess.call(
+                [str(venv_python()), "-c", ""], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            == 0
+        )
+    except OSError:
+        return False
+
+
 def dev_python() -> str:
     """The checkout's .venv Python when ``dev`` made one, else the Python running this."""
     venv = venv_python()
@@ -113,7 +127,7 @@ or "make shell" opens a new shell with it active."""
 def dev(*dccs: str) -> None:
     """Make .venv, or reuse it, and install whatever is missing or out of date; then put this
     checkout into the DCCs found (or the ones named), unless ``--no-dcc``."""
-    if VENV.exists() and not venv_python().is_file():
+    if VENV.exists() and not venv_runs():
         print(f"{VENV} has no Python (it was moved or its Python removed); making it again")
         shutil.rmtree(VENV)
     if not VENV.exists():
@@ -202,7 +216,10 @@ def wheel() -> Path:
 
 
 def python_archive(target: str) -> Path:
-    return build.fetch_python(target, BUILD / f"python-{target}.tar.gz")
+    # Named after the pinned URL, as fetch_qt names its wheels: a pin bump downloads anew
+    # instead of failing on the archive kept from the old pin.
+    url = build.pins()["targets"][target]["url"]
+    return build.fetch_python(target, BUILD / build._wheel_name(url))
 
 
 def stage(target: str) -> Path:

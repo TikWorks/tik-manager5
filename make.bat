@@ -6,9 +6,11 @@ setlocal
 set "MAKE_PY=%~dp0packaging\make.py"
 if "%~1"=="" (set "JOB=help") else (set "JOB=")
 
-rem The checkout's .venv once "make dev" made it, else the py launcher, else python.
+rem The checkout's .venv once "make dev" made it and while its Python runs (its python.exe
+rem outlives a removed base Python, and "make dev" then makes it again), else the py launcher, else python.
 rem The jobs run outside any ( ) block: %ERRORLEVEL% in a block is read before the block runs.
-if exist "%~dp0.venv\Scripts\python.exe" goto venv
+"%~dp0.venv\Scripts\python.exe" -c "" >nul 2>nul
+if not errorlevel 1 goto venv
 where py >nul 2>nul
 if not errorlevel 1 goto launcher
 where python >nul 2>nul

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -324,6 +325,65 @@ def test_make_dev_remakes_a_broken_venv(tmp_path, monkeypatch):
     assert pip and all(call[0] == str(make.venv_python()) for call in pip)
 
 
+def test_make_dev_remakes_a_venv_whose_python_does_not_run(tmp_path, monkeypatch):
+    # Windows: the venv's python.exe is a copied redirector that outlives its base Python.
+    make = load("make")
+    venv = tmp_path / ".venv"
+    venv_bin = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    venv_bin.mkdir(parents=True)
+    monkeypatch.setattr(make, "VENV", venv)
+    monkeypatch.setattr(make, "VENV_BIN", venv_bin)
+    make.venv_python().write_text("not a program")
+    calls = []
+    monkeypatch.setattr(make, "run", lambda *args, env=None: calls.append(list(args)))
+    assert not make.venv_runs()
+    make.dev("--no-dcc")
+    assert calls[0] == [sys.executable, "-m", "venv", str(venv)]
+    assert not venv.exists()  # removed; the stubbed run made nothing
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("make") is None, reason="needs GNU make"
+)
+def test_makefile_skips_a_venv_whose_python_is_gone(tmp_path):
+    shutil.copy2(REPO / "Makefile", tmp_path / "Makefile")
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").symlink_to(tmp_path / "removed-python3.12")  # dangling
+
+    def dry_run():
+        env = {k: v for k, v in os.environ.items() if k != "PYTHON"}
+        result = subprocess.run(
+            ["make", "-n", "-f", "Makefile", "dev"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    assert dry_run().startswith("python3 packaging/make.py dev")
+    (venv_bin / "python").unlink()
+    (venv_bin / "python").symlink_to(sys.executable)
+    assert dry_run().startswith(".venv/bin/python packaging/make.py dev")
+
+
+def test_python_archive_is_named_after_the_pin(tmp_path, monkeypatch):
+    # A pin bump must not reuse the archive kept from the old pin (it fails its SHA-256).
+    make = load("make")
+    base = "https://example.invalid/download/{0}/cpython-3.13.{0}%2B2026-x86_64.tar.gz"
+    pin = {"targets": {"linux-x64": {"url": base.format(1), "sha256": "a"}}}
+    monkeypatch.setattr(make.build, "pins", lambda: pin)
+    monkeypatch.setattr(make, "BUILD", tmp_path)
+    monkeypatch.setattr(make.build, "fetch_python", lambda target, out: out)
+    old = make.python_archive("linux-x64")
+    pin["targets"]["linux-x64"]["url"] = base.format(2)
+    new = make.python_archive("linux-x64")
+    assert old == tmp_path / "cpython-3.13.1+2026-x86_64.tar.gz"
+    assert new == tmp_path / "cpython-3.13.2+2026-x86_64.tar.gz"
+
+
 def test_linux_tarball(staged, tmp_path):
     path = build.linux_tarball(staged, tmp_path)
     name = f"tik-manager5-{tik_manager5.__version__}-linux-x64"
@@ -424,6 +484,57 @@ def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
     assert "to your PATH" not in result.stdout
     wrapper = home / ".local" / "bin" / "tik"
     assert f'exec "{home}/.local/share/tik-manager5/bin/tik"' in wrapper.read_text()
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
+def test_install_sh_never_deletes_a_prefix_that_is_not_an_install(tmp_path):
+    unpacked = tmp_path / "unpacked"
+    (unpacked / "src" / "tik_manager5").mkdir(parents=True)
+    shutil.copy2(PACKAGING / "linux" / "install.sh", unpacked / "install.sh")
+    for rel in ("python/bin/python3", "bin/tik", "bin/tik-hub"):
+        stub = unpacked / rel
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    home = tmp_path / "home"
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+
+    def install(*args):
+        return subprocess.run(
+            ["sh", str(unpacked / "install.sh"), "--bin-dir", str(tmp_path / "bin"), *args],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    # --prefix ~/.local style: a folder that holds other things.
+    keep = tmp_path / "base" / "other" / "keep.txt"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("mine")
+    for args in (("--no-dcc",), ("--uninstall",)):
+        result = install("--prefix", str(tmp_path / "base"), *args)
+        assert result.returncode == 1, result.stdout
+        assert "not a Tik Manager 5 install" in result.stderr
+        assert keep.read_text() == "mine"
+    assert not (tmp_path / "base.new").exists()
+    home.mkdir()
+    (home / "notes.txt").write_text("mine")
+    for args in (("--no-dcc",), ("--uninstall",)):
+        result = install("--prefix", str(home), *args)
+        assert result.returncode == 1 and "refusing" in result.stderr
+        assert (home / "notes.txt").is_file()
+
+    # A real install is upgraded (keeping its defaults) and uninstalled as before.
+    tik = tmp_path / "tik"
+    assert install("--prefix", str(tik), "--no-dcc").returncode == 0
+    (tik / "defaults.json").write_text("{}")
+    result = install("--prefix", str(tik), "--no-dcc")
+    assert result.returncode == 0, result.stderr
+    assert (tik / "defaults.json").is_file()
+    result = install("--prefix", str(tik), "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not tik.exists()
 
 
 # Inno Setup ---------------------------------------------------------------------------
