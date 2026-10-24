@@ -4,13 +4,12 @@ The project chip copies the project's path, shows its folder or opens its settin
 studio chip opens the studio's settings (or, with no studio, where to set its folder); the
 tracker chip shows the last sync's findings (or the tracker settings when none is linked);
 the relay chip says what the relay answered and how to set one up; the person chip opens
-the user's settings. The studio and relay states are read off the UI thread when a project
-opens, after Settings, and every 30 seconds while live updates run.
+the user's settings. The relay state is read off the UI thread, and the studio chip read
+again, when a project opens, after Settings, and every 30 seconds while live updates run.
 """
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QTimer
@@ -22,7 +21,6 @@ from tik_manager5_hub.status import (
     person_chip,
     project_chip,
     relay_chip,
-    studio_chip,
     tracker_tone,
 )
 from tik_manager5_hub.views.status_chips import ChipRow, LegendDialog
@@ -50,7 +48,6 @@ class StatusActions:
         self.chips = ChipRow(custom={"studio": self.studio_chip, "person": self.person_chip})
         self.chips.clicked.connect(self.on_chip)
         self.relay_status: dict[str, Any] | None = None
-        self.studio_where: dict[str, Any] | None = None
         self._chip_token = 0
         self._chip_timer = QTimer(self, interval=CHIP_REFRESH_MS)
         self._chip_timer.timeout.connect(self.refresh_status_chips)
@@ -75,9 +72,6 @@ class StatusActions:
             self.chips.set(
                 "person", *person_chip(project.get("principal"), project.get("role") or None)
             )
-        if not self.studio_chip.loaded:
-            project = self.api.project or {}
-            self.chips.set("studio", *studio_chip(self.studio_where, project.get("studio")))
         if not is_open:
             self._chip_timer.stop()
             return
@@ -115,13 +109,6 @@ class StatusActions:
         token, api, handle = self._chip_token, self.api, self.api.handle
 
         def work():
-            where = None
-            try:
-                where = (api.raw("settings.get", handle=handle).get("where") or {}).get("studio")
-            except HubError:
-                pass
-            if where and where.get("folder"):
-                where = {**where, "reachable": os.path.isdir(where["folder"])}
             try:
                 relay = api.call("relay.status", handle=handle)
             except HubError:
@@ -135,12 +122,12 @@ class StatusActions:
                 whoami = api.raw("access.whoami", handle=handle)
             except HubError:
                 whoami = None
-            return where, relay, studio, whoami
+            return relay, studio, whoami
 
         def done(result):
             if token != self._chip_token or not self.api.is_open:
                 return
-            self.studio_where, self.relay_status, studio, whoami = result
+            self.relay_status, studio, whoami = result
             self.person_chip.show_whoami(whoami)
             self._chip_whoami_fresh = True
             try:

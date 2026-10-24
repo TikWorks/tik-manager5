@@ -125,6 +125,35 @@ def test_a_studio_folder_shows_on_its_chip(window, project, qtbot, tmp_path):
     assert pages == ["studio/studio"]
 
 
+def test_the_chip_refresh_reads_the_studio_and_relay_but_not_settings(
+    window, project, qtbot, tmp_path
+):
+    studio = tmp_path / "AcmeStudio"
+    studio.mkdir()
+    window.api.raw(
+        "settings.set", scope="user", section="general", key="studio_folder", value=str(studio)
+    )
+    window.open_project(str(project[0]))
+    window.settle()
+    assert window.chips["studio"].text() == "No studio"
+    # Another machine makes the studio: the next refresh shows it.
+    made = window.api.raw("studio.init", folder=str(studio), name="AcmeStudio")
+    asked = []
+    raw = window.api.raw
+
+    def recording(method, **kwargs):
+        asked.append(method)
+        return raw(method, **kwargs)
+
+    window.api.raw = recording
+    window.relay_status = None
+    window.refresh_status_chips()
+    qtbot.waitUntil(lambda: window.relay_status is not None, timeout=10000)
+    assert "settings.get" not in asked
+    assert "studio.show" in asked
+    assert window.chips["studio"].text() == f"AcmeStudio · {made['short_uid']}"
+
+
 def test_works_say_whether_they_were_ever_published(opened):
     window, info = opened
     window.reveal(info["hero_model_category_id"])
