@@ -500,15 +500,20 @@ class Sync:
                     )
                 return None  # hidden on purpose: nothing to say until it is back
             if self._hidden_here(record.id):
-                self._plan.findings.append(
-                    Finding(
-                        "deleted_here",
-                        path,
-                        f"Deleted in TM5 but still on {label}; restore it to sync it again.",
-                        tracker_id,
-                        record.id,
+                # Only the topmost deleted record says so: one under a deleted or hidden
+                # record comes back when that record is restored, so it has nothing to add.
+                if index.is_deleted(record.id) and not any(
+                    index.is_deleted(rid) for rid in index.lineage(record.id)[1:]
+                ):
+                    self._plan.findings.append(
+                        Finding(
+                            "deleted_here",
+                            path,
+                            f"Deleted in TM5 but still on {label}; restore it to sync it again.",
+                            tracker_id,
+                            record.id,
+                        )
                     )
-                )
                 return None
             # The logical parent (TM5-171): a record moved with ``Engine.move`` to match the
             # tracker is in sync, and one moved only in TM5 is out of sync.

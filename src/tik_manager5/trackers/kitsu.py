@@ -531,7 +531,7 @@ class KitsuTracker:
 def _error_text(exc: urllib.error.HTTPError) -> str:
     try:
         body = json.loads(exc.read().decode("utf-8"))
-    except (ValueError, OSError, UnicodeDecodeError):
+    except (ValueError, OSError, UnicodeDecodeError, http.client.HTTPException):
         body = None
     if isinstance(body, dict):
         message = body.get("message") or body.get("error")

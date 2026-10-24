@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import socket
+import urllib.error
 
 import pytest
 
@@ -213,3 +214,28 @@ def test_a_stalled_answer_is_unavailable(error):
         FlowTracker("http://flow.test", SCRIPT, opener=opener).projects()
     with pytest.raises(TrackerUnavailable, match="Could not reach Flow"):
         web_login_poll("http://flow.test", "r1", opener=opener)
+
+
+class _CutBody:
+    """An error answer whose body is cut off mid-read (a proxy dropping the connection)."""
+
+    def read(self, *args):
+        raise http.client.IncompleteRead(b'{"err')
+
+    def readline(self, *args):
+        raise http.client.IncompleteRead(b"")
+
+    def close(self):
+        pass
+
+
+def _cut_error(code):
+    def opener(request, **kw):
+        raise urllib.error.HTTPError(request.full_url, code, "Bad Gateway", {}, _CutBody())
+
+    return opener
+
+
+def test_a_failure_whose_body_is_cut_off_is_unavailable():
+    with pytest.raises(TrackerUnavailable, match="failed"):
+        FlowTracker("http://flow.test", SCRIPT, opener=_cut_error(502)).projects()

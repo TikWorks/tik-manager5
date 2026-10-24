@@ -267,6 +267,16 @@ def test_deleted_in_tm5_is_reported_not_restored(linked):
     assert linked.is_deleted(sword.id)
 
 
+def test_a_deleted_sequence_is_reported_once_not_for_each_shot(linked):
+    sync(linked)
+    sequence = find(linked, "Shots/SQ010")
+    linked.delete(sequence.id)
+    plan = make_sync(linked).plan()
+    assert plan.changes == []
+    (finding,) = [f for f in plan.findings if f.code == "deleted_here"]
+    assert finding.path == "Shots/SQ010"
+
+
 def test_a_name_taken_by_a_deleted_record_is_reported(linked):
     project = linked.index.records("project")[0]
     shots = linked.create_subproject(project.id, "Shots", "shot")

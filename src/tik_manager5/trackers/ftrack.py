@@ -138,7 +138,7 @@ class FtrackTracker:
             status = exc.code
             try:
                 raw = exc.read()
-            except OSError:
+            except (OSError, http.client.HTTPException):  # a body cut off mid-read
                 raw = b""
             if exc.code >= 500:
                 raise TrackerUnavailable(

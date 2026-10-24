@@ -285,6 +285,23 @@ def test_hide_a_cancelled_record_then_restore_it_when_back(linked, logged_in):
     assert not actionable(auto_sync(linked, force=True))
 
 
+def test_hiding_a_cancelled_sequence_quiets_its_shots(linked, logged_in):
+    auto_sync(linked)
+    sequence = logged_in.find("SQ010")
+    logged_in.cancel(sequence["id"])
+    (finding,) = actionable(auto_sync(linked))
+    assert finding["action"] == "hide" and finding["path"] == "Shots/SQ010"
+    hide(linked, "kitsu", finding["record_id"], "canceled")
+    # Its shots are hidden with it: no "deleted here" finding nobody can resolve.
+    assert not actionable(auto_sync(linked, force=True))
+
+    logged_in.cancel(sequence["id"], canceled=False)
+    (finding,) = actionable(auto_sync(linked))
+    assert finding["code"] == "back" and finding["path"] == "Shots/SQ010"
+    restore(linked, "kitsu", finding["record_id"])
+    assert not actionable(auto_sync(linked, force=True))
+
+
 def test_hide_a_missing_record(linked, logged_in):
     auto_sync(linked)
     logged_in.delete(logged_in.find("Scales")["id"])

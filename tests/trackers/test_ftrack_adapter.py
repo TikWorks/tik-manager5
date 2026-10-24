@@ -6,6 +6,7 @@ import http.client
 import http.server
 import socket
 import threading
+import urllib.error
 
 import pytest
 
@@ -213,4 +214,37 @@ def test_a_stalled_answer_is_unavailable(error):
         opener=lambda r, **kw: _Stalled(error),
     )
     with pytest.raises(TrackerUnavailable, match="Could not reach ftrack"):
+        port.projects()
+
+
+class _CutBody:
+    """An error answer whose body is cut off mid-read (a proxy dropping the connection)."""
+
+    def read(self, *args):
+        raise http.client.IncompleteRead(b'{"err')
+
+    def readline(self, *args):
+        raise http.client.IncompleteRead(b"")
+
+    def close(self):
+        pass
+
+
+def _cut_error(code):
+    def opener(request, **kw):
+        raise urllib.error.HTTPError(request.full_url, code, "Bad Gateway", {}, _CutBody())
+
+    return opener
+
+
+def test_a_failure_whose_body_is_cut_off_is_unavailable():
+    port = FtrackTracker(
+        "http://ftrack.test", Credentials(FTRACK_USER, token=FTRACK_KEY), opener=_cut_error(502)
+    )
+    with pytest.raises(TrackerUnavailable, match="failed"):
+        port.projects()
+    port = FtrackTracker(
+        "http://ftrack.test", Credentials(FTRACK_USER, token=FTRACK_KEY), opener=_cut_error(400)
+    )
+    with pytest.raises(TrackerError):
         port.projects()
