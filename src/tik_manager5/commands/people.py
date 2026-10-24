@@ -18,8 +18,9 @@ import json
 
 from tik_manager5.commands._common import CommandError, open_engine
 from tik_manager5.core.errors import TikError
+from tik_manager5.engine import naming
 from tik_manager5.engine.identity import host_name, resolve
-from tik_manager5.engine.people import People, Person
+from tik_manager5.engine.people import People, Person, login_key
 from tik_manager5.engine.settings import Studio, studio_folder
 
 
@@ -193,8 +194,16 @@ def run_rename(args: argparse.Namespace) -> int:
 def run_deactivate(args: argparse.Namespace) -> int:
     people = _people(args)
     if args.reactivate:
+        # match the way the store keys people (casefolded logins, collision-keyed names),
+        # an inactive person first so a live namesake is not picked
+        key, name_key = login_key(args.person), naming.collision_key(args.person)
+        matches = [
+            p
+            for p in people.list()
+            if (key and key in p.logins) or naming.collision_key(p.name) == name_key
+        ]
         person = people.find(args.person) or next(
-            (p for p in people.list() if args.person in (p.name, *p.logins)), None
+            (p for p in sorted(matches, key=lambda p: p.active)), None
         )
         if person is None:
             raise CommandError(f"no person {args.person!r} in {people.studio.name}")

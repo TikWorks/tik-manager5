@@ -113,6 +113,9 @@ def _context(args: argparse.Namespace):
 
     engine = None
     scope = None
+    if getattr(args, "at", None) and not getattr(args, "project", None):
+        # without a project the role would land on the whole studio
+        raise CommandError("--at needs --project ROOT")
     if getattr(args, "project", None):
         engine = open_engine(args.project)
         projects = engine.index.records("project")

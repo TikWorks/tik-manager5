@@ -56,6 +56,11 @@ def test_people_add_bind_rename_deactivate_and_whoami(tmp_path, capsys, monkeypa
     login["login"] = "arda"
     code, out, _ = _run(capsys, "people", "reactivate", "Anil Y.")
     assert code == 0 and "inactive" not in out
+    # reactivate finds a login or name typed in another case, as deactivate does
+    for ref in ("ANIL", "anil y."):
+        _run(capsys, "people", "deactivate", "Anil Y.")
+        code, out, err = _run(capsys, "people", "reactivate", ref)
+        assert code == 0 and "inactive" not in out, err
     code, out, _ = _run(capsys, "people", "unbind", person["id"], "anil")
     assert "no login" in out
     code, _, err = _run(capsys, "people", "deactivate", "arda")
