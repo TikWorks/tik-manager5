@@ -44,6 +44,7 @@ __all__ = [
     "assignment_capabilities",
     "expand",
     "live_assignments",
+    "live_assignments_any",
     "SYNC_PRINCIPAL",
 ]
 
@@ -294,9 +295,17 @@ class AllowAllPolicy:
 
 def live_assignments(index: IndexPort, principal_id: str) -> list[Record]:
     """The principal's assignments that are not deleted and whose task is not deleted."""
+    return live_assignments_any(index, (principal_id,))
+
+
+def live_assignments_any(index: IndexPort, principal_ids: Iterable[str]) -> list[Record]:
+    """``live_assignments`` for any of ``principal_ids`` (a person's ids and aliases), in
+    one pass over the assignments."""
+    wanted = set(principal_ids)
     out = []
     for record in index.records("assignment"):
-        if record.body.get("principal_id") != principal_id or index.is_deleted(record.id):
+        pid = record.body.get("principal_id")
+        if not isinstance(pid, str) or pid not in wanted or index.is_deleted(record.id):
             continue
         task_id = record.parent_id or ""
         if index.find(task_id) is None or index.is_deleted(task_id):

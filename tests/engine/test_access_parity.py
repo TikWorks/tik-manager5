@@ -355,3 +355,28 @@ def test_promote_needs_supervisor_and_is_attributed(world, login):
     lee.promote_publish_version(world["published"].id, reason="dailies")
     history = lee.index.current(world["published"].parent_id, "promoted")
     assert history.created_by == world["ids"]["lee"]
+
+
+def test_holders_and_refusals_match_each_persons_capabilities(world, login):
+    owner = _as(world, login, "arda")
+    shots = owner.create_subproject(world["project"].id, "Shots", "sequence")
+    Grants(world["studio"]).set_role(
+        world["ids"]["ann"], "lead", scope_id=shots.id, project_engine=owner
+    )
+    rights = Grants(world["studio"]).rights(owner)
+    everyone = People(world["studio"]).list(include_inactive=False)
+    for target in (None, world["hero"].id, shots.id):
+        for capability in ("create_task", "delete_version", "manage_access"):
+            # holders reads the roles and the studio once for everyone: the same answer
+            # as asking each person in turn.
+            expected = [
+                p.name for p in everyone if capability in rights.capabilities(p.principal(), target)
+            ]
+            assert rights.holders(capability, target) == expected
+            refusal = rights.refusal(Principal("obi"), capability, target)
+            assert refusal.holders == expected
+            assert refusal.granters == rights.holders("manage_access", target)
+    # A person found by a login, case-insensitively, through one alias map.
+    ann = rights.person_for(world["ids"]["ann"])
+    assert rights.person_for("ANN") == ann and rights.person_for("lee").name == "Lee"
+    assert rights.person_for("nobody") is None

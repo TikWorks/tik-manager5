@@ -136,11 +136,16 @@ class KnownStudios:
         uid = studio.uid
         if not uid:
             return None
+        before = [e.to_dict() for e in self.entries]
         entry = self.find(uid) or KnownStudio(uid)
         entry.name = studio.name
         entry.folders[current_system()] = str(studio.folder)
         entry.last_seen = time.strftime("%Y-%m-%d %H:%M")
         self.entries = [entry] + [e for e in self.entries if e.uid != uid]
+        if [e.to_dict() for e in self.entries] == before:
+            # Nothing changed: studios.json keeps its mtime, so the engine's cached studio
+            # choice (keyed on it) stays valid.
+            return entry
         try:
             self.save()
         except OSError:

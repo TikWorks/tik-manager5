@@ -117,3 +117,24 @@ def test_write_protect_off_and_remove_tree(engine, shot, tmp_path):
     protect_tree(folder)
     remove_tree(folder)
     assert not folder.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX write bits and symlinks")
+def test_protect_tree_walks_nested_files_in_order_and_skips_symlinks(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_bytes(b"k")
+    package = tmp_path / "package"
+    for name in ("b/z.exr", "a/deep/y.exr", "x.abc", ".hidden"):
+        (package / name).parent.mkdir(parents=True, exist_ok=True)
+        (package / name).write_bytes(b"1")
+    (package / "link.txt").symlink_to(outside / "keep.txt")
+    (package / "linked_dir").symlink_to(outside, target_is_directory=True)
+    expected = [package / n for n in (".hidden", "a/deep/y.exr", "b/z.exr", "x.abc")]
+    assert writable_files(package) == expected  # sorted, symlinks left out
+    assert protect_tree(package) == [] and writable_files(package) == []
+    assert (outside / "keep.txt").stat().st_mode & stat.S_IWUSR  # never followed
+    assert writable_files(package / "x.abc") == []  # a file root
+    unprotect(package / "x.abc")
+    assert writable_files(package / "x.abc") == [package / "x.abc"]
+    assert writable_files(package / "link.txt") == [] and writable_files(tmp_path / "no") == []

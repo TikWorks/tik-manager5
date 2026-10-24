@@ -166,3 +166,47 @@ def test_known_studios_save_through_a_temp_file_of_their_own(tmp_path, monkeypat
         KnownStudios([KnownStudio("u3", "C")], target).save()
     assert not list(tmp_path.glob(".studios.json.*.tmp"))  # no stray temp file
     assert [e.uid for e in KnownStudios.load(target).entries] == ["u1", "u2"]
+
+
+def test_remembering_an_unchanged_studio_leaves_the_file_alone(tmp_path, studios, monkeypatch):
+    x, mine = studios
+    target = tmp_path / "known.json"
+    minute = ["2026-01-01 10:00"]
+    monkeypatch.setattr("tik_manager5.engine.studios.time.strftime", lambda fmt: minute[0])
+    KnownStudios.load(target).remember(x)
+    stamp = target.stat().st_mtime_ns
+    saves = []
+    real_save = KnownStudios.save
+    monkeypatch.setattr(KnownStudios, "save", lambda self: saves.append(1) or real_save(self))
+    KnownStudios.load(target).remember(x)  # same studio, same minute: nothing to write
+    assert saves == [] and target.stat().st_mtime_ns == stamp
+    KnownStudios.load(target).remember(mine)  # a new studio on top
+    assert len(saves) == 1
+    KnownStudios.load(target).remember(x)  # back on top
+    assert len(saves) == 2
+    minute[0] = "2026-01-01 10:01"
+    KnownStudios.load(target).remember(x)  # a new last_seen
+    assert len(saves) == 3
+    assert KnownStudios.load(target).entries[0].last_seen == "2026-01-01 10:01"
+
+
+def test_the_studio_choice_is_reused_for_an_accepted_project(tmp_path, studios, monkeypatch):
+    x, _mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    monkeypatch.setattr("tik_manager5.engine.studios.time.strftime", lambda fmt: "2026-01-01")
+    from tik_manager5.engine import studios as studios_mod
+
+    calls = []
+    real = studios_mod.choose_studio
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(studios_mod, "choose_studio", counting)
+    engine.studio_choice(force=True)
+    for _ in range(3):
+        assert engine.studio_choice().why == "accepted"
+    # The first lookup may still see the file it rewrote itself; after that it is reused.
+    assert len(calls) <= 2
