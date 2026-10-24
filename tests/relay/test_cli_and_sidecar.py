@@ -76,6 +76,22 @@ def test_cli_add_use_status_offline_disable(tmp_path, capsys, relay):
     assert "no relay" in _run(capsys, "relay", "status", root)[1]
 
 
+def test_run_relay_remove_project(tmp_path, capsys):
+    from tik_relay.cli import main as relay_main
+    from tik_relay.server import RelayDb
+
+    db = tmp_path / "relay.sqlite3"
+    assert relay_main(["add-project", "p", "--db", str(db)]) == 0
+    capsys.readouterr()
+    assert relay_main(["remove-project", "p", "--db", str(db)]) == 0
+    assert "can no longer use this relay" in capsys.readouterr().out
+    relay_db = RelayDb(db)
+    assert relay_db.secret("p") is None
+    relay_db.close()
+    assert relay_main(["remove-project", "p", "--db", str(db)]) == 1
+    assert "not on this relay" in capsys.readouterr().err
+
+
 def test_cli_status_reports_an_unreachable_relay(tmp_path, capsys):
     root = tmp_path / "show"
     _run(capsys, "init", root, "--name", "Show")

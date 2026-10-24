@@ -25,7 +25,7 @@ from tik_manager5.seats import (
     encode_invitation,
 )
 
-from .conftest import start_gateway
+from .conftest import run_gateway_cli, start_gateway
 
 
 def _raw(url: str, method: str, path: str, body: bytes = b"", headers=None):
@@ -264,6 +264,24 @@ def test_an_ended_assignment_ends_the_session(joined, served):
     with pytest.raises(SeatUnauthorized) as err:
         client.view()  # and no new token is issued
     assert err.value.code == "revoked"
+
+
+def test_rotating_the_key_refuses_every_access_token(joined, served, capsys):
+    _seat_id, client = joined
+    studio, gateway = served
+    client.view()
+    old_token = client.access_token
+    old_key = gateway.db.project(studio.project.id).token_key
+    code, out, err = run_gateway_cli(capsys, "rotate-key", studio.root, "--db", gateway.db_path)
+    assert code == 0, err
+    assert studio.project.id in out
+    assert gateway.db.project(studio.project.id).token_key != old_key
+    with pytest.raises(SeatUnauthorized):
+        GatewayClient(gateway.url, access_token=old_token).view()
+    client.refresh()  # the session itself is still good
+    assert client.access_token != old_token and client.view()["records"]
+    code, _out, err = run_gateway_cli(capsys, "rotate-key", "nope", "--db", gateway.db_path)
+    assert code == 1 and "does not serve" in err
 
 
 def test_unknown_paths_and_bad_bodies(joined):

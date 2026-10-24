@@ -81,8 +81,6 @@ class Settings:
     access_lifetime: float = 15 * 60
     #: How long a session's refresh token lives: the length of a job, at most.
     refresh_lifetime: float = 30 * 24 * 3600
-    #: How long an invitation can be used.
-    invitation_lifetime: float = 7 * 24 * 3600
     #: The biggest file a seat may upload.
     max_upload: int = 4 * 1024**3
     #: Staged uploads nothing named are removed after this long.
@@ -133,13 +131,13 @@ class _UploadedScene:
 class ProjectHost:
     """One served project: its index, its policy and the engines that write to it."""
 
-    def __init__(self, row: ProjectRow, host: str | None = None):
+    def __init__(self, row: ProjectRow):
         self.row = row
         self.root = Path(row.root)
         self.metadata_root = Path(row.metadata_root)
         if not self.metadata_root.is_dir():
             raise GatewayError(500, "internal", f"{self.metadata_root} is not reachable")
-        self.host = host or f"gateway-{socket.gethostname()}"
+        self.host = f"gateway-{socket.gethostname()}"
         self.lock = threading.RLock()
         store = FileStore(self.metadata_root, actor_for(SERVICE_PRINCIPAL, self.host))
         self.index = ProjectIndex(store)

@@ -130,7 +130,7 @@ session was revoked. What the seat may do is decided by the live records at that
 an ended assignment takes effect at once, and a new token is refused when the seat has no
 live assignment. `revoke` marks the seat revoked (every session and unused invitation dies
 with it) and ends its assignments in the project. Rotating the project's token key
-(`GatewayDb.rotate_key`) kills every access token of the project. Secrets never go into
+(`run_gateway.py rotate-key`, `GatewayDb.rotate_key`) kills every access token of the project. Secrets never go into
 records, which are write-once and travel with the project folder (as for the relay, 0004).
 
 The client keeps the refresh token in the user's `seats.json` (mode 0600; `%APPDATA%\Tik`,

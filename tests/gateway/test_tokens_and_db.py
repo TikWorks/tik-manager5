@@ -128,3 +128,16 @@ def test_gateway_and_relay_avoid_zip_strict():
                 ):
                     found.append(f"{path.relative_to(root)}:{node.lineno}")
     assert found == [], "use tik_manager5.core.iters.zip_equal"
+
+
+def test_rotating_a_key_refuses_tokens_minted_before(tmp_path):
+    db = GatewayDb(tmp_path / "g.sqlite3")
+    old = db.add_project("proj", str(tmp_path), str(tmp_path)).token_key
+    token = tokens.mint(old, _claims())
+    db.rotate_key("proj")
+    new = db.project("proj").token_key
+    assert new != old
+    with pytest.raises(tokens.TokenError):
+        tokens.verify(new, token, time.time())
+    assert db.add_project("proj", str(tmp_path), str(tmp_path)).token_key == new  # kept
+    db.close()

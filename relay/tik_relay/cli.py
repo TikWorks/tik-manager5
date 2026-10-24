@@ -4,6 +4,7 @@ On the machine that runs the relay::
 
     python relay/run_relay.py serve --db relay.sqlite3 --host 0.0.0.0 --port 8765
     python relay/run_relay.py add-project PROJECT_ID_OR_FOLDER --db relay.sqlite3
+    python relay/run_relay.py remove-project PROJECT_ID_OR_FOLDER --db relay.sqlite3
 
 Each artist's machine then runs ``tik relay use``. See docs/installing.md, "Running a relay".
 """
@@ -54,6 +55,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add.add_argument("--name", default="", help="a name to recognise it by")
     add.set_defaults(func=run_add_project)
+
+    remove = actions.add_parser(
+        "remove-project", help="stop a project using this relay; its numbers are kept"
+    )
+    remove.add_argument("project", help="the project id, or the project folder")
+    remove.add_argument(
+        "--db", default=DEFAULT_DB, help=f"the relay's database (default {DEFAULT_DB})"
+    )
+    remove.set_defaults(func=run_remove_project)
     return parser
 
 
@@ -128,6 +138,22 @@ def run_add_project(args: argparse.Namespace) -> int:
     print(f"Project {project_id} can use this relay. Its secret:")
     print(secret)
     print("Give it to the team privately; each machine runs `tik relay use <folder> --secret ...`.")
+    return 0
+
+
+def run_remove_project(args: argparse.Namespace) -> int:
+    from tik_relay.server import RelayDb
+
+    project_id = _project_id(args.project)
+    db = RelayDb(args.db)
+    try:
+        removed = db.remove_project(project_id)
+    finally:
+        db.close()
+    if not removed:
+        raise CommandError(f"project {project_id} is not on this relay")
+    print(f"Project {project_id} can no longer use this relay. Its numbers are kept;")
+    print("`add-project` lets it back in with a new secret, continuing them.")
     return 0
 
 

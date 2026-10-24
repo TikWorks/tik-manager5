@@ -150,15 +150,15 @@ class RelayDb:
             self._conn.execute("COMMIT")
 
     # Projects --------------------------------------------------------------------
-    def add_project(self, project_id: str, name: str = "", secret: str | None = None) -> str:
-        """Register a project and return its shared secret (a new one unless given).
+    def add_project(self, project_id: str, name: str = "") -> str:
+        """Register a project and return a new shared secret.
 
         Adding a project again replaces its secret: that is how a secret is rotated.
         """
         if not project_id or len(project_id) > _MAX_TEXT:
             raise ValueError("project id must be a string of 1..200 characters")
         # Hex, not base64: a secret starting with "-" reads as an option after --secret.
-        secret = secret or secrets.token_hex(32)
+        secret = secrets.token_hex(32)
         with self._write() as conn:
             conn.execute(
                 "INSERT INTO projects (project_id, secret, name) VALUES (?, ?, ?) "

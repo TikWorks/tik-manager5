@@ -72,7 +72,8 @@ status counts; a relay that is down changes nothing there.
   folder; a secret there could never be rotated or taken back. Each machine keeps it in a
   file only its user can read (`%APPDATA%\Tik\relay.json`, `~/.config/tik/relay.json`;
   `TIK_RELAY_CONFIG` moves it, `TIK_RELAY_SECRET` supplies it on farms). Rotating is
-  `run_relay.py add-project` again, then `tik relay use --secret` on each machine.
+  `run_relay.py add-project` again, then `tik relay use --secret` on each machine. Taking a
+  project off the relay is `run_relay.py remove-project`; its numbers are kept.
 - **Binding.** It listens on `127.0.0.1` unless `--host` says otherwise, and prints a warning
   when it does. HMAC proves who sent a request but does not hide it: across the internet,
   put HTTPS in front (any reverse proxy). Bodies are capped at 16 KiB.
