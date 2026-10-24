@@ -135,7 +135,7 @@ class RemoteEngine:
     19.0, Nuke 13) can still use the hub on its own to browse and open files.
     """
 
-    def __init__(self, endpoint: str = "", token: str = ""):
+    def __init__(self):
         raise EngineUnavailable(
             "Tik Manager's engine needs Python %d.%d+ (Maya 2023, Houdini 19.5, Nuke 14 or "
             "newer) and this application runs Python %d.%d. Open the Tik Manager hub on its "
@@ -376,7 +376,7 @@ def open_engine(
     project's access mode allows it. Raises ``EngineUnavailable`` on Python < 3.9.
     """
     if _python() < ENGINE_MIN_PYTHON:
-        return RemoteEngine()  # raises EngineUnavailable with the reason
+        RemoteEngine()  # raises EngineUnavailable with the reason
     from tik_manager5.engine import Engine, Principal
     from tik_manager5.engine.identity import USER_ENV, apply, host_name, os_login
     from tik_manager5.store.fs import FileStore

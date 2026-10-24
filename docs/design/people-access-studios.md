@@ -236,4 +236,4 @@ Done when: One studio uid spans two offices, each with its own roots and cached 
 - The capability split changes meanings: promote leaves publish, and configure becomes an alias. Third-party scripts and gateway tests need a full pass, deprecation notes and stable ACTIONS names.
 - recover-owner is a deliberate backdoor. If its record or banner can be suppressed, it becomes the attack, so the banner must stay until another owner acknowledges it.
 - Privacy: everyone who can read .tik-studio can read the studio's people list (names, logins, emails). Keep emails optional and never copy the list into folders handed to vendors or clients.
-- The Python 3.9 bridge depends on the engine (3.10+) or on the sidecar for older DCC Pythons. RemoteEngine is not built yet, so those DCCs get no identity or access features until it is.
+- The bridge runs the engine in process on Python 3.9+ (TM5-156). Older DCC Pythons get `EngineUnavailable` (through `RemoteEngine`) and no identity or access features; they can only use the hub on its own.
