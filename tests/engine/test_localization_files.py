@@ -166,6 +166,34 @@ def test_make_available_reads_the_studio_file_once(world, monkeypatch):
     assert sorted(p.name for p in local.parent.iterdir()) == [local.name]
 
 
+def test_a_matching_copy_with_no_pull_row_is_read_once(world, monkeypatch):
+    """A local copy that matches its record but was never pulled here (sent from this
+    machine, relinked): the studio's file is hashed once and the local copy once, not twice."""
+    from tik_manager5.localization import files
+
+    anil, published = world["anil"], world["published"]
+    rel = published.body["elements"][0]["path"]
+    origin = anil.ctx.abs_path(rel)
+    local = anil.local_area().path(rel)
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"abc")
+    hashed = []
+    real = files._hash
+    monkeypatch.setattr(files, "_hash", lambda p: hashed.append(str(p)) or real(p))
+    (result,) = anil.make_available([published.id])
+    assert result.outcome == "already"
+    assert sorted(hashed) == sorted([str(origin), str(local)])
+    hashed.clear()
+    (result,) = anil.make_available([published.id])  # now pulled: the studio is not read
+    assert result.outcome == "already" and hashed == [str(local)]
+    # A copy here that differs is still replaced by the studio's.
+    local.write_bytes(b"old")
+    hashed.clear()
+    (result,) = anil.make_available([published.id])
+    assert result.outcome == "pulled" and local.read_bytes() == b"abc"
+    assert hashed.count(str(local)) == 1
+
+
 @pytest.mark.parametrize("recorded", [True, False])
 def test_a_copy_that_cannot_be_put_in_place_leaves_no_temp(world, monkeypatch, recorded):
     """The rename into place fails (the old copy open on Windows, a full disk): refused,

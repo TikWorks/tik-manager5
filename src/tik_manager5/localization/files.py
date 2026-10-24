@@ -298,7 +298,11 @@ def pull(engine: Engine, ids: Iterable[str], progress=None) -> list[PullResult]:
                     )
                 )
                 continue
-            if local.exists() and _hash(local)[0] == sha:
+            # `here` was read above (and matched the record): the local copy is not read twice.
+            local_sha = (
+                here[0] if here is not None else (_hash(local)[0] if local.exists() else None)
+            )
+            if local_sha == sha:
                 db.record_file(
                     area.project_id,
                     record.id,
