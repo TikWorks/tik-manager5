@@ -211,6 +211,73 @@ def test_import_gives_up_polling_and_can_be_tried_again(qtbot, window, messy, fa
     assert dialog.folder.isEnabled() and dialog.preview_button.isEnabled()
 
 
+class _Running:
+    """The hub's api, but ``tm4.import_status`` says "running" for the first ``polls``
+    polls, then ``final`` ("failed") or the real status."""
+
+    def __init__(self, api, polls: int, final: str = ""):
+        self.api, self.polls, self.final = api, polls, final
+        self.calls: list[str] = []
+
+    def raw(self, method, **params):
+        self.calls.append(method)
+        if method == "tm4.import_status":
+            if self.polls:
+                self.polls -= 1
+                return {"job": params["job"], "state": "running", "total": 0, "done": 0}
+            if self.final:
+                return {"job": params["job"], "state": self.final, "error": {"message": "Boom"}}
+        return self.api.raw(method, **params)
+
+
+def test_import_cannot_be_cancelled_or_changed_while_it_runs(
+    qtbot, window, messy, tmp_path, monkeypatch
+):
+    """The import cannot be stopped: Cancel, Esc and Browse wait for it, so its project
+    still opens; a second folder never starts a second import."""
+    api = _Running(window.api, 3)
+    dialog = ImportTM4Dialog(api, str(messy), parent=window)
+    qtbot.addWidget(dialog)
+    assert dialog.run_preview()
+    dialog.start_import()
+    assert dialog._timer.isActive()
+    assert not dialog.cancel_button.isEnabled() and not dialog.browse_button.isEnabled()
+    dialog.reject()
+    assert dialog._timer.isActive() and dialog.result() == 0
+    monkeypatch.setattr(
+        "tik_manager5_hub.views.new_project.QFileDialog.getExistingDirectory",
+        lambda *a, **k: str(tmp_path),
+    )
+    dialog._browse()
+    assert dialog.folder.text() == str(messy) and not dialog.ok_button.isEnabled()
+    assert api.calls.count("tm4.import") == 1 and api.calls.count("tm4.preview") == 1
+    assert dialog.wait()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+
+
+def test_a_failed_import_can_be_cancelled_and_tried_again(qtbot, window, messy):
+    dialog = ImportTM4Dialog(_Running(window.api, 1, "failed"), str(messy), parent=window)
+    qtbot.addWidget(dialog)
+    assert dialog.run_preview()
+    dialog.start_import()
+    assert not dialog.wait()
+    assert "Boom" in dialog.problem.text()
+    assert dialog.cancel_button.isEnabled() and dialog.browse_button.isEnabled()
+    assert dialog.folder.isEnabled() and dialog.preview_button.isEnabled()
+    dialog.reject()
+    assert dialog.result() == QDialog.DialogCode.Rejected
+
+
+def test_a_closed_import_dialog_stops_polling(qtbot, window, messy):
+    dialog = ImportTM4Dialog(_Running(window.api, 100), str(messy), parent=window)
+    qtbot.addWidget(dialog)
+    assert dialog.run_preview()
+    dialog.start_import()
+    assert dialog._timer.isActive()
+    dialog.done(QDialog.DialogCode.Rejected)
+    assert not dialog._timer.isActive()
+
+
 def test_import_preview_runs_off_the_ui_thread(qtbot, window, messy, tmp_path):
     """The preview reads the whole TM4 project: with the window's workers the dialog
     stays responsive meanwhile, and an answer for a folder no longer shown is dropped."""

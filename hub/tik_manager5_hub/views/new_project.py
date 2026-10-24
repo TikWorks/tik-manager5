@@ -640,12 +640,12 @@ class ImportTM4Dialog(_Dialog):
         row = QHBoxLayout()
         self.folder = QLineEdit(folder)
         self.folder.setPlaceholderText("The folder holding tikDatabase")
-        browse = QPushButton("Browse...")
-        browse.clicked.connect(self._browse)
+        self.browse_button = QPushButton("Browse...")
+        self.browse_button.clicked.connect(self._browse)
         self.preview_button = QPushButton("Preview")
         self.preview_button.clicked.connect(self.run_preview)
         row.addWidget(self.folder, 1)
-        row.addWidget(browse)
+        row.addWidget(self.browse_button)
         row.addWidget(self.preview_button)
         self.body.addLayout(row)
         self.body.addWidget(
@@ -692,6 +692,8 @@ class ImportTM4Dialog(_Dialog):
         self._folder_changed()
 
     def _browse(self) -> None:
+        if self._timer.isActive():
+            return  # an import is running: the folder cannot change under it
         folder = QFileDialog.getExistingDirectory(self, "TM4 project folder", self.folder.text())
         if folder:
             self.folder.setText(folder)
@@ -708,7 +710,15 @@ class ImportTM4Dialog(_Dialog):
 
     def done(self, result: int) -> None:  # noqa: A003 - QDialog's name
         self._preview_token += 1  # a preview still running lands nowhere
+        self._timer.stop()  # a closed dialog never polls in the background
         super().done(result)
+
+    def reject(self) -> None:
+        # Cancel, Esc and the close box wait for a running import: it cannot be stopped,
+        # and closing early would lose the project it opens and its summary.
+        if self._timer.isActive():
+            return
+        super().reject()
 
     def _clear(self) -> None:
         for layout in (self.tiles, self.problem_rows):
@@ -856,21 +866,30 @@ class ImportTM4Dialog(_Dialog):
         self.ok_button.setEnabled(False)
         self.preview_button.setEnabled(False)
         self.folder.setEnabled(False)
+        self.browse_button.setEnabled(False)
         self.show_problem("")
         try:
             status = self.api.raw("tm4.import", tm4_path=self.folder.text().strip())
         except HubError as exc:
             self.show_problem(exc.message)
-            self.folder.setEnabled(True)
-            self.preview_button.setEnabled(True)
+            self._import_ended()
             return
         self._job = status["job"]
+        self.cancel_button.setEnabled(False)  # the import cannot be stopped
         self._poll_failures = 0
         self.project_root = status.get("project_root") or self.folder.text().strip()
         self.progress.show()
         self.progress_text.show()
         self._show_progress(status)
         self._timer.start()
+
+    def _import_ended(self) -> None:
+        """The import failed or the wait gave up: the folder can be changed and tried again."""
+        self._job = None
+        self.folder.setEnabled(True)
+        self.browse_button.setEnabled(True)
+        self.preview_button.setEnabled(True)
+        self.cancel_button.setEnabled(True)
 
     def _show_progress(self, status: dict[str, Any]) -> None:
         total, done = int(status.get("total") or 0), int(status.get("done") or 0)
@@ -893,8 +912,7 @@ class ImportTM4Dialog(_Dialog):
                 return
             self._timer.stop()
             self.show_problem(exc.message)
-            self.folder.setEnabled(True)
-            self.preview_button.setEnabled(True)
+            self._import_ended()
             return
         self._poll_failures = 0
         self._show_progress(status)
@@ -904,8 +922,7 @@ class ImportTM4Dialog(_Dialog):
         if status.get("state") == "failed":
             error = status.get("error") or {}
             self.show_problem(str(error.get("message") or "The import stopped."))
-            self.folder.setEnabled(True)
-            self.preview_button.setEnabled(True)
+            self._import_ended()
             return
         self.imported = status
         self.accept()
