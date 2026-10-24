@@ -30,6 +30,7 @@ Validating, accepting and rejecting need ``publish`` on the submission; submitti
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from collections.abc import Iterable, Sequence
@@ -190,7 +191,8 @@ def submit(
     ``engine`` acts as the submitter (``create_submission`` on the work version, which must
     be theirs). ``service`` writes the ``quarantined`` state when the submitter may not
     (the gateway passes its own engine). ``move`` moves the files instead of copying them
-    (the gateway's staged uploads). Nothing is written when a check fails.
+    (the gateway's staged uploads). Nothing is written when a check fails, and moved files
+    go back where they were, so a retry finds them.
     """
     engine.authorize("create_submission", work_version_id)
     engine.refresh()
@@ -226,6 +228,7 @@ def submit(
     submission_id = new_id()
     base = submission_dir(engine, submission_id)
     base.mkdir(parents=True, exist_ok=False)
+    moved: list[tuple[Path, Path]] = []
     try:
         elements = []
         for item, name in zip_equal(files, names):
@@ -233,6 +236,7 @@ def submit(
             target.parent.mkdir(parents=True, exist_ok=True)
             if move:
                 shutil.move(str(item.path), target)
+                moved.append((Path(item.path), target))
             else:
                 shutil.copyfile(item.path, target)
             sha, size = hash_file(target)
@@ -264,6 +268,11 @@ def submit(
             Record.new("submission", work_version.id, principal.id, body, id=submission_id)
         )
     except BaseException:
+        for source, target in reversed(moved):
+            try:
+                shutil.move(str(target), str(source))
+            except OSError:
+                pass
         shutil.rmtree(base, ignore_errors=True)
         raise
     writer = service or engine
@@ -422,7 +431,13 @@ def accept(engine: Engine, submission_id: str, *, notes: str | None = None) -> R
         for element in elements:
             name = str(element["name"])
             if name.casefold() in taken:
-                name = f"{element['role']}_{name}"
+                renamed = f"{element['role']}_{name}"
+                stem, suffix = os.path.splitext(renamed)
+                count = 2
+                while renamed.casefold() in taken:
+                    renamed = f"{stem}_{count}{suffix}"
+                    count += 1
+                name = renamed
             taken.add(name.casefold())
             target = directory / name
             shutil.copyfile(element_path(engine, record, element), target)

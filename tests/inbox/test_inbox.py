@@ -8,7 +8,8 @@ import json
 import pytest
 
 from tests.seat_world import UploadedFile
-from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.errors import PermissionDenied, StoreBusy
+from tik_manager5.engine.publishing import hash_file
 from tik_manager5.inbox import (
     SubmissionError,
     SubmittedFile,
@@ -79,6 +80,57 @@ def test_submit_checks_what_it_is_given(studio, made, tmp_path):
     )
     with pytest.raises(PermissionDenied):
         submit(seat, studio_wv.id, [SubmittedFile("cache", cache)], "cache")
+
+
+def test_a_failed_move_submission_puts_the_staged_files_back(studio, made, tmp_path, monkeypatch):
+    """The gateway moves its staged uploads; when the submission fails they go back, so the
+    seat's retry finds them instead of uploading every element again."""
+    seat, wv, cache = made
+    other = tmp_path / "notes.txt"
+    other.write_text("hello")
+    files = [SubmittedFile("cache", cache), SubmittedFile("notes", other)]
+
+    def busy(record):
+        raise StoreBusy("the store is busy")
+
+    monkeypatch.setattr(seat.ctx, "write", busy)
+    with pytest.raises(StoreBusy):
+        submit(seat, wv.id, files, "cache", move=True, service=studio.engine)
+    assert cache.read_text() == "a good cache" and other.read_text() == "hello"
+    monkeypatch.undo()
+    damaged = [SubmittedFile("cache", cache), SubmittedFile("notes", other, sha256="0" * 64)]
+    with pytest.raises(SubmissionError, match="damaged"):
+        submit(seat, wv.id, damaged, "cache", move=True, service=studio.engine)
+    assert cache.read_text() == "a good cache" and other.read_text() == "hello"
+    assert list_submissions(studio.engine) == []
+    sub = submit(seat, wv.id, files, "cache", move=True, service=studio.engine)
+    assert sub.state == "quarantined" and not cache.exists() and not other.exists()
+
+
+def test_accept_gives_every_clashing_name_its_own_file(studio, made, plugin_dir, tmp_path):
+    """Same names in different roles are renamed until free, so no element overwrites
+    another in the publish."""
+    seat, wv, _cache = made
+    sources = {}
+    for role, folder, name, text in (
+        ("cache", "a", "y_x.abc", "a good cache"),
+        ("q", "b", "x.abc", "q bytes"),
+        ("y", "c", "x.abc", "y bytes"),
+    ):
+        path = tmp_path / folder / name
+        path.parent.mkdir()
+        path.write_text(text)
+        sources[role] = path
+    files = [SubmittedFile(role, path) for role, path in sources.items()]
+    sub = submit(seat, wv.id, files, "cache", service=studio.engine)
+    sub, report = validate(studio.engine, sub.id, plugin_dirs=[plugin_dir], entry_points=False)
+    assert report.ok, report.problems
+    pv = accept(studio.engine, sub.id)
+    elements = {e["role"]: e for e in pv.body["elements"]}
+    assert len({e["path"] for e in elements.values()}) == 3
+    for role, path in sources.items():
+        assert elements[role]["sha256"] == hash_file(path)[0]
+    assert studio.engine.verify_publish_version(pv.id) == []
 
 
 def test_validate_runs_the_workflow_then_accept_publishes_it_live(studio, made, plugin_dir):

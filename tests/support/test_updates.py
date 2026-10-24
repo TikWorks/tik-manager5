@@ -235,3 +235,46 @@ def test_an_installer_on_a_windows_share_is_downloaded_into_the_folder(tmp_path,
     (tmp_path / "taken").write_text("a file, not a folder")
     with pytest.raises(updates.UpdateError, match="Could not save"):
         updates.download({"check": True}, release, tmp_path / "taken")
+
+
+def test_a_studio_feed_reads_the_installers_sha256_file_from_disk(tmp_path):
+    """A studio feed may put each installer's ``.sha256`` beside it in the studio folder;
+    that path is read from disk, never handed to urllib."""
+    data = b"installer bytes"
+    (tmp_path / "i.exe").write_bytes(data)
+    (tmp_path / "i.exe.sha256").write_text(f"{hashlib.sha256(data).hexdigest()}  i.exe\n")
+    release = {"installer": str(tmp_path / "i.exe"), "sha256_url": str(tmp_path / "i.exe.sha256")}
+    fetch = _fetcher({})
+    path = updates.download({"check": True}, release, tmp_path / "out", fetch=fetch)
+    assert path == tmp_path / "out" / "i.exe" and path.read_bytes() == data
+    assert fetch.calls == []
+    gone = dict(release, sha256_url=str(tmp_path / "missing.sha256"))
+    with pytest.raises(updates.UpdateError, match="SHA-256"):
+        updates.download({"check": True}, gone, tmp_path / "out2", fetch=fetch)
+
+    def malformed(url, timeout):
+        raise ValueError(f"unknown url type: {url!r}")
+
+    odd = {"installer": "https://dl.test/i.exe", "sha256_url": "https://dl.test/i.exe.sha256"}
+    with pytest.raises(updates.UpdateError, match="SHA-256"):
+        updates.download({"check": True}, odd, tmp_path / "out3", fetch=malformed)
+    given = {"installer": "https://dl.test/i.exe", "sha256": "a" * 64}
+    with pytest.raises(updates.UpdateError, match="download"):
+        updates.download({"check": True}, given, tmp_path / "out4", fetch=malformed)
+
+
+@pytest.mark.parametrize(
+    "feed",
+    [
+        {"releases": 3},
+        {"releases": {"a": 1}},
+        [{"tag_name": "5.1.0", "assets": 5}],
+    ],
+)
+def test_a_feed_in_the_wrong_shape_is_a_status_not_an_exception(tmp_path, feed):
+    path = tmp_path / "feed.json"
+    path.write_text(json.dumps(feed))
+    result = updates.check({"check": True, "feed": str(path)}, "5.0.0")
+    assert result["status"] in ("error", "current", "newer")
+    rows, _ = updates.releases_from(feed, platform_tag="win-x64")
+    assert all(row["installer"] == "" for row in rows)

@@ -82,7 +82,10 @@ class RelayClient:
             hint=int(hint),
             request_id=request_id or new_id(),
         )
-        return int(doc["number"])
+        number = doc.get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise RelayUnreachable(f"{self.url} answered, but not like a Tik relay")
+        return number
 
     def abandon(self, stream_id: str, number: int, owner_token: str) -> dict[str, Any]:
         return self._call("abandon", stream=stream_id, number=int(number), owner_token=owner_token)

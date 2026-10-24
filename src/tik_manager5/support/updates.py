@@ -148,7 +148,8 @@ def releases_from(
     rows: list[dict[str, Any]] = []
     if isinstance(data, Mapping):
         approved = _clean(data.get("approved"))
-        for item in data.get("releases") or []:
+        items = data.get("releases")
+        for item in items if isinstance(items, list) else []:
             if not isinstance(item, Mapping) or parse_version(item.get("version")) is None:
                 continue
             version = _clean(item.get("version"))
@@ -172,7 +173,12 @@ def releases_from(
             version = _clean(item.get("tag_name") or item.get("name"))
             if parse_version(version) is None:
                 continue
-            assets = [a for a in item.get("assets") or [] if isinstance(a, Mapping)]
+            raw_assets = item.get("assets")
+            assets = [
+                a
+                for a in (raw_assets if isinstance(raw_assets, list) else [])
+                if isinstance(a, Mapping)
+            ]
             urls = {
                 str(a.get("name") or ""): str(a.get("browser_download_url") or "") for a in assets
             }
@@ -307,7 +313,7 @@ def expected_sha256(release: Mapping[str, Any], fetch: Fetch, timeout: float = T
     url = str(release.get("sha256_url") or "")
     if not url:
         return ""
-    text = fetch(url, timeout).decode("utf-8", "replace").strip()
+    text = _read_file_or_url(url, fetch, timeout).decode("utf-8", "replace").strip()
     return text.split()[0].lower() if text else ""
 
 
@@ -330,7 +336,13 @@ def download(
     get = fetch or _urlopen
     try:
         expected = expected_sha256(release, get)
-    except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+    except (
+        OSError,
+        ValueError,
+        urllib.error.URLError,
+        TimeoutError,
+        http.client.HTTPException,
+    ) as exc:
         raise UpdateError(f"Could not read the installer's SHA-256: {exc}") from None
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise UpdateError("The feed gives no SHA-256 for this installer, so it is not offered.")
@@ -341,7 +353,13 @@ def download(
         raise UpdateError(f"Could not save the installer: {exc}") from None
     try:
         data = _read_file_or_url(url, get, timeout)
-    except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+    except (
+        OSError,
+        ValueError,
+        urllib.error.URLError,
+        TimeoutError,
+        http.client.HTTPException,
+    ) as exc:
         raise UpdateError(f"Could not download the installer: {exc}") from None
     actual = hashlib.sha256(data).hexdigest()
     if actual != expected:
