@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -211,9 +212,25 @@ class SeatPolicy(GrantPolicy):
         super().__init__(source, member_defaults)
         self._views: dict[str, tuple[int, SeatView]] = {}
         self._lock = threading.Lock()
+        self._fresh = threading.local()
+
+    @contextmanager
+    def fresh(self):
+        """Judge against the index as it is inside the block, without re-reading the store
+        for every check. The caller has just refreshed the index on this thread and holds
+        the lock that keeps other writers out (the gateway's ``host.lock``), so one request
+        judges many records against one snapshot. Views still rebuild when the index grows
+        (this request's own writes). Other threads are not affected."""
+        depth = getattr(self._fresh, "depth", 0)
+        self._fresh.depth = depth + 1
+        try:
+            yield self
+        finally:
+            self._fresh.depth = depth
 
     def view(self, principal_id: str) -> SeatView:
-        self.index.refresh()
+        if not getattr(self._fresh, "depth", 0):
+            self.index.refresh()
         generation = self.index.count()
         with self._lock:
             cached = self._views.get(principal_id)

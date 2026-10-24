@@ -347,10 +347,11 @@ class GatewayService:
                     }
                 )
             engine = host.engine(session.principal)
-            submissions = [
-                _submission_summary(s)
-                for s in list_submissions(engine, principal_id=session.seat_id)
-            ]
+            # list_submissions refreshes the index once; each submission is then judged
+            # against that snapshot instead of re-reading every event log per submission.
+            with host.policy.fresh():
+                found = list_submissions(engine, principal_id=session.seat_id)
+            submissions = [_submission_summary(s) for s in found]
             project = self._record(host, session.project_id)
         return {
             "seat": {"id": session.seat_id, "name": session.principal.name},
@@ -487,7 +488,8 @@ class GatewayService:
         host = self._authorize(session, "read", session.project_id)
         with host.lock:
             engine = host.engine(session.principal)
-            found = list_submissions(engine, principal_id=session.seat_id)
+            with host.policy.fresh():  # list_submissions refreshes once, see seat_status
+                found = list_submissions(engine, principal_id=session.seat_id)
         return {"submissions": [_submission_summary(s) for s in found]}
 
     # Writing ------------------------------------------------------------------------

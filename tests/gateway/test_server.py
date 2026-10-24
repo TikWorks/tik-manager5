@@ -15,6 +15,7 @@ import pytest
 from tik_gateway import server as server_module
 from tik_gateway import service as service_module
 from tik_gateway.service import Settings
+from tik_manager5.inbox import reject
 from tik_manager5.seats import (
     GatewayClient,
     SeatError,
@@ -222,6 +223,51 @@ def test_scene_digests_are_reused_until_the_scene_changes(joined, served, tmp_pa
     os.utime(stored, ns=(before + 10**9, before + 10**9))
     assert scene_sha() == hashlib.sha256(b"second").hexdigest()
     assert len(calls) == 2
+
+
+def test_listing_submissions_reads_the_store_a_fixed_number_of_times(joined, served, tmp_path):
+    seat_id, client = joined
+    studio, gateway = served
+    work = client.create_work(studio.category(studio.anim).id, "bob", "blender")
+    scene = tmp_path / "a.blend"
+    scene.write_text("scene")
+    record = client.save_work_version(work["id"], scene)
+    cache = tmp_path / "a.abc"
+    cache.write_text("cache")
+    project_id = studio.engine.index.records("project")[0].id
+    host = gateway.server.service.host(project_id)
+    real_refresh = host.index.refresh
+    refreshes = []
+
+    def counting():
+        refreshes.append(1)
+        real_refresh()
+
+    host.index.refresh = counting
+
+    def counts() -> tuple[int, int, list]:
+        refreshes.clear()
+        status = client.seat()
+        seat = len(refreshes)
+        refreshes.clear()
+        listed = client.submissions()
+        assert [s["id"] for s in listed] == [s["id"] for s in status["submissions"]]
+        return seat, len(refreshes), listed
+
+    ids = [client.submit(record["id"], [("cache", cache)], "cache")["id"]]
+    one = counts()
+    assert [s["id"] for s in one[2]] == ids
+    for _ in range(3):
+        ids.append(client.submit(record["id"], [("cache", cache)], "cache")["id"])
+    four = counts()
+    assert [s["id"] for s in four[2]] == sorted(ids)
+    assert four[:2] == one[:2]  # not once per submission
+    # Another machine's change is still seen on the next request.
+    studio.engine.refresh()
+    reject(studio.engine, ids[0], "wrong frame range")
+    states = {s["id"]: s["state"] for s in client.submissions()}
+    assert states[ids[0]] == "rejected"
+    assert {s["id"]: s["state"] for s in client.seat()["submissions"]} == states
 
 
 def test_a_seat_cannot_submit_someone_elses_work_version(joined, served, tmp_path):
