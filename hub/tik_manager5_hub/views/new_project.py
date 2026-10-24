@@ -132,6 +132,8 @@ class NewProjectDialog(_Dialog):
         self.adopt_folder = adopt_folder
         self.background = background
         self.created: dict[str, Any] | None = None
+        #: A tracker project's create is running in the background: the dialog stays open.
+        self.creating = False
         self.templates: list[dict[str, Any]] = []
         #: ``{tracker, label, url, project}`` when the project is made from a tracker one.
         self.tracker_source: dict[str, Any] | None = None
@@ -496,6 +498,8 @@ class NewProjectDialog(_Dialog):
 
     def recheck(self, *_args) -> None:
         self._check_timer.stop()
+        if self.creating:
+            return  # a background create is running: OK stays off until it answers
         checked = self.check()
         if checked is None:
             self.folder.setText("Type a name and pick where it goes.")
@@ -510,6 +514,8 @@ class NewProjectDialog(_Dialog):
         self.show_problem("" if checked.get("ok") else str(checked.get("problem") or ""))
 
     def create(self) -> None:
+        if self.creating:
+            return
         if self._check_timer.isActive():
             self.recheck()  # what was typed last, not the check before it
         if not self.ok_button.isEnabled():
@@ -525,26 +531,29 @@ class NewProjectDialog(_Dialog):
             k: v for k, v in metadata.items() if v or k in ((template or {}).get("metadata") or {})
         }
         extra = {"folder": self.adopt_folder} if self.adopt_folder else {}
+        params = dict(
+            parent_folder=self.parent_folder.text().strip(),
+            name=self.name.text().strip(),
+            template=template["id"] if template else None,
+            metadata=metadata,
+            personal=self.studio is not None and not self.studio_bind.isChecked(),
+            tracker=None
+            if self.tracker_source is None
+            else {
+                "tracker": self.tracker_source["tracker"],
+                "url": self.tracker_source["url"],
+                "project_id": self.tracker_source["project"]["id"],
+                "drives_structure": self.tracker_owns.isChecked(),
+            },
+            **extra,
+        )
         self.ok_button.setEnabled(False)
+        if self.background is not None and self.tracker_source is not None:
+            self._create_in_background(params)
+            return
         self.setCursor(Qt.CursorShape.WaitCursor)
         try:
-            self.created = self.api.raw(
-                "project.create",
-                parent_folder=self.parent_folder.text().strip(),
-                name=self.name.text().strip(),
-                template=template["id"] if template else None,
-                metadata=metadata,
-                personal=self.studio is not None and not self.studio_bind.isChecked(),
-                tracker=None
-                if self.tracker_source is None
-                else {
-                    "tracker": self.tracker_source["tracker"],
-                    "url": self.tracker_source["url"],
-                    "project_id": self.tracker_source["project"]["id"],
-                    "drives_structure": self.tracker_owns.isChecked(),
-                },
-                **extra,
-            )
+            self.created = self.api.raw("project.create", **params)
         except HubError as exc:
             self.show_problem(exc.message)
             self.ok_button.setEnabled(True)
@@ -552,6 +561,53 @@ class NewProjectDialog(_Dialog):
         finally:
             self.unsetCursor()
         self.accept()
+
+    def _create_in_background(self, params: dict[str, Any]) -> None:
+        """A tracker project is synced once before ``project.create`` answers, which can
+        take long on a big show or a slow server: run it off the UI thread."""
+
+        def finish() -> None:
+            self.creating = False
+            self.cancel_button.setEnabled(True)
+            self.unsetCursor()
+
+        def done(result: dict[str, Any]) -> None:
+            finish()
+            self.created = result
+            self.accept()
+
+        def failed(exc: BaseException) -> None:
+            finish()
+            # The inputs stay editable while it runs: check what they say now, so OK and
+            # the folder match them, then keep the failure in view.
+            self.recheck()
+            self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
+
+        self.creating = True
+        self.cancel_button.setEnabled(False)
+        self.show_problem("")
+        label = self.tracker_source.get("label", self.tracker_source["tracker"])
+        self.folder.setText(f"Creating the project and syncing with {label}...")
+        self.setCursor(Qt.CursorShape.WaitCursor)
+        self.background.run(lambda: self.api.raw("project.create", **params), done, failed)
+
+    def reject(self) -> None:
+        # Cancel, Esc and the close box wait for the create: the project is being written.
+        if self.creating:
+            return
+        super().reject()
+
+    def wait_created(self, timeout_s: float = 60.0) -> bool:
+        """Process events until a background create has answered (tests and scripts).
+        True when the project was created."""
+        import time
+
+        app = QApplication.instance()
+        end = time.monotonic() + timeout_s
+        while self.creating and time.monotonic() < end:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            time.sleep(0.005)
+        return self.created is not None
 
 
 # Save as Template --------------------------------------------------------------------------

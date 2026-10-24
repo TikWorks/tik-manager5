@@ -204,6 +204,62 @@ def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     assert dialog2.name.text() == "" and not dialog2.tracker_clear.isVisibleTo(dialog2)
 
 
+def test_new_project_from_a_tracker_syncs_off_the_ui_thread(qtbot, window, kitsu, tmp_path):
+    from tik_manager5_hub.api import HubError
+
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.load()
+    assert browser.wait()
+    browser.select("Sintel Shorts")
+    browser.use()
+    gate = threading.Event()
+    refuse = []
+
+    class Gated:  # project.create waits for the gate, as a slow first sync would
+        def __getattr__(self, name):
+            return getattr(window.api, name)
+
+        def raw(self, method, **params):
+            if method == "project.create":
+                gate.wait(10)
+                if refuse:
+                    raise HubError("The tracker did not answer.")
+            return window.api.raw(method, **params)
+
+    dialog = NewProjectDialog(Gated(), str(tmp_path), parent=window, background=window.background)
+    qtbot.addWidget(dialog)
+    dialog.select_template("Empty Project")
+    dialog.set_tracker_source(browser.chosen)
+    dialog.show()
+    qtbot.waitUntil(dialog.ok_button.isEnabled)
+
+    refuse.append(True)  # first, a create that fails
+    dialog.create()  # returns at once: the UI thread is free while it syncs
+    assert dialog.creating and dialog.created is None
+    assert not dialog.ok_button.isEnabled() and not dialog.cancel_button.isEnabled()
+    assert "syncing with" in dialog.folder.text()
+    dialog.reject()  # Cancel waits for the write
+    assert dialog.isVisible()
+    dialog.name.setText("Sintel Renamed")  # typed while it runs: checked once it answers
+    gate.set()
+    assert not dialog.wait_created()
+    assert "did not answer" in dialog.problem.text()
+    assert dialog.ok_button.isEnabled() and dialog.cancel_button.isEnabled()
+    assert dialog.folder.text().startswith(str(tmp_path / "Sintel Renamed"))
+    dialog.name.setText("Sintel Shorts")
+    dialog.recheck()
+
+    gate.clear()
+    refuse.clear()
+    dialog.create()
+    assert dialog.creating
+    gate.set()
+    assert dialog.wait_created()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.created["project_root"] == str(tmp_path / "Sintel Shorts")
+    assert dialog.created["sync"]["failed"] == []
+
+
 def test_a_template_picked_after_the_tracker_project_keeps_its_settings(
     qtbot, window, kitsu, tmp_path
 ):
