@@ -145,8 +145,9 @@ def test_ingest_stamps_and_geometry_versions(mari, tmp_path):
     newer = tmp_path / "body_v002.abc"
     assert handler.replace_input(node, str(newer))
     geo = mari.current.geos[0]
-    assert geo.versionNames() == ["body_v001", "body_v002"]
-    assert geo.currentVersion().name == "body_v002"
+    folder = tmp_path.name
+    assert geo.versionNames() == ["body_v001", "body_v002_" + folder]
+    assert geo.currentVersion().name == "body_v002_" + folder
     assert handler.read_input_paths()[0] == str(newer)
     assert not handler.replace_input(image, str(newer))
     handler.select_nodes([added])
@@ -168,6 +169,30 @@ def test_ingest_stamps_and_geometry_versions(mari, tmp_path):
         handler.ingest(str(mesh), "pv", 1, "merge")
     mari.current.meta["tik_inputs"] = "not json"
     assert handler._inputs() == {}
+
+
+def test_replace_input_adds_a_version_per_publish_version(mari, tmp_path):
+    """Every publish version keeps the same file name in its own v<NNN> folder: each one
+    becomes its own geometry version, and a LIVE folder adds a fresh one every time."""
+    handler = MariHandler()
+    meshes = []
+    for folder in ("v001", "v002", "v003", "LIVE"):
+        (tmp_path / folder).mkdir()
+        meshes.append(tmp_path / folder / "chair.obj")
+        meshes[-1].write_text("obj")
+    node = handler.ingest(str(meshes[0]), "pv-chair", 1)
+    geo = mari.current.geos[0]
+    assert handler.replace_input(node, str(meshes[1]))
+    assert handler.replace_input(node, str(meshes[2]))
+    assert handler.read_input_paths() == [str(meshes[2])]
+    assert handler.replace_input(node, str(meshes[1]))  # back to v002: reused
+    assert handler.read_input_paths() == [str(meshes[1])]
+    assert geo.versionNames() == ["chair", "chair_v002", "chair_v003"]
+    assert handler.replace_input(node, str(meshes[3]))
+    assert handler.replace_input(node, str(meshes[3]))
+    assert geo.versionNames()[3:] == ["chair_LIVE", "chair_LIVE_2"]
+    assert geo.currentVersion().name == "chair_LIVE_2"
+    assert handler.read_input_paths() == [str(meshes[3])]
 
 
 def test_stamps_travel_with_the_backup(mari, tmp_path):

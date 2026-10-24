@@ -23,9 +23,11 @@ imported inside methods, so the module imports anywhere.
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Dict, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler
+from tik_bridge.main_thread import held
 
 __all__ = [
     "IMAGE_EXTENSIONS",
@@ -55,6 +57,7 @@ NO_PROJECT = (
     "published mesh, before saving."
 )
 METADATA = "tik_manager5"
+RELOAD_TIMEOUT = 600.0  # seconds a mesh reload may take before it counts as failed
 
 
 def sp():
@@ -307,9 +310,28 @@ class SubstanceHandler(DccHandler):
             status["result"] = result
 
         project.reload_mesh(os.fspath(abs_path), settings, done)
-        result = status.get("result")
-        if result is not None and str(result).split(".")[-1] not in ("Success", "None"):
+        # the reload is asynchronous: its callback comes later, from Painter's event loop.
+        # Hub requests that arrive while it is pumped wait (held) for the reload to end.
+        deadline = time.monotonic() + RELOAD_TIMEOUT
+        with held():
+            while "result" not in status:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Substance Painter did not finish reloading the mesh")
+                self._pump_events()
+        result = status["result"]
+        name = getattr(result, "name", str(result).split(".")[-1])
+        if str(name).lower() != "success":  # ReloadMeshStatus.SUCCESS
             raise RuntimeError("Substance Painter could not reload the mesh: %s" % result)
+
+    @staticmethod
+    def _pump_events() -> None:
+        from tik_bridge import qt
+
+        loop = qt.QtCore.QEventLoop
+        flags = getattr(loop, "ProcessEventsFlag", loop)
+        # no clicks or keys: the artist cannot start another action mid-reload
+        qt.QtCore.QCoreApplication.processEvents(flags.ExcludeUserInputEvents)
+        time.sleep(0.02)
 
     def create_project(self, mesh_path: str, force: bool = True) -> None:
         """A new project from a mesh (TM4's Create Substance Project), UV tiles on."""

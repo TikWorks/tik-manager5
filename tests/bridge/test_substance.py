@@ -160,7 +160,7 @@ def test_ingest_stamps_and_inventory(painter, tmp_path):
 
     again = handler.ingest(str(mesh), "pv-mesh", 1)  # a project is open: the mesh reloads
     assert again == node and painter.open_project["mesh"] == str(mesh)
-    painter.reload_status = ReloadStatus.Error
+    painter.reload_status = ReloadStatus.ERROR
     with pytest.raises(RuntimeError, match="could not reload the mesh"):
         handler.reload_mesh(str(newer))
 
@@ -170,6 +170,36 @@ def test_ingest_stamps_and_inventory(painter, tmp_path):
         handler.ingest(str(tmp_path / "notes.txt"), "pv", 1)
     with pytest.raises(ValueError, match="mode"):
         handler.ingest(str(mesh), "pv", 1, "merge")
+
+
+def test_mesh_reload_waits_for_painter(painter, tmp_path, monkeypatch):
+    """The reload finishes later, from Painter's event loop: only a reload that succeeded
+    is stamped."""
+    handler = SubstanceHandler()
+    new_project(painter, tmp_path)
+    pumped = []
+
+    def pump():
+        pumped.append(1)
+        painter.process_events()
+
+    monkeypatch.setattr(SubstanceHandler, "_pump_events", staticmethod(pump))
+    painter.reload_deferred = True
+    newer = tmp_path / "body_v002.fbx"
+    node = handler.ingest(str(newer), "pv-mesh", 2)
+    assert pumped and painter.open_project["mesh"] == str(newer)
+    assert [pv for pv, _n, _i in handler.iter_input_stamps()] == ["pv-mesh"]
+    painter.reload_status = ReloadStatus.ERROR
+    with pytest.raises(RuntimeError, match="could not reload the mesh: ReloadStatus.ERROR"):
+        handler.ingest(str(tmp_path / "body_v003.fbx"), "pv-mesh3", 3)
+    with pytest.raises(RuntimeError, match="could not reload the mesh"):
+        handler.replace_input(node, str(tmp_path / "body_v003.fbx"))
+    assert node.path == str(newer)
+    assert [pv for pv, _n, _i in handler.iter_input_stamps()] == ["pv-mesh"]
+    monkeypatch.setattr(SubstanceHandler, "_pump_events", staticmethod(lambda: None))
+    monkeypatch.setattr("tik_bridge.handlers.substance.RELOAD_TIMEOUT", 0.0)
+    with pytest.raises(RuntimeError, match="did not finish reloading"):
+        handler.reload_mesh(str(newer))
 
 
 def test_image_needs_a_project(painter, tmp_path):
@@ -424,6 +454,45 @@ def test_main_thread_carries_calls_to_the_invoker(monkeypatch):
     thread.start()
     thread.join(5)
     assert results == [7, "raised"]
+
+
+def test_requests_wait_for_a_mesh_reload_that_pumps_events(painter, tmp_path):
+    """The reload pumps Qt events until Painter reports; a hub request that arrives
+    meanwhile runs after the ingest, never nested inside it, and clicks are left out."""
+    import os
+    import threading
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from tik_bridge import qt
+
+    if not qt.available():
+        pytest.skip("no working PySide here")
+    app = qt.QtWidgets.QApplication.instance() or qt.QtWidgets.QApplication([])
+    handler = SubstanceHandler()
+    new_project(painter, tmp_path)
+    painter.reload_deferred = True
+    main = QtMainThread()
+    main.install()
+    order = []
+
+    def request():  # what the hub's state poll would read
+        order.append(("request", [pv for pv, _n, _i in handler.iter_input_stamps()]))
+
+    worker = threading.Thread(target=lambda: main.call(request))
+    worker.start()
+    time.sleep(0.2)  # the request is queued for the main thread
+
+    def finished():
+        order.append(("reloaded", None))
+        painter.process_events()
+
+    qt.QtCore.QTimer.singleShot(50, finished)
+    newer = tmp_path / "body_v002.fbx"
+    main.call(lambda: handler.ingest(str(newer), "pv-mesh", 2))  # a menu action
+    worker.join(5)
+    app.processEvents()
+    assert order == [("reloaded", None), ("request", ["pv-mesh"])]
 
 
 def test_install_writes_the_startup_module(tmp_path):

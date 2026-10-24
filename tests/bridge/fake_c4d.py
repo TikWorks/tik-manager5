@@ -22,6 +22,7 @@ SAVEDOCUMENTFLAGS_NONE, SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST = 0, 1
 COPYFLAGS_NONE = 0
 SCENEFILTER_OBJECTS, SCENEFILTER_MATERIALS, SCENEFILTER_MERGESCENE = 1, 2, 4
 SELECTION_NEW, SELECTION_ADD = 0, 1
+BIT_ACTIVE = 2
 GETACTIVEOBJECTFLAGS_NONE = 0
 PLUGINTYPE_SCENESAVER = 8
 MSG_RETRIEVEPRIVATEDATA = 1018
@@ -133,6 +134,40 @@ class BaseObject:
         return obj
 
 
+class BaseMaterial:
+    def __init__(self, name="Mat"):
+        self.name = name
+        self.bits = set()
+
+    def GetName(self):  # noqa: N802
+        return self.name
+
+    def SetBit(self, bit):  # noqa: N802
+        self.bits.add(bit)
+
+    def DelBit(self, bit):  # noqa: N802
+        self.bits.discard(bit)
+
+
+class BaseShader:
+    def __init__(self, main=None):
+        self.main = main
+
+    def GetMain(self):  # noqa: N802
+        return self.main
+
+
+class BaseTag:
+    def __init__(self, obj=None):
+        self.obj = obj
+
+    def GetObject(self):  # noqa: N802
+        return self.obj
+
+    def GetMain(self):  # noqa: N802
+        return self.obj
+
+
 class BaseDocument:
     def __init__(self):
         self.path, self.name = "", "Untitled 1"
@@ -143,6 +178,7 @@ class BaseDocument:
         self.render.data = {RDATA_XRES: 1280.0, RDATA_YRES: 720.0}
         self.objects = []
         self.active = []
+        self.materials = []
 
     def GetDocumentPath(self):  # noqa: N802
         return self.path
@@ -212,10 +248,30 @@ class BaseDocument:
         return list(self.active)
 
     def SetActiveObject(self, obj, mode):  # noqa: N802
+        if obj is not None and not isinstance(obj, BaseObject):
+            raise TypeError("argument 1 must be c4d.BaseObject")
         if mode == SELECTION_NEW:
             self.active = []
         if obj is not None:
             self.active.append(obj)
+
+    def InsertMaterial(self, mat):  # noqa: N802
+        self.materials.append(mat)
+
+    def GetMaterials(self):  # noqa: N802
+        return list(self.materials)
+
+    @property
+    def active_materials(self):
+        return [m for m in self.materials if BIT_ACTIVE in m.bits]
+
+    def SetActiveMaterial(self, mat, mode):  # noqa: N802
+        if not isinstance(mat, BaseMaterial):
+            raise TypeError("argument 1 must be c4d.BaseMaterial")
+        if mode == SELECTION_NEW:
+            for other in self.materials:
+                other.DelBit(BIT_ACTIVE)
+        mat.SetBit(BIT_ACTIVE)
 
     def GetClone(self, flags):  # noqa: N802
         clone = BaseDocument()
@@ -316,6 +372,7 @@ def install(monkeypatch, version=2025100):
         if name.isupper() or name.startswith(("O", "ID_", "ALEMBIC_")):
             setattr(c4d, name, value)
     c4d.BaseTime, c4d.BaseObject, c4d.BaseContainer = BaseTime, BaseObject, BaseContainer
+    c4d.BaseMaterial, c4d.BaseShader, c4d.BaseTag = BaseMaterial, BaseShader, BaseTag
     c4d.GetC4DVersion = lambda: version
     c4d.documents = Documents()
     c4d.events = []

@@ -8,15 +8,56 @@ and the server thread waits for the answer. 3ds Max's launcher keeps its own cop
 Most of them run PySide; Katana runs PyQt, so ``QtMainThread(("pyqt", "pyside"))`` tries
 PyQt first.
 
+A DCC call that has to pump Qt events while it runs (Substance Painter's asynchronous
+mesh reload) does so inside ``held()``: hub requests that arrive meanwhile wait until it
+ends instead of running nested inside the half-finished call. A request's own run holds
+too, so a request never runs inside another.
+
 Python 3.9 syntax.
 """
 
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
-__all__ = ["QtMainThread", "pyqt_core"]
+__all__ = ["QtMainThread", "held", "pyqt_core"]
+
+_depth = [0]  # how many held() blocks are open on the main thread
+_pending: List[tuple] = []  # requests that arrived while held, in order
+
+
+@contextmanager
+def held() -> Iterator[None]:
+    """On the main thread: hub requests that arrive while this is open (an event pump
+    inside a DCC call) are run after it closes, never nested inside it."""
+    _depth[0] += 1
+    try:
+        yield
+    finally:
+        _depth[0] -= 1
+        _drain()
+
+
+def _drain() -> None:
+    while _pending and not _depth[0]:
+        job = _pending.pop(0)
+        _depth[0] += 1
+        try:
+            _run_job(job)
+        finally:
+            _depth[0] -= 1
+
+
+def _run_job(job) -> None:
+    fn, box, done = job
+    try:
+        box["value"] = fn()
+    except BaseException as exc:  # handed back to the waiting thread
+        box["error"] = exc
+    finally:
+        done.set()
 
 
 class QtMainThread:
@@ -40,7 +81,10 @@ class QtMainThread:
                 continue  # no Qt: requests then run where they arrive
 
     def call(self, fn: Callable[[], Any]) -> Any:
-        if threading.current_thread() is threading.main_thread() or self.invoker is None:
+        if threading.current_thread() is threading.main_thread():
+            with held():  # a menu action: requests wait for it, as for a request's own run
+                return fn()
+        if self.invoker is None:
             return fn()
         box: dict = {}
         done = threading.Event()
@@ -80,12 +124,7 @@ def _make_invoker(binding: str = "pyside"):
             self.request.connect(self._run, queued)
 
         def _run(self, job) -> None:
-            fn, box, done = job
-            try:
-                box["value"] = fn()
-            except BaseException as exc:  # handed back to the waiting thread
-                box["error"] = exc
-            finally:
-                done.set()
+            _pending.append(job)
+            _drain()  # waits for the held() call that is pumping events, if any
 
     return Invoker()

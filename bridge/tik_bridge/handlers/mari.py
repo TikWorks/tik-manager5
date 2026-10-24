@@ -30,6 +30,7 @@ from __future__ import annotations
 import configparser
 import json
 import os
+import re
 from typing import Any, Dict, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler
@@ -353,11 +354,22 @@ class MariHandler(DccHandler):
         geo = self._geo(node) if node.kind == "geo" else None
         if geo is None:
             return False
-        version = os.path.splitext(os.path.basename(abs_path))[0]
-        if version not in list(geo.versionNames()):
-            geo.addVersion([os.fspath(abs_path)], version)
+        path = os.fspath(abs_path)
+        folder = os.path.basename(os.path.dirname(path))
+        version = os.path.splitext(os.path.basename(path))[0]
+        if folder:  # every publish version keeps the same file name in its own v<NNN>
+            version = "%s_%s" % (version, folder)
+        names = list(geo.versionNames())
+        if version not in names or not re.match(r"v\d+$", folder):
+            # a v<NNN> folder never changes, so its version is reused; anything else
+            # (a LIVE or PROMOTED folder) may hold new content under the same path
+            base, count = version, 2
+            while version in names:
+                version = "%s_%d" % (base, count)
+                count += 1
+            geo.addVersion([path], version)
         geo.setCurrentVersion(version)
-        node.path = os.fspath(abs_path)
+        node.path = path
         return True
 
     def create_project(self, mesh_path: str, frames: Optional[Mapping[str, Any]] = None):

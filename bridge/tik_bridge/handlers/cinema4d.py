@@ -84,6 +84,21 @@ def _walk(first) -> Iterator[Any]:
         node = node.GetNext()
 
 
+def _selectable(c4d, node) -> Any:
+    """The object or material ``node`` belongs to: itself, a tag's object, or the owner a
+    shader hangs under (``GetMain``); None when there is none."""
+    for _ in range(64):  # shaders nest; never loop forever
+        if node is None or isinstance(node, (c4d.BaseObject, c4d.BaseMaterial)):
+            return node
+        if isinstance(node, c4d.BaseTag):
+            node = node.GetObject()
+        elif hasattr(node, "GetMain"):
+            node = node.GetMain()
+        else:
+            return None
+    return None
+
+
 class Cinema4dHandler(DccHandler):
     """The active Cinema 4D document."""
 
@@ -342,11 +357,23 @@ class Cinema4dHandler(DccHandler):
         return out
 
     def select_nodes(self, nodes) -> None:
+        """Select objects and materials; a shader or a tag (an asset's owner) selects the
+        material or object it belongs to."""
         c4d = _c4d()
         doc = self.doc()
-        doc.SetActiveObject(None, c4d.SELECTION_NEW)
+        objects, materials = [], []
         for node in nodes:
-            doc.SetActiveObject(node, c4d.SELECTION_ADD)
+            node = _selectable(c4d, node)
+            picked = materials if isinstance(node, c4d.BaseMaterial) else objects
+            if node is not None and not any(node == other for other in picked):
+                picked.append(node)
+        doc.SetActiveObject(None, c4d.SELECTION_NEW)
+        for obj in objects:
+            doc.SetActiveObject(obj, c4d.SELECTION_ADD)
+        for material in doc.GetMaterials():  # no stale materials next to new objects
+            material.DelBit(c4d.BIT_ACTIVE)
+        for material in materials:
+            doc.SetActiveMaterial(material, c4d.SELECTION_ADD)
         c4d.EventAdd()
 
     def remove_input(self, node) -> None:
@@ -379,14 +406,20 @@ class Cinema4dHandler(DccHandler):
         """Merge ``path`` and gather what it added under a Null named after it."""
         c4d = _c4d()
         doc = self.doc()
-        before = set(id(o) for o in _walk(doc.GetFirstObject()))
+        # c4d hands out a new wrapper on every call, so the old top objects are kept
+        # (alive) and compared with ==, never by id()
+        before = []
+        node = doc.GetFirstObject()
+        while node is not None:
+            before.append(node)
+            node = node.GetNext()
         flags = c4d.SCENEFILTER_OBJECTS | c4d.SCENEFILTER_MATERIALS | c4d.SCENEFILTER_MERGESCENE
         if not c4d.documents.MergeDocument(doc, path, flags):
             raise RuntimeError("Cinema 4D could not merge %s" % path)
         added = []
         node = doc.GetFirstObject()
         while node is not None:
-            if id(node) not in before:
+            if not any(node == old for old in before):
                 added.append(node)
             node = node.GetNext()
         group = c4d.BaseObject(c4d.Onull)

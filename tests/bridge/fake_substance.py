@@ -22,10 +22,10 @@ class ExportStatus(enum.Enum):
     Error = 2
 
 
-class ReloadStatus(enum.Enum):
-    Success = 0
-    Cancelled = 1
-    Error = 2
+class ReloadStatus(enum.Enum):  # like Painter's ReloadMeshStatus
+    SUCCESS = 0
+    CANCELLED = 1
+    ERROR = 2
 
 
 class Settings:
@@ -59,11 +59,18 @@ class Painter:
         self.texture_sets = []
         self.exports = []
         self.resources = []
-        self.reload_status = ReloadStatus.Success
+        self.reload_status = ReloadStatus.SUCCESS
+        self.reload_deferred = False  # like Painter: the callback comes from a later event
+        self.pending = []
         self.export_status = ExportStatus.Success
         self.slots = {}
         self.log = []
         self.window = None
+
+    def process_events(self):
+        """Painter's event loop: a deferred reload finishes."""
+        while self.pending:
+            self.pending.pop(0)()
 
     # -- project ----------------------------------------------------------------------------
 
@@ -147,10 +154,18 @@ class Painter:
 
         def reload_mesh(path, settings, callback):
             project = need()
-            if state.reload_status is ReloadStatus.Success:
-                project["mesh"], project["modified"] = path, True
-                project["reload_settings"] = settings.values
-            callback(state.reload_status)
+            status = state.reload_status
+
+            def finish():
+                if status is ReloadStatus.SUCCESS:
+                    project["mesh"], project["modified"] = path, True
+                    project["reload_settings"] = settings.values
+                callback(status)
+
+            if state.reload_deferred:
+                state.pending.append(finish)
+            else:
+                finish()
 
         class Metadata:
             def __init__(self, name):

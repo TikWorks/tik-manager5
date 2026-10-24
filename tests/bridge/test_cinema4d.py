@@ -164,6 +164,50 @@ def test_ingest_stamps_and_inventory(c4d, doc, tmp_path):
     assert [pv for pv, _n, _o in handler.iter_input_stamps()] == ["pv-chair"]
 
 
+class Wrapper:
+    """Like a real c4d object: a new wrapper on every lookup, equal by what it wraps."""
+
+    def __init__(self, obj):
+        self.obj = obj
+
+    def __getattr__(self, name):
+        return getattr(self.obj, name)
+
+    def __eq__(self, other):
+        return self.obj is getattr(other, "obj", other)
+
+    def __hash__(self):
+        return id(self.obj)
+
+
+def test_merge_keeps_the_artists_objects_where_they_are(c4d, doc, tmp_path, monkeypatch):
+    alive = []  # every wrapper is kept, so no two of them share an id()
+
+    def wrap(found):
+        if found is None:
+            return None
+        alive.append(Wrapper(found))
+        return alive[-1]
+
+    first, after, down = (
+        fake_c4d.BaseDocument.GetFirstObject,
+        fake_c4d.BaseObject.GetNext,
+        fake_c4d.BaseObject.GetDown,
+    )
+    monkeypatch.setattr(fake_c4d.BaseDocument, "GetFirstObject", lambda d: wrap(first(d)))
+    monkeypatch.setattr(fake_c4d.BaseObject, "GetNext", lambda o: wrap(after(o)))
+    monkeypatch.setattr(fake_c4d.BaseObject, "GetDown", lambda o: wrap(down(o)))
+    cubes = [fake_c4d.BaseObject(name=n) for n in ("Artist_Cube", "Artist_Sphere")]
+    for cube in cubes:
+        doc.InsertObject(cube)
+    fbx = tmp_path / "prop.fbx"
+    fbx.write_text("fbx")
+    group = Cinema4dHandler().ingest(str(fbx), "pv-prop", 4)
+    assert [k.GetName() for k in group.kids] == ["prop.fbx_mesh"]
+    assert [o.GetName() for o in doc.objects] == ["prop", "Artist_Sphere", "Artist_Cube"]
+    assert all(cube.parent is None for cube in cubes)
+
+
 def test_stamps_are_saved_in_the_document(c4d, tmp_path):
     handler = Cinema4dHandler()
     abc = tmp_path / "chair.abc"
@@ -290,6 +334,29 @@ def test_missing_assets(registry, c4d, doc, tmp_path):
     assert result.message == "1 asset is missing: gone.exr"
     result.select()
     assert doc.active == [owner]
+
+    material = fake_c4d.BaseMaterial("rock")  # a bitmap shader's file is missing
+    doc.InsertMaterial(material)
+    tag = fake_c4d.BaseTag(owner)
+    c4d.documents.assets[:] = [
+        {
+            "filename": str(tmp_path / "rock.png"),
+            "exists": False,
+            "owner": fake_c4d.BaseShader(fake_c4d.BaseShader(material)),
+        },
+        {"filename": str(tmp_path / "moss.png"), "exists": False, "owner": material},
+        {"filename": str(tmp_path / "decal.png"), "exists": False, "owner": tag},
+        {"filename": str(tmp_path / "lost.png"), "exists": False, "owner": object()},
+    ]
+    result = validator.run(context)
+    result.select()
+    assert doc.active == [owner] and doc.active_materials == [material]
+
+    c4d.documents.assets[:] = [  # only an object's asset: the material is let go
+        {"filename": str(tmp_path / "gone.exr"), "exists": False, "owner": owner},
+    ]
+    validator.run(context).select()
+    assert doc.active == [owner] and doc.active_materials == []
 
 
 def test_ingestors(registry, c4d, tmp_path):
