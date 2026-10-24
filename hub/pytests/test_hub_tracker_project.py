@@ -130,6 +130,38 @@ def test_a_list_from_another_tracker_or_address_cannot_be_used(qtbot, window, ki
     assert browser.chosen["project"]["id"] == kitsu.project["id"]
 
 
+def test_closing_the_browser_skips_pictures_not_fetched_yet(qtbot, tmp_path):
+    """Pictures queued on a shared pool make no call once the browser closes, so the
+    project open that follows does not wait behind them."""
+    from tik_manager5_hub.workers import Background
+
+    gate, calls = threading.Event(), []
+
+    class Pictures:
+        def raw(self, method, **params):
+            calls.append(params["project_id"])
+            gate.wait(10)
+            return {"data": None}
+
+    background = Background(workers=1)
+    try:
+        browser = TrackerProjectBrowser(
+            Pictures(), "kitsu", "https://k", background=background, cache_dir=tmp_path / "c"
+        )
+        qtbot.addWidget(browser)
+        browser.set_projects(
+            [{"id": f"p{i}", "name": f"Show {i}", "thumbnail": True} for i in range(20)]
+        )
+        qtbot.waitUntil(lambda: len(calls) == 1, timeout=5000)
+        browser.reject()
+        gate.set()
+        qtbot.waitUntil(lambda: not background.busy(), timeout=5000)
+        assert calls == ["p0"]  # only the fetch already running when it closed
+    finally:
+        gate.set()
+        background.shutdown()
+
+
 def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     browser = _browser(qtbot, window, kitsu, tmp_path)
     browser.load()

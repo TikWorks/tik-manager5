@@ -4,6 +4,8 @@ its preview and problems list."""
 from __future__ import annotations
 
 import shutil
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -144,7 +146,9 @@ def test_import_previews_problems_then_imports(qtbot, window, messy, monkeypatch
     assert dialog.ok_button.isEnabled()
 
     def run(d):
+        assert d.background is window.background  # the preview runs off the UI thread
         d.run_preview()
+        assert d.wait_preview()
         d.start_import()
         assert d.wait()
         return QDialog.DialogCode.Accepted
@@ -160,8 +164,8 @@ def test_import_previews_problems_then_imports(qtbot, window, messy, monkeypatch
 def _with_folder(folder):
     original = ImportTM4Dialog.__init__
 
-    def init(self, api, folder_=None, parent=None):
-        original(self, api, str(folder), parent)
+    def init(self, api, folder_=None, parent=None, **kwargs):
+        original(self, api, str(folder), parent, **kwargs)
 
     return init
 
@@ -205,6 +209,39 @@ def test_import_gives_up_polling_and_can_be_tried_again(qtbot, window, messy, fa
     assert not dialog._timer.isActive()
     assert "stopped answering" in dialog.problem.text()
     assert dialog.folder.isEnabled() and dialog.preview_button.isEnabled()
+
+
+def test_import_preview_runs_off_the_ui_thread(qtbot, window, messy, tmp_path):
+    """The preview reads the whole TM4 project: with the window's workers the dialog
+    stays responsive meanwhile, and an answer for a folder no longer shown is dropped."""
+    gate = threading.Event()
+
+    class Slow:
+        def raw(self, method, **params):
+            gate.wait(10)
+            return window.api.raw(method, **params)
+
+    dialog = ImportTM4Dialog(Slow(), str(messy), parent=window, background=window.background)
+    qtbot.addWidget(dialog)
+    started = time.monotonic()
+    assert not dialog.run_preview()
+    assert time.monotonic() - started < 2
+    assert dialog.previewing and dialog.summary.text() == "Reading the TM4 project..."
+    assert not dialog.ok_button.isEnabled() and not dialog.preview_button.isEnabled()
+    gate.set()
+    assert dialog.wait_preview()
+    assert dialog.summary.text().startswith("“messy_show” will be imported with")
+    assert dialog.tiles.count() >= 4
+    assert dialog.ok_button.isEnabled() and dialog.preview_button.isEnabled()
+
+    gate.clear()
+    dialog.run_preview()
+    dialog.folder.setText(str(tmp_path))  # changed while the old preview runs
+    assert dialog.summary.text() == ""
+    gate.set()
+    qtbot.waitUntil(lambda: not window.background.busy(), timeout=10000)
+    assert dialog.preview_result is None
+    assert not dialog.ok_button.isEnabled() and dialog.preview_button.isEnabled()
 
 
 def test_import_refuses_a_folder_that_is_not_tm4(qtbot, window, tmp_path):

@@ -557,7 +557,7 @@ class MainWindow(
         """Preview a Tik Manager 4 project, import it, then open it."""
         from tik_manager5_hub.views.new_project import ImportTM4Dialog
 
-        dialog = ImportTM4Dialog(self.api, parent=self)
+        dialog = ImportTM4Dialog(self.api, parent=self, background=self.background)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.imported:
             self.open_project(dialog.project_root)
             self.set_status(dialog.summary_text())

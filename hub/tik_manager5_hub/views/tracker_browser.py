@@ -366,6 +366,10 @@ class TrackerProjectBrowser(QDialog):
             cached = _cache_file(folder, tracker, url, pid)
 
             def fetch(pid=pid, cached=cached) -> bytes | None:
+                if token != self._token:
+                    # The dialog closed or the list changed: the picture would land nowhere,
+                    # so a queued fetch leaves the (often shared) workers free at once.
+                    return None
                 if cached.is_file():
                     return cached.read_bytes()
                 answer = self.api.raw("tracker.thumbnail", tracker=tracker, url=url, project_id=pid)

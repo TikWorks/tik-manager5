@@ -12,8 +12,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QFileDialog,
@@ -621,9 +622,14 @@ class ImportTM4Dialog(_Dialog):
     #: Polls in a row that may fail (a slow read, a busy sidecar) before giving up.
     POLL_RETRIES = 10
 
-    def __init__(self, api, folder: str = "", parent=None):
+    def __init__(self, api, folder: str = "", parent=None, background=None):
         super().__init__(parent, "Import TM4 Project", "Import")
         self.api = api
+        # The preview reads the whole TM4 project, so with a ``Background`` it runs off the
+        # UI thread; ``_preview_token`` drops an answer for an older folder or preview.
+        self.background = background
+        self._preview_token = 0
+        self.previewing = False
         self.preview_result: dict[str, Any] | None = None
         self.imported: dict[str, Any] | None = None
         self.project_root = ""
@@ -692,9 +698,17 @@ class ImportTM4Dialog(_Dialog):
             self.run_preview()
 
     def _folder_changed(self, *_args) -> None:
+        self._preview_token += 1  # a preview of the old folder lands nowhere
+        if self.previewing:
+            self.summary.setText("")  # nothing is reading any more
+        self.previewing = False
         self.preview_result = None
         self.ok_button.setEnabled(False)
         self.preview_button.setEnabled(bool(self.folder.text().strip()))
+
+    def done(self, result: int) -> None:  # noqa: A003 - QDialog's name
+        self._preview_token += 1  # a preview still running lands nowhere
+        super().done(result)
 
     def _clear(self) -> None:
         for layout in (self.tiles, self.problem_rows):
@@ -714,15 +728,61 @@ class ImportTM4Dialog(_Dialog):
         self.problems.setVisible(False)
 
     def run_preview(self) -> bool:
-        """``tm4.preview``: what an import would bring over. True when it can import."""
+        """``tm4.preview``: what an import would bring over. True when it can import.
+
+        With a ``Background`` the preview runs off the UI thread and this returns False at
+        once; the answer fills the dialog when it comes (``wait_preview`` waits for it)."""
         self._clear()
         self.show_problem("")
-        try:
-            result = self.api.raw("tm4.preview", tm4_path=self.folder.text().strip())
-        except HubError as exc:
-            self.show_problem(exc.message)
-            self.ok_button.setEnabled(False)
-            return False
+        self._preview_token += 1
+        token, path = self._preview_token, self.folder.text().strip()
+        if self.background is None:
+            try:
+                result = self.api.raw("tm4.preview", tm4_path=path)
+            except HubError as exc:
+                return self._preview_failed(exc)
+            return self._show_preview(result)
+
+        def answered(result):
+            if token == self._preview_token:
+                self._preview_finished()
+                self._show_preview(result)
+
+        def refused(exc):
+            if token == self._preview_token:
+                self._preview_finished()
+                self._preview_failed(exc)
+
+        self.previewing = True
+        self.ok_button.setEnabled(False)
+        self.preview_button.setEnabled(False)
+        self.summary.setText("Reading the TM4 project...")
+        self.background.run(lambda: self.api.raw("tm4.preview", tm4_path=path), answered, refused)
+        return False
+
+    def _preview_finished(self) -> None:
+        self.previewing = False
+        self.summary.setText("")
+        self.preview_button.setEnabled(bool(self.folder.text().strip()))
+
+    def _preview_failed(self, exc: BaseException) -> bool:
+        self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
+        self.ok_button.setEnabled(False)
+        return False
+
+    def wait_preview(self, timeout_s: float = 60.0) -> bool:
+        """Process events until a background preview has answered (tests and scripts).
+        True when the folder can be imported."""
+        import time
+
+        app = QApplication.instance()
+        end = time.monotonic() + timeout_s
+        while self.previewing and time.monotonic() < end:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            time.sleep(0.005)
+        return bool(self.preview_result and self.preview_result.get("can_import"))
+
+    def _show_preview(self, result: dict[str, Any]) -> bool:
         self.preview_result = result
         to_create = result.get("to_create") or {}
         found = result.get("found") or {}
