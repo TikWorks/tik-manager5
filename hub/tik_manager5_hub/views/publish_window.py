@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -243,10 +244,22 @@ class PublishWindow(QDialog):
         self.checks = {c["plugin"]: dict(c) for c in plan.get("validations") or []}
         self._fill_checks()
         self._fill_trackers(plan.get("trackers") or [])
+        # Read again after a failed publish: the extracts turned off and the values set for
+        # this publish stay, as the notes, the reasons and the tracker choice do.
+        self._keep_extract_values()
+        unchecked = {
+            self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole)
+            for row in range(self.extracts.rowCount())
+            if not self.extracts.cellWidget(row, 0).findChild(QCheckBox).isChecked()
+        }
+        kept = self._extract_values
+        self._shown_extract = None  # clearing the rows must not save the form again
         self.extracts.setRowCount(0)
-        self._extract_values = {}
-        for extract in plan.get("extracts") or []:
-            self._add_extract(extract)
+        extracts = plan.get("extracts") or []
+        planned = {e["plugin"] for e in extracts}
+        self._extract_values = {k: v for k, v in kept.items() if k in planned}
+        for extract in extracts:
+            self._add_extract(extract, checked=extract["plugin"] not in unchecked)
         if self.extracts.rowCount():
             self.extracts.selectRow(0)
         self._update_buttons()
@@ -413,23 +426,24 @@ class PublishWindow(QDialog):
         self.status.setText("Publishing...")
 
         def started(answer: dict[str, Any]) -> None:
-            self._set_busy(True)
             self._timer.start()
+            self._set_busy(True)
 
         self._call("dcc.publish_start", started, **options)
 
     def _poll(self) -> None:
         try:
             state = self.api.call("dcc.publish_progress", since=len(self.events))
-        except HubError as exc:
+            for event in state.get("events") or []:
+                self.events.append(event)
+                self._show_event(event)
+            ended = not state.get("running") and state.get("result") is not None
+        except Exception as exc:  # noqa: BLE001 - a bad answer must not keep polling forever
             self._timer.stop()
             self._set_busy(False)
-            self.show_problem(exc.message)
+            self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
             return
-        for event in state.get("events") or []:
-            self.events.append(event)
-            self._show_event(event)
-        if not state.get("running") and state.get("result") is not None:
+        if ended:
             self._timer.stop()
             self._set_busy(False)
             self._finished(state["result"])
@@ -551,11 +565,11 @@ class PublishWindow(QDialog):
             self.checks[plugin]["state"] = state
             self._fill_checks()
 
-    def _add_extract(self, extract: dict[str, Any]) -> None:
+    def _add_extract(self, extract: dict[str, Any], checked: bool = True) -> None:
         row = self.extracts.rowCount()
         self.extracts.insertRow(row)
         box = QCheckBox(extract["label"])
-        box.setChecked(True)
+        box.setChecked(checked or not extract.get("optional"))  # a required one is always on
         box.setEnabled(bool(extract.get("optional")))
         box.setToolTip(
             (extract.get("description") or "")
@@ -614,9 +628,28 @@ class PublishWindow(QDialog):
         shortest = max(1, int(getattr(self, "notes_min", 0) or 0))  # TM5-158
         self.publish_button.setEnabled(ready and len(self.notes.toPlainText().strip()) >= shortest)
 
+    def reject(self) -> None:
+        """Close, Esc and the window's X ask first while a publish runs in the DCC: closing
+        stops the polling, and the hub would never hear how the publish ended."""
+        if self._timer.isActive() and not _close_while_publishing(self):
+            return
+        super().reject()
+
     def done(self, code: int) -> None:  # noqa: D401 - Qt's name
         self._timer.stop()
         super().done(code)
+
+
+def _close_while_publishing(parent: QWidget) -> bool:
+    """Ask before closing on a publish still running in the DCC; True to close anyway."""
+    answer = QMessageBox.question(
+        parent,
+        "Close while publishing?",
+        "The publish is still running in the DCC. Close anyway? The hub will not show how it ends.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return answer == QMessageBox.StandardButton.Yes
 
 
 def _with_defaults(schema: dict[str, Any], values: dict[str, Any]) -> None:

@@ -740,7 +740,7 @@ class MainWindow(
         self.start_page.set_recent(self.settings.recent_projects)
         name = (projects[0].get("body") or {}).get("name") if projects else None
         self._project_name = name or os.path.basename(os.path.normpath(root))
-        self.tree_panel.nodes = {}
+        self.tree_panel.reset()  # the last project's open nodes say nothing here
         self.load_display_ratio(opened.get("settings"))
         self._update_project_ui()
         self.reset_local_work()  # before the tree, whose nodes read the new overview

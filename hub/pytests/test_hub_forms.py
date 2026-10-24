@@ -162,6 +162,25 @@ def test_plugin_options_follow_their_rules(qtbot):
     assert form.values()["tags"] == {"a": "1", "b": "2"}
 
 
+def test_an_infinite_number_keeps_the_default(qtbot):
+    form = _SettingsForm()
+    qtbot.addWidget(form)
+    plugin = {
+        "label": "Alembic",
+        "settings": {
+            "step": {"type": "int", "default": 1},
+            "size": {"type": "vectorInt", "default": [1, 1]},
+        },
+    }
+    form.show_plugin(plugin, None, {})
+    fields = {path[-1]: widget for path, (widget, _spec) in form.editors.items()}
+    fields["step"].setText("1e999")
+    fields["size"].setText("1, inf")
+    assert form.values() == {}  # no OverflowError: the defaults stay
+    assert form.problems() == ["step: 1e999 is not allowed", "size: 1, inf is not allowed"]
+    form.update_visibility()
+
+
 def test_metadata_definitions_take_a_range(qtbot, opened):
     dialog = _dialog(qtbot, opened, "project/metadata")
     page = dialog.pages["project/metadata"]

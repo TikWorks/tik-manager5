@@ -305,3 +305,22 @@ def test_closing_the_project_forgets_its_local_work(local):
     assert not window._local_enabled()
     window.send_versions(None)
     assert window.status_text.text() == "Nothing to send."
+
+
+def test_a_row_refresh_keeps_where_the_file_is(qtbot):
+    from tik_manager5_hub.views.works_panel import WorksPanel
+
+    panel = WorksPanel()
+    qtbot.addWidget(panel)
+    version = {
+        "id": "v1",
+        "kind": "work_version",
+        "number": 1,
+        "badge_tip": "Not sent",
+        "tooltip": "Only on ws12. 2 requests to send it.",
+    }
+    panel.set_versions([version])
+    assert "Only on ws12" in panel.versions.item(0).toolTip()
+    panel.update_rows(panel.versions, lambda v: {**v, "open_by_names": ["anil"]})
+    tip = panel.versions.item(0).toolTip()
+    assert "Only on ws12" in tip and "Not sent" in tip

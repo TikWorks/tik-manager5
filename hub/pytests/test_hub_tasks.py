@@ -140,6 +140,8 @@ def test_my_tasks_lists_mine_by_status_and_comes_back_to_the_structure(window, p
     assert panel.mine and not panel.buttons_row.isVisible()
     headings = [panel.tree.topLevelItem(i).text(0) for i in range(panel.tree.topLevelItemCount())]
     assert headings == ["In progress", "Not started"]
+    heading = panel.tree.topLevelItem(0).data(0, panel_role())
+    assert panel.build_menu(heading).isEmpty()  # a heading is no node: no Edit or Delete
     assert set(panel._items) == {model["id"], anim["id"]}
     assert panel._items[model["id"]].data(0, panel_role())["mine_path"] == "Assets › Hero"
     panel.select(model["id"])

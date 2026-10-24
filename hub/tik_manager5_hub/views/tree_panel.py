@@ -395,6 +395,16 @@ class TreePanel(QFrame):
     def root_node(self) -> dict[str, Any] | None:
         return next((n for n in self.nodes.values() if n["kind"] == "project"), None)
 
+    def reset(self) -> None:
+        """Forget the shown project's items and open nodes: another project is opening, and
+        its first fill restores its own saved layout (TM5-161)."""
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        self.tree.blockSignals(False)
+        self._items = {}
+        self._all_expanded = None
+        self.nodes = {}
+
     def set_nodes(self, nodes: list[dict[str, Any]], select: str | None = None) -> None:
         """Show ``nodes`` (``project.tree``), keeping expansion and the selection."""
         if self._all_expanded is not None:
@@ -765,6 +775,8 @@ class TreePanel(QFrame):
     def _context_menu(self, pos) -> None:
         item = self.tree.itemAt(pos)
         node = item.data(0, NODE_ROLE) if item else None
+        if node is not None and node.get("kind") == "group":
+            return  # a My tasks heading has no menu
         if item is not None and not item.isSelected():
             self.tree.setCurrentItem(item)
         elif item is None:
@@ -817,6 +829,8 @@ class TreePanel(QFrame):
         """The right-click menu for ``node``, or for the empty space under the tree."""
         menu = QMenu(self)
         kind = node["kind"] if node else None
+        if kind == "group":
+            return menu  # a My tasks heading: nothing to act on
         if node is not None and node.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict.emit(node))
             menu.addSeparator()

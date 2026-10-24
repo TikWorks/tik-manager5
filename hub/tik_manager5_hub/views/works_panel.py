@@ -279,6 +279,11 @@ def _tip(row: dict[str, Any]) -> str:
     return "\n".join(t for t in (reason, row.get("badge_tip") or "") if t)
 
 
+def _row_tip(row: dict[str, Any]) -> str:
+    """_tip, then where its file is (local work) in a sentence."""
+    return "\n".join(s for s in (_tip(row), str(row.get("tooltip") or "")) if s)
+
+
 def _list(delegate) -> QListWidget:
     view = QListWidget()
     view.setItemDelegate(delegate)
@@ -719,10 +724,7 @@ class WorksPanel(QFrame):
         for version in versions:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, version)
-            # What each badge means, then where its file is (local work) in a sentence.
-            item.setToolTip(
-                "\n".join(s for s in (_tip(version), str(version.get("tooltip") or "")) if s)
-            )
+            item.setToolTip(_row_tip(version))
             self.versions.addItem(item)
             if version["id"] == current:
                 chosen = item
@@ -782,7 +784,7 @@ class WorksPanel(QFrame):
             new = change(old)
             if new is not old and new != old:
                 item.setData(ITEM_ROLE, new)
-                item.setToolTip(_tip(new))
+                item.setToolTip(_row_tip(new))
 
     def selected_work(self) -> dict[str, Any] | None:
         item = self.works.currentItem()
