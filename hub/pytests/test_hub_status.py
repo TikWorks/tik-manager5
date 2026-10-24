@@ -13,7 +13,7 @@ from tik_manager5_hub.status import (
     badge,
     person_chip,
     relay_chip,
-    studio_chip,
+    studio_status_chip,
     tracker_tone,
 )
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
@@ -42,17 +42,12 @@ def test_every_badge_has_one_tone_and_every_tone_one_meaning():
 
 
 def test_chip_words_and_tones():
-    assert studio_chip(None)[:2] == ("No studio", "muted")
-    assert studio_chip({"folder": "/s/Acme", "exists": True})[:2] == ("Studio Acme", "info")
-    assert studio_chip({"folder": "/s/Acme", "exists": False})[1] == "danger"
-    fresh = studio_chip({"folder": "/s/Acme", "exists": False, "reachable": True})
-    assert fresh[:2] == ("Studio Acme", "info") and "No studio settings" in fresh[2]
-    unbound = studio_chip({"folder": "/s/Acme", "exists": True}, {"state": "unbound"})
-    assert unbound[:2] == ("Acme: unbound", "warning")
-    foreign = studio_chip(
-        {"folder": "/s/Acme", "exists": True}, {"state": "foreign", "owner": "Other Co"}
-    )
-    assert foreign[:2] == ("Belongs to Other Co", "danger")
+    assert studio_status_chip(None)[:2] == ("No studio", "muted")
+    online = {"name": "Acme", "short_uid": "3f9a1c", "exists": True, "reachable": True}
+    assert studio_status_chip({**online, "writable": True})[:2] == ("Acme · 3f9a1c", "info")
+    assert studio_status_chip({**online, "reachable": False})[1] == "danger"
+    locked = studio_status_chip({**online, "choice": {"locked": True}})
+    assert locked[:2] == ("Acme · 3f9a1c · not found", "danger")
     assert relay_chip(None)[:2] == ("No relay", "muted")
     assert relay_chip({"state": "connected", "url": "http://r:8765", "message": "ok"})[1] == "live"
     assert relay_chip({"state": "unreachable", "message": "down"})[:2] == (

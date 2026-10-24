@@ -33,7 +33,6 @@ __all__ = [
     "person_chip",
     "project_chip",
     "relay_chip",
-    "studio_chip",
     "studio_status_chip",
     "whoami_chip",
     "tone_colors",
@@ -159,45 +158,6 @@ def badges_tooltip(keys: list[str]) -> str:
 def project_chip(name: str, root: str) -> tuple[str, str, str]:
     tip = f"{root}\nClick to copy the path, show the folder or open the project's settings"
     return (name or "No project", "info" if root else "muted", tip)
-
-
-def studio_chip(where: dict[str, Any] | None, binding: dict[str, Any] | None = None):
-    """The studio the project's settings come from. ``where`` is ``settings.get``'s
-    ``where.studio`` (``{folder, exists}`` or None) plus ``reachable``, whether the folder
-    is there (``exists`` only says whether its settings store is). ``binding`` is the
-    project's studio lock when the engine reports one: ``{state: bound | unbound |
-    foreign, name?, owner?}``."""
-    import os
-
-    folder = str((where or {}).get("folder") or "")
-    name = str((binding or {}).get("name") or os.path.basename(folder.rstrip("/\\")) or "")
-    state = str((binding or {}).get("state") or "")
-    if state == "foreign":
-        owner = (binding or {}).get("owner") or "another studio"
-        return (
-            f"Belongs to {owner}",
-            "danger",
-            f"This project is bound to {owner}, not to {name or 'this studio'}: it opens "
-            "read-only here.",
-        )
-    if state == "unbound":
-        return (
-            f"{name or 'Studio'}: unbound",
-            "warning",
-            "The project is not bound to a studio yet; any studio's settings apply.",
-        )
-    if not folder:
-        return ("No studio", "muted", "No studio folder: set one in Settings > User > General.")
-    reachable = (where or {}).get("reachable", (where or {}).get("exists"))
-    if not reachable:
-        return (
-            f"{name}: not reachable",
-            "danger",
-            f"The studio folder {folder} cannot be reached; its settings fall back to defaults.",
-        )
-    if not (where or {}).get("exists"):
-        return (f"Studio {name}", "info", f"{folder}\nNo studio settings saved there yet.")
-    return (f"Studio {name}", "info", f"Studio settings come from {folder}")
 
 
 def tracker_tone(status: dict[str, Any] | None) -> str:
