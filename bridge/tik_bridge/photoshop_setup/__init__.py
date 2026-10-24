@@ -115,6 +115,14 @@ def _vbs_text(command: Sequence[str]) -> str:
     )
 
 
+def _write_vbs(path: str, command: Sequence[str]) -> None:
+    """Write :func:`_vbs_text` to ``path`` as UTF-16 with a BOM. Windows Script Host reads
+    a ``.vbs`` in the ANSI code page or as UTF-16, never as UTF-8, so a non-ASCII Python or
+    bridge path (a user folder with an accent) would otherwise start nothing."""
+    with open(path, "w", encoding="utf-16", newline="") as handle:
+        handle.write(_vbs_text(command))
+
+
 def _write_mac_app(folder: str, command: Sequence[str]) -> str:
     app = os.path.join(folder, MAC_LAUNCHER)
     macos = os.path.join(app, "Contents", "MacOS")
@@ -166,8 +174,7 @@ def install(
     command = launcher_command(_host_python(python, windows), paths)
     if windows:
         launcher = os.path.join(folder, WINDOWS_LAUNCHER)
-        with open(launcher, "w", encoding="utf-8") as handle:
-            handle.write(_vbs_text(command))
+        _write_vbs(launcher, command)
     else:
         launcher = _write_mac_app(folder, command)
     link = link_file or photoshop_link.link_path()

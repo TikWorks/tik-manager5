@@ -181,9 +181,9 @@ def test_install_writes_the_launcher(tmp_path, platform):
     launcher, config = paths
     assert json.loads(Path(config).read_text()) == {"launcher": launcher}
     if platform == "win32":
-        assert (
-            launcher.endswith(".vbs") and "affinity_setup import host" in Path(launcher).read_text()
-        )
+        assert launcher.endswith(".vbs") and "affinity_setup import host" in Path(
+            launcher
+        ).read_text(encoding="utf-16")
     elif platform == "darwin":
         script = Path(launcher) / "Contents" / "MacOS" / "tik_affinity"
         assert "host.main(sys.argv[1:])" in script.read_text()
@@ -198,11 +198,23 @@ def test_install_writes_the_launcher(tmp_path, platform):
 def test_an_apostrophe_in_a_path_keeps_the_windows_launcher_valid(tmp_path):
     bridge = r"C:\Users\O'Brien\tik\bridge"
     launcher, _config = affinity_setup.install(str(tmp_path), bridge, "/engine", "py", "win32")
-    text = Path(launcher).read_text()
+    text = Path(launcher).read_text(encoding="utf-16")
     code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]  # the VBS keeps no double quote
     tree = ast.parse(code, feature_version=(3, 9))
     assign = next(n for n in tree.body if isinstance(n, ast.Assign))
     assert ast.literal_eval(assign.value) == ["C:/Users/O'Brien/tik/bridge", "/engine"]
+
+
+def test_a_non_ascii_path_keeps_the_windows_launcher_valid(tmp_path):
+    # Windows Script Host reads a .vbs as ANSI or UTF-16, never UTF-8.
+    python = "C:/Users/J\u00fcrgen/AppData/Local/Programs/Python/Python311/pythonw.exe"
+    launcher, _config = affinity_setup.install(
+        str(tmp_path), "C:/Users/Jos\u00e9/tik/bridge", "/engine", python, "win32"
+    )
+    raw = Path(launcher).read_bytes()
+    assert raw.startswith(b"\xff\xfe")
+    text = raw.decode("utf-16")
+    assert '""' + python + '""' in text and "Jos\u00e9" in text and "\r\r\n" not in text
 
 
 def test_detect_and_install_affinity(tmp_path):

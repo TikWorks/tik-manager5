@@ -20,6 +20,7 @@ module imports anywhere.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -27,12 +28,40 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from tik_bridge.handlers.base import DccHandler, FrameRanges
 
-__all__ = ["IMAGE_EXTENSIONS", "KritaHandler", "STAMP_ANNOTATION", "all_nodes", "merged_svg"]
+__all__ = [
+    "IMAGE_EXTENSIONS",
+    "KritaHandler",
+    "STAMP_ANNOTATION",
+    "all_nodes",
+    "merged_svg",
+    "opening_own_document",
+]
 
 #: The annotation the input stamps are kept in.
 STAMP_ANNOTATION = "tik_inputs"
 #: Images Krita reads, for the Image ingest.
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".exr", ".webp", ".bmp")
+
+
+#: How deep the handler is in opening or closing a document of its own (an Import's
+#: source, a Source extract's copy). Krita's notifier reports those as imageCreated and
+#: imageClosed, but the open document stays the same one.
+_OWN = {"depth": 0}
+
+
+@contextlib.contextmanager
+def _own_document():
+    _OWN["depth"] += 1
+    try:
+        yield
+    finally:
+        _OWN["depth"] -= 1
+
+
+def opening_own_document() -> bool:
+    """True while the handler opens or closes a document of its own, so the extension
+    keeps the held ingests (TM5-175)."""
+    return _OWN["depth"] > 0
 
 
 def _krita():
@@ -140,13 +169,14 @@ class KritaHandler(DccHandler):
     def save_copy(self, abs_path: str) -> str:
         """Write the document to ``abs_path`` and keep the open one's name (the Source
         extract). TM4 saved over the open document's name."""
-        copy = self._document().clone()
-        copy.setBatchmode(True)
-        try:
-            if not copy.saveAs(abs_path):
-                raise RuntimeError("Krita could not write %s" % abs_path)
-        finally:
-            copy.close()
+        with _own_document():
+            copy = self._document().clone()
+            copy.setBatchmode(True)
+            try:
+                if not copy.saveAs(abs_path):
+                    raise RuntimeError("Krita could not write %s" % abs_path)
+            finally:
+                copy.close()
         return abs_path
 
     def open(self, path, force: bool = True) -> None:
@@ -350,16 +380,17 @@ class KritaHandler(DccHandler):
 
     def _paint_layer_from(self, doc, abs_path: str, name: str):
         """A paint layer with ``abs_path``'s pixels, in ``doc``'s color space."""
-        source = app().openDocument(os.fspath(abs_path))
-        if source is None:
-            raise RuntimeError("Krita could not read %s" % os.path.basename(abs_path))
-        try:
-            source.setBatchmode(True)
-            source.setColorSpace(doc.colorModel(), doc.colorDepth(), doc.colorProfile())
-            source.refreshProjection()
-            width, height = source.width(), source.height()
-            node = doc.createNode(name, "paintlayer")
-            node.setPixelData(source.pixelData(0, 0, width, height), 0, 0, width, height)
-        finally:
-            source.close()
+        with _own_document():
+            source = app().openDocument(os.fspath(abs_path))
+            if source is None:
+                raise RuntimeError("Krita could not read %s" % os.path.basename(abs_path))
+            try:
+                source.setBatchmode(True)
+                source.setColorSpace(doc.colorModel(), doc.colorDepth(), doc.colorProfile())
+                source.refreshProjection()
+                width, height = source.width(), source.height()
+                node = doc.createNode(name, "paintlayer")
+                node.setPixelData(source.pixelData(0, 0, width, height), 0, 0, width, height)
+            finally:
+                source.close()
         return node

@@ -601,7 +601,7 @@ def test_install_writes_the_panel_and_its_launcher(tmp_path, platform):
     with zipfile.ZipFile(ccx) as archive:
         assert {"manifest.json", "index.html", "index.js", "tik.json"} <= set(archive.namelist())
     if platform == "win32":
-        text = launcher.read_text()
+        text = launcher.read_text(encoding="utf-16")
         assert text.startswith("' Tik Manager 5") and ", 0, False" in text
         assert '""' + python + '""' in text
     else:
@@ -624,10 +624,25 @@ def test_an_apostrophe_in_a_path_keeps_the_windows_launcher_valid(tmp_path):
     (launcher,) = photoshop_setup.install(
         str(tmp_path), bridge, "/engine", python="pythonw.exe", platform="win32"
     )[2:]
-    text = Path(launcher).read_text()
+    text = Path(launcher).read_text(encoding="utf-16")
     code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]  # the VBS keeps no double quote
     assert launcher_paths(code) == ["C:/Users/O'Brien/tik/bridge", "/engine"]
     assert '"' not in photoshop_setup.launcher_command("python", [bridge])[2]
+
+
+def test_a_non_ascii_path_keeps_the_windows_launcher_valid(tmp_path):
+    # Windows Script Host reads a .vbs as ANSI or UTF-16, never UTF-8.
+    python = "C:/Users/J\u00fcrgen/AppData/Local/Programs/Python/Python311/pythonw.exe"
+    bridge = "C:/Users/Jos\u00e9/tik/bridge"
+    (launcher,) = photoshop_setup.install(
+        str(tmp_path), bridge, "/engine", python=python, platform="win32"
+    )[2:]
+    raw = Path(launcher).read_bytes()
+    assert raw.startswith(b"\xff\xfe")
+    text = raw.decode("utf-16")
+    assert '""' + python + '""' in text and "\r\r\n" not in text
+    code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]
+    assert launcher_paths(code) == [bridge, "/engine"]
 
 
 def test_launcher_command_starts_the_host(tmp_path):
@@ -848,11 +863,25 @@ def test_the_panels_javascript_over_the_real_link(link, tmp_path):
         panel.do("event select")
         assert wait_for(lambda: got)
         assert got == [{"type": "event", "event": "changed", "replaced": True}]
+        # A new layer in the same document keeps the held ingests.
         got.clear()
         panel.do("event make")
         assert wait_for(lambda: got)
         time.sleep(0.6)
+        assert got == [{"type": "event", "event": "changed"}]
+        # A new document drops them, and a select in it afterwards does not again.
+        got.clear()
+        panel.do("doc new.psd")
+        panel.do("event make")
+        assert wait_for(lambda: got)
+        time.sleep(0.6)
         assert got == [{"type": "event", "event": "changed", "replaced": True}]
+        got.clear()
+        panel.do("event select")
+        panel.do("event save")
+        assert wait_for(lambda: got)
+        time.sleep(0.6)
+        assert got == [{"type": "event", "event": "changed"}]
     finally:
         panel.close()
 

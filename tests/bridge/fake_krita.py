@@ -159,6 +159,7 @@ class Document:
         self.closed = True
         if self in self.app.docs:
             self.app.docs.remove(self)
+            self.app.notifier().imageClosed.emit(self._path)  # libkis: sigDocumentRemoved
         return True
 
     def exportImage(self, path, info):  # noqa: N802
@@ -364,6 +365,7 @@ class Krita:
             return None
         doc = Document(self, os.path.basename(path), path)
         self.docs.append(doc)
+        self._notifier.imageCreated.emit(doc)  # libkis: sigDocumentAdded
         return doc
 
     def activeWindow(self):  # noqa: N802

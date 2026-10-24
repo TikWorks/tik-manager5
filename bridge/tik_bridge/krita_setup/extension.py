@@ -21,7 +21,12 @@ REPLACING = ("imageCreated", "imageClosed")
 
 
 def _scene_replaced(*_args) -> None:
-    """The ingests held for the document before never came into this one (TM5-175)."""
+    """The ingests held for the document before never came into this one (TM5-175).
+    A document the handler opens and closes itself (an Import's source) replaces none."""
+    from tik_bridge.handlers import krita as krita_handler
+
+    if krita_handler.opening_own_document():
+        return
     launch.scene_replaced()
     launch.notify()
 

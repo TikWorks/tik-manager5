@@ -168,7 +168,8 @@ class Trigger3Handler(DccHandler):
 
     def build_rig(self, abs_path: str) -> str:
         """The rig as a Maya binary scene: Trigger's built rig, or built now and saved; the
-        Maya scene keeps its name."""
+        Maya scene keeps its name, type and modified flag (as the Maya Source extract). An
+        untitled scene is exported: there is no name to rename back to."""
         found = self._artifact("rig")
         if found is not None:
             shutil.copy2(str(found.path), abs_path)
@@ -177,11 +178,26 @@ class Trigger3Handler(DccHandler):
 
         self.session().build()
         original = cmds.file(query=True, sceneName=True) or ""
-        cmds.file(rename=abs_path)
+        modified = bool(cmds.file(query=True, modified=True))
         try:
-            cmds.file(save=True, type="mayaBinary", force=True)
+            if not original:
+                cmds.file(
+                    abs_path, exportAll=True, preserveReferences=True, type="mayaBinary", force=True
+                )
+                return abs_path
+            original_type = cmds.file(query=True, type=True)
+            cmds.file(rename=abs_path)
+            try:
+                cmds.file(save=True, type="mayaBinary", force=True)
+            finally:
+                cmds.file(rename=original)
+                if isinstance(original_type, (list, tuple)):
+                    original_type = original_type[0] if original_type else None
+                if original_type:
+                    # A later Ctrl+S must not write Maya Binary into the artist's .ma.
+                    cmds.file(type=original_type)
         finally:
-            cmds.file(rename=original)
+            cmds.file(modified=modified)
         return abs_path
 
     # -- inputs ----------------------------------------------------------------------------------

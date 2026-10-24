@@ -404,21 +404,26 @@ document.getElementById("hub").addEventListener("click", () => run("open_hub"));
 document.getElementById("new_version").addEventListener("click", () => run("increment_version"));
 document.getElementById("publish").addEventListener("click", () => run("publish"));
 
-/* Tell an attached hub when the document changes (debounced). Layer selection fires
- * "select" too: only a switch to another document counts. Anything but a save makes
- * another document the open one ("replaced"): the ingests held for the one before never
- * came into it (TM5-175). The first document the panel sees replaces none. */
+/* Tell an attached hub when the document changes (debounced). When another document is
+ * the open one ("replaced"), the ingests held for the one before never came into it
+ * (TM5-175). Only a different active document counts: a new layer, group or mask fires
+ * "make" in the same document (a change, not a replace), and a layer selection fires
+ * "select" (no change). An open or close that leaves the same document active still
+ * counts, to be safe. The first document the panel sees through a select replaces none. */
 let timer = null;
 let replaced = false;
 function changed(event) {
-  if (event === "select") {
+  if (event !== "save") {
     const doc = app.activeDocument;
     const id = doc ? doc.id : null;
-    if (id === state.docId) return;
-    if (state.docId !== null) replaced = true;
-    state.docId = id;
-  } else if (event !== "save") {
-    replaced = true;
+    if (id !== state.docId) {
+      if (state.docId !== null || event !== "select") replaced = true;
+      state.docId = id;
+    } else if (event === "select") {
+      return;
+    } else if (event !== "make") {
+      replaced = true;
+    }
   }
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {

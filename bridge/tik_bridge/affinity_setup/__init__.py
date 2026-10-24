@@ -24,7 +24,7 @@ import sys
 from typing import List, Optional, Sequence
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
-from tik_bridge.photoshop_setup import _host_python, _py_literal, _sh_quote, _vbs_text
+from tik_bridge.photoshop_setup import _host_python, _py_literal, _sh_quote, _write_vbs
 
 __all__ = ["CONFIG", "install", "launcher_command", "uninstall"]
 
@@ -89,8 +89,7 @@ def install(
     command = launcher_command(_host_python(python, windows), paths)
     if windows:
         launcher = os.path.join(folder, WINDOWS_LAUNCHER)
-        with open(launcher, "w", encoding="utf-8") as handle:
-            handle.write(_vbs_text(command))
+        _write_vbs(launcher, command)
     elif platform == "darwin":
         launcher = _write_mac_app(folder, command)
     else:

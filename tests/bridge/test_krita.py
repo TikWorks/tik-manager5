@@ -348,6 +348,26 @@ def test_extension_menu_and_events(krita, monkeypatch):
     assert notified == ["replaced", "notify", "replaced", "notify"]
 
 
+def test_the_handlers_own_documents_keep_the_held_ingests(krita, monkeypatch, tmp_path):
+    # An Import opens and closes its source, a Source extract closes its copy: Krita's
+    # notifier reports both, but the open document is the same one.
+    monkeypatch.setattr(krita.window, "qwindow", lambda: None)
+    extension.register()
+    notified = []
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    krita.new_document()
+    handler = KritaHandler()
+    plate = tmp_path / "plate.png"
+    plate.write_text("png")
+    handler.ingest(str(plate), "pv-a", 1, "import")
+    handler.ingest(str(plate), "pv-b", 1, "import")
+    handler.save_copy(str(tmp_path / "copy.kra"))
+    assert "replaced" not in notified
+    krita.openDocument(str(plate))  # the artist opens another document
+    assert notified[-2:] == ["replaced", "notify"]
+
+
 def test_new_version_from_the_menu(krita, project, monkeypatch, hubs):
     krita.new_document()
     session = Session(project["engine"], KritaHandler())
