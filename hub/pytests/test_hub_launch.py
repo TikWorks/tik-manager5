@@ -135,6 +135,41 @@ def test_a_task_menu_and_dccs_without_a_profile(opened):
     assert started["env"]["TIK_TASK_ID"] == info["anim_task_id"]
 
 
+def test_the_launch_menus_scan_for_dccs_once_per_setting(opened, monkeypatch):
+    from tik_manager5_hub import launching
+
+    window, info = opened
+    window.settle()
+    scans = []
+    real = launching._scan_installed
+    monkeypatch.setattr(launching, "_scan_installed", lambda c: scans.append(c) or real(c))
+    node = next(n for n in window.nodes if n["id"] == info["anim_task_id"])
+    for _ in range(3):
+        menu = window.tree_panel.build_menu(node)
+        launch = next(a.menu() for a in menu.actions() if a.text() == "Launch")
+        assert "Maya" in _texts(launch)
+    assert len(scans) <= 1  # once, or none when the warm-up already saw these paths
+    # Another DCC set in Settings shows on the next menu, Maya too.
+    nuke = os.path.join(os.path.dirname(window.settings.dcc_executables["maya@2026"]), "Nuke")
+    with open(nuke, "w") as f:
+        f.write("")
+    before = len(scans)
+    window.settings.dcc_executables = dict(window.settings.dcc_executables, nuke=nuke)
+    texts = _texts(window.build_launch_menu(node))
+    assert "Maya" in texts and "Nuke" in texts
+    assert len(scans) == before + 1
+    window.build_launch_menu(node)
+    assert len(scans) == before + 1
+    # Closing Settings scans again: a DCC gone from the disk leaves the menus.
+    os.remove(nuke)
+    assert "Nuke" in _texts(window.build_launch_menu(node))  # the scan is kept meanwhile
+    monkeypatch.setattr("tik_manager5_hub.views.settings_dialog.SettingsDialog.exec", lambda d: 0)
+    window.open_settings()
+    window.settle()
+    texts = _texts(window.build_launch_menu(node))
+    assert "Maya" in texts and "Nuke" not in texts
+
+
 def test_open_uses_the_dccs_profile(opened):
     window, info = opened
     _profile(window, "maya", {"dcc": "maya", "version": "2025", "args": ["-proj", "x"]})

@@ -151,6 +151,7 @@ class MainWindow(
         self.api = api
         self.settings = settings
         self.background = background or Background()
+        self.warm_installed_dccs()  # the Launch menus list them without scanning the disk
         self.live_updates = live_updates
         #: Sync with the linked tracker on opening a project and every few minutes.
         self.tracker_sync = tracker_sync
@@ -465,6 +466,9 @@ class MainWindow(
             background=self.background,
         )
         dialog.exec()
+        # Its DCC Applications page may have set or detected paths: scan for DCCs again.
+        self._installed_dccs = None
+        self.warm_installed_dccs()
         self.studio_chip.load(self.api)
         if self.api.is_open:
             self.load_display_ratio()  # the project's display ratio may have changed
@@ -679,6 +683,7 @@ class MainWindow(
             self._opening = ""
             self._opening_root = ""
             self._show_opened(root, focus, *result)
+            self.warm_installed_dccs()  # for its Launch menus (a DCC installed since shows)
 
         def failed(exc):
             if token != self._open_token:
