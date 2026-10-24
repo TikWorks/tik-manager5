@@ -58,7 +58,7 @@ PATHS_LINE = "TIK_PATHS = []  # filled in by tik_bridge.blender_setup.install_ad
 
 def addon_text(bridge_path: str, engine_path: Optional[str] = None) -> str:
     """The add-on source with ``TIK_PATHS`` set to the bridge (and engine) folders."""
-    with open(ADDON_SOURCE) as handle:
+    with open(ADDON_SOURCE, encoding="utf-8") as handle:
         source = handle.read()
     if PATHS_LINE not in source:
         raise RuntimeError("%s has no TIK_PATHS placeholder line" % ADDON_SOURCE)
@@ -88,7 +88,7 @@ def install_addon(
     if not os.path.isdir(addons_dir):
         os.makedirs(addons_dir)
     path = os.path.join(addons_dir, ADDON_FILE)
-    with open(path, "w") as handle:
+    with open(path, "w", encoding="utf-8") as handle:
         handle.write(addon_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
     return path
 
@@ -129,7 +129,7 @@ def install_enabler(startup_dir: str) -> str:
     if not os.path.isdir(startup_dir):
         os.makedirs(startup_dir)
     path = os.path.join(startup_dir, ENABLER_FILE)
-    with open(path, "w") as handle:
+    with open(path, "w", encoding="utf-8") as handle:
         handle.write(enabler_text())
     return path
 

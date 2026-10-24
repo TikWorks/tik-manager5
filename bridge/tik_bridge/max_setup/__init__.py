@@ -89,9 +89,10 @@ def install(
     if not os.path.isdir(startup_dir):
         os.makedirs(startup_dir)
     launcher = os.path.join(scripts_dir, LAUNCHER_FILE)
-    with open(launcher, "w") as handle:
+    with open(launcher, "w", encoding="utf-8") as handle:
         handle.write(launcher_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
     startup = os.path.join(startup_dir, STARTUP_FILE)
-    with open(startup, "w") as handle:
+    # With a BOM 3ds Max reads the script as Unicode, not in the ANSI code page.
+    with open(startup, "w", encoding="utf-8-sig") as handle:
         handle.write(startup_text(launcher))
     return launcher, startup

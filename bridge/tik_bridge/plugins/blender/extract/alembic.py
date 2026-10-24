@@ -47,5 +47,5 @@ class Alembic(Extractor):
         frames = _blender.frames_for(self, context, CATEGORY_SETTINGS)
         target = _frames.output_file(self, output_dir, context, ".abc")
         dcc = _blender.handler(context)
-        _blender.run(self.label, lambda: dcc.export_alembic(target.as_posix(), objects, frames))
+        _blender.run(self.label, lambda: dcc.export_alembic(str(target), objects, frames))
         return [self.element(target)]

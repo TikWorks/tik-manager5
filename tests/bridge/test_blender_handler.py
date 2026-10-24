@@ -175,6 +175,47 @@ def test_stamps_round_trip_and_ingest(bpy, tmp_path):
         handler.ingest("/x/a.obj", "x", 1)
 
 
+def test_referencing_a_linked_file_again_reuses_its_library(bpy, tmp_path):
+    """Blender gives back the collections a file already linked; linking them into the
+    scene again raised "already in collection" and the ingest failed."""
+    handler = BlenderHandler()
+    rig = str(tmp_path / "SOURCE_rig_v004.blend")
+    (library,) = handler.ingest(rig, "pub-rig", 4, mode="reference")
+    (again,) = handler.ingest(rig, "pub-rig", 4, mode="reference")
+    assert again is library
+    assert [lib for lib in bpy.data.libraries if lib.filepath == rig] == [library]
+    linked = [c for c in bpy.data.collections if c.library is library]
+    assert len(linked) == 1
+    assert bpy.context.scene.collection.children.items.count(linked[0]) == 1
+    assert library[STAMP_ID_PROP] == "pub-rig" and library[STAMP_NUMBER_PROP] == 4
+
+
+def test_unc_paths_never_reach_blender_as_blend_relative(bpy, monkeypatch):
+    """Blender reads ``//...`` as relative to the open file: a UNC path handed to it as
+    ``//server/share/...`` pointed into the work file's folder."""
+    import ntpath
+
+    from tik_bridge.handlers import blender as blender_handler
+
+    assert blender_handler._native("//nas/x/rig.blend") == "/nas/x/rig.blend"
+    assert blender_handler._native("/a/b.blend") == "/a/b.blend"
+
+    monkeypatch.setattr(blender_handler, "os", types.SimpleNamespace(name="nt", path=ntpath))
+    unc = r"\\nas\projects\show\rig_v002.blend"
+    assert blender_handler._native("//nas/projects/show/rig_v002.blend") == unc
+    library = Library("rig_v001.blend", r"\\nas\projects\show\rig_v001.blend")
+    assert BlenderHandler().replace_input(library, unc)
+    assert library.filepath == unc and library.reloads == 1
+
+    # A remap onto a UNC root: remap_path gives forward slashes, Blender gets backslashes.
+    moved = Library("tex.blend", "/mnt/projects/show/tex.blend")
+    bpy.data.libraries.append(moved)
+    monkeypatch.setattr(blender_handler, "_REMAP", {"/mnt/projects": r"\\nas\projects"})
+    assert blender_handler._remap_blend() == 1
+    assert moved.filepath == r"\\nas\projects\show\tex.blend"
+    assert moved.reloads == 1
+
+
 def test_session_over_blender_handler(bpy, project):
     handler = BlenderHandler()
     session = Session(project["engine"], handler)
@@ -220,6 +261,34 @@ def test_blender_context_label_and_addon_install(bpy, project, tmp_path, monkeyp
     paths = ast.literal_eval(assign.value)
     assert Path(paths[0], "tik_bridge").is_dir()
     assert any(isinstance(n, ast.Assign) and n.targets[0].id == "bl_info" for n in tree.body)
+
+
+def test_addon_install_writes_a_non_ascii_bridge_path_as_utf8(tmp_path, monkeypatch):
+    """Blender compiles the add-on as UTF-8: written in Windows' ANSI code page, a bridge
+    under a non-ASCII user folder failed to install or to load."""
+    import builtins
+
+    from tik_bridge import blender_setup
+
+    monkeypatch.setattr(blender_setup, "open", _ansi_open(builtins.open), raising=False)
+    bridge = "C:/Users/Jos\u00e9 \u015een/bridge"
+    path = blender_setup.install_addon(str(tmp_path / "addons"), bridge, "")
+    data = Path(path).read_bytes()
+    compile(data, path, "exec")
+    assert repr(bridge) in data.decode("utf-8")
+    enabler = blender_setup.install_enabler(str(tmp_path / "startup"))
+    compile(Path(enabler).read_bytes(), enabler, "exec")
+
+
+def _ansi_open(real_open):
+    """``open`` as on Windows, where a text file with no encoding is in the ANSI code page."""
+
+    def opener(file, mode="r", *args, **kwargs):
+        if "b" not in mode and not args and "encoding" not in kwargs:
+            kwargs["encoding"] = "cp1252"
+        return real_open(file, mode, *args, **kwargs)
+
+    return opener
 
 
 def test_blender_panel_shares_the_menu_actions_engine(bpy, project, monkeypatch):

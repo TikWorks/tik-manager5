@@ -613,6 +613,35 @@ def test_detect_and_install_3dsmax(tmp_path):
     assert not launcher.exists() and not is_installed(host, found[0])
 
 
+def test_install_writes_a_non_ascii_bridge_path_as_unicode(tmp_path, monkeypatch):
+    """On Windows a launcher written in the ANSI code page failed on characters outside it
+    (or could not be compiled as UTF-8); the .ms carries a BOM so 3ds Max reads Unicode."""
+    import builtins
+
+    from tik_bridge import max_setup
+
+    monkeypatch.setattr(max_setup, "open", _ansi_open(builtins.open), raising=False)
+    bridge = "C:/Users/Jos\u00e9 \u015een/bridge"
+    launcher, startup_ms = max_setup.install(str(tmp_path / "scripts"), bridge, "")
+    data = Path(launcher).read_bytes()
+    compile(data, launcher, "exec")
+    assert repr(bridge) in data.decode("utf-8")
+    ms = Path(startup_ms).read_bytes()
+    assert ms.startswith(b"\xef\xbb\xbf")
+    assert launcher in ms.decode("utf-8-sig")
+
+
+def _ansi_open(real_open):
+    """``open`` as on Windows, where a text file with no encoding is in the ANSI code page."""
+
+    def opener(file, mode="r", *args, **kwargs):
+        if "b" not in mode and not args and "encoding" not in kwargs:
+            kwargs["encoding"] = "cp1252"
+        return real_open(file, mode, *args, **kwargs)
+
+    return opener
+
+
 def test_hub_knows_3dsmax_scenes():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hub"))
     try:

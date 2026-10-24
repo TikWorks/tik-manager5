@@ -163,7 +163,16 @@ class Blocks(list):
         data_to = types.SimpleNamespace(collections=[], objects=[])
         yield data_from, data_to
         library = None
-        if link:
+        if link:  # Blender gives back what an earlier link of the same file made
+            existing = next((lib for lib in bpy.data.libraries if lib.filepath == filepath), None)
+            if existing is not None:
+                data_to.collections = [
+                    c
+                    for n in data_to.collections
+                    for c in bpy.data.collections
+                    if c.library is existing and c.name == n
+                ]
+                return
             library = Library(os.path.basename(filepath), filepath)
             bpy.data.libraries.append(library)
         made = [make_collection(n, library) for n in data_to.collections]

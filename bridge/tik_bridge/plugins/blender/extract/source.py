@@ -30,5 +30,5 @@ class Source(Extractor):
 
     def extract(self, output_dir: Path, context: PluginContext) -> List[ExtractedElement]:
         target = _frames.output_file(self, output_dir, context, ".blend")
-        _blender.run(self.label, lambda: _blender.handler(context).save_copy(target.as_posix()))
+        _blender.run(self.label, lambda: _blender.handler(context).save_copy(str(target)))
         return [self.element(target)]

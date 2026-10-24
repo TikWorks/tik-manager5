@@ -46,5 +46,5 @@ class Usd(Extractor):
         frames = _blender.frames_for(self, context, CATEGORY_SETTINGS)
         target = _frames.output_file(self, output_dir, context, ".usd")
         dcc = _blender.handler(context)
-        _blender.run(self.label, lambda: dcc.export_usd(target.as_posix(), objects, frames))
+        _blender.run(self.label, lambda: dcc.export_usd(str(target), objects, frames))
         return [self.element(target)]
