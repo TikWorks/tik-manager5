@@ -194,7 +194,9 @@ class Sandbox:
         rel: str, target: Path, item: dict[str, Any], pulled: dict[str, list[Any]]
     ) -> None:
         """Remember the hash of bytes just downloaded: download() has checked them against
-        the gateway's SHA-256, so the next pull need not read them again."""
+        the gateway's SHA-256, so the next pull need not read them again. GatewayClient
+        dates checked bytes past the racy window before they land; a file a client wrote
+        just now is not trusted, and is hashed once on the next pull."""
         sha = item.get("sha256")
         if not sha:
             return

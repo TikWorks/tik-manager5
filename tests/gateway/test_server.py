@@ -26,6 +26,8 @@ from tik_manager5.seats import (
     decode_invitation,
     encode_invitation,
 )
+from tik_manager5.seats import sandbox as sandbox_module
+from tik_manager5.seats.sandbox import Sandbox
 
 from .conftest import run_gateway_cli, start_gateway
 
@@ -524,3 +526,23 @@ def test_a_file_that_fails_while_served_never_gets_a_second_answer(
     assert caught.value.partial == b"x" * 10
     conn.close()
     assert all(r["status"] != 500 for r in gateway.db.audit_rows())
+
+
+def test_a_pull_through_the_gateway_remembers_what_it_downloaded(joined, tmp_path, monkeypatch):
+    # download() dates the checked bytes past the racy window before they land, so the
+    # sandbox trusts their stamp at once and the next pull reads nothing again.
+    _seat_id, client = joined
+    box = Sandbox(tmp_path / "box", "seat1")
+    first = box.pull(client)
+    assert first.downloaded
+    assert sorted(box._load_pulled()) == sorted(first.downloaded)
+    hashed = []
+    monkeypatch.setattr(sandbox_module, "_sha256", lambda path: hashed.append(path))
+    second = box.pull(client)
+    assert not second.downloaded and second.unchanged == len(first.downloaded)
+    assert hashed == []
+    # an edit right after the download gets the current time, never the back-dated one
+    edited = box.root / first.downloaded[0]
+    before = edited.stat()
+    edited.write_bytes(b"x" * before.st_size)
+    assert edited.stat().st_mtime_ns != before.st_mtime_ns

@@ -27,8 +27,9 @@ def age(path, seconds: int = 60) -> None:
 
 
 class FakeClient:
-    """A gateway whose view holds fixed files; ``download`` writes their bytes (aged,
-    unless ``fresh``, so the sandbox may trust their stat)."""
+    """A gateway whose view holds fixed files; ``download`` writes their bytes (aged, as
+    GatewayClient dates checked bytes, unless ``fresh``, so the sandbox may trust their
+    stat)."""
 
     def __init__(self, files: dict[str, bytes]):
         self.files = dict(files)

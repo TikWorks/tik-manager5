@@ -37,6 +37,9 @@ DEFAULT_TIMEOUT = 30.0
 #: Refresh this many seconds before the access token runs out.
 REFRESH_MARGIN = 30.0
 _CHUNK = 1024 * 1024
+#: A checked download is dated this far back, past the sandbox's racy window (2 s), so
+#: its stamp can be trusted at once: any later edit gets a newer mtime.
+_SETTLED_NS = 3_000_000_000
 
 
 def _is_loopback(host: str) -> bool:
@@ -128,7 +131,8 @@ class GatewayClient:
 
     def download(self, record_id: str, role: str, target: str | os.PathLike[str]) -> Path:
         """Stream one file to ``target`` (through a temporary file beside it), checking its
-        SHA-256 against what the gateway says."""
+        SHA-256 against what the gateway says. Checked bytes are dated a few seconds back,
+        so the sandbox may remember their hash straight away."""
         target = Path(target)
         path = f"/v1/files/{quote(record_id)}?{urlencode({'role': role})}"
         try:
@@ -149,6 +153,11 @@ class GatewayClient:
                     handle.write(chunk)
             if expected and digest.hexdigest() != expected:
                 raise SeatError(f"{target.name} arrived damaged; pull again", "damaged")
+            if expected:
+                # Done on the private .part, before the rename: nothing can edit the
+                # bytes in between, so no edit can share the back-dated mtime.
+                now = time.time_ns()
+                os.utime(tmp, ns=(now, now - _SETTLED_NS))
             os.replace(tmp, target)
         except BaseException:
             tmp.unlink(missing_ok=True)
