@@ -442,6 +442,47 @@ def test_a_drive_root_or_the_home_folder_never_becomes_a_project(tmp_path, monke
     assert check_adopt_folder(tmp_path / "missing", "X").code == "folder_missing"
 
 
+def test_a_sidecar_runtime_folder_in_home_does_not_make_home_a_project(tmp_path, monkeypatch):
+    """A ~/.tik/run left by older sidecars (before the runtime folder moved) holds no store."""
+    from tik_manager5.engine.new_project import check_adopt_folder, unsafe_project_folder
+    from tik_manager5.sidecar.discovery import write_discovery
+
+    home = tmp_path / "home"
+    (home / "projects" / "Old").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    write_discovery(home / ".tik" / "run", {"pid": 1, "port": 1, "token": "t"})
+    assert check_new_project(str(home / "projects"), "Show").ok
+    assert unsafe_project_folder(home / "projects" / "Show") is None
+    assert check_adopt_folder(home / "projects" / "Old", "Old").ok
+    (home / ".tik" / "records").mkdir()  # a real store makes it a project again
+    assert check_new_project(str(home / "projects"), "Show").code == "inside_project"
+
+
+def test_the_runtime_folder_without_xdg_runtime_dir_is_not_under_home_tik(tmp_path, monkeypatch):
+    """The sidecar's fallback runtime folder must not create ~/.tik (TM5 project marker)."""
+    import sys
+
+    from tik_manager5.sidecar import discovery
+
+    if discovery._IS_WINDOWS:
+        pytest.skip("Windows keeps it under %LOCALAPPDATA%")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    for platform in ("linux", "darwin"):
+        monkeypatch.setattr(sys, "platform", platform)
+        folder = discovery.default_runtime_dir()
+        assert home / ".tik" not in (folder, *folder.parents)
+        assert home in folder.parents
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert discovery.default_runtime_dir() == tmp_path / "cache" / "tik" / "run"
+
+
 def test_save_template_for_the_studio_and_manage_it(rpc, tmp_path, monkeypatch):
     """TM5-164: Save for Me or the Studio; the manager renames, duplicates and trashes."""
     out = rpc.call(

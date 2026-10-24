@@ -27,6 +27,7 @@ __all__ = [
     "unsafe_project_folder",
     "parse_project_metadata",
     "is_tm4_project",
+    "is_tm5_project",
     "METADATA_DIR",
 ]
 
@@ -76,15 +77,25 @@ def is_tm4_project(folder: str | os.PathLike[str]) -> bool:
     return (Path(folder) / "tikDatabase" / "project_structure.json").is_file()
 
 
-def _is_tm5_project(folder: Path) -> bool:
-    meta = folder / METADATA_DIR
-    return meta.is_dir() and any(meta.iterdir())
+# The folders a project's store keeps under ``.tik`` (see ``store.fs.store``). A ``.tik``
+# holding none of them is not a project: a ``~/.tik/run`` left by sidecars before TM5's
+# runtime folder moved to the user's cache folder must not make the home folder one.
+_STORE_DIRS = ("records", "events", "claims", "pointers")
+
+
+def is_tm5_project(folder: str | os.PathLike[str]) -> bool:
+    """Whether ``folder`` holds a TM5 project: its ``.tik`` keeps a store."""
+    meta = Path(folder) / METADATA_DIR
+    try:
+        return any((meta / name).is_dir() for name in _STORE_DIRS)
+    except OSError:
+        return False
 
 
 def _inside_project(folder: Path) -> Path | None:
     """The TM5 project above ``folder`` (not ``folder`` itself), if any."""
     for above in folder.parents:
-        if _is_tm5_project(above):
+        if is_tm5_project(above):
             return above
     return None
 
@@ -135,7 +146,7 @@ def check_adopt_folder(folder: str | os.PathLike[str] | None, name: str | None) 
     unsafe = unsafe_project_folder(root)
     if unsafe is not None:
         return refuse(*unsafe)
-    if _is_tm5_project(root):
+    if is_tm5_project(root):
         return refuse("already_project", f"{root} is already a Tik Manager project. Open it.")
     if is_tm4_project(root):
         return refuse(
@@ -186,7 +197,7 @@ def check_new_project(parent: str | os.PathLike[str] | None, name: str | None) -
     if root.exists():
         if not root.is_dir():
             return refuse("not_folder", f"{root} is a file. Pick another project name.")
-        if _is_tm5_project(root):
+        if is_tm5_project(root):
             return refuse(
                 "already_project",
                 f"{root} is already a Tik Manager project. Open it instead, or pick another name.",

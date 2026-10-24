@@ -1,5 +1,6 @@
 """What a version picker offers for one work (TM5-168): its work versions and its publish
-versions' elements, each with the absolute path it resolves to.
+versions' elements, each with the path this machine reads it from (its local copy
+when it holds one, decision 0014).
 
 A DCC or a tool asks for a path to put in a field (Trigger's file fields, TM4's picker);
 nothing is loaded. ``extensions`` keeps what a field takes: a file with one of them, or a
@@ -85,7 +86,7 @@ def pick_candidates(
             number = int(version.body.get("number", 0))
             for element in version.body.get("elements") or ():
                 rel = str(element.get("path") or "")
-                found = _resolve(engine.ctx.abs_path(rel), wanted) if rel else None
+                found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
                 if found is None:
                     continue
                 role = str(element.get("role") or "")
@@ -105,7 +106,7 @@ def pick_candidates(
         if omitted_info(index, version.id):
             continue
         rel = str(version.body.get("scene_path") or "")
-        found = _resolve(engine.ctx.abs_path(rel), wanted) if rel else None
+        found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
         if found is None:
             continue
         number = int(version.body.get("number", 0))

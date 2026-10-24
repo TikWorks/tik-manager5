@@ -256,7 +256,9 @@ def test_cache_folder_checks(tmp_path):
     good = tmp_path / "cache"
     assert check_cache_folder(good, min_free=0) == []
     project = tmp_path / "proj"
-    (project / ".tik").mkdir(parents=True)
+    (project / ".tik" / "run").mkdir(parents=True)  # a sidecar runtime folder, no store
+    assert check_cache_folder(project / "local", min_free=0) == []
+    (project / ".tik" / "records").mkdir()
     problems = check_cache_folder(project / "local", min_free=0)
     assert any("Tik Manager project" in p for p in problems)
     assert any(
@@ -273,3 +275,16 @@ def test_badges():
         "Saved on BOB-PC; not sent to the studio yet.",
     )
     assert badge("origin", dirty=True)[0] == "Changed since sent"
+
+
+def test_the_picker_offers_a_version_held_only_in_the_local_area(two_machines):
+    from tik_manager5.engine.pick import pick_candidates
+
+    arda, anil, work = two_machines
+    local = save_local(arda, work)
+    assert not (arda.project_root / local.body["scene_path"]).exists()
+    number = local.body["number"]
+    mine = {x["number"]: x["path"] for x in pick_candidates(arda, work.id)}
+    assert mine[number] == arda.ctx.file_path(local).as_posix()
+    anil.refresh()
+    assert number not in {x["number"] for x in pick_candidates(anil, work.id)}

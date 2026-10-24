@@ -441,13 +441,22 @@ def test_errors_become_results(session, project):
 
 
 def test_find_project_root(tmp_path):
-    (tmp_path / ".tik").mkdir()
+    (tmp_path / ".tik" / "records").mkdir(parents=True)
     deep = tmp_path / "a" / "b"
     deep.mkdir(parents=True)
     scene = deep / "x.ma"
     scene.write_text("")
     assert find_project_root(str(scene)) == str(tmp_path)
     assert find_project_root(None) is None
+
+
+def test_find_project_root_skips_a_tik_with_no_store(tmp_path):
+    """A ~/.tik/run left by an older sidecar does not make the home folder the project."""
+    (tmp_path / ".tik" / "run").mkdir(parents=True)
+    scene = tmp_path / "loose" / "x.ma"
+    scene.parent.mkdir()
+    scene.write_text("")
+    assert find_project_root(str(scene)) is None
 
 
 def test_remote_engine_explains(monkeypatch):

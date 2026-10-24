@@ -74,7 +74,7 @@ Location (unless `--runtime-dir` is given):
 
 | platform | directory | permissions |
 |---|---|---|
-| Linux/macOS | `$XDG_RUNTIME_DIR/tik` if `XDG_RUNTIME_DIR` is set, else `~/.tik/run` | directory `0700`, file `0600`; the sidecar refuses a directory owned by another user |
+| Linux/macOS | `$XDG_RUNTIME_DIR/tik` if `XDG_RUNTIME_DIR` is set, else `~/Library/Caches/Tik/run` (macOS) or `$XDG_CACHE_HOME/tik/run` (default `~/.cache/tik/run`); never under `~/.tik`, which would make the home folder look like a project | directory `0700`, file `0600`; the sidecar refuses a directory owned by another user |
 | Windows | `%LOCALAPPDATA%\Tik\run` | inherits the user profile ACL |
 
 A stale file may survive a crash (`kill -9`, power loss). Before trusting a file,

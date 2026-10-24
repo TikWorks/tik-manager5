@@ -300,3 +300,26 @@ def test_purge_needs_configure(make_engine, shot):
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
         plan(anil)
+
+
+def test_a_thumbnail_written_twice_is_purged_once(engine, shot, handler, tmp_path):
+    from tik_manager5.engine.thumbnails import THUMBNAIL
+
+    version = engine.new_work_version(shot["work"].id, handler)
+    image = tmp_path / "grab.png"
+    image.write_bytes(b"png")
+    kept = engine.replace_thumbnail(version.id, image, "file")
+    # Keeping one side of a thumbnail conflict writes the same value again.
+    engine.projects.annotate(
+        engine.principal, version.id, THUMBNAIL, kept.body["value"], reserved=True
+    )
+    engine.delete_version(version.id)
+    (item,) = plan(engine)
+    paths = [f.path for f in item.files]
+    assert paths.count(kept.body["value"]["path"]) == 1 and len(paths) == len(set(paths))
+    result = purge(engine, [version.id])
+    assert result.missing == []
+    engine.refresh()
+    marker = engine.index.value(version.id, "purged")
+    assert [f["path"] for f in marker["files"]].count(kept.body["value"]["path"]) == 1
+    assert not marker.get("missing")

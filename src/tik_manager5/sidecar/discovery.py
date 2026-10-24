@@ -3,8 +3,11 @@
 ``sidecar.json`` holds ``{pid, port, token, started_at, version, protocol_version}``
 and lives in a per-user runtime directory only its owner can read:
 
-- POSIX: ``$XDG_RUNTIME_DIR/tik`` when ``XDG_RUNTIME_DIR`` is set, else ``~/.tik/run``.
-  The directory is ``0700`` and the file ``0600``.
+- POSIX: ``$XDG_RUNTIME_DIR/tik`` when ``XDG_RUNTIME_DIR`` is set, else the user's
+  cache folder: ``~/Library/Caches/Tik/run`` on macOS, ``$XDG_CACHE_HOME/tik/run``
+  (default ``~/.cache/tik/run``) elsewhere. Never under ``~/.tik``: a ``.tik`` folder
+  marks a project, and the home folder is not one. The directory is ``0700`` and the
+  file ``0600``.
 - Windows: ``%LOCALAPPDATA%\\Tik\\run`` (the user profile's ACL already limits it
   to the user).
 
@@ -45,7 +48,11 @@ def default_runtime_dir() -> Path:
     xdg = os.environ.get("XDG_RUNTIME_DIR")
     if xdg and os.path.isabs(xdg) and os.path.isdir(xdg):
         return Path(xdg) / "tik"
-    return Path.home() / ".tik" / "run"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "Tik" / "run"
+    cache = os.environ.get("XDG_CACHE_HOME")
+    base = Path(cache) if cache and os.path.isabs(cache) else Path.home() / ".cache"
+    return base / "tik" / "run"
 
 
 def discovery_path(runtime_dir: str | os.PathLike[str] | None = None) -> Path:

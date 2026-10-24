@@ -644,6 +644,7 @@ class Studio:
                     engine.refresh()
                     found = engine.index.get(acceptance_id(project_id))
             elif engine.index.value(found.id, "released", False):
+                self.authorize("create_project")  # what a first acceptance needs
                 self.annotate(found.id, "released", False, reserved=True)
             self._read_at = 0.0
             return found

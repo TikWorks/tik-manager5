@@ -165,7 +165,14 @@ def _version_files(engine, record) -> list[PurgeFile]:
             )
         files += _replaced_thumbnails(engine, record)
         files += _previews(engine, record)
-    return files
+    # A path written more than once (a kept conflict re-writes its value) is one file.
+    seen: set[str] = set()
+    unique: list[PurgeFile] = []
+    for entry in files:
+        if entry.path not in seen:
+            seen.add(entry.path)
+            unique.append(entry)
+    return unique
 
 
 def _replaced_thumbnails(engine, record) -> list[PurgeFile]:

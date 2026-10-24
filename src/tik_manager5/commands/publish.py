@@ -27,6 +27,7 @@ from pathlib import Path
 from tik_manager5.commands._common import CommandError, open_engine
 from tik_manager5.core.errors import RecordNotFound
 from tik_manager5.engine import METADATA_DIR, Engine
+from tik_manager5.engine.new_project import is_tm5_project
 from tik_manager5.headless import (
     HeadlessError,
     batch_command,
@@ -70,7 +71,7 @@ def register(subparsers) -> None:
 def _project_of(path: Path) -> Path | None:
     current = path.resolve()
     for folder in (current, *current.parents):
-        if (folder / METADATA_DIR).is_dir():
+        if is_tm5_project(folder):  # a .tik with no store (say ~/.tik/run) is no project
             return folder
     return None
 

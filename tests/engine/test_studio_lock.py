@@ -226,3 +226,23 @@ def test_tik_studio_is_never_saved_to_the_known_studios(tmp_path, studios, monke
     assert KnownStudios.load().find(x.uid).folder() == str(x.folder)
     monkeypatch.delenv("TIK_STUDIO")
     assert engine.studio_choice(force=True).studio.folder == x.folder
+
+
+def test_reviving_a_released_project_needs_the_studio_to_allow_it(tmp_path, studios):
+    from tik_manager5.core.errors import PermissionDenied
+
+    x, _mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    root = tmp_path / "show"
+    root.mkdir()
+    owner = Engine.open(root, ANIL, host="ws2")
+    owner.create_project("Show")  # bound to Studio X while it is open
+    project_id = owner.ctx.project_id()
+    x.set("access", "mode", "guardrails")
+    x.release(project_id)  # the studio admin lets it go
+    with pytest.raises(PermissionDenied):
+        owner.bind_studio(Studio(x.folder, ANIL))  # its owner cannot take it back alone
+    assert x.acceptance(project_id) is None
+    admin = Engine.open(root, ARDA, host="ws1")
+    admin.bind_studio(x)
+    assert x.acceptance(project_id) is not None

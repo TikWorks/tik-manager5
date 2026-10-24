@@ -38,3 +38,44 @@ def test_concurrent_changes_are_marked_not_sorted_by_clock(engine, make_engine, 
     assert {e["value"] for e in labels} == {"mine", "theirs"}
     assert all(e["concurrent"] for e in labels)
     assert not next(e for e in entries if e["field"] == "tag")["concurrent"]
+
+
+def _chain(target_id: str, fields: list[str], who: str = "arda", host: str = "desk"):
+    import dataclasses
+
+    from tik_manager5.core.records import Record
+
+    out = []
+    for i, field in enumerate(fields):
+        record = Record.new("annotation", target_id, who, {"field": field}, host=host)
+        out.append(dataclasses.replace(record, created_at=f"2026-01-01T00:00:{i:06d}Z"))
+    return out
+
+
+def test_a_long_chain_of_one_actors_changes_never_overflows_the_stack(shot):
+    from tik_manager5.engine.history import causal_order
+
+    task = shot["task"]
+    chain = _chain(task.id, [f"setting.s.k{i % 20}" for i in range(1499)] + ["label"])
+    # history() visits fields in sorted order, so the last write (label) comes first.
+    for given in (sorted(chain, key=lambda r: r.body["field"]), list(reversed(chain))):
+        ordered = causal_order(given)
+        assert [r.id for r, _c in ordered] == [r.id for r in chain]
+        assert not any(c for _r, c in ordered)
+
+
+def test_a_supersedes_cycle_still_lists_every_change(shot):
+    import dataclasses
+
+    from tik_manager5.engine.history import causal_order
+
+    task = shot["task"]
+    a, b, c = (_chain(task.id, ["label"], who=who, host=who)[0] for who in ("x", "y", "z"))
+    # Hand-written records that supersede each other in a ring: nothing comes first.
+    a, b, c = (
+        dataclasses.replace(r, body={"field": "label", "supersedes": [s.id]})
+        for r, s in ((a, c), (b, a), (c, b))
+    )
+    ordered = causal_order([a, b, c])
+    assert {r.id for r, _c in ordered} == {a.id, b.id, c.id}
+    assert all(c for _r, c in ordered)

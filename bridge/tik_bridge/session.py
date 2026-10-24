@@ -347,15 +347,26 @@ def launch_hub(
     return ActionResult("open_hub", True, "Opening the hub.")
 
 
+# The folders a project's store keeps under ``.tik``. A ``.tik`` holding none of them (a
+# ``~/.tik/run`` left by an older sidecar) does not make its folder a project.
+_STORE_DIRS = ("records", "events", "claims", "pointers")
+
+
+def _holds_store(folder: str) -> bool:
+    meta = os.path.join(folder, METADATA_DIR)
+    return any(os.path.isdir(os.path.join(meta, name)) for name in _STORE_DIRS)
+
+
 def find_project_root(path: Optional[str]) -> Optional[str]:
-    """The nearest folder at or above ``path`` holding a ``.tik`` metadata folder."""
+    """The nearest folder at or above ``path`` whose ``.tik`` metadata folder holds a
+    project store."""
     if not path:
         return None
     current = os.path.abspath(str(path))
     if not os.path.isdir(current):
         current = os.path.dirname(current)
     while True:
-        if os.path.isdir(os.path.join(current, METADATA_DIR)):
+        if _holds_store(current):
             return current
         parent = os.path.dirname(current)
         if parent == current:
