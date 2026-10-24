@@ -30,7 +30,7 @@ from tik_manager5.plugins import (
     run_ingest,
 )
 
-from .fake_pymxs import Base, make_pymxs
+from .fake_pymxs import Base, Bitmap, make_pymxs
 
 BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 
@@ -162,10 +162,25 @@ def test_ingest_stamps_and_inventory(rt, tmp_path):
     assert abc.children[0].baseObject.source.endswith("v2/anim.abc")
     assert handler.replace_input(xrefs[0], str(tmp_path / "v3" / "set.max"))
     assert xrefs[0].baseObject.filename.endswith("v3/set.max")
+    # An XRef object parented under an XRef stamp keeps reading its own file.
+    child = rt.add("lamp", parent=xrefs[0], base=Base("XRefObject", filename="/o/lamp.max"))
+    assert handler.replace_input(xrefs[0], str(tmp_path / "v4" / "set.max"))
+    assert xrefs[0].baseObject.filename.endswith("v4/set.max")
+    assert child.baseObject.filename == "/o/lamp.max"
     assert handler.replace_input(merged, "/x.max") is False
+    assert handler.replace_input(abc, "/x.max") is False  # never an Alembic at a .max
+    assert abc.children[0].baseObject.source.endswith("v2/anim.abc")
+
+    # A merged .max keeps the XRef and Alembic objects it holds pointing at their files.
+    cache = rt.add("cache", parent=merged, base=Base("AlembicObject", source="/c/anim.abc"))
+    prop = rt.add("prop", parent=merged, base=Base("XRefObject", filename="/o/prop.max"))
+    handler.write_ingest_info(merged, {"role": "source", "mode": "import"})
+    assert handler.replace_input(merged, str(tmp_path / "v2" / "prop.max")) is False
+    assert cache.baseObject.source == "/c/anim.abc"
+    assert prop.baseObject.filename == "/o/prop.max"
 
     handler.select_nodes([merged])
-    assert [n.name for n in rt.selection] == ["set_root", "chair"]
+    assert [n.name for n in rt.selection] == ["set_root", "chair", "cache", "prop"]
     handler.remove_input(merged)
     assert rt.getNodeByName("chair") is None and rt.selection == []
 
@@ -305,6 +320,7 @@ def test_export_failures_and_skips(registry, rt, tmp_path):
 def test_preview_captures_each_camera_and_puts_the_view_back(registry, rt, tmp_path):
     scene(rt)
     rt.add("side cam", kind="camera")
+    rt.gw.getViewportDib = lambda: Bitmap(1400, 900)  # not the preview's aspect
     settings = {"start_frame": 1, "end_frame": 2, "convert": False}
     plugin, context, out = make(registry, "extractor", "preview", tmp_path, settings=settings)
     assert plugin.default_settings()["cameras"] == ["shotCam", "side cam"]
@@ -320,6 +336,10 @@ def test_preview_captures_each_camera_and_puts_the_view_back(registry, rt, tmp_p
         ("side_cam.0002.jpg", "side cam", 2),
     ]
     assert rt.captures[0][3] == (1920, 1080)
+    # The 1400x900 viewport is fitted into the frame at its own aspect, never stretched.
+    assert rt.copies and all(
+        abs(src[0] / src[1] - dst[0] / dst[1]) < 0.01 for src, dst in rt.copies
+    )
     assert rt.view.camera is None and rt.view.type == "view_persp_user"
     assert rt.view.tm == "user tm" and rt.sliderTime.frame == 12
     assert [n.name for n in rt.selection] == ["hero_body"]

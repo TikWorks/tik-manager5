@@ -11,7 +11,7 @@ import pytest
 
 from tik_bridge.handlers.base import PROJECT_ENV, DccHandler, remap_path
 
-from .fake_bpy import make_bpy
+from .fake_bpy import Library, make_bpy
 from .fake_hou import make_hou
 from .fake_nuke import make_nuke
 from .fake_pymxs import make_pymxs
@@ -153,6 +153,29 @@ def test_blender_remaps_file_paths_now_and_after_each_load(monkeypatch):
     (after_load,) = bpy.app.handlers.load_post
     bpy.data.images.append(types.SimpleNamespace(filepath="//server/projects/b.png"))
     assert after_load(None) == 1
+
+
+def test_blender_remap_reloads_libraries(monkeypatch):
+    from tik_bridge.handlers import blender as blender_handler
+
+    bpy = make_bpy()
+    bpy.app.handlers = types.SimpleNamespace(load_post=[])
+    rig = Library("rig.blend", "P:\\Projects\\show\\rig.blend")
+    broken = Library("set.blend", "P:/Projects/show/set.blend")
+
+    def fail():
+        raise RuntimeError("cannot read set.blend")
+
+    broken.reload = fail
+    bpy.data.libraries.extend([broken, rig])
+    image = types.SimpleNamespace(filepath="P:/Projects/show/tex.png")
+    bpy.data.images.append(image)
+    monkeypatch.setitem(sys.modules, "bpy", bpy)
+    done = blender_handler.BlenderHandler().set_project_context("/mnt/projects/show", REMAP)
+    # The linked data is read again from the new path; one unreadable library stops nothing.
+    assert done == ["Remapped 3 file paths to this machine"]
+    assert rig.filepath == "/mnt/projects/show/rig.blend" and rig.reloads == 1
+    assert image.filepath == "/mnt/projects/show/tex.png"
 
 
 def test_max_sets_the_project_folder(monkeypatch):

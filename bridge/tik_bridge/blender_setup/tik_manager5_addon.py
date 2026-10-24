@@ -216,7 +216,8 @@ def register():
     bpy.app.handlers.load_post.append(_on_file_event)
     bpy.app.handlers.save_post.append(_on_file_event)
     # Launched from the hub (TM5-174): serve it once Blender is up, so it attaches here.
-    bpy.app.timers.register(_attach_on_start, first_interval=1.0)
+    # Persistent: the hub starts Blender on a scene, and loading it drops other timers.
+    bpy.app.timers.register(_attach_on_start, first_interval=1.0, persistent=True)
     try:
         _register_hotkeys()
     except Exception as exc:  # the menu works without hotkeys

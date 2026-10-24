@@ -328,7 +328,8 @@ class MaxHandler(DccHandler):
                 rt.sliderTime = frame
                 rt.completeRedraw()
                 path = os.path.join(folder, "%s.%04d.%s" % (stem, frame, ext))
-                fit_viewport(path, int(size[0]), int(size[1]), letterbox=False)
+                # The viewport rarely has the preview's aspect: fit it, never stretch it.
+                fit_viewport(path, int(size[0]), int(size[1]), letterbox=True)
         finally:
             if before_camera is not None:
                 view.setCamera(before_camera)
@@ -404,10 +405,24 @@ class MaxHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point an XRef object, or an Alembic object, at ``abs_path`` in place (its
-        transform and modifiers stay); merged and imported nodes cannot be repathed."""
+        transform and modifiers stay); merged and imported nodes cannot be repathed. A
+        ``.max`` moves only the stamped XRef object itself, and an ``.abc`` only the
+        Alembic objects under the stamp: XRef or Alembic objects parented under it, or
+        held in a merged ``.max``, must keep reading their own files."""
         rt = _rt()
-        targets = [n.baseObject for n in _descendants(node)]
-        targets = [t for t in targets if _source_of(t)]
+        ext = os.path.splitext(str(abs_path))[1].lower()
+        if ext not in (".max", ".abc"):
+            return False
+        if ext == ".max":
+            # Only an XRef object stamp (xref_max stamps each XRef object) repaths; a
+            # merged .max is removed and merged again.
+            merged = self.ingest_info(node).get("mode") == "import"
+            if merged or not _source_of(node.baseObject).lower().endswith(".max"):
+                return False
+            targets = [node.baseObject]
+        else:
+            targets = [n.baseObject for n in _descendants(node)]
+            targets = [t for t in targets if _source_of(t).lower().endswith(".abc")]
         if not targets:
             return False
         path = str(abs_path).replace("\\", "/")
@@ -665,8 +680,8 @@ def _source_of(base) -> str:
 
 def fit_viewport(path: str, width: int, height: int, letterbox: bool) -> None:
     """Save the active viewport as an image of ``width`` x ``height`` at ``path``:
-    letterboxed into black (the thumbnail, TM4's way) or stretched to it (a preview frame
-    through a camera, already at its aspect)."""
+    letterboxed into black at its own aspect (thumbnails and preview frames, TM4's way),
+    or stretched to it (only for a viewport already at that aspect)."""
     rt = _rt()
     grab = rt.gw.getViewportDib()
     try:

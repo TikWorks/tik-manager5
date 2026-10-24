@@ -97,6 +97,11 @@ def _remap_blend(*_args) -> int:
             if mapped != path:
                 block.filepath = mapped
                 changed += 1
+                if kind == "libraries":  # a library is only read again when reloaded
+                    try:
+                        block.reload()
+                    except Exception as exc:  # still unreadable: the other paths go on
+                        print("tik_bridge: could not reload library %s: %s" % (mapped, exc))
     return changed
 
 
@@ -526,13 +531,17 @@ class BlenderHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point a linked library, or the Alembic / USD cache an import reads, at
-        ``abs_path`` and reload it; the artist's overrides and modifiers stay. Appended
-        and FBX imports cannot be repathed."""
+        ``abs_path`` and reload it; the artist's overrides and modifiers stay. Caches are
+        repathed only when ``abs_path`` is itself an Alembic / USD file: appended
+        ``.blend`` and FBX imports cannot be repathed."""
         path = str(abs_path).replace("\\", "/")
         if _is_library(node):
             node.filepath = path
             node.reload()
             return True
+        ext = os.path.splitext(path)[1].lower()
+        if ext != ".abc" and ext not in USD_EXTENSIONS:
+            return False  # an appended .blend's caches read other files
         caches = cache_files(self.input_objects(node))
         if not caches:
             return False
@@ -772,15 +781,18 @@ def _selected_objects() -> list:
 
 
 def select_objects(objects) -> None:
-    """Select exactly ``objects`` (the first becomes active); objects outside the view
-    layer are skipped."""
+    """Select exactly ``objects`` (the first in the view layer becomes active); objects
+    outside the view layer are skipped."""
     for obj in _view_layer_objects():
         _select(obj, False)
     for obj in objects:
         _select(obj, True)
     layer = getattr(_bpy().context, "view_layer", None)
     if objects and layer is not None:
-        layer.objects.active = objects[0]
+        in_layer = _view_layer_objects()
+        first = next((o for o in objects if o in in_layer), None)
+        if first is not None:
+            layer.objects.active = first
 
 
 def _select(obj, state: bool) -> None:

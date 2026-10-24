@@ -256,6 +256,8 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
         "Publish Scene",
     ]
     assert len(menus) == 1 and len(bpy.app.handlers.load_post) == 1
+    # The hub starts Blender on a scene; loading it must not drop the attach timer.
+    assert addon._attach_on_start in bpy.app.timers.persistent
 
     # The operators report what the attachment said; the dialog's notes reach the action.
     ran, reports = [], []
@@ -273,6 +275,15 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
 
     addon.unregister()
     assert registered == [] and menus == [] and bpy.app.handlers.load_post == []
+
+
+def test_enabler_timer_survives_loading_the_start_up_file(bpy):
+    from tik_bridge import blender_setup
+
+    enabler = {}
+    exec(blender_setup.enabler_text(), enabler)
+    enabler["register"]()
+    assert bpy.app.timers.persistent == [enabler["_enable"]]
 
 
 def test_apply_metadata_sets_fps_range_and_resolution(bpy):

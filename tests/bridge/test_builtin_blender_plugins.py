@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ from tik_manager5.plugins import (
     run_ingest,
 )
 
-from .fake_bpy import add_object, make_bpy, make_collection, mesh
+from .fake_bpy import ID, Object, add_object, make_bpy, make_collection, mesh
 
 EXPECTED = {
     "validator": {"fps", "frame_range", "ngons", "missing_files"},
@@ -349,11 +350,29 @@ def test_inventory_methods(bpy, tmp_path):
 
     handler.select_nodes([library])
     assert sorted(o.name for o in bpy.context.scene.objects if o.selected) == ["body", "eyes"]
+    # A linked object outside the view layer (a bone widget) is skipped, never made active.
+    widget = Object("a_widget", library=library)
+    bpy.data.objects.insert(0, widget)
+    handler.select_nodes([library])
+    assert bpy.context.view_layer.objects.active.name == "body"
+    bpy.data.objects.remove(widget)
     handler.remove_input(fbx)
     assert "prop" not in bpy.data.collections and "Body" not in bpy.data.objects
     handler.remove_input(library)
     assert not bpy.data.libraries and "body" not in bpy.data.objects
     assert [pv for pv, _n, _node in handler.iter_input_stamps()] == ["pv-1"]
+
+
+def test_an_appended_blend_is_not_repathed_through_its_caches(bpy, tmp_path):
+    handler = BlenderHandler()
+    (appended,) = handler.ingest(str(tmp_path / "shot.blend"), "pv-1", 1, mode="import")
+    cache = ID("anim.abc", filepath="/caches/anim.abc")
+    obj = next(iter(handler.input_objects(appended)))
+    obj.modifiers.append(types.SimpleNamespace(type="MESH_SEQUENCE_CACHE", cache_file=cache))
+    # Its caches read other files: the session removes it and appends the new version.
+    assert handler.replace_input(appended, str(tmp_path / "v2" / "shot.blend")) is False
+    assert cache.filepath == "/caches/anim.abc"
+    assert handler.replace_input(appended, "/caches/v2/anim.abc")
 
 
 # -- the hub's requests on Blender's main thread ------------------------------------------------
