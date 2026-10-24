@@ -193,7 +193,7 @@ def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kits
     qtbot.waitUntil(lambda: window.tracker_status is not None, timeout=10000)
     window.settle()
     assert window.tracker_status["state"] == "up_to_date"  # cancelling changes nothing here
-    assert window.tracker_chip.text() == "Kitsu: up to date, 1 to review"
+    assert window.chips["tracker"].text() == "Kitsu: up to date, 1 to review"
     assert window._tracker_timer.isActive()
 
     review = window.review_tracker()
@@ -203,7 +203,7 @@ def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kits
     assert review.resolve("hide")
     window.reload()
     assert "Sword" not in {n["label"] for n in window.nodes}
-    assert window.tracker_chip.text() == "Kitsu: up to date"
+    assert window.chips["tracker"].text() == "Kitsu: up to date"
 
     kitsu.cancel(kitsu.find("Sword")["id"], canceled=False)
     assert review.sync_now()
@@ -218,10 +218,10 @@ def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kits
     kitsu.fail_with(503)
     window.auto_sync_tracker()
     qtbot.waitUntil(lambda: window.tracker_status["state"] == "offline", timeout=10000)
-    assert window.tracker_chip.text().startswith("Kitsu offline since ")
+    assert window.chips["tracker"].text().startswith("Kitsu offline since ")
     assert window._tracker_timer.interval() == 2 * 60 * 1000
     window.close_project()
-    assert not window.tracker_chip.isVisible()
+    assert not window.chips["tracker"].isVisible()
 
 
 def test_the_publish_window_offers_the_tracker_status(qtbot, window):

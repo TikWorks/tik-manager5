@@ -100,7 +100,7 @@ def test_the_header_chips(opened, qtbot):
     window.close_project()
     # The studio and person chips stay (the user's studio); the project's go.
     assert not chips["project"].isVisibleTo(window)
-    assert not window.tracker_chip.isVisible()
+    assert not window.chips["tracker"].isVisible()
 
 
 def test_a_studio_folder_shows_on_its_chip(window, project, qtbot, tmp_path):

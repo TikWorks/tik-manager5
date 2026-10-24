@@ -306,7 +306,7 @@ class StructureActions:
         tree.delete_node.connect(self.delete_node)
         tree.restore_node.connect(self.restore_node)
         tree.omit_node.connect(lambda node: self.omit_record(node, "task"))
-        tree.revive_node.connect(lambda node: self.revive_record(node, "task"))
+        tree.revive_node.connect(lambda node: self.revive_record(node))
         tree.open_in_tracker.connect(lambda node, name: self.open_in_tracker(node["id"], name))
 
     def _where(self: MainWindow, node: dict[str, Any] | None) -> str:
@@ -366,7 +366,6 @@ class StructureActions:
             dialog.adjustSize()
 
         toggle.toggled.connect(show_metadata)
-        dialog.show_metadata = show_metadata
         dialog.validate = lambda d: editor.problem_text() if state["loaded"] else ""
 
         def apply(d):
@@ -781,7 +780,7 @@ class StructureActions:
         self.set_status(f"Omitted {label}")
         return True
 
-    def revive_record(self: MainWindow, target: dict[str, Any], kind: str, label: str = "") -> bool:
+    def revive_record(self: MainWindow, target: dict[str, Any], label: str = "") -> bool:
         label = label or str(target.get("label", ""))
         try:
             self.api.call("records.revive", record_id=target["id"])
@@ -1140,15 +1139,13 @@ class VersionActions:
         if self.works_panel.tab == WorksPanel.PUBLISH and work.get("publish_id"):
             target = {"id": work["publish_id"]}
             if work.get("publish_omitted"):
-                menu.addAction(
-                    "Revive Publish", lambda: self.revive_record(target, "publish", label)
-                )
+                menu.addAction("Revive Publish", lambda: self.revive_record(target, label))
             else:
                 menu.addAction(
                     "Omit Publish...", lambda: self.omit_record(target, "publish", label)
                 )
         elif work.get("status") == "omitted":
-            menu.addAction("Revive Work", lambda: self.revive_record(work, "work"))
+            menu.addAction("Revive Work", lambda: self.revive_record(work))
         else:
             menu.addAction("Omit Work...", lambda: self.omit_record(work, "work"))
 
@@ -2602,7 +2599,7 @@ class DccActions:
             params["follow"] = follow
         self.background.run(lambda: _ok(self.api.call(f"dcc.{mode}", **params)), done, failed)
 
-    def show_dependencies(self: MainWindow, version: dict[str, Any], start: str = "") -> None:
+    def show_dependencies(self: MainWindow, version: dict[str, Any]) -> None:
         """What ``version`` used and who uses its work's publish (TM5-30). A publish
         version opens on "Used by", a work version on "Uses"."""
         from tik_manager5_hub.views.dependencies_dialog import DependenciesDialog
@@ -2612,11 +2609,10 @@ class DccActions:
         def go_to(node: dict[str, Any]) -> None:
             self.reveal(node["category_id"], node["work_id"])
 
-        start = start or ("down" if version.get("kind") == "publish_version" else "up")
+        start = "down" if version.get("kind") == "publish_version" else "up"
         dialog = DependenciesDialog(
             self.api, self.background, work, version, go_to, start=start, parent=self
         )
-        self.dependencies_dialog = dialog
         dialog.exec()
 
     def ingest_pieces(self: MainWindow, version: dict[str, Any], element: dict[str, Any]) -> None:

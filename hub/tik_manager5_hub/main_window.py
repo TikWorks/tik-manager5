@@ -220,8 +220,6 @@ class MainWindow(
         self.status_text = QLabel("")
         self.statusBar().addWidget(self.status_dot)
         self.statusBar().addWidget(self.status_text, 1)
-        # The tracker's state is a chip in the header's status row (TM5-173).
-        self.tracker_chip = self.chips["tracker"]
         self.statusBar().setSizeGripEnabled(False)
 
         self.start_page.open_folder_requested.connect(self.choose_project)
@@ -952,12 +950,6 @@ class MainWindow(
         for view in (self.tree_panel.tree, self.works_panel.works, self.works_panel.versions):
             view.viewport().update()
         self.on_version_selected(self.works_panel.selected_version())
-
-    def _categories_in(self, node: dict[str, Any] | None) -> list[dict[str, Any]]:
-        if node is None:
-            return []
-        nodes = self.tree_panel.nodes or {n["id"]: n for n in self.nodes}
-        return categories_for(nodes, [node], self.tree_panel.everything_below.isChecked())
 
     def on_node_selected(self, node: dict[str, Any] | None, select_work: str | None = None) -> None:
         picked = self.tree_panel.selected_nodes()

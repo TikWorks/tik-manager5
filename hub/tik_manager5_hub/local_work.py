@@ -225,7 +225,6 @@ class LocalWorkActions:
 
         labels = {n["id"]: str(n.get("label") or "") for n in self.works}
         dialog = LocalFilesDialog(self.api, self.background, labels, parent=self)
-        self.local_files_dialog = dialog
         dialog.finished.connect(lambda _r: self.reload())
         dialog.open()
 
@@ -519,7 +518,7 @@ class LocalWorkActions:
         layout.addWidget(text)
         row = QHBoxLayout()
         row.setSpacing(6)
-        for key, label, tip in self._local_choices(version, where, found, state):
+        for key, label, tip in self._local_choices(where, found, state):
             button = QPushButton(label)
             button.setObjectName(f"local:{key}")
             set_role(button, "small")
@@ -534,7 +533,7 @@ class LocalWorkActions:
         if why:
             details.disable_unreachable(why)
 
-    def _local_choices(self, version, where, found, state) -> list[tuple[str, str, str]]:
+    def _local_choices(self, where, found, state) -> list[tuple[str, str, str]]:
         me = str((self.api.project or {}).get("actor") or "").split("@", 1)[0]
         mine = state.get("owner") == me
         out = []
@@ -571,7 +570,7 @@ class LocalWorkActions:
                     action.setEnabled(False)
                     action.setToolTip(why)
         state = version.get("storage") or {}
-        choices = self._local_choices(version, state.get("where"), {}, state)
+        choices = self._local_choices(state.get("where"), {}, state)
         if self._local_enabled() and state.get("where", "origin") == "origin":
             choices.append(("pull", "Make Available Locally", "Copy it from the studio, verified"))
             choices.append(
@@ -751,8 +750,6 @@ class LocalWorkActions:
         self.send_all_button.setEnabled(False)
 
         def fetch():
-            if record_ids is None:
-                return api.call("local.send", all=True)["results"]
             return api.call("local.send", record_ids=record_ids)["results"]
 
         def show(results):
