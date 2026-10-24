@@ -46,6 +46,16 @@ def test_one_version_stamp():
     )
 
 
+def test_hatchling_floor_reads_the_list_form_license_files():
+    # Hatchling before 1.26 takes `project.license-files` only as a table and
+    # fails on the list form; 1.27 is the PEP 639 release that writes
+    # License-Expression. The declared floor must be able to build the engine.
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r"^license-files = \[", pyproject, re.MULTILINE)
+    floor = re.search(r'"hatchling>=(\d+)\.(\d+)', pyproject)
+    assert floor and (int(floor.group(1)), int(floor.group(2))) >= (1, 27)
+
+
 @pytest.mark.parametrize(
     ("version", "semver", "numeric"),
     [
