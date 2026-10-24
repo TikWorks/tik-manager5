@@ -4,12 +4,19 @@ gating and provenance; the child runs only the code the publish pinned."""
 from __future__ import annotations
 
 import os
+import sys
 import textwrap
 from pathlib import Path
 
-from tik_manager5.plugins import PluginRegistry
+from tik_manager5.plugins import PluginRegistry, ValidationResult
 from tik_manager5.workflows import Step, Workflow, WorkflowRunner
-from tik_manager5.workflows.farm import SubprocessHost, run_job, step_job
+from tik_manager5.workflows.farm import (
+    SubprocessHost,
+    load_pinned,
+    run_job,
+    step_job,
+    step_result,
+)
 
 PLUGINS = """
 import os
@@ -51,6 +58,18 @@ class Size(Validator):
         if context.settings.get("fail"):
             return ValidationResult.failed("too big: %s" % roles, items=roles)
         return ValidationResult.ok("pid %d saw %s" % (os.getpid(), roles))
+
+
+class Strict(Validator):
+    name = "strict"
+    target = "package"
+    ignorable = False
+    settings = {"crash": False}
+
+    def check(self, context):
+        if context.settings.get("crash"):
+            raise RuntimeError("strict check crashed")
+        return ValidationResult.failed("not allowed")
 """
 
 
@@ -132,3 +151,63 @@ def test_a_child_that_cannot_start_is_a_failed_step(tmp_path):
     upper = result.result("upper")
     assert upper.state == "failed" and "could not run on the farm" in upper.message
     assert not result.ok
+
+
+def test_a_remote_check_keeps_whether_it_may_be_ignored(tmp_path):
+    _, registry, workflow = _setup(tmp_path)
+    runner = WorkflowRunner(registry, "standalone", host=SubprocessHost())
+    for settings in ({}, {"crash": True}):
+        strict = Workflow(
+            "farm", steps=workflow.steps[:2] + (Step("strict", "strict", settings=settings),)
+        )
+        out = tmp_path / ("crash" if settings else "fail")
+        result = runner.run_workflow(strict, output_dir=out, ignore=["strict"])
+        assert not result.ok
+        validation = result.result("strict").validation
+        assert not result.result("strict").ignored and not validation.ignorable
+    assert "Traceback" in validation.detail and "strict check crashed" in validation.detail
+
+
+def test_a_job_answer_without_ignorable_may_not_be_ignored():
+    v = ValidationResult.failed("crash", plugin="x", ignorable=False, detail="tb")
+    answer = {"step": "s", "kind": "validator", "state": "failed", "validation": v.to_dict()}
+    assert step_result(answer).validation.ignorable is False
+
+
+EP_PLUGIN = """
+from tik_manager5.plugins import ValidationResult, Validator
+
+
+class V(Validator):
+    name = "{name}"
+
+    def check(self, context):
+        return ValidationResult.ok()
+
+
+def plugins():
+    return [V]
+"""
+
+
+def test_an_entry_point_plugin_is_rebuilt_from_a_module_or_a_factory(tmp_path, monkeypatch):
+    (tmp_path / "ep_top.py").write_text(EP_PLUGIN.format(name="top"))
+    (tmp_path / "ep_pkg").mkdir()
+    (tmp_path / "ep_pkg" / "__init__.py").write_text("")
+    (tmp_path / "ep_pkg" / "mod.py").write_text(EP_PLUGIN.format(name="mod"))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for value, name in [
+        ("ep_top", "top"),
+        ("ep_pkg.mod", "mod"),
+        ("ep_pkg.mod:plugins", "mod"),
+        ("ep_pkg.mod:V", "mod"),
+    ]:
+        for module in ("ep_top", "ep_pkg", "ep_pkg.mod"):
+            monkeypatch.delitem(sys.modules, module, raising=False)  # fresh, like a worker
+        identity = {
+            "origin": "entry_point",
+            "source": f"studio = {value}",
+            "kind": "validator",
+            "plugin": name,
+        }
+        assert load_pinned(identity).name == name, value

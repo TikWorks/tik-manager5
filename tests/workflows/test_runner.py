@@ -8,6 +8,7 @@ import pytest
 
 from tik_manager5.plugins import (
     Extractor,
+    Hook,
     PluginFailure,
     PluginRegistry,
     PluginSkipped,
@@ -25,6 +26,7 @@ from tik_manager5.workflows import (
     bind_workflow,
     check_workflow,
     default_workflow,
+    with_hooks,
 )
 
 CALLS: list[str] = []
@@ -291,6 +293,32 @@ def test_fan_out_branch_runs_beside_a_failure(tmp_path):
         ("source", "ok"),
     ]
     assert not result.ok
+
+
+class Stop(Hook):
+    records = ("publish_version",)
+
+    def pre(self, event):
+        self.veto("frozen")
+
+
+@pytest.mark.parametrize("after", [(), ("ngons",)])
+def test_a_hook_veto_stops_every_branch_before_a_number_is_claimed(tmp_path, after):
+    reg = registry(Ngons, Source, Stop)
+    wf = workflow(Step("ngons", "ngons", after=()), Step("source", "source", after=after))
+    hooked, added = with_hooks(wf, reg, "maya")
+    assert added == ["Hook stop runs as step stop."]
+    assert hooked.step("source").after == ("stop", *after)
+    prepared = []
+    result = WorkflowRunner(reg, "maya").run_workflow(
+        hooked, prepare=lambda: prepared.append(1) or tmp_path
+    )
+    assert [(r.step, r.state) for r in result.steps] == [
+        ("stop", "failed"),
+        ("ngons", "blocked"),
+        ("source", "blocked"),
+    ]
+    assert prepared == []
 
 
 def test_conditions_skip_steps(tmp_path):

@@ -210,6 +210,22 @@ def test_fix_and_select_actions(registry):
     assert fixed.state is ValidationState.OK and fixed.fix is None
 
 
+def test_a_fix_that_returns_nothing_is_a_failed_fix_not_a_crash(registry):
+    class FixesNothing(Validator):
+        name = "fixes_nothing"
+
+        def check(self, context):
+            return ValidationResult.failed("bad")
+
+        def fix(self, context, result):
+            return None
+
+    result = FixesNothing().run(PublishRunner(registry, "maya").context())
+    fixed = result.fix()
+    assert fixed.state is ValidationState.FAILED
+    assert "fix() must return a ValidationResult, got NoneType" in fixed.message
+
+
 def test_missing_validator_blocks(registry):
     report = PublishRunner(registry, "maya").validate(validators=["nope"])
     assert not report.passed

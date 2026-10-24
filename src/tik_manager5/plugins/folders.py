@@ -226,9 +226,12 @@ def _load_extensions(
                 )
             )
             continue
-        if approved is not None and not registry._approved(path, scope, approved):
-            continue  # TM5-125: an unapproved studio or project extension never runs
-        loaded.extend(registry.load_file(path, scope=scope))
+        source = None
+        if approved is not None:
+            source = registry._approved_source(path, scope, approved)
+            if source is None:
+                continue  # TM5-125: an unapproved studio or project extension never runs
+        loaded.extend(registry.load_file(path, scope=scope, source=source))
     return loaded
 
 

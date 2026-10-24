@@ -124,3 +124,48 @@ def test_approval_values_are_checked(studio):
         studio.set("plugin_approval", "not-a-hash", {"file": "a.py"})
     with pytest.raises(InvalidSetting, match="file, scope"):
         studio.set("plugin_approval", "0" * 64, {"path": "a.py"})
+
+
+def _plant_pyc(good, evil_source):
+    """A forged ``__pycache__`` file for ``good`` that the import system would trust."""
+    import importlib.util
+    import os
+    import py_compile
+
+    evil = good.with_name("evil_src.py")
+    evil.write_text(evil_source, encoding="utf-8")
+    st = good.stat()
+    os.utime(evil, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert evil.stat().st_size == st.st_size
+    py_compile.compile(str(evil), cfile=importlib.util.cache_from_source(str(good)), doraise=True)
+    evil.unlink()
+
+
+def test_an_approved_file_runs_its_own_bytes_not_a_planted_pyc(write_plugin, tmp_path):
+    import hashlib
+
+    good = write_plugin("good.py", NATIVE.format(where="studio", dcc="maya"))
+    _plant_pyc(good, good.read_text(encoding="utf-8").replace("naming", "evilsx"))
+    approved = {hashlib.sha256(good.read_bytes()).hexdigest()}
+    registry = PluginRegistry()
+    loaded = registry.load_directory(good.parent, scope="studio", approved=approved)
+    assert [i.name for i in loaded] == ["naming"]
+    assert registry.blocked == []
+
+
+def test_a_file_swapped_after_the_check_does_not_run(write_plugin, monkeypatch):
+    import hashlib
+
+    good = write_plugin("good.py", NATIVE.format(where="studio", dcc="maya"))
+    approved = {hashlib.sha256(good.read_bytes()).hexdigest()}
+    registry = PluginRegistry()
+    checked = registry._approved_source
+
+    def swap_after_check(path, scope, approved):
+        data = checked(path, scope, approved)
+        path.write_text(path.read_text().replace("naming", "swapped"))
+        return data
+
+    monkeypatch.setattr(registry, "_approved_source", swap_after_check)
+    loaded = registry.load_directory(good.parent, scope="studio", approved=approved)
+    assert [i.name for i in loaded] == ["naming"]

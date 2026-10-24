@@ -92,6 +92,20 @@ def test_init_list_show_and_check(show, capsys):
     assert code == 0
 
 
+def test_a_misnamed_workflow_file_is_an_error_row_not_a_crash(show, capsys):
+    root, plugins = show
+    _run(capsys, "workflow", "init", root, "model", "--dcc", "maya", *_p(plugins))
+    (root / ".tik" / "workflows" / "Model.json").write_text("{}")
+    code, out, _ = _run(capsys, "workflow", "list", root, "--json")
+    assert code == 0
+    rows = {r["name"]: r["errors"] for r in json.loads(out)["workflows"]}
+    assert rows == {"Model": 1, "model": 0}
+    code, out, _ = _run(capsys, "workflow", "check", root, *_p(plugins))
+    assert code == 1 and "Model: errors" in out and "model: ok" in out
+    code, out, _ = _run(capsys, "workflow", "format", root)
+    assert code == 1 and "Model: not rewritten" in out
+
+
 def test_check_reports_broken_wiring_and_unknown_plugins(show, capsys):
     root, plugins = show
     folder = root / ".tik" / "workflows"

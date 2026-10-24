@@ -198,15 +198,25 @@ class PluginRegistry:
         for path in sorted(directory.glob("*.py")):
             if path.name.startswith("_"):
                 continue
-            if approved is not None and not self._approved(path, scope, approved):
-                continue
-            loaded.extend(self.load_file(path, tm4_dcc=tm4_dcc, scope=scope))
+            source = None
+            if approved is not None:
+                source = self._approved_source(path, scope, approved)
+                if source is None:
+                    continue
+            loaded.extend(self.load_file(path, tm4_dcc=tm4_dcc, scope=scope, source=source))
         return loaded
 
-    def _approved(self, path: Path, scope: str, approved: AbstractSet[str]) -> bool:
-        sha = _sha256(path) or ""
-        if sha in approved:
-            return True
+    def _approved_source(self, path: Path, scope: str, approved: AbstractSet[str]) -> bytes | None:
+        """The bytes of ``path`` when their sha256 is approved, else None (and blocked).
+        The caller runs exactly these bytes (``load_file(source=...)``): neither a planted
+        ``__pycache__`` file nor a file swapped after the check can run in their place."""
+        try:
+            data: bytes | None = path.read_bytes()
+        except OSError:
+            data = None
+        sha = "" if data is None else hashlib.sha256(data).hexdigest()
+        if data is not None and sha in approved:
+            return data
         reason = (
             f"not approved by the studio (sha256 {sha[:12]}): an admin approves it with "
             "tik studio approve-plugins"
@@ -214,19 +224,25 @@ class PluginRegistry:
         blocked = PluginBlocked(str(path), scope, sha, reason)
         self.blocked.append(blocked)
         self.errors.append(PluginLoadError("approval", str(path), reason))
-        return False
+        return None
 
     def load_file(
-        self, path: Path | str, *, tm4_dcc: str | None = None, scope: str = ""
+        self,
+        path: Path | str,
+        *,
+        tm4_dcc: str | None = None,
+        scope: str = "",
+        source: bytes | None = None,
     ) -> list[PluginInfo]:
-        """Import one plugin file and register the plugin classes defined in it."""
+        """Import one plugin file and register the plugin classes defined in it. With
+        ``source`` (the file's bytes, already checked), those bytes run, never a cache."""
         path = Path(path).resolve()
         if tm4_dcc is not None:
             from tik_manager5.plugins import tm4_adapter
 
             tm4_adapter.install_compat_modules()
         try:
-            module = _import_file(path)
+            module = _import_file(path, source)
         except Exception as exc:
             self._error("file", str(path), exc)
             return []
@@ -332,7 +348,9 @@ def _entry_points(group: str) -> list[Any]:
     return list(eps.get(group, []))  # Python 3.9
 
 
-def _import_file(path: Path) -> types.ModuleType:
+def _import_file(path: Path, source: bytes | None = None) -> types.ModuleType:
+    """Import ``path`` as a fresh module. With ``source``, those bytes are compiled and
+    run instead of whatever the loader would read (its ``__pycache__`` bytecode too)."""
     digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:10]
     module_name = f"_tik_plugin_{digest}_{path.stem}"
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -343,7 +361,12 @@ def _import_file(path: Path) -> types.ModuleType:
     # class body is being created.
     sys.modules[module_name] = module
     try:
-        spec.loader.exec_module(module)
+        if source is None:
+            spec.loader.exec_module(module)
+        else:
+            module.__cached__ = None  # type: ignore[attr-defined]
+            code = compile(source, str(path), "exec", dont_inherit=True)
+            exec(code, module.__dict__)
     except BaseException:
         sys.modules.pop(module_name, None)
         raise

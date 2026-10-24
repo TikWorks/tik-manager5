@@ -213,7 +213,7 @@ def run_list(args: argparse.Namespace) -> int:
                 "steps": len(workflow.steps) if workflow else None,
                 "hash": workflow.hash if workflow and not errors else None,
                 "errors": len(errors),
-                "path": str(library.path(name)),
+                "path": str(library.file_path(name)),
             }
         )
     has_default = DEFAULT_NAME in library.names()

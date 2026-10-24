@@ -361,6 +361,10 @@ class Validator(Plugin):
                 def fix() -> ValidationResult:
                     try:
                         fixed = self.fix(context, result)
+                        if not isinstance(fixed, ValidationResult):
+                            raise TypeError(
+                                f"fix() must return a ValidationResult, got {type(fixed).__name__}"
+                            )
                     except Exception as exc:
                         return replace(
                             result,

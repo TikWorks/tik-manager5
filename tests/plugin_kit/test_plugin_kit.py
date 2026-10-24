@@ -39,6 +39,23 @@ def test_every_template_is_a_working_commented_plugin(tmp_path, kind, dcc):
     assert info.label == "Studio check"
 
 
+@pytest.mark.parametrize("kind", TEMPLATE_KINDS)
+@pytest.mark.parametrize(
+    "label", ['Check "ngons"', "ends with \\", "100% ok", "it's", 'a """ b', "two\nlines"]
+)
+def test_any_label_makes_a_template_that_loads(tmp_path, kind, label):
+    from types import SimpleNamespace
+
+    path = new_plugin(kind, "studio_check", folder=tmp_path, label=label)
+    registry = PluginRegistry()
+    (info,) = registry.load_file(path)
+    assert not registry.errors and info.label == label
+    if kind == "hook":
+        record = SimpleNamespace(body={"number": 3})
+        event = SimpleNamespace(record_kind="publish_version", record=record)
+        assert info.plugin().post(event) == f"{label}: saw publish_version v003."
+
+
 def test_a_template_never_overwrites_and_names_are_checked(tmp_path):
     new_plugin("validator", "naming", folder=tmp_path)
     with pytest.raises(TemplateError, match="exists"):
