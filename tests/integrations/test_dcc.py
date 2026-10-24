@@ -470,9 +470,7 @@ def test_bridge_setup_runs_without_a_dcc(tmp_path):
     from tik_bridge import blender_setup, houdini_setup, maya_setup, nuke_setup
 
     mod = maya_setup.install_module(str(tmp_path / "modules"), "/b", "")
-    assert maya_setup.is_tik_module_file(mod)
-    assert maya_setup.uninstall_module(str(tmp_path / "modules")) == mod
-    assert maya_setup.uninstall_module(str(tmp_path / "modules")) is None
+    assert Path(mod).read_text().startswith("+ tik_bridge ")  # what tik dcc uninstall matches
 
     package = houdini_setup.install_package(str(tmp_path / "packages"), "/b", "/e")
     assert json.loads(Path(package).read_text())["env"][0]["PYTHONPATH"]["value"] == ["/b", "/e"]

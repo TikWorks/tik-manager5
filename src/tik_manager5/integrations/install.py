@@ -568,6 +568,7 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
     folder = target.folder
     try:
         if target.dcc == "maya":
+            # Inline so it needs no bridge; matches maya_setup.module_file_text's first line.
             mod = folder / "tik_bridge.mod"
             removed = []
             if mod.is_file() and mod.read_text(errors="replace").startswith("+ tik_bridge "):

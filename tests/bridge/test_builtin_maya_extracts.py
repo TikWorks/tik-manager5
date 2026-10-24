@@ -482,6 +482,7 @@ def test_loaded_maya_plugin_is_not_reloaded(registry, maya, tmp_path):
 
 
 def test_publish_version_in_name_only_when_used(registry, maya, tmp_path):
+    from tik_bridge.plugins import _frames
     from tik_bridge.plugins.maya import _extract
 
     plugin, context, out = make(registry, "alembic", tmp_path, publish_version=3)
@@ -489,7 +490,7 @@ def test_publish_version_in_name_only_when_used(registry, maya, tmp_path):
     plugin.uses_publish_version = True
     assert _extract.output_file(plugin, out, context, ".abc").name == "hero_v003.abc"
     nameless = PluginContext()
-    assert _extract.base_name(plugin, nameless) == "alembic"
+    assert _frames.base_name(plugin, nameless) == "alembic"
 
 
 # -- fbx -----------------------------------------------------------------------------

@@ -9,7 +9,7 @@ Python 3.9 syntax: this runs inside Maya.
 from __future__ import annotations
 
 import contextlib
-from typing import Iterator, List, Optional, Sequence
+from typing import Iterator, List, Sequence
 
 
 def cmds():
@@ -65,26 +65,20 @@ def keep_selection() -> Iterator[None]:
             c.select(clear=True)
 
 
-def unique_name(name: str, suffix: str = "") -> str:
-    """``name``, or ``name1``, ``name2``... (before ``suffix``) when it is taken."""
+def unique_name(name: str) -> str:
+    """``name``, or ``name1``, ``name2``... when it is taken."""
     c = cmds()
-    base = name[: -len(suffix)] if suffix and name.endswith(suffix) else name
-    if not (suffix and name.endswith(suffix)):
-        suffix = ""
     found, counter = name, 0
     while c.objExists(found):
         counter += 1
-        found = "%s%d%s" % (base, counter, suffix)
+        found = "%s%d" % (name, counter)
     return found
 
 
-def meshes(selection: Optional[Sequence[str]] = None) -> List[str]:
-    """Every mesh shape in the scene (or under ``selection``), intermediate shapes left out."""
+def meshes() -> List[str]:
+    """Every mesh shape in the scene, intermediate shapes left out."""
     c = cmds()
-    if selection:
-        found = c.listRelatives(list(selection), allDescendents=True, type="mesh", fullPath=True)
-    else:
-        found = c.ls(type="mesh", long=True)
+    found = c.ls(type="mesh", long=True)
     return [m for m in found or [] if not c.getAttr(m + ".intermediateObject")]
 
 

@@ -97,7 +97,7 @@ def install_hotkeys() -> list:
     return assigned
 
 
-def install_menu(reset: bool = False) -> str:
+def install_menu() -> str:
     from maya import cmds, mel
 
     main_window = mel.eval("$tmpVar=$gMainWindow")
@@ -107,7 +107,7 @@ def install_menu(reset: bool = False) -> str:
             for item in cmds.menu(MENU_NAME, query=True, itemArray=True) or []
             if not cmds.menuItem(item, query=True, divider=True)
         ]
-        if not reset and labels == [label for label, _, _ in ITEMS] + ["Re-create Shelf"]:
+        if labels == [label for label, _, _ in ITEMS] + ["Re-create Shelf"]:
             return MENU_NAME
         cmds.deleteUI(MENU_NAME, menu=True)
     menu = cmds.menu(MENU_NAME, label=MENU_LABEL, parent=main_window, tearOff=True)

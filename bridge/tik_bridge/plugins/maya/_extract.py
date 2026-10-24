@@ -24,17 +24,12 @@ from tik_bridge.plugins import _frames
 from tik_bridge.plugins.maya import _maya
 from tik_manager5.plugins.api import PluginContext, PluginFailure, PluginSkipped
 
-FRAME_KEYS = _frames.FRAME_KEYS
-
-
 # -- naming and settings (shared: ``tik_bridge.plugins._frames``) --------------------
 
-base_name = _frames.base_name
 output_file = _frames.output_file
 output_folder = _frames.output_folder
 frame_range = _frames.frame_range
 sub_steps = _frames.sub_steps
-_fill = _frames._fill
 
 
 def fill_frame_defaults(values: Dict[str, Any]) -> Dict[str, Any]:
