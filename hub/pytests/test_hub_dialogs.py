@@ -58,6 +58,19 @@ def test_new_subproject_sets_its_metadata_in_the_same_dialog(window, project, di
     assert found["values"]["fps"] == 30
 
 
+def test_new_subproject_draws_the_tree_once_and_selects_it(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    drawn = []
+    window.tree_panel.nodes_changed.connect(lambda *_a: drawn.append(1))
+    dialogs.answers = [{"name": "Extras", "type": "asset"}]
+    window.new_subproject(None)
+    window.settle()
+    extras = _node(window, "subproject", "Extras")
+    assert len(drawn) == 1  # only the reload's draw, not one of the old tree first
+    assert window.tree_panel.selected_node()["id"] == extras["id"]
+
+
 def test_closing_a_dialog_with_typed_notes_asks_first(qtbot, monkeypatch):
     dialog = FormDialog(None, "Increment Version")
     qtbot.addWidget(dialog)

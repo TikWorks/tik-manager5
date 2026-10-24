@@ -391,7 +391,6 @@ class StructureActions:
         dialog.apply = apply
         if dialog.exec() == QDialog.DialogCode.Accepted:
             created = dialog.result_value or {}
-            self.tree_panel.set_nodes(self.nodes)
             self.reload_and_select(created.get("id"))
             self.set_status(f"Created subproject {dialog.value('name').strip()}")
 
