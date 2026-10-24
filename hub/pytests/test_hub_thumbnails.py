@@ -399,6 +399,41 @@ def test_a_playing_thumbnail_repaints_only_its_rows(window, project, monkeypatch
     panel.play_thumbnail(None)
 
 
+def test_a_playing_thumbnail_reads_only_the_rows_in_view(window, project, monkeypatch, tmp_path):
+    """A long list: each frame reads and repaints only the rows in view, not every row
+    (reading a row copies its whole dict), and a row scrolled into view is repainted."""
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    row = _show_anim(window, info)
+    panel = window.works_panel
+    view = panel.versions
+    window.show()
+    view.resize(view.width(), 200)
+    gif = _gif(tmp_path / "turntable.gif")
+    other = str(tmp_path / "other.gif")
+    rows = [{**row, "id": f"v{n}", "thumb": gif if n in (0, 150) else other} for n in range(200)]
+    panel.set_versions(rows, "v0")
+    view.scrollToTop()
+    updated, read = [], []
+    viewport = view.viewport()
+    monkeypatch.setattr(viewport, "update", lambda *args: updated.append(args))
+    item_at = view.item
+    monkeypatch.setattr(view, "item", lambda i: read.append(i) or item_at(i))
+
+    panel._repaint_playing(gif)
+    assert updated == [(view.visualItemRect(item_at(0)),)]
+    assert 0 < len(read) < 50
+    updated.clear()
+    view.scrollToItem(item_at(150))
+    panel._repaint_playing(gif)
+    assert updated == [(view.visualItemRect(item_at(150)),)]
+    updated.clear()
+    panel.update_rows(view, lambda v: {**v, "thumb": other} if v["id"] == "v150" else v)
+    panel._repaint_playing(gif)
+    assert updated == []
+
+
 def test_the_lightbox_frees_each_animation_it_leaves(qtbot, tmp_path):
     """Stepping through animated thumbnails keeps one QMovie (one open file) at most, and
     closing the lightbox frees that one too."""

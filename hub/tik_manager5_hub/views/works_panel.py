@@ -795,14 +795,19 @@ class WorksPanel(QFrame):
             movie.start()
 
     def _repaint_playing(self, path: str) -> None:
-        """Repaint only the rows showing the animated thumbnail at ``path``, each frame.
-        Rows are looked up again every time, so a refreshed list is safe."""
-        viewport = self.versions.viewport()
-        for i in range(self.versions.count()):
-            item = self.versions.item(i)
+        """Repaint only the rows in view showing the animated thumbnail at ``path``, each
+        frame. Rows are looked up again every time, so a refreshed list is safe; rows out of
+        view need no repaint (reading a row copies its whole dict)."""
+        view = self.versions
+        viewport = view.viewport()
+        area = viewport.rect()
+        top = view.indexAt(area.topLeft()).row()
+        bottom = view.indexAt(area.bottomLeft()).row()
+        for i in range(max(top, 0), (bottom if bottom >= 0 else view.count() - 1) + 1):
+            item = view.item(i)
             version = item.data(ITEM_ROLE) or {}
             if version.get("thumb", version.get("thumbnail_path")) == path:
-                viewport.update(self.versions.visualItemRect(item))
+                viewport.update(view.visualItemRect(item))
 
     def update_rows(self, view: QListWidget, change) -> None:
         """Replace each row's item with ``change(item)`` in place: no selection change,
