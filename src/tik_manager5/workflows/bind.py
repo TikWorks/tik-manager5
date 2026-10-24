@@ -186,9 +186,10 @@ def category_workflow(
     registry: PluginRegistry, dcc: str | None, category: str, definition: Mapping[str, Any]
 ) -> Workflow | None:
     """The publish a category's definition describes (TM4's category definitions): its
-    ``validations`` in order, then its ``extracts`` in order, then every package
-    validator enabled by default, each with the category's ``settings`` for it on top of
-    the project's. None when the definition lists neither.
+    ``validations`` in order, then its ``extracts`` in order, then the package validators
+    it lists (in its order), then every other package validator enabled by default, each
+    with the category's ``settings`` for it on top of the project's. None when the
+    definition lists neither.
 
     Plugins this DCC does not have are left out (the publish records a missing validator
     as unavailable). When none of the listed extracts runs here, the scene itself is
@@ -218,15 +219,23 @@ def category_workflow(
         )
         return True
 
+    #: Package validators the category lists: they run after the extracts, in its order,
+    #: whether or not they are enabled by default.
+    listed_package: list[str] = []
     for name in validations or ():
-        add("validator", str(name))
+        if not add("validator", str(name)) and _is_package_validator(registry, str(name), dcc):
+            listed_package.append(str(name))
     added = [add("extractor", str(name)) for name in extracts or ()]
     if not any(added) and not any(add("extractor", name) for name in SCENE_EXTRACTORS):
         for info in registry.plugins("extractor", dcc):
             add("extractor", info.name)
+    for name in listed_package:
+        add("validator", name, "package")
     for info in registry.plugins("validator", dcc):
-        if getattr(info.plugin, "target", "scene") == "package" and getattr(
-            info.plugin, "enabled_by_default", True
+        if (
+            getattr(info.plugin, "target", "scene") == "package"
+            and getattr(info.plugin, "enabled_by_default", True)
+            and info.name not in listed_package
         ):
             add("validator", info.name, "package")
     return Workflow(
@@ -237,6 +246,14 @@ def category_workflow(
         dcc=dcc or "*",
         builtin=True,
     )
+
+
+def _is_package_validator(registry: PluginRegistry, name: str, dcc: str | None) -> bool:
+    try:
+        info = registry.get("validator", name, dcc)
+    except KeyError:
+        return False
+    return getattr(info.plugin, "target", "scene") == "package"
 
 
 def _resolve(

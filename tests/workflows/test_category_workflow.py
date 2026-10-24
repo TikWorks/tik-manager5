@@ -52,6 +52,25 @@ def test_listed_plugins_in_the_categorys_order():
     ]
 
 
+def test_listed_package_validators_run_in_order_even_when_off_by_default():
+    registry = _registry(
+        _validator("pkg_off", target="package", enabled=False),
+        _validator("pkg_b", target="package"),
+        _validator("pkg_a", target="package"),
+        _validator("ngons"),
+        _extractor("source"),
+    )
+    definition = {"validations": ["pkg_off", "ngons", "pkg_a"], "extracts": ["source"]}
+    workflow = category_workflow(registry, "maya", "Model", definition)
+    assert _steps(workflow) == [
+        ("validator", "ngons"),
+        ("extractor", "source"),
+        ("validator", "pkg_off"),
+        ("validator", "pkg_a"),
+        ("validator", "pkg_b"),
+    ]
+
+
 def test_the_scene_is_published_when_no_listed_extract_runs_here():
     registry = _registry(_extractor("source"), _extractor("fbx"))
     workflow = category_workflow(registry, "maya", "LookDev", {"extracts": ["archive"]})

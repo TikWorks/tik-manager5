@@ -64,6 +64,13 @@ def test_a_template_never_overwrites_and_names_are_checked(tmp_path):
     for bad in ("Naming", "1st", "class", "with-dash", ""):
         with pytest.raises(TemplateError, match="not a plugin name"):
             render("validator", bad)
+    # Names whose class would be a keyword or shadow a name the template imports.
+    for bad in ("none", "true", "false", "path", "validation_result", "input_stamp", "hook"):
+        with pytest.raises(TemplateError, match="not a plugin name"):
+            render("validator", bad)
+    for kind in TEMPLATE_KINDS:
+        for name in ("naming", "my_validator", "a_b"):
+            compile(render(kind, name), name, "exec")
     with pytest.raises(TemplateError, match="say one of"):
         render("workflow", "x")
 

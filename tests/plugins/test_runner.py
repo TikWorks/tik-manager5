@@ -226,6 +226,33 @@ def test_a_fix_that_returns_nothing_is_a_failed_fix_not_a_crash(registry):
     assert "fix() must return a ValidationResult, got NoneType" in fixed.message
 
 
+@pytest.mark.parametrize("broken", ["raises", "returns_nothing"])
+def test_a_failed_fix_keeps_the_validators_ignorable_name_and_actions(registry, broken):
+    class StrictFix(Validator):
+        name = "strict_fix"
+        ignorable = False
+
+        def check(self, context):
+            return ValidationResult.failed("bad", items=("pCube1",))
+
+        def fix(self, context, result):
+            if broken == "raises":
+                raise RuntimeError("no luck")
+            return None
+
+        def select(self, context, result):
+            CALLS.append("select")
+
+    result = StrictFix().run(PublishRunner(registry, "maya").context())
+    assert result.ignorable is False and result.plugin == "strict_fix"
+    fixed = result.fix()
+    assert fixed.state is ValidationState.FAILED and "could not fix" in fixed.message
+    assert fixed.ignorable is False and fixed.plugin == "strict_fix"
+    assert fixed.fix is not None and fixed.select is not None
+    assert fixed.items == ("pCube1",)
+    assert "could not fix" in fixed.fix().message
+
+
 def test_missing_validator_blocks(registry):
     report = PublishRunner(registry, "maya").validate(validators=["nope"])
     assert not report.passed

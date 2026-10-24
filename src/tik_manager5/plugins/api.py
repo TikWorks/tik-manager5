@@ -358,10 +358,15 @@ class Validator(Plugin):
                                 f"fix() must return a ValidationResult, got {type(fixed).__name__}"
                             )
                     except Exception as exc:
-                        return replace(
-                            result,
-                            message=f"{self.label} could not fix: {exc}",
-                            detail=traceback.format_exc(),
+                        # Bound again: the class's ignorable, the plugin name and the
+                        # actions stay, so the artist can retry the fix.
+                        return self._bind(
+                            context,
+                            replace(
+                                result,
+                                message=f"{self.label} could not fix: {exc}",
+                                detail=traceback.format_exc(),
+                            ),
                         )
                     return self._bind(context, fixed)
 

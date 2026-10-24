@@ -206,6 +206,21 @@ _EXT = {
 }
 
 
+#: Names the templates import: a plugin class with one of these names would shadow it.
+_RESERVED_CLASS_NAMES = frozenset(
+    (
+        "Path",
+        "Validator",
+        "ValidationResult",
+        "Extractor",
+        "PluginSkipped",
+        "Ingestor",
+        "InputStamp",
+        "Hook",
+    )
+)
+
+
 def _class_name(name: str) -> str:
     return "".join(part.capitalize() for part in name.split("_") if part)
 
@@ -219,13 +234,19 @@ def render(kind: str, name: str, dcc: str = "*", label: str = "") -> str:
             f"{name!r} is not a plugin name: use lower case letters, digits and _, "
             "starting with a letter"
         )
+    cls = _class_name(name)
+    if keyword.iskeyword(cls) or cls in _RESERVED_CLASS_NAMES:
+        raise TemplateError(
+            f"{name!r} is not a plugin name: its class {cls} is a Python keyword or a name "
+            "the template uses; pick another"
+        )
     dcc = (dcc or "*").lower()
     body, summary = _BODIES[kind]
     label = label or name.replace("_", " ").capitalize()
     values = {
         "kind": kind,
         "name": name,
-        "cls": _class_name(name),
+        "cls": cls,
         # Any text the artist types: a Python literal in the code, escaped in the docstring.
         "label_literal": json.dumps(label, ensure_ascii=False),
         "doc_label": label.replace("\\", "\\\\").replace('"', '\\"'),
