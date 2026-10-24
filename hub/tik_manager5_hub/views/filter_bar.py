@@ -150,19 +150,6 @@ class FilterBar(QWidget):
             self.pill_row.show()
         self._changed()
 
-    def set_keywords(self, keywords) -> None:
-        """Replace the pills with ``keywords`` (the field is left as it is)."""
-        self._drop_pills()
-        for keyword in keywords or ():
-            keyword = str(keyword).strip()
-            if keyword and keyword.lower() not in (k.lower() for k in self.keywords):
-                pill = _Pill(keyword, self.pill_row)
-                pill.remove_clicked.connect(self.remove)
-                self._pill_layout.insertWidget(self._pill_layout.count() - 1, pill)
-                self.pills.append(pill)
-        self.pill_row.setVisible(bool(self.pills))
-        self._changed()
-
     def remove(self, keyword: str) -> None:
         for pill in list(self.pills):
             if pill.keyword == keyword:

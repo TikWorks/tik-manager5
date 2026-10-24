@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -66,10 +66,8 @@ POLL_MS = 250
 
 
 class PublishWindow(QDialog):
-    """``api`` is attached to the DCC's sidecar; ``background`` runs the calls. ``published``
-    fires with the publish's DccResult when it worked."""
-
-    published = Signal(dict)
+    """``api`` is attached to the DCC's sidecar; ``background`` runs the calls. On success
+    ``result`` holds the publish's DccResult and the dialog is accepted."""
 
     def __init__(self, api: HubApi, background, parent: QWidget | None = None):
         super().__init__(parent)
@@ -484,7 +482,6 @@ class PublishWindow(QDialog):
         lines = [str(d) for d in result.get("details") or [] if d]
         if result.get("ok"):
             self.status.setText(result.get("message") or "Published.")
-            self.published.emit(result)
             self.accept()
             return
         self.show_problem("\n".join([result.get("message") or "The publish failed."] + lines))

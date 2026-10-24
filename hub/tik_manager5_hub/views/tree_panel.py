@@ -276,8 +276,6 @@ class TreePanel(QFrame):
     assign_me = Signal(list)
     assign_people = Signal(list)
     set_task_status = Signal(list, str)
-    #: All | My tasks switched (True: My tasks).
-    mine_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -491,17 +489,6 @@ class TreePanel(QFrame):
         open_tasks = [n for n in self.mine_nodes() if status_of(n) != "done"]
         self.mine_button.setText(f"My tasks  {len(open_tasks)}" if open_tasks else "My tasks")
 
-    def set_me(self, me: str) -> None:
-        """Who "My tasks" is (the person's principal id, never the actor)."""
-        if me == self.me:
-            return
-        self.me = me
-        self._show_mine_count()
-        if self.mine:
-            self._fill_mine((self.selected_node() or {}).get("id"))
-        else:
-            self.tree.viewport().update()
-
     def set_mine(self, mine: bool) -> None:
         """Show My tasks (a flat list by status) or the whole structure."""
         self.all_button.setChecked(not mine)
@@ -519,7 +506,6 @@ class TreePanel(QFrame):
             self._fill_mine(selected)
         else:
             self.set_nodes(list(self.nodes.values()), select=selected)
-        self.mine_changed.emit(mine)
 
     def _fill_mine(self, selected: str | None) -> None:
         self.tree.blockSignals(True)
