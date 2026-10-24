@@ -45,7 +45,8 @@ class StatusActions:
         # person's role (TM5-121..124), not the principal's type.
         self.person_chip = PersonChip()
         self.studio_chip = StudioChip()
-        self.studio_chip.changed.connect(lambda _status: self.person_chip.load(self.api))
+        self.studio_chip.changed.connect(self._studio_chip_changed)
+        self._chip_whoami_fresh = False
         self.chips = ChipRow(custom={"studio": self.studio_chip, "person": self.person_chip})
         self.chips.clicked.connect(self.on_chip)
         self.relay_status: dict[str, Any] | None = None
@@ -54,6 +55,11 @@ class StatusActions:
         self._chip_timer = QTimer(self, interval=CHIP_REFRESH_MS)
         self._chip_timer.timeout.connect(self.refresh_status_chips)
         return self.chips
+
+    def _studio_chip_changed(self: MainWindow, _status: Any) -> None:
+        # The periodic refresh read the person on the worker already: no second read here.
+        if not self._chip_whoami_fresh:
+            self.person_chip.load(self.api)
 
     # -- filling -------------------------------------------------------------------------
 
@@ -98,7 +104,11 @@ class StatusActions:
         )
 
     def refresh_status_chips(self: MainWindow) -> None:
-        """Read the studio and the relay off the UI thread, then show them."""
+        """Read the studio, the person and the relay off the UI thread, then show them.
+
+        ``studio.show`` and ``access.whoami`` take the project lock, which a DCC holds for a
+        whole save, and stat the studio share: read on the UI thread they froze the window
+        (TM5-44)."""
         if not self.api.is_open:
             return
         self._chip_token += 1
@@ -116,13 +126,27 @@ class StatusActions:
                 relay = api.call("relay.status", handle=handle)
             except HubError:
                 relay = None
-            return where, relay
+            # The binding may have changed elsewhere.
+            try:
+                studio = api.raw("studio.show", handle=handle)
+            except HubError:
+                studio = None
+            try:
+                whoami = api.raw("access.whoami", handle=handle)
+            except HubError:
+                whoami = None
+            return where, relay, studio, whoami
 
         def done(result):
             if token != self._chip_token or not self.api.is_open:
                 return
-            self.studio_where, self.relay_status = result
-            self.studio_chip.load(self.api)  # the binding may have changed elsewhere
+            self.studio_where, self.relay_status, studio, whoami = result
+            self.person_chip.show_whoami(whoami)
+            self._chip_whoami_fresh = True
+            try:
+                self.studio_chip.show_status(studio)  # the banner still follows ``changed``
+            finally:
+                self._chip_whoami_fresh = False
             self.update_chips()
 
         self.background.run(work, done, lambda _exc: None)
@@ -159,6 +183,7 @@ class StatusActions:
         if exec_menu:
             chip = self.chips["project"]
             menu.exec(chip.mapToGlobal(chip.rect().bottomLeft()))
+            menu.deleteLater()  # one per click would pile up under the window
         return menu
 
     def copy_project_path(self: MainWindow) -> str:

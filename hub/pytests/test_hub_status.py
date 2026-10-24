@@ -199,3 +199,27 @@ def test_a_dcc_that_must_be_woken_gets_no_periodic_reads(opened, qtbot, monkeypa
     window.refresh_status_chips()
     assert beats == [1] and window._chip_timer.isActive()
     window._chip_timer.stop()
+
+
+def test_the_chip_refresh_reads_the_studio_and_person_off_the_ui_thread(opened, monkeypatch):
+    """studio.show and access.whoami take the project lock, which a DCC holds for a whole
+    save: the periodic refresh reads them on the worker, never on the UI thread (TM5-44)."""
+    import threading
+
+    window, _info = opened
+    real = window.api._transport
+    calls = []
+
+    def transport(method, params):
+        calls.append((method, threading.current_thread() is threading.main_thread()))
+        return real(method, params)
+
+    monkeypatch.setattr(window.api, "_transport", transport)
+    window.refresh_status_chips()
+    window._chip_timer.stop()
+    assert window.settle()
+    reads = [each for each in calls if each[0] in ("studio.show", "access.whoami")]
+    assert sorted(method for method, _ui in reads) == ["access.whoami", "studio.show"]
+    assert not any(on_ui for _method, on_ui in reads)
+    assert window.studio_chip.loaded and window.person_chip.loaded
+    assert window.person_chip.whoami == real("access.whoami", {"handle": window.api.handle})

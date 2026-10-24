@@ -188,7 +188,9 @@ class LaunchActions:
 
     def show_launch_menu(self: MainWindow) -> None:
         button = self.launch_button
-        self.build_launch_menu().exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu = self.build_launch_menu()
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu.deleteLater()  # its actions have run; kept, one would pile up per click
 
     # -- launching -----------------------------------------------------------------------
 

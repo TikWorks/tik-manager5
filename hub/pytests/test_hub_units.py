@@ -24,6 +24,83 @@ def test_settings_round_trip_keeps_unknown_keys(tmp_path):
     assert data["python"] == "C:/py/python.exe"
 
 
+def test_two_hubs_saving_keep_each_others_changes(tmp_path):
+    """One hub per DCC plus the standalone one: a hub closing late writes only what it
+    changed, not its stale copy of what another hub saved meanwhile."""
+    from tik_manager5_hub.layout import ui_state
+
+    path = tmp_path / "hub.json"
+    seed = HubSettings.load(path)
+    seed.remember_project("/jobs/old", "id-old")
+    seed.remember_project("/jobs/keep", "id-keep")
+    seed.save()
+    a, b = HubSettings.load(path), HubSettings.load(path)
+    b.remember_project("/jobs/x", "id-x")
+    b.remember_selection("/jobs/x", {"node_id": "n1"})
+    b.theme = "dark"
+    ui_state(b).setdefault("projects", {})["/jobs/x"] = {"splitter": [1, 2]}
+    b.save()
+    a.forget_project("/jobs/old")
+    ui_state(a)["density"] = "compact"
+    ui_state(a).setdefault("projects", {})["/jobs/keep"] = {"splitter": [3, 4]}
+    a.save()
+    again = HubSettings.load(path)
+    assert again.recent_projects == ["/jobs/x", "/jobs/keep"]
+    assert again.selection_for("/jobs/x") == {"node_id": "n1"}
+    assert set(again.project_ids.values()) == {"id-old", "id-keep", "id-x"}
+    assert again.theme == "dark"
+    assert ui_state(again)["density"] == "compact"
+    assert set(ui_state(again)["projects"]) == {"/jobs/x", "/jobs/keep"}
+    # A later save of b does not bring back what a forgot, nor undo a's density.
+    b.remember_project("/jobs/y")
+    b.save()
+    again = HubSettings.load(path)
+    assert again.recent_projects == ["/jobs/y", "/jobs/x", "/jobs/keep"]
+    assert ui_state(again)["density"] == "compact"
+
+
+def test_a_save_keeps_the_order_the_hub_last_used_its_projects_in(tmp_path):
+    """The per-root dicts evict the oldest entry first: a project re-opened since the last
+    save is the newest in the file too, not left where it was first added."""
+    from tik_manager5_hub.settings import MAX_RECENT, _key
+
+    path = tmp_path / "hub.json"
+    settings = HubSettings.load(path)
+    for i in range(3 * MAX_RECENT):
+        settings.remember_project(f"/j/p{i}", f"id{i}")
+        settings.remember_selection(f"/j/p{i}", {"node_id": f"n{i}"})
+    settings.save()
+    settings.remember_project("/j/p0", "id0")
+    settings.remember_selection("/j/p0", {"node_id": "n0"})
+    settings.save()
+    settings = HubSettings.load(path)  # the next day
+    settings.remember_project("/j/new", "new")
+    settings.remember_selection("/j/new", {"node_id": "new"})
+    settings.save()
+    again = HubSettings.load(path)
+    assert again.project_ids[_key("/j/p0")] == "id0"
+    assert again.selection_for("/j/p0") == {"node_id": "n0"}
+    assert _key("/j/p1") not in again.project_ids
+    assert _key("/j/p1") not in again.last_selection
+
+
+def test_each_hub_saves_through_its_own_temp_file(tmp_path, monkeypatch):
+    path = tmp_path / "hub.json"
+    written = []
+    real = os.replace
+
+    def replace(src, dst):
+        written.append(os.path.basename(src))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    for pid in (101, 202):
+        monkeypatch.setattr(os, "getpid", lambda pid=pid: pid)
+        HubSettings.load(path).save()
+    assert written == ["hub.json.101.tmp", "hub.json.202.tmp"]
+    assert [p.name for p in tmp_path.iterdir()] == ["hub.json"]
+
+
 def test_unreadable_settings_give_defaults(tmp_path):
     path = tmp_path / "hub.json"
     path.write_text("{ not json")

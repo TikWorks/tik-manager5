@@ -20,8 +20,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from typing import TYPE_CHECKING
 
-__all__ = ["main", "parse_args"]
+if TYPE_CHECKING:
+    from tik_manager5_hub.api import HubApi
+    from tik_manager5_hub.main_window import MainWindow
+
+__all__ = ["close_on_exit", "main", "parse_args"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -201,6 +206,15 @@ def main(argv: list[str] | None = None) -> int:
         # list: a network drive that is not connected yet must not cost the project.
         window.open_project(root, focus=focus)
     code = app.exec()
-    window.background.shutdown()
-    api.close_project()
+    close_on_exit(window, api)
     return code
+
+
+def close_on_exit(window: MainWindow, api: HubApi) -> None:
+    """Close the project the window works through: after it adopted a DCC it launched,
+    that is the DCC's sidecar, which runs on and would keep the project open; then the
+    API the hub started with, should it differ (closing twice does nothing)."""
+    window.background.shutdown()
+    window.api.close_project()
+    if api is not window.api:
+        api.close_project()

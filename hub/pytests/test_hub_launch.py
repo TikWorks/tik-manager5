@@ -251,6 +251,33 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
     assert owners[-1] == "cleared"
 
 
+def test_on_exit_the_hub_closes_the_project_it_works_through():
+    """After adopting a DCC it launched, the hub works through the DCC's sidecar: on exit
+    that project closes, not only the one of the API the hub started with."""
+    from tik_manager5_hub.app import close_on_exit
+
+    closed = []
+
+    class Api:
+        def __init__(self, name):
+            self.name = name
+
+        def close_project(self):
+            closed.append(self.name)
+
+    class Window:
+        def __init__(self, api):
+            self.api = api
+            self.background = type("Background", (), {"shutdown": lambda _self: None})()
+
+    local, dcc = Api("local"), Api("dcc")
+    close_on_exit(Window(dcc), local)
+    assert closed == ["dcc", "local"]
+    closed.clear()
+    close_on_exit(Window(local), local)  # never adopted, or the DCC let go
+    assert closed == ["local"]
+
+
 def test_profile_text_round_trips():
     assert parse_env("A=1\n\n# note\nB = two words ") == {"A": "1", "B": "two words"}
     assert env_text({"A": "1"}) == "A=1"

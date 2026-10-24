@@ -113,6 +113,10 @@ class TaskActions:
         except HubError as exc:
             self.fail(exc, "Could not list the people")
             return None
+        old = self.people_picker
+        if old is not None:  # a hidden child of the window otherwise, one per open
+            old.close()
+            old.deleteLater()
         picker = PeoplePicker(people, tasks, self.me_id(), parent=self)
         picker.toggled.connect(
             lambda pid, on: (self.assign_people if on else self.unassign_people)(

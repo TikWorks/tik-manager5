@@ -174,3 +174,34 @@ def panel_role():
     from tik_manager5_hub.views.tree_panel import NODE_ROLE
 
     return NODE_ROLE
+
+
+def test_pickers_and_menus_opened_again_and_again_do_not_pile_up(window, project, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QMenu
+
+    from tik_manager5_hub.views.people_picker import PeoplePicker
+
+    _open(window, project)
+    tasks = [_node(window, "task", "model", "Assets / Hero")]
+    first = window.open_people_picker(tasks)
+    first.close()
+    last = window.open_people_picker(tasks)
+    from tik_manager5_hub import launching, status_actions
+
+    class Menu(QMenu):
+        def exec(self, *args):  # the artist closes it at once
+            return None
+
+    monkeypatch.setattr(launching, "QMenu", Menu)
+    monkeypatch.setattr(status_actions, "QMenu", Menu)
+    menus = len(window.findChildren(QMenu))
+    for _ in range(3):
+        window.show_launch_menu()
+        window.project_chip_menu(exec_menu=True)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert window.findChildren(PeoplePicker) == [last]
+    assert len(window.findChildren(QMenu)) == menus
+    # The picker still follows the tasks after the old one went.
+    assert window.assign_people(tasks, ["anil"]) and window.people_picker is last
+    last.close()
