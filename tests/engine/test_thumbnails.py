@@ -10,6 +10,7 @@ from tik_manager5.core import records
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy, actor_for
 from tik_manager5.engine.purge import plan, purge
+from tik_manager5.engine.thumbnails import current_thumbnail
 
 from .conftest import ANIL, ARDA, FakeSceneHandler
 from .test_publishing import _extract
@@ -32,7 +33,7 @@ def test_a_replacement_sits_beside_the_original(engine, shot, handler, tmp_path)
     assert new.parent == (tmp_path / original).parent and new.suffix == ".png"
     assert new.name.startswith("anim_Animation_main_v001_thumbnail_")
     assert (tmp_path / original).read_bytes() == b"jpg"  # never written over
-    assert engine.thumbnail_of(version.id) == value["path"]
+    assert current_thumbnail(engine.index, engine.index.get(version.id)) == value["path"]
 
     second = engine.replace_thumbnail(version.id, _image(tmp_path, "view.jpg"), "viewport")
     history = engine.thumbnail_history(version.id)
@@ -55,7 +56,7 @@ def test_publish_versions_take_one_in_their_package(engine, shot, handler, tmp_p
     path = done.body["value"]["path"]
     package = engine.publishing.package_dir(publish_version)
     assert (tmp_path / path).parent == package and path.endswith(".gif")
-    assert engine.thumbnail_of(publish_version.id) == path
+    assert current_thumbnail(engine.index, engine.index.get(publish_version.id)) == path
 
 
 def test_what_is_refused(engine, shot, handler, tmp_path):

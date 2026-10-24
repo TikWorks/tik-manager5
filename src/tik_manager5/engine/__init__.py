@@ -862,14 +862,6 @@ class Engine:
 
         return replace_thumbnail(self, version_id, source_path, source)
 
-    def thumbnail_of(self, version_id: str) -> str | None:
-        """The version's thumbnail to show (relative path): the latest replacement, else
-        the one it was saved with."""
-        from tik_manager5.engine.thumbnails import current_thumbnail
-
-        self.authorize("read", version_id)
-        return current_thumbnail(self.index, self.index.get(version_id))
-
     def thumbnail_history(self, version_id: str) -> list[dict[str, Any]]:
         """Every thumbnail the version had, current first: ``{path, by, at, source,
         current}``."""
