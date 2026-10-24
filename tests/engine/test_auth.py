@@ -189,3 +189,19 @@ def test_a_personal_project_creator_counts_as_a_remaining_owner(tree):
     grants.set_role("bob", "owner")
     grants.set_role("bob", None)
     assert grants.owners() == ["admin"]
+
+
+def test_a_personal_project_creator_owns_it_under_their_person_id(make_engine):
+    eng = make_engine(Principal("anil", "Anil", "user"))
+    eng.create_project("Demo")
+    person = "0190aaaa-0000-7000-8000-000000000001"
+    eng.adopt(Principal(person, "Anil", "user", ("anil", "login:anil")))
+    grants = Grants(engine=eng)
+    assert Rights(None, eng).role_names(eng.principal) == ["owner"]
+    assert grants._is_owner()
+    grants.set_role("bob", "admin")
+    grants.set_role("bob", "owner")
+    grants.set_role("bob", None)
+    assert grants.owners() == ["anil"]
+    with pytest.raises(PermissionDenied):
+        grants.set_role("anil", "artist")

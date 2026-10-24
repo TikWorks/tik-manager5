@@ -590,10 +590,11 @@ class Grants:
         return rights.capabilities(self.actor(), target)
 
     def _is_owner(self) -> bool:
+        # A personal project's creator may be named by a login that is now an alias (the
+        # same person acting under their studio person id), as Rights counts them.
         me = self._me()
         actor = self.actor()
-        owners = set(self.owners())
-        return me in owners or actor.id in owners
+        return any(o == me or actor.is_me(o) for o in self.owners())
 
     def check_can_grant(
         self,

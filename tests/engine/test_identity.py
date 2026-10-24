@@ -102,6 +102,10 @@ def test_resolve_person_newcomer_login_and_requests(studio):
         resolve(None, requested="anil", login="ece", mode="enforced", service=False)
     # Asking to be who you are is fine everywhere.
     assert resolve(studio, requested="anil", login="anil", mode="enforced").source == "person"
+    for asked in ("ece", "ECE", "login:ece"):
+        for mode in ("open", "guardrails", "enforced"):
+            own = resolve(studio, requested=asked, login="ece", mode=mode, service=False)
+            assert own.source == "newcomer" and own.principal.id == "login:ece" and own.assured
     # A service person may act for someone (the farm), and says so.
     acting = resolve(studio, requested="Anil", login="farmsvc", mode="enforced", service=True)
     assert acting.principal.id == anil.id and acting.acting_for == farm.id

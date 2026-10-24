@@ -12,7 +12,7 @@ import pytest
 from tik_manager5.cli import main
 from tik_manager5.engine import Principal, tm4_commons
 from tik_manager5.engine import identity as identity_module
-from tik_manager5.engine.grants import Rights
+from tik_manager5.engine.grants import Grants, Rights
 from tik_manager5.engine.people import People
 from tik_manager5.engine.settings import STUDIO_RECORD_ID, Studio, UserSettings
 from tik_manager5.importers.tm4 import run_import
@@ -119,6 +119,78 @@ def test_an_existing_studio_gets_the_commons_id_and_matches_people(tmp_path, com
     studio = Studio(folder, identity_module.login_principal(), max_age=0)
     assert studio._fresh().index.value(STUDIO_RECORD_ID, "tm4_commons")["commons_id"] == "abc123"
     assert tm4_commons.studio_commons_id(studio) == "abc123"
+
+
+def _add_users(commons, **users):
+    current = json.loads((commons / "users.json").read_text())
+    current.update(users)
+    (commons / "users.json").write_text(json.dumps(current))
+
+
+def test_an_email_tm5_cannot_hold_is_kept_out_and_the_import_finishes(commons, login):
+    _add_users(
+        commons,
+        **{
+            "Ann Lee": {"permissionLevel": 2, "email": "ann@studiox"},
+            "Bob Ray": {"permissionLevel": 1, "email": "bob@x.com"},
+        },
+    )
+    plan = tm4_commons.read_commons(commons)
+    people = {p.tm4_name: p for p in plan.people}
+    assert people["Ann Lee"].email == "" and people["Bob Ray"].email == "bob@x.com"
+    assert any("ann@studiox" in n for n in plan.notes)
+    tm4_commons.import_commons(plan, commons, identity_module.login_principal())
+    studio = Studio(commons, identity_module.login_principal(), max_age=0)
+    ann = People(studio).by_name("Ann Lee")
+    bob = People(studio).by_name("Bob Ray")
+    assert ann.email == "" and bob.email == "bob@x.com"
+    assert Rights(studio).role_names(Principal(ann.id)) == ["lead"]
+    assert Rights(studio).role_names(Principal(bob.id)) == ["artist"]
+    # A second run finishes too and changes nothing.
+    count = len(People(studio).list())
+    done = tm4_commons.import_commons(plan, commons, identity_module.login_principal())
+    assert not done["made"] and done["settings"] == 0
+    assert len(People(Studio(commons, identity_module.login_principal(), max_age=0)).list()) == (
+        count
+    )
+
+
+def test_a_person_an_interrupted_import_left_without_a_role_gets_it(tmp_path, commons, login):
+    _add_users(commons, **{"Ann Lee": {"permissionLevel": 2, "email": "ann@studiox"}})
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    made = Studio.init(folder, "Existing", identity_module.login_principal())
+    # What an earlier import that stopped at Ann's email left: Ann, with no grant.
+    pid = tm4_commons._person_id("abc123", "Ann Lee")
+    People(made).add("Ann Lee", aliases=["Ann Lee", "tm4:Ann Lee"], id=pid)
+    plan = tm4_commons.read_commons(commons)
+    plan.people = [
+        tm4_commons.TM4Person(**{**p.to_dict(), "email": "ann@studiox"})
+        if p.tm4_name == "Ann Lee"
+        else p
+        for p in plan.people
+    ]
+    tm4_commons.import_commons(plan, folder, identity_module.login_principal())
+    studio = Studio(folder, identity_module.login_principal(), max_age=0)
+    assert People(studio).find(pid).email == ""
+    assert Rights(studio).role_names(Principal(pid)) == ["lead"]
+
+
+def test_a_role_an_admin_took_away_stays_away_on_a_rerun(commons, login):
+    _add_users(commons, **{"Ann Lee": {"permissionLevel": 2, "email": "ann@x.com"}})
+    plan = tm4_commons.read_commons(commons)
+    tm4_commons.import_commons(plan, commons, identity_module.login_principal())
+    studio = Studio(commons, identity_module.login_principal(), max_age=0)
+    pid = People(studio).by_name("Ann Lee").id
+    assert Rights(studio).role_names(Principal(pid)) == ["lead"]
+    Grants(studio).set_role(pid, None)
+    studio = Studio(commons, identity_module.login_principal(), max_age=0)
+    # Left with no grant, Ann has only the studio's member role.
+    before = Rights(studio).role_names(Principal(pid))
+    assert "lead" not in before
+    tm4_commons.import_commons(plan, commons, identity_module.login_principal())
+    studio = Studio(commons, identity_module.login_principal(), max_age=0)
+    assert Rights(studio).role_names(Principal(pid)) == before
 
 
 def _import_project(tmp_path, settings):

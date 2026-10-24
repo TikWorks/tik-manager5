@@ -265,7 +265,9 @@ def choose_studio(
 ) -> StudioChoice:
     """The studio a project uses (see the module docstring). Reads only, except that a
     studio found through the binding's roots hint, or a known or default studio that
-    accepted the project, joins (or refreshes) the known studios; ``TIK_STUDIO`` never does."""
+    accepted the project, joins (or refreshes) the known studios; ``TIK_STUDIO`` never does.
+    The known studios are read again just before that save: the probes can take seconds,
+    and another process (the hub's Locate studio, ``tik studio``) may add one meanwhile."""
     override = os.environ.get(STUDIO_ENV, "").strip()
     default = _default_folder()
     known = KnownStudios.load()
@@ -292,7 +294,7 @@ def choose_studio(
             if accepted:
                 if folder != override or folder in saved:
                     # TIK_STUDIO is process-only: its folder is never saved.
-                    known.remember(studio, touch=False)
+                    KnownStudios.load(known.path).remember(studio, touch=False)
                 return StudioChoice(
                     studio, "accepted", binding, refused=_refused(override_studio, studio)
                 )
@@ -316,7 +318,7 @@ def choose_studio(
                 continue
             studio = studio_at(folder)
             if _uid_of(studio) == uid:
-                known.remember(studio, touch=False)
+                KnownStudios.load(known.path).remember(studio, touch=False)
                 return StudioChoice(
                     studio, "bound", binding, refused=_refused(override_studio, studio)
                 )

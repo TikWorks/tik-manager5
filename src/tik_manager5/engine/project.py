@@ -982,6 +982,11 @@ def _check_tracker_value(field: str, value: Any) -> Any:
         raise ValueError(f"{field} must hold only JSON values") from None
 
 
+def is_email(value: Any) -> bool:
+    """Whether a person's ``email`` annotation can hold this value (an address, not "")."""
+    return isinstance(value, str) and bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value))
+
+
 def _validate_value(field: str, value: Any) -> Any:
     if field == "scene_sha256":
         if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
@@ -1090,7 +1095,7 @@ def _validate_value(field: str, value: Any) -> Any:
     if field == "email":
         if value in (None, ""):
             return ""
-        if not isinstance(value, str) or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+        if not is_email(value):
             raise ValueError(f"{value!r} is not an email address")
         return value.strip()
     if field == "initials":

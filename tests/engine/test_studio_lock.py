@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import shutil
 import types
+from pathlib import Path
 
 import pytest
 
@@ -280,6 +281,50 @@ def test_tik_studio_is_never_saved_to_the_known_studios(tmp_path, studios, monke
     assert KnownStudios.load().find(x.uid).folder() == str(x.folder)
     monkeypatch.delenv("TIK_STUDIO")
     assert engine.studio_choice(force=True).studio.folder == x.folder
+
+
+def test_choosing_a_studio_keeps_one_another_process_added_meanwhile(
+    tmp_path, studios, monkeypatch
+):
+    from tik_manager5.engine.studios import choose_studio
+
+    x, mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    for entry in list(KnownStudios.load().entries):
+        KnownStudios.load().forget(entry.uid)
+    real = Studio.acceptance
+
+    def slow_share(self, project_id):
+        # The hub's Locate studio, while this process probes the shares.
+        if KnownStudios.load().find(mine.uid) is None:
+            KnownStudios.load().remember(mine)
+        return real(self, project_id)
+
+    monkeypatch.setattr(Studio, "acceptance", slow_share)
+    choice = choose_studio(engine.ctx.project_id(), None, ARDA, "ws1")
+    assert choice.why == "accepted" and choice.studio.uid == x.uid
+    assert {e.uid for e in KnownStudios.load().entries} == {x.uid, mine.uid}
+
+    # The same through a binding's roots hint.
+    for entry in list(KnownStudios.load().entries):
+        KnownStudios.load().forget(entry.uid)
+    UserSettings.load().set("general", "studio_folder", "")
+    monkeypatch.setattr(Studio, "acceptance", lambda self, project_id: None)
+    real_is_dir = Path.is_dir
+    hint = []
+
+    def slow_is_dir(self):
+        if str(self) == str(x.folder) and not hint:
+            hint.append(self)
+            KnownStudios.load().remember(mine)
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", slow_is_dir)
+    binding = {"uid": x.uid, "name": "Studio X", "roots": {"linux": str(x.folder)}}
+    choice = choose_studio(engine.ctx.project_id(), binding, ARDA, "ws1")
+    assert choice.why == "bound" and choice.studio.uid == x.uid
+    assert {e.uid for e in KnownStudios.load().entries} == {x.uid, mine.uid}
 
 
 def test_reviving_a_released_project_needs_the_studio_to_allow_it(tmp_path, studios):

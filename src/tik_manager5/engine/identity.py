@@ -154,7 +154,7 @@ def resolve(
     ``requested`` is an identity someone asked for (``TIK_USER``, ``--user``, RPC); see the
     module docstring for when it is honoured. ``service`` defaults to ``TIK_SERVICE``.
     """
-    from tik_manager5.engine.people import People, newcomer_id
+    from tik_manager5.engine.people import People, login_key, newcomer_id
 
     login = (login or os_login()).casefold()
     host = host or host_name()
@@ -175,8 +175,12 @@ def resolve(
             )
         return Identity(login_principal(login), login, host, "login")
     me = people.by_login(login)
+    wanted = people.lookup(requested) if requested else None
+    if me is None and wanted is None and requested:
+        # A newcomer asking for their own login asks for nobody else: they act as it.
+        if login_key(requested) in (login, newcomer_id(login)):
+            requested = None
     if requested:
-        wanted = people.lookup(requested)
         if me is not None and wanted is not None and wanted.id == me.id:
             return Identity(me.principal(), login, host, "person", studio_uid=uid)
         acts_for = me is not None and me.type == "service" and service
