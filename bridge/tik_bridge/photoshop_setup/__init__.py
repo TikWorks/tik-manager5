@@ -87,9 +87,15 @@ def _host_python(python: Optional[str], windows: bool) -> str:
     return python
 
 
+def _py_literal(path: str) -> str:
+    """``path`` as a single quoted Python literal with ``/`` separators. It never holds a
+    double quote, which the Windows launcher could not keep (``O'Brien`` stays valid)."""
+    return "'%s'" % str(path).replace("\\", "/").replace("'", "\\'")
+
+
 def launcher_command(python: str, paths: Sequence[str]) -> List[str]:
     """``python -c ...``: put the bridge (and engine) on ``sys.path``, run the host."""
-    listed = ", ".join(repr(str(p).replace("\\", "/")) for p in paths)
+    listed = ", ".join(_py_literal(p) for p in paths)
     code = (
         "import sys; sys.path[:0] = [%s]; "
         "from tik_bridge.photoshop_setup import host; sys.exit(host.main())" % listed

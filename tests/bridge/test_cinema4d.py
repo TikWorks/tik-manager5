@@ -112,6 +112,48 @@ def test_open_honours_force_and_closes_the_old_document(c4d, doc, tmp_path):
         handler.open(str(tmp_path / "gone.c4d"))
 
 
+def wrap_active(c4d, monkeypatch):
+    """Like Cinema 4D: every GetActiveDocument call returns a new wrapper."""
+    documents = c4d.documents
+    monkeypatch.setattr(
+        documents, "GetActiveDocument", lambda: fake_c4d.DocumentWrapper(documents.active)
+    )
+
+
+def test_reopening_the_open_scene_keeps_it(c4d, doc, tmp_path, monkeypatch):
+    handler = Cinema4dHandler()
+    saved = tmp_path / "shot_v001.c4d"
+    handler.save_as(str(saved))
+    wrap_active(c4d, monkeypatch)
+
+    def load_file(path):  # Cinema 4D shows the document that already has the file
+        c4d.documents.active = doc
+        return True
+
+    monkeypatch.setattr(c4d.documents, "LoadFile", load_file)
+    handler.open(str(saved))
+    assert doc in c4d.documents.open and doc.IsAlive()
+    assert handler.current_scene() == str(saved)
+
+
+def test_opening_over_a_closed_pristine_document_works(c4d, doc, tmp_path, monkeypatch):
+    handler = Cinema4dHandler()
+    saved = tmp_path / "shot_v001.c4d"
+    saved.write_text("{}")
+    wrap_active(c4d, monkeypatch)
+    load = c4d.documents.LoadFile
+
+    def load_file(path):  # Cinema 4D closes an untouched "Untitled 1" itself
+        done = load(path)
+        doc.alive = False
+        c4d.documents.open.remove(doc)
+        return done
+
+    monkeypatch.setattr(c4d.documents, "LoadFile", load_file)
+    handler.open(str(saved))
+    assert handler.current_scene() == str(saved)
+
+
 def test_export_selection_as_work(c4d, doc, tmp_path):
     handler = Cinema4dHandler()
     cube = fake_c4d.BaseObject(name="hero")

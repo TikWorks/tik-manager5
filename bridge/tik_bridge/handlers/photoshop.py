@@ -20,6 +20,7 @@ Python 3.9 syntax.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -47,6 +48,8 @@ DOCUMENT_EXTENSIONS = (".psd", ".psb")
 
 TIK_NS = "http://tikmanager.com/ns/tm5/1.0/"
 _INPUTS = re.compile(r"<tik:inputs>(.*?)</tik:inputs>", re.DOTALL)
+#: Photoshop serializes a simple property as an attribute of rdf:Description.
+_INPUTS_ATTR = re.compile(r"""\s+tik:inputs\s*=\s*(["'])(.*?)\1""", re.DOTALL)
 _DESCRIPTION = re.compile(r"<rdf:Description\b([^>]*?)(/?)>", re.DOTALL)
 _EMPTY_XMP = (
     '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
@@ -65,10 +68,15 @@ _EMPTY_XMP = (
 def read_inputs(xmp: Optional[str]) -> Dict[str, Dict[str, Any]]:
     """``{layer id: {"id", "number", "ingest"}}`` from a document's XMP."""
     found = _INPUTS.search(xmp or "")
-    if not found:
-        return {}
+    if found:
+        value = unescape(found.group(1))
+    else:
+        found = _INPUTS_ATTR.search(xmp or "")
+        if not found:
+            return {}
+        value = html.unescape(found.group(2))
     try:
-        inputs = json.loads(unescape(found.group(1)))
+        inputs = json.loads(value)
     except ValueError:
         return {}
     return inputs if isinstance(inputs, dict) else {}
@@ -76,7 +84,10 @@ def read_inputs(xmp: Optional[str]) -> Dict[str, Dict[str, Any]]:
 
 def write_inputs(xmp: Optional[str], inputs: Mapping[str, Any]) -> str:
     """``xmp`` with its ``tik:inputs`` replaced (added when missing, removed when empty)."""
-    text = _INPUTS.sub("", xmp or "") if xmp and xmp.strip() else _EMPTY_XMP
+    if xmp and xmp.strip():
+        text = _INPUTS_ATTR.sub("", _INPUTS.sub("", xmp))
+    else:
+        text = _EMPTY_XMP
     if not inputs:
         return text
     found = _DESCRIPTION.search(text)

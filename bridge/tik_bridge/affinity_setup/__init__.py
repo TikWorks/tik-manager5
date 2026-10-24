@@ -24,7 +24,7 @@ import sys
 from typing import List, Optional, Sequence
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
-from tik_bridge.photoshop_setup import _host_python, _sh_quote, _vbs_text
+from tik_bridge.photoshop_setup import _host_python, _py_literal, _sh_quote, _vbs_text
 
 __all__ = ["CONFIG", "install", "launcher_command", "uninstall"]
 
@@ -36,7 +36,7 @@ SH_LAUNCHER = "tik_affinity.sh"
 
 def launcher_command(python: str, paths: Sequence[str]) -> List[str]:
     """``python -c ...``: put the bridge (and engine) on ``sys.path``, run the host."""
-    listed = ", ".join(repr(str(p).replace("\\", "/")) for p in paths)
+    listed = ", ".join(_py_literal(p) for p in paths)
     code = (
         "import sys; sys.path[:0] = [%s]; "
         "from tik_bridge.affinity_setup import host; sys.exit(host.main(sys.argv[1:]))" % listed

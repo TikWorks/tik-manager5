@@ -286,8 +286,9 @@ class GafferHandler(DccHandler):
     @staticmethod
     def _node_name(path: str) -> str:
         stem = os.path.splitext(os.path.basename(path))[0]
-        name = "".join(c if c.isalnum() else "_" for c in stem)
-        return name if name[:1].isalpha() else "_" + name
+        # Gaffer takes [A-Za-z0-9_] only: Unicode letters (str.isalnum) are replaced too
+        name = "".join(c if c.isascii() and c.isalnum() else "_" for c in stem)
+        return name if name[:1].isascii() and name[:1].isalpha() else "_" + name
 
     def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "import"):
         """Bring a published scene, image or ``.gfr`` in and stamp its node."""

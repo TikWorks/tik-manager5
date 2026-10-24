@@ -170,7 +170,10 @@ class Cinema4dHandler(DccHandler):
             raise RuntimeError("The open document has unsaved changes.")
         if not c4d.documents.LoadFile(os.fspath(path)):
             raise RuntimeError("Cinema 4D could not open %s" % path)
-        if previous is not None and previous is not c4d.documents.GetActiveDocument():
+        # c4d hands out a new wrapper on every call, so the documents are compared with ==,
+        # never is; Cinema 4D may already have closed a pristine "Untitled" one on load
+        active = c4d.documents.GetActiveDocument()
+        if previous is not None and previous.IsAlive() and not (previous == active):
             c4d.documents.KillDocument(previous)
         c4d.EventAdd()
 

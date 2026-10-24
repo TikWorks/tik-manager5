@@ -122,9 +122,12 @@ def test_texture_export(painter, tmp_path):
     }
     handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")
     assert "sizeLog2" not in painter.exports[-1]["exportParameters"][0]["parameters"]
-    painter.export_status = ExportStatus.Error
-    with pytest.raises(RuntimeError, match="disk full"):
-        handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")
+    painter.export_status = ExportStatus.Warning  # a preset channel the project lacks
+    assert len(handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")) == 6
+    for failed in (ExportStatus.Error, ExportStatus.Cancelled):
+        painter.export_status = failed
+        with pytest.raises(RuntimeError, match="disk full"):
+            handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")
     assert (
         texture_export_config("/t", [], "u", "exr", 32, None)["exportParameters"][0]["parameters"][
             "bitDepth"

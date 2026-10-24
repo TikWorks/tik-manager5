@@ -109,6 +109,13 @@ def test_open_honours_force(app, script, tmp_path):
     assert handler.current_scene() == str(saved) and not handler.is_modified()
 
 
+def test_non_ascii_publish_names_make_valid_node_names(app, script, tmp_path):
+    handler = GafferHandler()
+    for stem, name in (("\u00e7ay_v003.abc", "__ay_v003"), ("\u00e9bauche.exr", "__bauche")):
+        (tmp_path / stem).write_text("x")
+        assert handler.ingest(str(tmp_path / stem), "pv", 1).getName() == name
+
+
 def test_ingest_stamps_and_inventory(app, script, tmp_path):
     handler = GafferHandler()
     abc = tmp_path / "chair_v001.abc"
@@ -239,6 +246,23 @@ def test_missing_files(registry, app, script, tmp_path):
     assert result.message == "1 file is missing: gone.exr" and result.items == ("gone",)
     result.select()
     assert [n.getName() for n in script.selection().items] == ["gone"]
+
+
+def test_missing_files_resolves_sequences_and_variables(registry, app, script, tmp_path):
+    validator, context, _out = make(registry, "validator", "missing_files", tmp_path)
+    handler = GafferHandler()
+    (tmp_path / "beauty.1001.exr").write_text("exr")
+    (tmp_path / "look.abc").write_text("abc")
+    (tmp_path / "look.1001.exr").write_text("exr")
+    script.context().variables["script:name"] = "look"
+    assert script.context().substitute("${script:name}.####.exr") == "look.0001.exr"
+    handler.ingest(str(tmp_path / "beauty.####.exr"), "a", 1)
+    handler.ingest(str(tmp_path / "${script:name}.abc"), "b", 1)
+    handler.ingest(str(tmp_path / "${script:name}.####.exr"), "d", 1)
+    assert validator.run(context).passed
+    handler.ingest(str(tmp_path / "gone.####.exr"), "c", 1)
+    result = validator.run(context)
+    assert result.message == "1 file is missing: gone.####.exr" and result.items == ("gone_____",)
 
 
 def test_ingestors(registry, app, tmp_path):

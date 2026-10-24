@@ -3,6 +3,7 @@ copy, the session over it, the Source extract, the host, the launcher and detect
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import sys
@@ -160,6 +161,16 @@ def test_install_writes_the_launcher(tmp_path, platform):
     assert sorted(affinity_setup.uninstall(str(tmp_path))) == sorted(paths)
     assert (tmp_path / "working").is_dir()  # the working copies stay
     assert affinity_setup.uninstall(str(tmp_path)) == []
+
+
+def test_an_apostrophe_in_a_path_keeps_the_windows_launcher_valid(tmp_path):
+    bridge = r"C:\Users\O'Brien\tik\bridge"
+    launcher, _config = affinity_setup.install(str(tmp_path), bridge, "/engine", "py", "win32")
+    text = Path(launcher).read_text()
+    code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]  # the VBS keeps no double quote
+    tree = ast.parse(code, feature_version=(3, 9))
+    assign = next(n for n in tree.body if isinstance(n, ast.Assign))
+    assert ast.literal_eval(assign.value) == ["C:/Users/O'Brien/tik/bridge", "/engine"]
 
 
 def test_detect_and_install_affinity(tmp_path):

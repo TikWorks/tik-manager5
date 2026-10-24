@@ -22,12 +22,15 @@ imported inside methods, so the module imports anywhere.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Any, Dict, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler
 from tik_bridge.main_thread import held
+
+LOG = logging.getLogger(__name__)
 
 __all__ = [
     "IMAGE_EXTENSIONS",
@@ -229,8 +232,11 @@ class SubstanceHandler(DccHandler):
         )
         result = painter.export.export_project_textures(config)
         status = getattr(result, "status", None)
-        if status is not None and str(status).split(".")[-1] != "Success":
+        name = str(status).split(".")[-1].lower() if status is not None else "success"
+        if name not in ("success", "warning"):  # a Warning export wrote its textures
             raise RuntimeError(getattr(result, "message", "") or "the texture export failed")
+        if name == "warning":
+            LOG.warning("The texture export warned: %s", getattr(result, "message", ""))
         written = []
         for files in (getattr(result, "textures", None) or {}).values():
             written.extend(files)

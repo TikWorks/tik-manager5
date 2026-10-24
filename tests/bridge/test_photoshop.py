@@ -250,6 +250,24 @@ def test_inputs_live_in_the_documents_xmp():
         write_inputs("<x:xmpmeta/>", {"1": {}})
 
 
+def test_inputs_photoshop_wrote_back_as_an_attribute_are_read_and_replaced():
+    packet = (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="r">'
+        '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+        ' xmlns:tik="http://tikmanager.com/ns/tm5/1.0/" xmp:CreatorTool="Adobe Photoshop 26.1"'
+        ' tik:inputs="{&quot;7&quot;: {&quot;id&quot;: &quot;a&amp;b&quot;,'
+        ' &quot;number&quot;: 3}}"/>'
+        "</rdf:RDF></x:xmpmeta>"
+    )
+    assert read_inputs(packet) == {"7": {"id": "a&b", "number": 3}}
+    rewritten = write_inputs(packet, {"9": {"id": "c"}})
+    assert rewritten.count("tik:inputs") == 2 and "tik:inputs=" not in rewritten  # one element
+    assert rewritten.count("xmlns:tik=") == 1 and 'xmp:CreatorTool="Adobe' in rewritten
+    assert read_inputs(rewritten) == {"9": {"id": "c"}}
+    cleared = write_inputs(packet, {})
+    assert "tik:inputs" not in cleared and read_inputs(cleared) == {}
+
+
 def test_image_options_follow_tm4():
     fmt, extra = image_options("jpg", quality=20, embed_profile=False)
     assert fmt["_obj"] == "JPEG" and fmt["extendedQuality"] == 12
@@ -592,6 +610,24 @@ def test_install_writes_the_panel_and_its_launcher(tmp_path, platform):
         assert "LSUIElement" in (launcher / "Contents" / "Info.plist").read_text()
     code = photoshop_setup.launcher_command(python, [str(BRIDGE), "/engine"])[2]
     ast.parse(code, feature_version=(3, 9))
+
+
+def launcher_paths(code):
+    """What a launcher's ``-c`` code puts on ``sys.path``."""
+    tree = ast.parse(code, feature_version=(3, 9))
+    assign = next(n for n in tree.body if isinstance(n, ast.Assign))
+    return ast.literal_eval(assign.value)
+
+
+def test_an_apostrophe_in_a_path_keeps_the_windows_launcher_valid(tmp_path):
+    bridge = r"C:\Users\O'Brien\tik\bridge"
+    (launcher,) = photoshop_setup.install(
+        str(tmp_path), bridge, "/engine", python="pythonw.exe", platform="win32"
+    )[2:]
+    text = Path(launcher).read_text()
+    code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]  # the VBS keeps no double quote
+    assert launcher_paths(code) == ["C:/Users/O'Brien/tik/bridge", "/engine"]
+    assert '"' not in photoshop_setup.launcher_command("python", [bridge])[2]
 
 
 def test_launcher_command_starts_the_host(tmp_path):

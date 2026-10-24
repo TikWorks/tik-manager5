@@ -179,6 +179,10 @@ class BaseDocument:
         self.objects = []
         self.active = []
         self.materials = []
+        self.alive = True
+
+    def IsAlive(self):  # noqa: N802
+        return self.alive
 
     def GetDocumentPath(self):  # noqa: N802
         return self.path
@@ -282,6 +286,25 @@ class BaseDocument:
         return {"fps": self.fps, "objects": [o.to_json() for o in self.objects]}
 
 
+class DocumentWrapper:
+    """What Cinema 4D's ``GetActiveDocument`` really returns: a new wrapper on every call,
+    equal (``==``) to another wrapper of the same document but never the same object."""
+
+    def __init__(self, doc):
+        self.doc = doc
+
+    def __getattr__(self, name):
+        return getattr(self.doc, name)
+
+    def __eq__(self, other):
+        return self.doc is getattr(other, "doc", other)
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = None
+
+
 class Saver:
     def __init__(self):
         self.options = BaseContainer()
@@ -333,6 +356,10 @@ class Documents:
         return True
 
     def KillDocument(self, doc):  # noqa: N802
+        doc = getattr(doc, "doc", doc)
+        if not doc.alive:
+            raise ReferenceError("the object is not alive")
+        doc.alive = False
         self.open.remove(doc)
 
     def MergeDocument(self, doc, path, flags):  # noqa: N802

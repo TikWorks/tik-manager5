@@ -19,7 +19,9 @@ class SaveMode(enum.Enum):
 
 class ExportStatus(enum.Enum):
     Success = 0
-    Error = 2
+    Cancelled = 1
+    Warning = 2
+    Error = 3
 
 
 class ReloadStatus(enum.Enum):  # like Painter's ReloadMeshStatus
@@ -207,7 +209,7 @@ class Painter:
 
         def export_project_textures(config):
             state.exports.append(config)
-            if state.export_status is not ExportStatus.Success:
+            if state.export_status not in (ExportStatus.Success, ExportStatus.Warning):
                 return types.SimpleNamespace(
                     status=state.export_status, message="disk full", textures={}
                 )
@@ -223,7 +225,10 @@ class Painter:
                     Path(path).write_text("texture")
                     files.append(path)
                 textures[(stack, "")] = files
-            return types.SimpleNamespace(status=state.export_status, message="", textures=textures)
+            message = "missing channel" if state.export_status is ExportStatus.Warning else ""
+            return types.SimpleNamespace(
+                status=state.export_status, message=message, textures=textures
+            )
 
         module.export_project_textures = export_project_textures
         return module
