@@ -819,15 +819,6 @@ class ResolvedSettings:
                     layers[scope][item.key] = item.scopes[scope]
         return [(scope, values) for scope, values in layers.items() if values]
 
-    def projects_root(self, system: str | None = None) -> str:
-        """This OS's projects root: the nearest scope's (user, then studio), else ""."""
-        return str(self.get("projects", projects_root_key(system), "") or "")
-
-    def bookmarks(self) -> list[dict[str, str]]:
-        """The nearest scope's bookmarked projects (an empty list set by the user stays
-        empty: it does not bring the studio's back)."""
-        return bookmark_entries(self.get("projects", "bookmarks", []))
-
     def categories(self, kind: str | None = None) -> list[str]:
         """Live category names, in order (``kind``: those for asset or shot tasks)."""
         return st.category_names(self.section("categories"), kind=kind)

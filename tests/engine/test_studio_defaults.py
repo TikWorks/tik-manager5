@@ -65,20 +65,25 @@ def test_bookmarks_are_paths_or_paths_with_a_project_id():
     assert bookmark_entries("nonsense") == []
 
 
+def _marks(resolved):
+    """The bookmarks as the hub reads them (an emptied list stays empty)."""
+    return bookmark_entries(resolved.get("projects", "bookmarks", []))
+
+
 def test_the_studio_s_root_bookmarks_and_viewers_reach_everyone_live(studio):
     key = projects_root_key()
     studio.set("projects", key, "/mnt/projects")
     studio.set("projects", "bookmarks", [{"path": "/mnt/projects/show", "project_id": "019a"}])
     studio.set("viewers", "usd_viewer", "usdview")
     resolved = resolve(studio=studio)
-    assert resolved.projects_root() == "/mnt/projects"
-    assert resolved.bookmarks() == [{"path": "/mnt/projects/show", "project_id": "019a"}]
+    assert resolved.get("projects", key) == "/mnt/projects"
+    assert _marks(resolved) == [{"path": "/mnt/projects/show", "project_id": "019a"}]
     assert resolved.get("viewers", "usd_viewer") == "usdview"
     assert resolved.item("projects", key).source == "studio"
 
     # A later studio change reaches existing users (TM4 copied the defaults once).
     studio.set("projects", key, "/net/projects")
-    assert resolve(studio=studio).projects_root() == "/net/projects"
+    assert resolve(studio=studio).get("projects", key) == "/net/projects"
 
     # The user's own come first; an emptied bookmark list stays empty, unset inherits.
     user = UserSettings.load()
@@ -86,12 +91,12 @@ def test_the_studio_s_root_bookmarks_and_viewers_reach_everyone_live(studio):
     user.set("projects", "bookmarks", [])
     user.set("viewers", "usd_viewer", "/opt/usdview")
     mine = resolve(user=UserSettings.load(), studio=studio)
-    assert mine.projects_root() == "/home/me/projects"
-    assert mine.bookmarks() == []
+    assert mine.get("projects", key) == "/home/me/projects"
+    assert _marks(mine) == []
     assert mine.item("projects", "bookmarks").source == "user"
     assert mine.get("viewers", "usd_viewer") == "/opt/usdview"
     user.unset("projects", "bookmarks")
-    assert resolve(user=UserSettings.load(), studio=studio).bookmarks()[0]["project_id"] == "019a"
+    assert _marks(resolve(user=UserSettings.load(), studio=studio))[0]["project_id"] == "019a"
 
 
 def test_the_root_key_follows_the_os():
