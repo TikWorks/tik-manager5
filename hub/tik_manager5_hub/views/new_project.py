@@ -618,6 +618,8 @@ class ImportTM4Dialog(_Dialog):
     ``project_root`` is where the TM5 project is (the TM4 folder itself)."""
 
     POLL_MS = 150
+    #: Polls in a row that may fail (a slow read, a busy sidecar) before giving up.
+    POLL_RETRIES = 10
 
     def __init__(self, api, folder: str = "", parent=None):
         super().__init__(parent, "Import TM4 Project", "Import")
@@ -626,6 +628,7 @@ class ImportTM4Dialog(_Dialog):
         self.imported: dict[str, Any] | None = None
         self.project_root = ""
         self._job: str | None = None
+        self._poll_failures = 0
         self.setMinimumWidth(700)
         self.body.addWidget(_section("TM4 project folder"))
         row = QHBoxLayout()
@@ -802,6 +805,7 @@ class ImportTM4Dialog(_Dialog):
             self.preview_button.setEnabled(True)
             return
         self._job = status["job"]
+        self._poll_failures = 0
         self.project_root = status.get("project_root") or self.folder.text().strip()
         self.progress.show()
         self.progress_text.show()
@@ -822,9 +826,17 @@ class ImportTM4Dialog(_Dialog):
         try:
             status = self.api.raw("tm4.import_status", job=self._job)
         except HubError as exc:
+            # The job keeps running in the sidecar: one failed poll is not its end. An
+            # unknown job (InvalidParams: the sidecar restarted) is.
+            self._poll_failures += 1
+            if exc.type != "InvalidParams" and self._poll_failures < self.POLL_RETRIES:
+                return
             self._timer.stop()
             self.show_problem(exc.message)
+            self.folder.setEnabled(True)
+            self.preview_button.setEnabled(True)
             return
+        self._poll_failures = 0
         self._show_progress(status)
         if status.get("state") == "running":
             return

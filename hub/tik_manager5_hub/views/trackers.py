@@ -520,14 +520,20 @@ class TrackerPage(_Page):
 
         def done(result):
             self._set_busy(False)
+            self.secret_field.clear()
+            if self.server.text().strip() != url:
+                # The address changed while connecting: these projects are another
+                # server's, and must not be listed (or linked) under the new one.
+                if self.tracker == name:
+                    self._show_login()
+                    self._update_fields()
+                return
             creds = api.raw("tracker.credentials", tracker=name, url=url)
             self.found[name] = result["projects"]
             self.connected[name] = {"user": result["user"], "credentials": creds}
-            self.secret_field.clear()
             if self.tracker == name:
                 self._fill_projects()
-                same = self.server.text().strip() == url  # not edited while connecting
-                self._show_login(creds=creds if same else _UNSET)
+                self._show_login(creds=creds)
                 self._update_fields()
                 self._changed()
 
@@ -649,6 +655,7 @@ class TrackerPage(_Page):
         self.connect_button.setEnabled(not busy)
         self.web_button.setEnabled(not busy and self.web_request is None)
         self.sign_out_button.setEnabled(not busy)
+        self.server.setEnabled(not busy)
         for button in self.buttons.values():
             button.setEnabled(not busy)
 

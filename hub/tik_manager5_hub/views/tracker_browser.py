@@ -97,6 +97,8 @@ class TrackerProjectBrowser(QDialog):
         #: A listing or login is waiting on the tracker's server.
         self.busy = False
         self.items: dict[str, QListWidgetItem] = {}
+        #: The tracker and address the shown list came from (None: nothing listed).
+        self._source: dict[str, str] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 16, 18, 14)
@@ -167,6 +169,7 @@ class TrackerProjectBrowser(QDialog):
         self.list_button.clicked.connect(self.load)
         self.login_button.clicked.connect(self.log_in)
         self.url.returnPressed.connect(self.load)
+        self.url.textChanged.connect(self._source_changed)
         self.search.textChanged.connect(self.apply_filter)
         self.show_closed.toggled.connect(self.apply_filter)
         self.as_thumbnails.toggled.connect(self._set_view)
@@ -186,6 +189,16 @@ class TrackerProjectBrowser(QDialog):
     def _tracker_changed(self, *_args) -> None:
         placeholder = next(p for n, _l, p in TRACKERS if n == self.tracker_name)
         self.url.setPlaceholderText(placeholder)
+        self._source_changed()
+
+    def _source_changed(self, *_args) -> None:
+        """Clear a list made from another tracker or address: its projects are not on the
+        server the dialog now shows, so Use Project must not pair them with it."""
+        source = self._source
+        if source is None:
+            return
+        if (self.tracker_name, self.url.text().strip()) != (source["tracker"], source["url"]):
+            self.set_projects([])
 
     def show_problem(self, text: str) -> None:
         self.problem.setText(text)
@@ -244,11 +257,14 @@ class TrackerProjectBrowser(QDialog):
         if not url:
             self.show_problem("Type the tracker's address first.")
             return False
-        api, tracker = self.api, self.tracker_name
+        api, tracker, label = self.api, self.tracker_name, self.tracker.currentText()
 
         def listed(found):
             self.show_problem("")
             self.set_projects(found.get("projects") or [])
+            self._source = {"tracker": tracker, "label": label, "url": url}
+            self._source_changed()  # changed while listing: the list is stale already
+            self._load_pictures()
 
         def failed(exc):
             message = exc.message if isinstance(exc, HubError) else str(exc)
@@ -291,6 +307,7 @@ class TrackerProjectBrowser(QDialog):
 
     def set_projects(self, projects: list[dict[str, Any]]) -> None:
         self._token += 1
+        self._source = None
         self.projects = list(projects)
         self.list.clear()
         self.items = {}
@@ -301,7 +318,6 @@ class TrackerProjectBrowser(QDialog):
             self.list.addItem(item)
             self.items[project["id"]] = item
         self.apply_filter()
-        self._load_pictures()
 
     def apply_filter(self, *_args) -> None:
         text = self.search.text().strip().casefold()
@@ -339,7 +355,9 @@ class TrackerProjectBrowser(QDialog):
     # -- pictures --------------------------------------------------------------------------
 
     def _load_pictures(self) -> None:
-        token, tracker, url = self._token, self.tracker_name, self.url.text().strip()
+        if self._source is None:
+            return
+        token, tracker, url = self._token, self._source["tracker"], self._source["url"]
         folder = self.cache_dir
         for project in self.projects:
             if not project.get("thumbnail"):
@@ -388,12 +406,7 @@ class TrackerProjectBrowser(QDialog):
 
     def use(self) -> None:
         item = self.list.currentItem()
-        if item is None or item.isHidden():
+        if item is None or item.isHidden() or self._source is None:
             return
-        self.chosen = {
-            "tracker": self.tracker_name,
-            "label": self.tracker.currentText(),
-            "url": self.url.text().strip(),
-            "project": item.data(PROJECT_ROLE),
-        }
+        self.chosen = {**self._source, "project": item.data(PROJECT_ROLE)}
         self.accept()

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QDialog
 
+from tik_manager5_hub.api import HubError
 from tik_manager5_hub.views.new_project import ImportTM4Dialog, NewProjectDialog
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "tm4"
@@ -163,6 +164,47 @@ def _with_folder(folder):
         original(self, api, str(folder), parent)
 
     return init
+
+
+class _FlakyStatus:
+    """The hub's api, but ``tm4.import_status`` refuses the first ``fails`` polls."""
+
+    def __init__(self, api, fails: int, type_name: str = "DccUnreachable"):
+        self.api, self.fails, self.type_name = api, fails, type_name
+
+    def raw(self, method, **params):
+        if method == "tm4.import_status" and self.fails:
+            self.fails -= 1
+            raise HubError("The DCC stopped answering (timed out).", self.type_name)
+        return self.api.raw(method, **params)
+
+
+def test_import_rides_out_a_failed_poll(qtbot, window, messy):
+    """The import keeps running in the sidecar: one failed poll does not end the dialog."""
+    dialog = ImportTM4Dialog(_FlakyStatus(window.api, 2), str(messy), parent=window)
+    qtbot.addWidget(dialog)
+    assert dialog.run_preview()
+    dialog.start_import()
+    assert dialog.wait()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert not dialog.problem.text()
+
+
+@pytest.mark.parametrize(
+    "fails, type_name",
+    [(ImportTM4Dialog.POLL_RETRIES, "DccUnreachable"), (1, "InvalidParams")],
+)
+def test_import_gives_up_polling_and_can_be_tried_again(qtbot, window, messy, fails, type_name):
+    """Polls failing in a row, or a job the sidecar no longer knows, end the wait; the
+    folder and Preview work again."""
+    dialog = ImportTM4Dialog(_FlakyStatus(window.api, fails, type_name), str(messy), parent=window)
+    qtbot.addWidget(dialog)
+    assert dialog.run_preview()
+    dialog.start_import()
+    assert not dialog.wait()
+    assert not dialog._timer.isActive()
+    assert "stopped answering" in dialog.problem.text()
+    assert dialog.folder.isEnabled() and dialog.preview_button.isEnabled()
 
 
 def test_import_refuses_a_folder_that_is_not_tm4(qtbot, window, tmp_path):

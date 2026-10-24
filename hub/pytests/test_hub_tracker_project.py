@@ -103,6 +103,33 @@ def test_listing_waits_off_the_ui_thread(qtbot, window, kitsu, tmp_path):
     assert browser.select("Sintel Shorts")
 
 
+def test_a_list_from_another_tracker_or_address_cannot_be_used(qtbot, window, kitsu, tmp_path):
+    """Use Project pairs a project with the server it was listed from, never with a
+    tracker or address changed since."""
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.load()
+    assert browser.wait()
+    assert browser.select("Sintel Shorts")
+    browser.url.setText("https://other.example.com")
+    assert browser.list.count() == 0 and not browser.use_button.isEnabled()
+    browser.use()
+    assert browser.chosen is None
+
+    browser.url.setText(kitsu.url)
+    browser.load()
+    assert browser.wait()
+    browser.tracker.setCurrentIndex(browser.tracker.findData("ftrack"))
+    assert browser.list.count() == 0 and not browser.use_button.isEnabled()
+
+    browser.tracker.setCurrentIndex(browser.tracker.findData("kitsu"))
+    browser.load()
+    assert browser.wait()
+    assert browser.select("Sintel Shorts")
+    browser.use()
+    assert browser.chosen["tracker"] == "kitsu" and browser.chosen["url"] == kitsu.url
+    assert browser.chosen["project"]["id"] == kitsu.project["id"]
+
+
 def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     browser = _browser(qtbot, window, kitsu, tmp_path)
     browser.load()
@@ -281,3 +308,33 @@ def test_a_sync_now_answer_after_closing_the_findings_is_dropped(qtbot, window, 
     gate.set()
     assert window.settle()
     assert window.tracker_status is before
+
+
+def test_hide_and_restore_wait_for_sync_now(qtbot, window, kitsu, tmp_path):
+    """A finding hidden while Sync Now runs would come back with its older answer: Hide
+    and Restore wait for it."""
+    window.open_project(_linked_project(qtbot, window, kitsu, tmp_path))
+    kitsu.cancel(kitsu.find("Sword")["id"])
+    window.auto_sync_tracker()
+    qtbot.waitUntil(lambda: window.tracker_status is not None, timeout=10000)
+    window.settle()
+    gate, call = threading.Event(), window.api.call
+
+    def slow(method, **params):
+        if method == "tracker.auto_sync" and params.get("force"):
+            gate.wait(10)
+        return call(method, **params)
+
+    window.api.call = slow
+    review = window.review_tracker()
+    assert review.select("Assets/Prop/Sword")
+    assert review.hide_button.isEnabled()
+    assert review.sync_now() and review.busy
+    assert not review.hide_button.isEnabled() and not review.restore_button.isEnabled()
+    assert review.resolve("hide") is False
+    gate.set()
+    assert review.wait()
+    assert review.select("Assets/Prop/Sword")
+    assert review.hide_button.isEnabled()
+    assert review.resolve("hide")
+    review.close()

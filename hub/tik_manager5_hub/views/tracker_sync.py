@@ -187,8 +187,9 @@ class TrackerFindingsDialog(QDialog):
 
     def _update_buttons(self) -> None:
         action = (self.current() or {}).get("action")
-        self.hide_button.setEnabled(action == "hide")
-        self.restore_button.setEnabled(action == "restore")
+        # Not while Sync Now runs: its answer would bring a hidden finding back.
+        self.hide_button.setEnabled(action == "hide" and not self.busy)
+        self.restore_button.setEnabled(action == "restore" and not self.busy)
 
     def show_problem(self, text: str) -> None:
         self.problem.setText(text)
@@ -196,7 +197,7 @@ class TrackerFindingsDialog(QDialog):
 
     def resolve(self, action: str) -> bool:
         finding = self.current()
-        if not finding or finding.get("action") != action:
+        if self.busy or not finding or finding.get("action") != action:
             return False
         params: dict[str, Any] = {
             "tracker": self.status.get("tracker") or None,
@@ -264,6 +265,7 @@ class TrackerFindingsDialog(QDialog):
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         self.sync_button.setEnabled(not busy)
+        self._update_buttons()
         if busy:
             self.setCursor(Qt.CursorShape.WaitCursor)
         else:
