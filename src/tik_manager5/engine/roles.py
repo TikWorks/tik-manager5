@@ -20,7 +20,6 @@ __all__ = [
     "Role",
     "PRESETS",
     "OWNER",
-    "LEVELS",
     "TM4_LEVEL_ROLES",
     "role_definitions",
     "lowest_role_with",
@@ -155,8 +154,6 @@ PRESETS: dict[str, Role] = {
     )
 }
 
-#: The order of the four TM4 levels, as their roles.
-LEVELS = ("observer", "artist", "lead", "admin")
 #: A TM4 user's ``permissionLevel`` -> the role that does exactly what it did.
 TM4_LEVEL_ROLES = {0: "observer", 1: "artist", 2: "lead", 3: "admin"}
 
