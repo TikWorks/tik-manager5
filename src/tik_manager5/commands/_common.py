@@ -181,6 +181,14 @@ def _read_record(store: FileStore, path: Path) -> Record | tuple[str, str]:
     return record
 
 
+def _read_pointer(store: FileStore, name: str) -> Pointer | str | None:
+    """The pointer, None when it is gone, or the reason it cannot be read."""
+    try:
+        return store.read_pointer(name)
+    except (TikError, ValueError) as exc:
+        return str(exc)
+
+
 def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)) -> Inventory:
     inv = Inventory()
     root = store.root
@@ -224,19 +232,20 @@ def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)
         inv.abandoned.extend(found[k] for k in sorted(found))
 
     pointers_dir = root / "pointers"
+    names = []
     for path in _walk_files(pointers_dir):
         if path.suffix != ".json":
             continue
         parts = list(path.relative_to(pointers_dir).parts)
         parts[-1] = parts[-1][: -len(".json")]
-        name = "/".join(decode_component(p) for p in parts)
-        try:
-            pointer = store.read_pointer(name)
-        except (TikError, ValueError) as exc:
-            inv.unreadable_pointers[name] = str(exc)
-            continue
-        if pointer is not None:
-            inv.pointers[name] = pointer
+        names.append("/".join(decode_component(p) for p in parts))
+    # Pointer reads wait on the share too: side by side like the records (TM5-25).
+    with ThreadPoolExecutor(max_workers=16, thread_name_prefix="tik-inventory") as pool:
+        for name, found in zip_equal(names, pool.map(lambda n: _read_pointer(store, n), names)):
+            if isinstance(found, str):
+                inv.unreadable_pointers[name] = found
+            elif found is not None:
+                inv.pointers[name] = found
     return inv
 
 
