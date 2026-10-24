@@ -20,6 +20,7 @@ from tik_manager5.engine.settings import (
     resolve,
     short_uid,
 )
+from tik_manager5.store.fs import store as store_mod
 
 from .conftest import ANIL, ARDA
 
@@ -115,6 +116,8 @@ def test_reading_a_studio_never_writes(tmp_path, monkeypatch):
     made = Studio.init(studio_dir, "Studio X", ARDA)
     made.set("preview", "codec", "h264")
     made.set("categories", "Groom", {"type": "asset"})
+    # Any record read from its file would make a scan write the folder's pack (TM5-25).
+    monkeypatch.setattr(store_mod, "_PACK_AFTER", 1)
     (studio_dir / "templates").mkdir()
     (studio_dir / "plugins").mkdir()
     before = snapshot(studio_dir)

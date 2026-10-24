@@ -70,6 +70,18 @@ def test_record_refuses_newer_schema():
         Record.from_dict(data)
 
 
+def test_record_refuses_an_unknown_kind_but_a_missing_one_is_damage():
+    data = Record.new("project", None, "arda").to_dict()
+    with pytest.raises(SchemaTooNew):  # a newer TM5's kind
+        Record.from_dict({**data, "kind": "future_kind"})
+    for damaged in ({**data, "kind": None}, {**data, "kind": ""}, {**data, "kind": 3}):
+        with pytest.raises(ValueError):
+            Record.from_dict(damaged)
+    del data["kind"]
+    with pytest.raises(KeyError):
+        Record.from_dict(data)
+
+
 def test_derived_id_is_a_deterministic_uuid7():
     parent = new_id()
     child = derived_id(parent, "publish")

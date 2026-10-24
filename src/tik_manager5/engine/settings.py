@@ -384,6 +384,7 @@ class Studio:
                     metadata_root=self.metadata_root,
                     host=self.host,
                     studio=None,
+                    write_packs=False,  # reading a studio never writes (see the class doc)
                 )
                 self._engine.ctx.on_write = self._wrote
             return self._engine

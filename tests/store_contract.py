@@ -1,7 +1,9 @@
 """Behaviour every StorePort implementation must satisfy.
 
 Subclass ``StoreContract`` and implement ``make_store(actor)``; stores made in
-one test must share one project so they act like several machines.
+one test must share one project so they act like several machines. Implement
+``put_raw_record(store, data)`` too, to store a record document as a newer TM5
+would write it; the tests that need it are skipped without it.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from tik_manager5.core.errors import (
     PointerConflict,
     RecordExists,
     RecordNotFound,
+    SchemaTooNew,
 )
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
@@ -24,6 +27,9 @@ from tik_manager5.store.port import ClaimState, Presence, StorePort
 class StoreContract:
     def make_store(self, actor: str) -> StorePort:  # pragma: no cover - overridden
         raise NotImplementedError
+
+    def put_raw_record(self, store: StorePort, data: dict) -> None:  # pragma: no cover
+        pytest.skip("this store has no way to write a raw record document")
 
     def test_is_a_store_port(self):
         assert isinstance(self.make_store("a"), StorePort)
@@ -49,6 +55,25 @@ class StoreContract:
         store.put_record(w)
         assert {r.id for r in store.iter_records("work")} == {w.id}
         assert {r.id for r in store.iter_records()} >= {t.id, w.id}
+
+    @pytest.mark.parametrize("change", [{"kind": "future_kind"}, {"schema_version": 2}])
+    def test_iter_records_refuses_or_skips_records_from_a_newer_tm5(self, change):
+        store = self.make_store("a")
+        t = Record.new("task", None, "arda")
+        store.put_record(t)
+        future = {**Record.new("task", None, "arda").to_dict(), **change}
+        self.put_raw_record(store, future)
+        w = Record.new("work", t.id, "arda")
+        store.put_record(w)
+        # By default a caller (about to write) refuses rather than miss it.
+        with pytest.raises(SchemaTooNew):
+            list(store.iter_records())
+        everything = store.iter_records(skip_unreadable=True)
+        assert {r.id for r in everything} == {t.id, w.id}
+        tasks = store.iter_records(future.get("kind", "task"), skip_unreadable=True)
+        assert {r.id for r in tasks} == ({t.id} if future["kind"] == "task" else set())
+        with pytest.raises(SchemaTooNew):
+            store.get_record(future["id"])
 
     def test_records_visible_to_other_actor(self):
         a, b = self.make_store("a"), self.make_store("b")

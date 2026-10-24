@@ -14,7 +14,8 @@ lock is stale only one wins. There is one accepted hole: if the holder
 releases and a new holder takes the lock between a waiter's last read and its
 rename, the waiter removes a fresh lock and two writers can overlap once. That
 needs a holder stalled for ``stale_after`` seconds first, and everything these
-locks protect is either recomputable (pointers) or re-checked (event seq).
+locks protect is either recomputable (pointers) or guarded by a longer
+``stale_after`` and a ``held`` check right before the write (event seq).
 
 Waiting is patient while the lock keeps changing hands. ``timeout`` counts only
 time without progress: every new holder a waiter sees restarts it, so under
@@ -129,6 +130,15 @@ class FileLock:
             os.unlink(tomb)
         except OSError:
             pass
+
+    def held(self) -> bool:
+        """Whether the lock file is still ours: a waiter breaks a lock it thinks stale."""
+        if self._content is None:
+            return False
+        try:
+            return atomic.read_bytes_shared(self.path) == self._content
+        except OSError:
+            return False
 
     def release(self) -> None:
         content, self._content = self._content, None

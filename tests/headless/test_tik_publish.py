@@ -4,15 +4,23 @@ interpreter, with the same gates and hooks as the DCC's Publish button."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
 
 from tik_manager5.cli import main
 from tik_manager5.engine import Engine, Principal
-from tik_manager5.headless import HeadlessError, batch_command, batch_python
+from tik_manager5.headless import (
+    BatchCommand,
+    HeadlessError,
+    batch_command,
+    batch_python,
+    run_batch,
+)
 
 CHECKS = """
 from pathlib import Path
@@ -207,3 +215,30 @@ def test_the_programmatic_publish(project):
     assert done.ok and done.result["number"] == 1, done.output
     with pytest.raises(HeadlessError, match="is a work, not a work version"):
         publish_headless(project["engine"], project["work"].id)
+
+
+def _standalone(code):
+    argv = [sys.executable, "-c", code]
+    return BatchCommand(argv=argv, env=dict(os.environ), dcc="standalone", python=sys.executable)
+
+
+def test_a_hung_batch_run_is_stopped_at_its_timeout():
+    # A hung interpreter (a licence prompt) never closes its output.
+    hung = _standalone("import time; print('start', flush=True); time.sleep(60)")
+    start = time.monotonic()
+    done = run_batch(hung, timeout=0.5)
+    assert time.monotonic() - start < 20
+    assert not done.ok and "did not finish within 0.5s" in done.message
+    assert "start" in done.output
+    quick = run_batch(_standalone("print('hi')"), timeout=30)
+    assert quick.returncode == 0 and "hi" in quick.output
+
+
+def test_a_batch_interpreter_that_is_not_there_cannot_start(project, capsys, tmp_path):
+    missing = str(tmp_path / "missing" / "mayapy")
+    command = BatchCommand(argv=[missing, "-c", "pass"], env={}, dcc="maya", python=missing)
+    with pytest.raises(HeadlessError, match="cannot run .*TIK_MAYA_BATCH"):
+        run_batch(command)
+    root, wv = project["root"], project["wv"]
+    assert main(["publish", wv.id, "--project", str(root), "--python", missing]) == 2
+    assert "cannot run" in capsys.readouterr().err

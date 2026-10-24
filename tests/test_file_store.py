@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -21,6 +23,11 @@ class TestFileStore(StoreContract):
 
     def make_store(self, actor):
         return FileStore(self.root, actor)
+
+    def put_raw_record(self, store, data):
+        path = store.record_path(data["id"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(canonical.dumps(data))
 
 
 class TestFileStoreWithoutHardlinks(TestFileStore):
@@ -216,6 +223,38 @@ def test_bad_pointer_names(root, name):
 
 
 # Events --------------------------------------------------------------------
+def test_event_lock_outlasts_an_smb_stall(root):
+    store = FileStore(root, "a")
+    assert store._append_stale_after > 35  # an SMB lease break stalls about 35 s (TM5-24)
+    assert store.with_actor("b")._append_stale_after == store._append_stale_after
+
+
+def test_append_that_lost_its_lock_takes_a_new_seq(root):
+    # Two processes of one actor; the first stalls inside the lock (an SMB lease break)
+    # long enough for the second to break the lock as stale and append.
+    stalled = FileStore(root, "a@ws", append_lock_stale_after=0.2)
+    other = FileStore(root, "a@ws", append_lock_stale_after=0.2)
+    real_sync = stalled._sync_log_state
+    holding = threading.Event()
+
+    def slow_sync(folder):
+        real_sync(folder)
+        if not holding.is_set():
+            holding.set()
+            time.sleep(0.6)
+
+    stalled._sync_log_state = slow_sync
+    got = []
+    thread = threading.Thread(target=lambda: got.append(stalled.append_event("x")))
+    thread.start()
+    assert holding.wait(5)
+    second = other.append_event("y")
+    thread.join()
+    seqs = [e.seq for e in other.read_events()]
+    assert sorted(seqs) == [1, 2]
+    assert {second.seq, got[0].seq} == {1, 2}
+
+
 def test_events_roll_segments_and_resume(root):
     store = FileStore(root, "arda@ws1", events_per_segment=3)
     for _ in range(7):
@@ -462,6 +501,18 @@ def test_a_folder_it_cannot_pack_still_reads(root, packing, monkeypatch):
     monkeypatch.setattr(store, "_replace", refuse)
     assert [r.id for r in store.iter_records()] == [rec.id]
     assert not (store.record_path(rec.id).parent / ".pack.jsonl").exists()
+
+
+def test_a_store_that_writes_no_packs_still_reads_them(root, packing):
+    recs = [Record.new("task", None, "arda") for _ in range(20)]
+    reader = FileStore(root, "r", write_packs=False)
+    assert not reader.with_actor("s")._write_packs
+    for rec in recs:
+        reader.put_record(rec)
+    assert len(list(reader.iter_records())) == 20
+    assert not list(root.glob("records/*/*/.pack.jsonl"))
+    list(FileStore(root, "a").iter_records())
+    assert sorted(r.id for r in reader.iter_records()) == sorted(r.id for r in recs)
 
 
 def test_a_pack_has_one_record_per_line(root):

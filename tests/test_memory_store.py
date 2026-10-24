@@ -9,3 +9,6 @@ class TestMemoryStore(StoreContract):
 
     def make_store(self, actor):
         return MemoryStore(actor, self.backend)
+
+    def put_raw_record(self, store, data):
+        self.backend.records[data["id"]] = dict(data)

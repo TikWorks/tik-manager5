@@ -216,7 +216,9 @@ class LocalCache:
         self._snapshot_covered: int | None = None
         self._snapshot_thread: threading.Thread | None = None
         self._local = threading.local()
-        self._conns: list[sqlite3.Connection] = []
+        # Each thread's connection, with its thread: a dead thread's one is closed when
+        # the next thread connects (the sidecar runs a thread per request).
+        self._conns: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._conns_lock = threading.Lock()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._open_or_reset()
@@ -250,13 +252,23 @@ class LocalCache:
             conn = self._connect()
             self._local.conn = conn
             with self._conns_lock:
-                self._conns.append(conn)
+                live = []
+                for thread, old in self._conns:
+                    if thread.is_alive():
+                        live.append((thread, old))
+                        continue
+                    try:
+                        old.close()  # opened with check_same_thread=False; no one uses it now
+                    except sqlite3.Error:  # pragma: no cover - best effort
+                        pass
+                live.append((threading.current_thread(), conn))
+                self._conns = live
         return conn
 
     def close(self) -> None:
         self.wait_for_snapshot()
         with self._conns_lock:
-            for conn in self._conns:
+            for _thread, conn in self._conns:
                 try:
                     conn.close()
                 except sqlite3.Error:  # pragma: no cover - best effort
@@ -409,7 +421,7 @@ class LocalCache:
             with self._write() as conn:
                 self._clear(conn)
                 seen: set[str] = set()
-                for record in self._store.iter_records():
+                for record in self._store.iter_records(skip_unreadable=True):
                     self._upsert(conn, record, named.get(record.id))
                     seen.add(record.id)
                 missing = {

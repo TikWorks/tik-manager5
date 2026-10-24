@@ -116,6 +116,13 @@ class Record:
                 f"record {data.get('id')} has schema {version}; this TM5 reads up to "
                 f"{SCHEMA_VERSION}"
             )
+        kind = data.get("kind")
+        if isinstance(kind, str) and kind and kind not in KINDS:
+            # New kinds arrive without a schema bump: a newer TM5 wrote it, so it reads
+            # like a too-new record (skipped and counted), not like a damaged one.
+            raise SchemaTooNew(
+                f"record {data.get('id')} has kind {kind!r}; this TM5 does not know it"
+            )
         return cls(
             kind=data["kind"],
             id=data["id"],

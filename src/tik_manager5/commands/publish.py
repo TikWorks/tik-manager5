@@ -144,7 +144,10 @@ def run(args: argparse.Namespace) -> int:
     for line in dependency_problems(engine, work_version_id):  # TM5-175
         print(f"warning: {line}", file=sys.stderr)
     print(f"Publishing in {Path(python).name} ({dcc})...", file=sys.stderr)
-    done = run_batch(command, echo=lambda line: print(line, file=sys.stderr))
+    try:
+        done = run_batch(command, echo=lambda line: print(line, file=sys.stderr))
+    except HeadlessError as exc:
+        raise CommandError(str(exc), code=2) from None
     if args.json:
         print(json.dumps({"returncode": done.returncode, **done.result}, indent=2, default=str))
     else:

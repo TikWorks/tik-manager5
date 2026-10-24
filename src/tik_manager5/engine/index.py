@@ -8,6 +8,7 @@ same methods. It catches up from event logs (``refresh``) instead of rescanning.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import defaultdict
 from collections.abc import Iterable
@@ -23,7 +24,7 @@ from tik_manager5.core.annotations import (
     resolve_annotations,
     supersedes_of,
 )
-from tik_manager5.core.errors import RecordNotFound, RecordNotReady
+from tik_manager5.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik_manager5.core.metadata import key_of
 from tik_manager5.core.records import Record
 from tik_manager5.core.scenes import pick_scene_work_version, scene_key
@@ -41,6 +42,8 @@ __all__ = [
     "scene_key",
     "pick_scene_work_version",
 ]
+
+log = logging.getLogger(__name__)
 
 
 #: The kinds a ``parent`` annotation moves (TM5-171).
@@ -237,7 +240,7 @@ class ProjectIndex:
             self._clear()
             # Read the logs first: a record written after this is caught by refresh().
             self._absorb_events(self.store.read_events())
-            for record in self.store.iter_records():
+            for record in self.store.iter_records(skip_unreadable=True):
                 self._add(record)
 
     def refresh(self) -> None:
@@ -264,6 +267,10 @@ class ProjectIndex:
             record = self.store.get_record(record_id)
         except (RecordNotFound, RecordNotReady):
             return  # not synced here yet; retried on the next refresh
+        except SchemaTooNew as exc:
+            log.warning("index: skipping %s: %s", record_id, exc)
+            self._pending.discard(record_id)  # a newer TM5 wrote it; asking again won't help
+            return
         self._add(record)
 
     def add(self, record: Record, event: Event | None = None) -> None:

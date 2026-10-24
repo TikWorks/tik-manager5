@@ -58,8 +58,8 @@ class FlakyStore(MemoryStore):
             raise RecordNotFound(record_id)
         return super().get_record(record_id)
 
-    def iter_records(self, kind: str | None = None):
-        for record in super().iter_records(kind):
+    def iter_records(self, kind: str | None = None, *, skip_unreadable: bool = False):
+        for record in super().iter_records(kind, skip_unreadable=skip_unreadable):
             if record.id not in self.not_ready and record.id not in self.hidden:
                 yield record
 

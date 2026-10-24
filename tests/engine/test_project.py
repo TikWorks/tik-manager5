@@ -1,11 +1,12 @@
 import pytest
 
 from tik_manager5.cache import LocalCache
+from tik_manager5.core import canonical
 from tik_manager5.core.records import Record
-from tik_manager5.engine import CacheIndex, IndexPort, Principal, ProjectIndex, actor_for
+from tik_manager5.engine import CacheIndex, Engine, IndexPort, Principal, ProjectIndex, actor_for
 from tik_manager5.engine.errors import InvalidName, NameCollision, WrongKind
 
-from .conftest import ANIL
+from .conftest import ANIL, ARDA
 
 
 def test_hierarchy_and_children(engine, shot):
@@ -177,3 +178,22 @@ def test_records_are_stamped_with_actor_host(engine, shot):
     for record in shot.values():
         assert record.host == "ws"
         assert created[record.id] == f"{record.created_by}@{record.host}"
+
+
+@pytest.mark.parametrize("change", [{"kind": "future_kind"}, {"schema_version": 2}])
+def test_engine_without_a_cache_opens_a_project_holding_a_newer_tm5_s_record(tmp_path, change):
+    root = tmp_path / "show"
+    root.mkdir()
+    first = Engine.open(root, ARDA, host="ws1")
+    project = first.create_project("show")
+    future = {**Record.new("task", project.id, "arda").to_dict(), **change}
+    path = first.store.record_path(future["id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(canonical.dumps(future))
+    first.store.append_event("record.created", future["id"], {"kind": future["kind"]})
+    task = first.create_task(project.id, "model", [])
+
+    again = Engine.open(root, ARDA, host="ws2")  # an in-memory index, as the CLI uses
+    assert again.store.get_record(task.id).id == task.id
+    assert [r.id for r in again.children(project.id)] == [task.id]
+    again.index.refresh()  # not asked for again, and still not fatal

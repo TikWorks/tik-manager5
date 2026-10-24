@@ -9,6 +9,7 @@ import pytest
 
 from tests.cache.helpers import FlakyStore, annotate, make, snapshot
 from tik_manager5.cache import CACHE_SCHEMA_VERSION, AnnotationRef, LocalCache, pick_annotation
+from tik_manager5.core.records import Record
 from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 
@@ -166,8 +167,8 @@ def test_record_written_during_rebuild_scan_is_not_missed(tmp_path, backend):
     class WritesDuringScan(FlakyStore):
         armed = False
 
-        def iter_records(self, kind=None):
-            yield from super().iter_records(kind)
+        def iter_records(self, kind=None, *, skip_unreadable=False):
+            yield from super().iter_records(kind, skip_unreadable=skip_unreadable)
             if self.armed:
                 self.armed = False
                 self.late = _work_version(self, self.work, 99)
@@ -534,3 +535,57 @@ def test_refreshes_asked_at_once_share_one_read(tmp_path, store):
     # One asked after that reads again.
     cache.refresh()
     assert len(reads) == 3
+
+
+def _future_record(store, parent, change):
+    """Store a record the way a newer TM5 would write it, with its event."""
+    data = {**Record.new("task", parent.id, "arda").to_dict(), **change}
+    store._backend.records[data["id"]] = data
+    store.append_event("record.created", data["id"], {"kind": data["kind"]})
+    return data["id"]
+
+
+@pytest.mark.parametrize("change", [{"kind": "future_kind"}, {"schema_version": 2}])
+@pytest.mark.parametrize("after", [1, 2])  # one later record is fetched alone, two side by side
+def test_record_from_a_newer_tm5_is_dropped_not_fatal(tmp_path, store, change, after):
+    project, shot, *_ = _project(store)
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    future = _future_record(store, shot, change)
+    later = [make(store, "task", shot.id, {"name": f"t{i}"}) for i in range(after)]
+    summary = cache.refresh()
+    assert summary.dropped == 1
+    assert cache.get(future) is None
+    assert all(cache.get(r.id) is not None for r in later)
+    assert cache.refresh().events == 0  # marks moved past it
+
+    rebuilt = cache.rebuild()
+    assert rebuilt.dropped == 1
+    assert cache.get(future) is None
+    assert all(cache.get(r.id) is not None for r in later)
+
+
+def test_first_build_skips_a_record_from_a_newer_tm5(tmp_path, store):
+    project, shot, *_ = _project(store)
+    future = _future_record(store, shot, {"schema_version": 2})
+    task = make(store, "task", shot.id, {"name": "light"})
+    summary = LocalCache(tmp_path / "c.sqlite", store).refresh()
+    assert summary.rebuilt and summary.dropped == 1
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    assert cache.get(task.id) is not None and cache.get(future) is None
+
+
+def test_connections_of_finished_threads_are_closed(tmp_path, store):
+    _project(store)
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    for _ in range(20):  # the sidecar serves each request on a new thread
+        thread = threading.Thread(target=cache.records)
+        thread.start()
+        thread.join()
+    last = threading.Thread(target=lambda: cache.is_built)
+    last.start()
+    last.join()
+    assert len(cache._conns) <= 2  # this thread's, and the last one's until the next connects
+    assert len(cache.records()) == 5
+    cache.close()

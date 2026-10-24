@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -203,25 +204,61 @@ def run_batch(
     echo: Callable[[str], None] | None = None,
     timeout: float | None = None,
 ) -> HeadlessResult:
-    """Run the batch command; every line it prints goes to ``echo`` as it comes."""
-    process = subprocess.Popen(
-        command.argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        env=command.env,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    """Run the batch command; every line it prints goes to ``echo`` as it comes.
+
+    A run still going after ``timeout`` seconds is killed and comes back failed. Raises
+    :class:`HeadlessError` when the interpreter cannot be started."""
+    try:
+        process = subprocess.Popen(
+            command.argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env=command.env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as exc:
+        raise HeadlessError(
+            f"cannot run {command.python}: {exc.strerror or exc}; install it, or set "
+            f"TIK_{command.dcc.upper()}_BATCH (or --python) to its batch interpreter"
+        ) from exc
+    # The output is read to its end before the wait, so the deadline is kept by a timer:
+    # a hung interpreter (a licence prompt) never closes its output on its own.
+    timed_out = threading.Event()
+    timer = None
+    if timeout is not None:
+
+        def expire() -> None:
+            timed_out.set()
+            try:
+                process.kill()
+            except OSError:  # pragma: no cover - already gone
+                pass
+
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
     lines = []
     assert process.stdout is not None
-    for line in process.stdout:
-        lines.append(line)
-        if echo is not None and not line.startswith(RESULT_PREFIX):
-            echo(line.rstrip("\n"))
-    code = process.wait(timeout=timeout)
+    try:
+        for line in process.stdout:
+            lines.append(line)
+            if echo is not None and not line.startswith(RESULT_PREFIX):
+                echo(line.rstrip("\n"))
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        if timer is not None:
+            timer.cancel()
+    code = process.wait()
     output = "".join(lines)
+    if timed_out.is_set() and code != 0:
+        message = f"The batch run did not finish within {timeout:g}s and was stopped."
+        return HeadlessResult(code, {"ok": False, "message": message}, output)
     return HeadlessResult(code, parse_result(output) or {}, output)
 
 
@@ -285,7 +322,8 @@ def publish_headless(
     principal: the programmatic publish (a farm job, the studio inbox, a sidecar call).
     Its dependency closure is checked first: what may be missing is echoed as a warning
     and kept in ``warnings`` (``dependency_problems``, TM5-175).
-    ``ignore`` maps a failed check that may be ignored to the reason recorded. Raises
+    ``ignore`` maps a failed check that may be ignored to the reason recorded. A run still
+    going after ``timeout`` seconds is killed and comes back failed. Raises
     :class:`HeadlessError` when it cannot start."""
     record = engine.get(work_version_id)
     if record.kind != "work_version":

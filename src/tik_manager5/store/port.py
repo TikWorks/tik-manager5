@@ -158,8 +158,15 @@ class StorePort(Protocol):
         """Raises ``RecordNotFound``, ``RecordNotReady`` (half-written) or ``SchemaTooNew``."""
         ...
 
-    def iter_records(self, kind: str | None = None) -> Iterator[Record]:
-        """Every complete record, optionally of one kind. Slow on big shares; the cache wraps it."""
+    def iter_records(
+        self, kind: str | None = None, *, skip_unreadable: bool = False
+    ) -> Iterator[Record]:
+        """Every complete record, optionally of one kind. Slow on big shares; the cache wraps it.
+
+        A record this build cannot read (a newer schema or kind) raises ``SchemaTooNew``,
+        so a caller about to write refuses rather than miss it. ``skip_unreadable=True``
+        skips it instead (an index that only reads); ``get_record`` still raises for it.
+        """
         ...
 
     # Claims --------------------------------------------------------------
