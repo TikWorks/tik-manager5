@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
+import os
 import socket
 import threading
 from urllib.parse import urlsplit
 
 import pytest
 
+from tik_gateway import service as service_module
 from tik_gateway.service import Settings
 from tik_manager5.seats import (
     GatewayClient,
@@ -184,6 +187,40 @@ def test_uploads_are_checked_and_bound_to_their_target(joined, served, tmp_path)
     answer = client.submit(record["id"], [("cache", cache)], "cache")
     assert answer["state"] == "quarantined"
     assert [s["id"] for s in client.submissions()] == [answer["id"]]
+
+
+def test_scene_digests_are_reused_until_the_scene_changes(joined, served, tmp_path, monkeypatch):
+    _seat_id, client = joined
+    studio, _gateway = served
+    calls = []
+    real_hash = service_module._hash
+
+    def counting(path):
+        calls.append(path)
+        return real_hash(path)
+
+    monkeypatch.setattr(service_module, "_hash", counting)
+    work = client.create_work(studio.category(studio.anim).id, "bob", "blender")
+    scene = tmp_path / "a.blend"
+    scene.write_bytes(b"first")
+    record = client.save_work_version(work["id"], scene)
+
+    def scene_sha() -> str:
+        files = client.view()["files"]
+        return next(f["sha256"] for f in files if f["record_id"] == record["id"])
+
+    first = hashlib.sha256(b"first").hexdigest()
+    assert scene_sha() == first and scene_sha() == first
+    client.download(record["id"], "scene", tmp_path / "got.blend")
+    assert (tmp_path / "got.blend").read_bytes() == b"first"
+    assert len(calls) == 1  # two views and a download read the scene once
+    # the scene changes on the studio's side: it is hashed again
+    stored = studio.root / record["body"]["scene_path"]
+    before = stored.stat().st_mtime_ns
+    stored.write_bytes(b"second")
+    os.utime(stored, ns=(before + 10**9, before + 10**9))
+    assert scene_sha() == hashlib.sha256(b"second").hexdigest()
+    assert len(calls) == 2
 
 
 def test_a_seat_cannot_submit_someone_elses_work_version(joined, served, tmp_path):

@@ -18,6 +18,7 @@ import shutil
 import socket
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -48,6 +49,8 @@ LOG = logging.getLogger(__name__)
 
 SERVICE_PRINCIPAL = Principal("tik-gateway", "Tik gateway", "service")
 _CHUNK = 1024 * 1024
+#: How many scene digests the gateway remembers (keyed by path and stat).
+_SHA_CACHE_SIZE = 4096
 _NAME = re.compile(r'^[^<>:"/\\|?*\x00-\x1f]{1,200}$')
 
 
@@ -175,6 +178,10 @@ class GatewayService:
         self.settings = settings or Settings()
         self._hosts: dict[str, ProjectHost] = {}
         self._lock = threading.Lock()
+        #: Scene digests by absolute path, with the stat they were taken at: a pull
+        #: re-reads a scene only when it changed. Its own lock, never ``host.lock``.
+        self._shas: OrderedDict[str, tuple[tuple[int, int, int, int], str]] = OrderedDict()
+        self._shas_lock = threading.Lock()
 
     def host(self, project_id: str) -> ProjectHost:
         with self._lock:
@@ -351,13 +358,16 @@ class GatewayService:
                 record = host.index.find(record_id)
                 if record is not None:
                     records.append(record.to_dict())
-            files = self._files(host, view)
+            wanted = self._wanted(host, view)
+        # Hashing scenes reads them from the share: outside the lock, so one seat's
+        # pull does not hold up the project's other seats.
+        files = self._files(host, wanted)
         return {"project": session.project_id, "records": records, "files": files}
 
-    def _files(self, host: ProjectHost, view: SeatView) -> list[dict[str, Any]]:
-        """What a pull fetches: every element of the input publish versions, of each
-        publish's newest publish version under the assigned tasks, and the scene of the
-        seat's latest work version of each work."""
+    def _wanted(self, host: ProjectHost, view: SeatView) -> list[Record]:
+        """The versions a pull fetches: the input publish versions, each publish's newest
+        publish version under the assigned tasks, and the seat's latest work version of
+        each work. Call under ``host.lock``."""
         index = host.index
         wanted: list[Record] = [r for i in sorted(view.input_versions) if (r := index.find(i))]
         for record_id in sorted(view.subtree):
@@ -376,6 +386,11 @@ class GatewayService:
                 ]
                 if own:
                     wanted.append(own[-1])
+        return wanted
+
+    def _files(self, host: ProjectHost, wanted: list[Record]) -> list[dict[str, Any]]:
+        """The files of the ``wanted`` versions: every element of a publish version, the
+        scene of a work version."""
         files = []
         for record in wanted:
             if record.kind == "publish_version":
@@ -392,7 +407,7 @@ class GatewayService:
             elif record.kind == "work_version":
                 path = host.root.joinpath(*record.body["scene_path"].split("/"))
                 if path.is_file():
-                    sha, size = _hash(path)
+                    sha, size = self._hash(path)
                     files.append(
                         {
                             "record_id": record.id,
@@ -431,10 +446,31 @@ class GatewayService:
         if not path.is_file():
             raise GatewayError(404, "not_found", f"{rel} is missing on the studio's side")
         if sha is None:
-            sha, size = _hash(path)
+            sha, size = self._hash(path)
         else:
             size = path.stat().st_size
         return path, sha, size
+
+    def _hash(self, path: Path) -> tuple[str, int]:
+        """``_hash(path)``, remembered while the file's size, mtime, ctime and inode stay
+        the same. A digest is kept only if the file did not change while it was read."""
+        key = os.path.abspath(path)
+        st = os.stat(key)
+        stamp = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        with self._shas_lock:
+            hit = self._shas.get(key)
+            if hit is not None and hit[0] == stamp:
+                self._shas.move_to_end(key)
+                return hit[1], st.st_size
+        sha, size = _hash(path)
+        st = os.stat(key)
+        if (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == stamp:
+            with self._shas_lock:
+                self._shas[key] = (stamp, sha)
+                self._shas.move_to_end(key)
+                while len(self._shas) > _SHA_CACHE_SIZE:
+                    self._shas.popitem(last=False)
+        return sha, size
 
     def submissions(self, session: Session) -> dict[str, Any]:
         host = self._authorize(session, "read", session.project_id)
