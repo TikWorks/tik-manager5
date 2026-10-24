@@ -41,6 +41,7 @@ from typing import Any
 
 from tik_manager5.core import canonical
 from tik_manager5.core.errors import PointerConflict, RecordExists, RecordNotFound, TikError
+from tik_manager5.core.files import bundle_files
 from tik_manager5.core.ids import derived_id, new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
@@ -216,6 +217,11 @@ def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
     if os.path.isdir(path):
         sha, size, _files = hash_tree(path)
         return sha, size
+    return _hash_bytes(path)
+
+
+def _hash_bytes(path: str | os.PathLike[str]) -> tuple[str, int]:
+    """:func:`hash_file` for a path known to be a file: no stat first."""
     digest = hashlib.sha256()
     size = 0
     with open(path, "rb") as handle:
@@ -231,8 +237,10 @@ def hash_tree(folder: str | os.PathLike[str]) -> tuple[str, int, dict[str, list]
     so a damaged package names the file that changed (TM5-167)."""
     root = Path(folder)
     files: dict[str, list] = {}
-    for child in sorted(p for p in root.rglob("*") if p.is_file()):
-        files[child.relative_to(root).as_posix()] = list(hash_file(child))
+    if not root.is_dir():  # rglob's answer for a missing folder
+        return _tree_digest(files), 0, files
+    for child in bundle_files(root):  # the listing says what is a file: no stat each
+        files[child.relative_to(root).as_posix()] = list(_hash_bytes(child))
     return _tree_digest(files), sum(n for _sha, n in files.values()), files
 
 

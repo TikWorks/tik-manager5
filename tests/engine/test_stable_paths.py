@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -297,3 +299,56 @@ def test_a_removal_that_fails_partway_protects_the_package_again(engine, shot, m
     problems = engine.publishing.refresh_stable_paths(v1.parent_id)
     assert any("PROMOTED" in problem for problem in problems)
     assert writable_files(engine.publishing.package_dir(v1)) == []
+
+
+def _old_link_tree_layout(source):
+    """What the rglob walk this replaced put in a rebuilt bundle folder."""
+    layout = {}
+    for child in sorted(source.rglob("*")):
+        rel = child.relative_to(source).as_posix()
+        if child.is_dir():
+            layout[rel] = "dir"
+        elif child.is_file():
+            layout[rel] = child.read_bytes()
+    return layout
+
+
+def _layout(target):
+    return {
+        child.relative_to(target).as_posix(): "dir" if child.is_dir() else child.read_bytes()
+        for child in target.rglob("*")
+    }
+
+
+def test_a_bundle_is_rebuilt_as_the_rglob_walk_did_one_link_per_file(tmp_path, monkeypatch):
+    source = tmp_path / "bundle"
+    (source / "a" / "b").mkdir(parents=True)
+    (source / "a" / "b" / "deep.txt").write_bytes(b"deep")
+    (source / "a-c").write_bytes(b"dash")
+    (source / ".hidden").write_bytes(b"dot")
+    (source / "empty").mkdir()
+    try:
+        os.symlink(source / "a-c", source / "file_link")
+        os.symlink(source / "missing", source / "broken_link")
+        os.symlink(source / "a", source / "folder_link", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pass
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(source / "pipe")
+    expected = _old_link_tree_layout(source)
+    assert sp._link_tree(source, tmp_path / "out") == "hardlink"
+    assert _layout(tmp_path / "out") == expected
+    assert os.path.samefile(source / "a" / "b" / "deep.txt", tmp_path / "out/a/b/deep.txt")
+
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for frame in range(50):
+        (frames / f"f.{frame:04d}.exr").write_bytes(b"x")
+    stat = mock.patch("os.stat", wraps=os.stat)
+    lstat = mock.patch("os.lstat", wraps=os.lstat)
+    mkdir = mock.patch("pathlib.Path.mkdir", autospec=True, side_effect=Path.mkdir)
+    with stat as stat, lstat as lstat, mkdir as mkdir:
+        assert sp._link_tree(frames, tmp_path / "frames_out") == "hardlink"
+    assert mkdir.call_count == 1  # the folder itself, not once per file
+    assert stat.call_count + lstat.call_count < 10
+    assert len(list((tmp_path / "frames_out").iterdir())) == 50

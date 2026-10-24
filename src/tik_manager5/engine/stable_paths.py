@@ -83,16 +83,18 @@ def _usd_stub(source: Path, stub: Path) -> None:
 def _link(source: Path, target: Path) -> str:
     """Put ``source`` at ``target``: a hard link, else a symbolic link, else a copy.
     Never writes through an existing ``target`` (it may be a hard link into a package)."""
-    if os.path.lexists(target):
-        raise FileExistsError(f"{target} already exists")
-    try:
+    try:  # each of the three refuses an existing target itself: no stat first
         os.link(source, target)
         return "hardlink"
+    except FileExistsError:
+        raise
     except OSError:
         pass
     try:
         os.symlink(os.path.relpath(source, target.parent), target)
         return "symlink"
+    except FileExistsError:
+        raise
     except (OSError, NotImplementedError):
         pass
     with open(source, "rb") as src, open(target, "xb") as dst:
@@ -102,15 +104,29 @@ def _link(source: Path, target: Path) -> str:
 
 
 def _link_tree(source: Path, target: Path) -> str:
+    """Rebuild ``source`` at ``target`` file by file, as ``rglob`` walks it: a symlinked
+    folder becomes an empty folder, broken links and special files are left out and an
+    unreadable folder is left empty. The listing gives each entry's type, so a file costs
+    one link and a folder one mkdir (a NAS pays for every stat)."""
     target.mkdir()
     used = set()
-    for child in sorted(source.rglob("*")):
-        dest = target / child.relative_to(source)
-        if child.is_dir():
-            dest.mkdir(parents=True, exist_ok=True)
-        elif child.is_file():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            used.add(_link(child, dest))
+    pending = [(os.fspath(source), target)]
+    while pending:
+        src, dst = pending.pop()
+        try:
+            scan = os.scandir(src)
+        except PermissionError:
+            continue
+        with scan:
+            entries = sorted(scan, key=lambda entry: entry.name)
+        for entry in entries:
+            dest = dst / entry.name
+            if entry.is_dir():
+                dest.mkdir(exist_ok=True)
+                if not entry.is_symlink():
+                    pending.append((entry.path, dest))
+            elif entry.is_file():
+                used.add(_link(Path(entry.path), dest))
     for way in ("copy", "symlink", "hardlink"):  # the weakest way any file got there
         if way in used:
             return way

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from unittest import mock
+
 import pytest
 
 from tik_manager5.engine import publishing
@@ -108,3 +111,38 @@ def test_verify_reads_a_folder_once(engine, ticket, monkeypatch):
         "preview: persp.1001.jpg does not match its hash",
     ]
     assert len(walked) == 1
+
+
+def _messy_tree(root):
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "a" / "b" / "deep.txt").write_bytes(b"deep")
+    (root / "a-c").write_bytes(b"dash")  # sorts before "a/b" as a string, after as a path
+    (root / ".hidden").write_bytes(b"dot")
+    (root / "empty").mkdir()
+    if hasattr(os, "symlink"):
+        try:
+            os.symlink(root / "a-c", root / "file_link")
+            os.symlink(root / "missing", root / "broken_link")
+            os.symlink(root / "a", root / "folder_link", target_is_directory=True)
+        except OSError:
+            pass
+    return root
+
+
+def test_hash_tree_matches_the_rglob_walk_without_a_stat_per_file(tmp_path):
+    root = _messy_tree(tmp_path / "bundle")
+    expected = {}
+    for child in sorted(p for p in root.rglob("*") if p.is_file()):
+        expected[child.relative_to(root).as_posix()] = list(hash_file(child))
+    sha, size, files = publishing.hash_tree(root)
+    assert list(files.items()) == list(expected.items())  # same order too
+    assert sha == publishing._tree_digest(expected) and (sha, size) == hash_file(root)
+    assert publishing.hash_tree(tmp_path / "missing") == (publishing._tree_digest({}), 0, {})
+
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for frame in range(50):
+        (frames / f"f.{frame:04d}.jpg").write_bytes(b"x")
+    with mock.patch("os.stat", wraps=os.stat) as stat:
+        publishing.hash_tree(frames)
+    assert stat.call_count < 10
