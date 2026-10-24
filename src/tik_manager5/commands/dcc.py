@@ -20,7 +20,7 @@ import json
 
 from tik_manager5.commands._common import CommandError
 from tik_manager5.integrations import DCCS, Host, detect
-from tik_manager5.integrations.detect import DISPLAY
+from tik_manager5.integrations.detect import DISPLAY, MIN_PHOTOSHOP, MIN_PYTHON, MIN_ZBRUSH
 from tik_manager5.integrations.install import (
     engine_path_for_dccs,
     find_bridge,
@@ -104,7 +104,12 @@ def run_list(args: argparse.Namespace, host: Host | None = None) -> int:
             python = item.python + ("" if item.python_from == "files" else " (typical)")
         else:
             python = "?"
-        too_old = "no, needs 2023+" if item.dcc == "photoshop" else "no, needs 3.11+"
+        if item.dcc == "photoshop":
+            too_old = f"no, needs {MIN_PHOTOSHOP}+"
+        elif item.dcc == "zbrush":
+            too_old = f"no, needs {MIN_ZBRUSH}+"
+        else:
+            too_old = f"no, needs Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+"
         runs = {True: "yes", False: too_old, None: "?"}[item.supported]
         installed = "installed" if is_installed(host, item) else "-"
         rows.append((item.label, python, runs, installed, item.source, str(item.executable)))

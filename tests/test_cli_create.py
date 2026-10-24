@@ -52,3 +52,16 @@ def test_create_refuses_duplicates_and_missing_parents(tmp_path, capsys):
     assert code == 1 and "no task" in err
     code, _, err = _run(capsys, "create", "task", tmp_path / "missing", "a", "--categories", "B")
     assert code == 1 and "tik init" in err
+
+
+def test_names_the_engine_refuses_are_errors_not_tracebacks(tmp_path, capsys):
+    root = tmp_path / "show"
+    _run(capsys, "init", root, "--name", "Show")
+    assert _run(capsys, "create", "subproject", root, "Assets/Hero")[0] == 0
+    code, _, err = _run(capsys, "create", "subproject", root, "Assets/hero")
+    assert code == 1 and err.startswith("tik: error:") and "taken" in err
+    code, _, err = _run(capsys, "create", "task", root, "Assets/Hero/mo:del", "--categories", "M")
+    assert code == 1 and err.startswith("tik: error:") and "cannot contain" in err
+    _run(capsys, "create", "task", root, "Assets/Hero/model", "--categories", "Model")
+    code, _, err = _run(capsys, "create", "category", root, "Assets/Hero/model", "Lo:ok")
+    assert code == 1 and err.startswith("tik: error:") and "cannot contain" in err

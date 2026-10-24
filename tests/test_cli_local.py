@@ -117,3 +117,72 @@ def test_queue_run_and_jobs(root, capsys, monkeypatch, tmp_path):
     assert capsys.readouterr().out.strip() == "Nothing is due."
     assert main(["local", "jobs", str(root), "--cancel", str(job["id"])]) == 0
     assert "done" in capsys.readouterr().out
+
+
+def test_metadata_root_and_short_host_name(tmp_path, capsys, monkeypatch):
+    """``--metadata-root`` is the folder read, and versions saved here under the host name
+    without its domain (``identity.host_name``) count as this machine's."""
+    import socket
+
+    from tests.engine.conftest import FakeSceneHandler
+
+    monkeypatch.setenv("TIK_USER", "arda")
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path / "local-files"))
+    monkeypatch.setattr(socket, "gethostname", lambda: "ws01.studio.local")
+    root, meta = tmp_path / "show", tmp_path / "meta"
+    root.mkdir()
+    engine = Engine.open(root, ARDA, studio=None, metadata_root=meta, host="ws01")
+    project = engine.create_project("Show")
+    engine.set_setting("localization", "policy", "required")
+    task = engine.create_task(project.id, "hero", ["Model"])
+    (category,) = engine.children(task.id, "category")
+    work = engine.create_work(category.id, "main", "maya")
+    engine.local.forget_settings()
+    version = engine.new_work_version(work.id, FakeSceneHandler(content="v1"))
+    assert version.host == "ws01"
+    args = [str(root), "--metadata-root", str(meta), "--json"]
+    assert main(["local", "report", *args]) == 0
+    (group,) = json.loads(capsys.readouterr().out)
+    assert group["host"] == "ws01"
+    assert main(["local", "status", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["unsent_here"] == 1
+
+
+def test_acts_as_the_studio_person(tmp_path, capsys, monkeypatch):
+    """In a studio project, ``tik local`` acts as the person this login is, as ``tik init``
+    and the DCCs do, so ``send --all`` finds that person's versions (decision 0013)."""
+    import argparse
+
+    from tests.engine.conftest import FakeSceneHandler
+    from tik_manager5.commands import _common, local
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.engine.settings import UserSettings
+
+    monkeypatch.delenv("TIK_USER", raising=False)
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path / "local-files"))
+    monkeypatch.setattr(identity_module, "os_login", lambda: "arda")
+    studio = tmp_path / "x_common"
+    studio.mkdir()
+    assert main(["studio", "init", str(studio), "--name", "Studio X"]) == 0
+    UserSettings.load().set("general", "studio_folder", str(studio))
+    root = tmp_path / "show"
+    assert main(["init", str(root), "--name", "Show"]) == 0
+    assert main(["create", "task", str(root), "hero", "--categories", "Model"]) == 0
+    engine = _common.open_engine(root)
+    assert engine.principal.id != "arda"  # the studio person id
+    engine.set_setting("localization", "policy", "required")
+    engine.local.forget_settings()
+    (category,) = engine.index.records("category")
+    work = engine.create_work(category.id, "main", "maya")
+    engine.new_work_version(work.id, FakeSceneHandler(content="v1"))
+    args = argparse.Namespace(project_root=str(root), metadata_root=None, user=None)
+    assert local.open_engine(args).principal.id == engine.principal.id
+    capsys.readouterr()
+    assert main(["local", "send", str(root), "--all"]) == 0
+    assert capsys.readouterr().out.strip() == "ok    Sent v001 to the studio."
+
+
+def test_an_unknown_id_is_an_error_not_a_traceback(root, capsys):
+    unknown = "01a16b4a-0000-7000-8000-000000000000"
+    assert main(["local", "lost", str(root), unknown]) == 1
+    assert capsys.readouterr().err.startswith("tik: error:")

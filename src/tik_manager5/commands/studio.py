@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from tik_manager5.commands._common import CommandError, cli_principal
-from tik_manager5.core.errors import TikError
+from tik_manager5.core.errors import PermissionDenied, TikError
 from tik_manager5.engine import METADATA_DIR
 from tik_manager5.engine.identity import host_name
 from tik_manager5.engine.settings import Studio, short_uid, studio_folder
@@ -135,11 +136,31 @@ def register(subparsers) -> None:
     rename.set_defaults(func=run_rename)
 
 
-def _studio(folder: str | None, user: str | None = None) -> Studio:
+def _studio(folder: str | None) -> Studio:
+    """The studio, read as this login. No asked-for identity: a read needs none, and
+    one honoured here would be unchecked against the studio's access mode."""
+    from tik_manager5.engine.identity import resolve
+
     chosen = folder or studio_folder()
     if chosen is None:
         raise CommandError("no studio folder: give one, or set yours in the hub's Settings")
-    return Studio(chosen, cli_principal(user), host=host_name(), max_age=0)
+    return Studio(chosen, resolve(None).principal, host=host_name(), max_age=0)
+
+
+def _acting_studio(folder: str | None, user: str | None = None) -> Studio:
+    """The studio, as the person this login is there (decision 0013). ``--user`` or
+    ``TIK_USER`` is honoured only where the studio's access mode allows it."""
+    from tik_manager5.engine.identity import resolve
+
+    reader = _studio(folder)
+    if reader.record() is None:
+        raise CommandError(f"{reader.folder} is not a studio (tik studio init FOLDER --name NAME)")
+    requested = user or os.environ.get("TIK_USER") or None
+    try:
+        me = resolve(reader, requested=requested, mode=reader.mode(), service=False).principal
+    except PermissionDenied as exc:
+        raise CommandError(str(exc)) from None
+    return Studio(reader.folder, me, host=host_name(), max_age=0)
 
 
 def _print_status(status: dict, as_json: bool = False) -> None:
@@ -180,7 +201,7 @@ def run_show(args: argparse.Namespace) -> int:
             _print_status(status)
         print(f"Why:      {choice.text()}")
         return 0
-    _print_status(_studio(args.folder, args.user).status(), args.json)
+    _print_status(_studio(args.folder).status(), args.json)
     return 0
 
 
@@ -213,7 +234,7 @@ def run_known(args: argparse.Namespace) -> int:
 
 
 def run_rename(args: argparse.Namespace) -> int:
-    studio = _studio(args.folder, args.user)
+    studio = _acting_studio(args.folder, args.user)
     try:
         studio.rename(args.name)
     except (TikError, ValueError) as exc:

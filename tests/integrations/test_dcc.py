@@ -428,3 +428,16 @@ def test_python_37_dccs_are_not_supported():
     assert install("3.7").supported is False
     assert install("3.9").supported is True
     assert install(None).supported is None
+
+
+def test_cli_list_names_the_real_python_floor(tmp_path, capsys):
+    """An unsupported DCC is told the engine's floor (Python 3.9), not a newer one."""
+    pf = tmp_path / "C" / "Program Files"
+    touch(pf / "Autodesk/Maya2022/bin/maya.exe")
+    touch(pf / "Autodesk/Maya2022/bin/python37.dll")
+    home = tmp_path / "Users" / "artist"
+    home.mkdir(parents=True)
+    host = Host(system="windows", home=home, env={}, program_files=(pf,))
+    assert dcc_command.run_list(argparse.Namespace(json=False), host) == 0
+    out = capsys.readouterr().out
+    assert "no, needs Python 3.9+" in out and "3.11" not in out

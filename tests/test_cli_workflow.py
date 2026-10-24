@@ -200,3 +200,29 @@ def test_select_and_which(show, capsys):
     assert values["publish_workflow"] == {"Model": "model", "Rig": "default"}
     code, out, _ = _run(capsys, "workflow", "which", root, "Assets/Hero/model")
     assert code == 1  # a task, not a category
+
+
+def test_select_for_one_category_keeps_what_the_others_inherit(show, capsys):
+    root, plugins = show
+    _run(capsys, "workflow", "init", root, "model", "--dcc", "maya", *_p(plugins))
+    _run(capsys, "workflow", "init", root, "rig", "--dcc", "maya", *_p(plugins))
+    assert _run(capsys, "workflow", "select", root, "model")[0] == 0
+    code, out, _ = _run(
+        capsys, "workflow", "select", root, "rig", "--path", "Assets", "--category", "Rig"
+    )
+    assert code == 0, out
+    code, out, _ = _run(capsys, "metadata", "show", root, "Assets", "--json")
+    assert json.loads(out)["values"]["publish_workflow"] == {"*": "model", "Rig": "rig"}
+    code, out, _ = _run(capsys, "workflow", "which", root, "Assets/Hero/model/Model")
+    assert "Model publishes with 'model' (" in out
+    code, out, _ = _run(capsys, "workflow", "which", root, "Assets/Hero/model/Rig")
+    assert "Rig publishes with 'rig' (" in out
+
+    # An inherited mapping is kept too.
+    _run(capsys, "workflow", "select", root, "model", "--path", "Assets/Hero", "--category", "Fx")
+    code, out, _ = _run(capsys, "metadata", "show", root, "Assets/Hero", "--json")
+    assert json.loads(out)["values"]["publish_workflow"] == {
+        "*": "model",
+        "Rig": "rig",
+        "Fx": "model",
+    }

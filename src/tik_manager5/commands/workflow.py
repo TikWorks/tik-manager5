@@ -428,11 +428,13 @@ def run_select(args: argparse.Namespace) -> int:
         raise CommandError("select on the project, a subproject or a task; use --category")
     value: Any = args.name
     if args.category:
+        # Start from the record's own value, or else the one it inherits: the key resolves
+        # nearest-wins as a whole, so the other categories must keep what they had.
         item = engine.metadata(record.id).item(WORKFLOW_KEY)
-        own = item.value if item is not None and item.overridden else None
-        if isinstance(own, str):
-            own = {"*": own}
-        value = dict(own or {})
+        base = item.value if item is not None else None
+        if isinstance(base, str):
+            base = {"*": base} if base else {}
+        value = dict(base) if isinstance(base, dict) else {}
         value[args.category] = args.name
     try:
         engine.set_metadata(record.id, WORKFLOW_KEY, value)

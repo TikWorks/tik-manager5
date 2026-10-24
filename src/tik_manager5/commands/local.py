@@ -22,11 +22,13 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
-from typing import Any
+from typing import Any, Callable
 
-from tik_manager5.commands._common import CommandError, add_project_arguments, cli_principal
+from tik_manager5.commands._common import CommandError, add_project_arguments
+from tik_manager5.core.errors import PermissionDenied, TikError
 
 __all__ = ["open_engine", "register", "status_doc"]
 
@@ -45,6 +47,22 @@ def register(subparsers) -> None:
         module(sub)
 
 
+def _engine_errors(func: Callable[[argparse.Namespace], int]):
+    """Show what the engine refuses (an unknown id, a bad name...) as ``tik: error:``, not
+    as a traceback. ``PermissionDenied`` goes on to the CLI, which reports it itself."""
+
+    @functools.wraps(func)
+    def wrapper(args: argparse.Namespace) -> int:
+        try:
+            return func(args)
+        except PermissionDenied:
+            raise
+        except (TikError, ValueError) as exc:
+            raise CommandError(str(exc)) from None
+
+    return wrapper
+
+
 def _register_send(sub) -> None:
     send = sub.add_parser("send", help="Send to Studio: send versions saved on this machine")
     _common(send)
@@ -53,6 +71,7 @@ def _register_send(sub) -> None:
     send.set_defaults(func=run_send)
 
 
+@_engine_errors
 def run_send(args: argparse.Namespace) -> int:
     engine = open_engine(args)
     if args.all:
@@ -127,6 +146,7 @@ def _print(args: argparse.Namespace, doc: Any, lines: list[str]) -> None:
             print(line)
 
 
+@_engine_errors
 def run_pull(args: argparse.Namespace) -> int:
     results = open_engine(args).make_available(
         args.record_ids, with_dependencies=bool(getattr(args, "with_dependencies", False))
@@ -139,6 +159,7 @@ def run_pull(args: argparse.Namespace) -> int:
     return 0 if all(r.ok for r in results) else 1
 
 
+@_engine_errors
 def run_clean(args: argparse.Namespace) -> int:
     engine = open_engine(args)
     options = {"limit_gb": args.limit_gb, "include_deleted_unsent": args.include_deleted_unsent}
@@ -157,18 +178,21 @@ def run_clean(args: argparse.Namespace) -> int:
     return 0
 
 
+@_engine_errors
 def run_verify(args: argparse.Namespace) -> int:
     problems = open_engine(args).verify_local()
     _print(args, problems, [p["problem"] for p in problems] or ["Every local copy is intact."])
     return 1 if problems else 0
 
 
+@_engine_errors
 def run_relink(args: argparse.Namespace) -> int:
     found = open_engine(args).relink_local()
     _print(args, {"found": found}, [f"Found {found} local copies."])
     return 0
 
 
+@_engine_errors
 def run_report(args: argparse.Namespace) -> int:
     groups = open_engine(args).unsent_report()
     lines = []
@@ -181,6 +205,7 @@ def run_report(args: argparse.Namespace) -> int:
     return 0
 
 
+@_engine_errors
 def run_lost(args: argparse.Namespace) -> int:
     engine = open_engine(args)
     if args.host:
@@ -217,6 +242,7 @@ def _register_queue(sub) -> None:
     jobs.set_defaults(func=run_jobs_command)
 
 
+@_engine_errors
 def run_queue(args: argparse.Namespace) -> int:
     engine = open_engine(args)
     if args.unsent:
@@ -233,6 +259,7 @@ def run_queue(args: argparse.Namespace) -> int:
     return 0
 
 
+@_engine_errors
 def run_run(args: argparse.Namespace) -> int:
     results = open_engine(args).run_transfers(budget_seconds=args.budget)
     lines = [f"{r['state']:<9} job {r['job']}: {r['message']}" for r in results]
@@ -240,6 +267,7 @@ def run_run(args: argparse.Namespace) -> int:
     return 0 if all(r["ok"] for r in results) else 1
 
 
+@_engine_errors
 def run_jobs_command(args: argparse.Namespace) -> int:
     engine = open_engine(args)
     queue = engine.local.queue()
@@ -268,13 +296,14 @@ def _common(parser: argparse.ArgumentParser) -> None:
 
 
 def open_engine(args: argparse.Namespace):
-    from tik_manager5.commands._common import metadata_root
-    from tik_manager5.engine import Engine
+    """An engine as the studio person this login is (``--user``/``TIK_USER`` only where the
+    access mode allows it), on this machine's host name and the given metadata folder."""
+    from tik_manager5.commands import _common
 
-    meta = metadata_root(args)
+    meta = _common.metadata_root(args)
     if not meta.is_dir():
         raise CommandError(f"{meta} does not exist; is {args.project_root} a tik project?")
-    return Engine.open(args.project_root, cli_principal(getattr(args, "user", None)))
+    return _common.open_engine(args.project_root, getattr(args, "user", None), metadata_root=meta)
 
 
 def status_doc(engine) -> dict[str, Any]:
@@ -307,6 +336,7 @@ def status_doc(engine) -> dict[str, Any]:
     }
 
 
+@_engine_errors
 def run_status(args: argparse.Namespace) -> int:
     doc = status_doc(open_engine(args))
     if args.json:

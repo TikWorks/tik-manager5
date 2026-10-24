@@ -21,11 +21,10 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
-import socket
 import sys
 from pathlib import Path
 
-from tik_manager5.commands._common import CommandError, cli_principal
+from tik_manager5.commands._common import CommandError, open_engine
 from tik_manager5.core.errors import RecordNotFound
 from tik_manager5.engine import METADATA_DIR, Engine
 from tik_manager5.headless import (
@@ -85,7 +84,7 @@ def resolve(args: argparse.Namespace) -> tuple[Engine, str, str, str]:
         root = _project_of(as_path if as_path.exists() else Path.cwd())
     if root is None or not (root / METADATA_DIR).is_dir():
         raise CommandError("no Tik Manager project here; pass --project ROOT", code=2)
-    engine = Engine.open(root, cli_principal(args.user), host=socket.gethostname())
+    engine = open_engine(root, args.user)
     record = None
     if as_path.exists() and as_path.is_file():
         found = engine.context_for_path(as_path.resolve())
@@ -127,7 +126,9 @@ def run(args: argparse.Namespace) -> int:
         engine.project_root,
         work_version_id,
         dcc,
-        user=engine.principal.id,
+        # Only an asked-for identity: the batch resolves this login (and TIK_USER, which it
+        # inherits) to the same studio person or newcomer on its own (decision 0013).
+        user=args.user or "",
         workflow=args.workflow,
         notes=args.notes,
         ignore=_ignore(args.ignore),

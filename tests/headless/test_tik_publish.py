@@ -242,3 +242,41 @@ def test_a_batch_interpreter_that_is_not_there_cannot_start(project, capsys, tmp
     root, wv = project["root"], project["wv"]
     assert main(["publish", wv.id, "--project", str(root), "--python", missing]) == 2
     assert "cannot run" in capsys.readouterr().err
+
+
+def test_a_newcomer_publishes_as_the_batch_resolves_them(tmp_path, capsys, monkeypatch):
+    """A login that is not a studio person yet acts as its newcomer principal, and only an
+    asked-for ``--user`` is passed on to the batch (decision 0013)."""
+    import argparse
+
+    from tik_manager5.commands import _common
+    from tik_manager5.commands.publish import resolve
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.engine.people import newcomer_id
+    from tik_manager5.engine.settings import UserSettings
+
+    login = {"login": "arda"}
+    monkeypatch.delenv("TIK_USER", raising=False)
+    monkeypatch.setattr(identity_module, "os_login", lambda: login["login"])
+    studio = tmp_path / "x_common"
+    studio.mkdir()
+    assert main(["studio", "init", str(studio), "--name", "Studio X"]) == 0
+    UserSettings.load().set("general", "studio_folder", str(studio))
+    root = tmp_path / "show"
+    assert main(["init", str(root), "--name", "Show"]) == 0
+    engine = _common.open_engine(root)
+    task = engine.create_task(engine.index.records("project")[0].id, "notes", ["Docs"])
+    (category,) = engine.children(task.id, "category")
+    source = tmp_path / "brief.txt"
+    source.write_text("the brief")
+    _, wv, _ = engine.create_work_from_file(category.id, "brief", source)
+    capsys.readouterr()
+
+    login["login"] = "newbie"
+    argv = ["publish", wv.id, "--project", str(root), "--python", sys.executable, "--dry-run"]
+    assert main(argv) == 0
+    assert "--user" not in capsys.readouterr().out
+    args = argparse.Namespace(work_version=wv.id, project=str(root), user=None)
+    assert resolve(args)[0].principal.id == newcomer_id("newbie")
+    assert main([*argv, "--user", "arda"]) == 1
+    assert "guardrails mode" in capsys.readouterr().err
