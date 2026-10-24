@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core import records
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy, actor_for
@@ -78,7 +79,7 @@ def test_what_is_refused(engine, shot, handler, tmp_path):
 def test_the_author_or_a_reviewer_records_one(make_engine, shot, tmp_path):
     admin = make_engine()
     project = shot["project"]
-    admin.create_grant(project.id, ANIL.id, project.id, ["write_work_versions"])
+    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     mine = anil.new_work_version(shot["work"].id, FakeSceneHandler())
     _run(anil, mine.id)
@@ -86,7 +87,7 @@ def test_the_author_or_a_reviewer_records_one(make_engine, shot, tmp_path):
     anil.refresh()
     with pytest.raises(PermissionDenied, match="review"):
         anil.new_preview_folder(theirs.id)
-    admin.create_grant(project.id, ANIL.id, project.id, ["review"])
+    grant(admin, project.id, ANIL.id, project.id, ["review"])
     _run(anil, theirs.id)
 
 

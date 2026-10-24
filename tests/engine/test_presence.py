@@ -131,11 +131,11 @@ def test_engine_presence_round_trip(engine, make_engine, shot):
     (arda,) = anil.who_has_open(work)
     assert arda.state == LIVE and arda.presence.beat == 2
     assert arda.presence.info["work_version_id"] == "v-2"
-    assert engine.open_works() == [work]
+    assert list(engine._presence_notes) == [work]
 
     engine.close_presence(work)
     assert anil.who_has_open(work, include_stale=True) == []
-    assert engine.open_works() == []
+    assert list(engine._presence_notes) == []
 
 
 def test_reopen_restarts_since_and_heartbeat_all(engine, make_engine, shot, backend):
@@ -155,7 +155,7 @@ def test_reopen_restarts_since_and_heartbeat_all(engine, make_engine, shot, back
 
 def test_heartbeat_opens_an_unopened_work(engine, shot):
     engine.heartbeat(shot["work"].id)
-    assert engine.open_works() == [shot["work"].id]
+    assert list(engine._presence_notes) == [shot["work"].id]
 
 
 def test_presence_needs_a_work(engine, shot):

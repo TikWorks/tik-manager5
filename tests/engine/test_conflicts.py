@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.engine import NotConflicted
 from tik_manager5.engine.conflicts import describe
 from tik_manager5.engine.publishing import live_pointer, promoted_pointer
@@ -237,7 +238,7 @@ def test_the_author_resolves_their_own_thumbnail_without_review(make_engine, sho
 
     admin = make_engine()
     project = shot["project"]
-    admin.create_grant(project.id, ANIL.id, project.id, ["write_work_versions"])
+    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
     desk = make_engine(ANIL, policy=GrantPolicy(admin.store))
     laptop = make_engine(ANIL, actor=actor_for(ANIL, "laptop"), policy=GrantPolicy(admin.store))
     mine = desk.new_work_version(shot["work"].id, FakeSceneHandler())

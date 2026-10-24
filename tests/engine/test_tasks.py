@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import WrongKind
@@ -71,7 +72,7 @@ def test_the_people_on_a_task_move_it_along_but_only_the_lead_marks_it_done(make
     admin = make_engine()
     project, task = shot["project"], shot["task"]
     admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    admin.create_grant(project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
+    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     with pytest.raises(PermissionDenied, match="assign"):
         anil.set_task_status([task.id], "in_progress")  # not on the task

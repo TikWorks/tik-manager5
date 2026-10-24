@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.settings import InvalidSetting
 from tik_manager5.engine.errors import StudioNotFound
@@ -126,7 +127,7 @@ def test_project_settings_need_configure(api, backend, tmp_path, opened):
     engine = api.project(opened["handle"]).engine
     project = opened["project"]["id"]
     engine.create_principal(project, "Anil")
-    engine.create_grant(project, "anil", project, ["read_meta"])
+    grant(engine, project, "anil", project, ["read_meta"])
     anil_api = SidecarApi(
         Principal("anil", "Anil"),
         store_factory=lambda root, actor: MemoryStore(actor, backend),

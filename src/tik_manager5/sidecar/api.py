@@ -1801,15 +1801,15 @@ def _works_direct_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         required = engine.category_definition_of(p["category_id"]).get("validations") or []
         check_validations(validations, required)
     with project.lock:
-        work, work_version, _created = engine.create_work_from_file(
+        work, work_version, record = engine.direct_publish(
             p["category_id"],
             p["name"],
             p["file_path"],
+            p["notes"],
             dcc=p["dcc"],
-            notes=p["notes"],
             vendor=p["vendor"],
+            validations=validations,
         )
-        record = engine.publish_snapshot(work_version.id, p["notes"], validations)
     return {
         "work": work.to_dict(),
         "work_version": work_version.to_dict(),

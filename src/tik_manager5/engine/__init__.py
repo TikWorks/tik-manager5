@@ -492,12 +492,6 @@ class Engine:
         selection), all checked before any is written: ``BatchRefused`` writes nothing."""
         return self.projects.create_tasks(self.principal, parent_ids, name, categories)
 
-    def task_kinds(self) -> dict[str, str]:
-        """Each task's kind, ``asset``, ``shot`` or ``global`` (TM4's task type), by id."""
-        from tik_manager5.engine.task_kinds import task_kinds
-
-        return task_kinds(self.index)
-
     def create_category(self, task_id: str, name: str) -> Record:
         return self.projects.create_category(self.principal, task_id, name)
 
@@ -510,13 +504,6 @@ class Engine:
     ) -> Record:
         return self.projects.create_principal(
             self.principal, project_id, name, principal_type, email
-        )
-
-    def create_grant(
-        self, project_id: str, principal_id: str, scope_id: str, capabilities: Iterable[str]
-    ) -> Record:
-        return self.projects.create_grant(
-            self.principal, project_id, principal_id, scope_id, capabilities
         )
 
     def annotate(self, target_id: str, field: str, value: Any) -> Record:
@@ -812,7 +799,9 @@ class Engine:
     ) -> tuple[Record, Record, Record]:
         """TM4's Direct Publish: a file or folder becomes a work version and its snapshot
         publish in one step. Returns ``(work, work_version, publish_version)``. Notes are
-        checked before anything is copied."""
+        checked before anything is copied. A caller that ran the category's validators
+        that need no DCC (``standalone.validate_file``) passes them as ``validations``, and
+        holds the project lock."""
         if not isinstance(notes, str) or not notes.strip():
             raise ValueError("say what this delivery is: a direct publish needs notes")
         work, work_version, _created = self.create_work_from_file(
@@ -1008,11 +997,6 @@ class Engine:
     def unset_metadata(self, record_id: str, key: str) -> Record:
         """Drop this record's own value of ``key`` so it inherits again."""
         return self._metadata.unset(self.principal, record_id, key)
-
-    def metadata_definitions(self, record_id: str) -> dict[str, Any]:
-        """The project's known keys (TM4's defaults and imported definitions), by key."""
-        self.authorize("read", record_id)
-        return self.projects.definitions(record_id)
 
     # Conflicts (concurrent edits; docs/decisions/0003) ------------------------------------
     def conflicts(
@@ -1804,10 +1788,6 @@ class Engine:
         for wid in works:
             self._presence_notes.pop(wid, None)
             self.store.clear_presence(wid)
-
-    def open_works(self) -> list[str]:
-        """Works this engine currently holds a presence note for."""
-        return list(self._presence_notes)
 
     def who_has_open(
         self, work_id: str, *, include_self: bool = False, include_stale: bool = False

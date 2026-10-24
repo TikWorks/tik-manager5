@@ -1,5 +1,6 @@
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.settings import field_for
 from tik_manager5.engine import AllowAllPolicy, GrantPolicy, Principal, authorize
@@ -65,7 +66,7 @@ def test_allow_all_policy():
 
 def test_grant_subtree_scoping(tree):
     admin = tree["admin"]
-    admin.create_grant(tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
+    grant(admin, tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
     policy = GrantPolicy(admin.store)
     authorize(ARTIST, "new_work_version", tree["w10"].id, policy)  # below the scope
     authorize(ARTIST, "new_work_version", tree["sh10"].id, policy)  # the scope itself
@@ -96,7 +97,7 @@ def test_external_default_deny(tree):
     for action in ("read", "open_work_version", "new_work_version", "publish", "configure"):
         with pytest.raises(PermissionDenied):
             authorize(VENDOR, action, tree["w10"].id, policy)
-    admin.create_grant(tree["project"].id, VENDOR.id, tree["sh20"].id, ["read_meta", "review"])
+    grant(admin, tree["project"].id, VENDOR.id, tree["sh20"].id, ["read_meta", "review"])
     authorize(VENDOR, "read", tree["w20"].id, policy)  # policy refreshes and sees the grant
     authorize(VENDOR, "annotate.status", tree["w20"].id, policy)
     with pytest.raises(PermissionDenied):
@@ -107,24 +108,24 @@ def test_external_default_deny(tree):
 
 def test_unknown_target_denied(tree):
     policy = GrantPolicy(tree["admin"].store)
-    tree["admin"].create_grant(tree["project"].id, VENDOR.id, tree["project"].id, ["read_meta"])
+    grant(tree["admin"], tree["project"].id, VENDOR.id, tree["project"].id, ["read_meta"])
     with pytest.raises(PermissionDenied):
         authorize(VENDOR, "read", "01890000-0000-7000-8000-000000000000", policy)
 
 
 def test_revoked_grant(tree):
     admin = tree["admin"]
-    grant = admin.create_grant(tree["project"].id, VENDOR.id, tree["sh10"].id, ["read_meta"])
+    revoked = grant(admin, tree["project"].id, VENDOR.id, tree["sh10"].id, ["read_meta"])
     policy = GrantPolicy(admin.store)
     authorize(VENDOR, "read", tree["w10"].id, policy)
-    admin.annotate(grant.id, "deleted", True)
+    admin.annotate(revoked.id, "deleted", True)
     with pytest.raises(PermissionDenied):
         authorize(VENDOR, "read", tree["w10"].id, policy)
 
 
 def test_grants_are_per_principal(tree):
     admin = tree["admin"]
-    admin.create_grant(tree["project"].id, ARTIST.id, tree["project"].id, ["publish"])
+    grant(admin, tree["project"].id, ARTIST.id, tree["project"].id, ["publish"])
     policy = GrantPolicy(admin.store)
     authorize(ARTIST, "publish", tree["w20"].id, policy)
     with pytest.raises(PermissionDenied):
@@ -133,7 +134,7 @@ def test_grants_are_per_principal(tree):
 
 def test_engine_enforces_grant_policy(tree, make_engine):
     admin = tree["admin"]
-    admin.create_grant(tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
+    grant(admin, tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
     policy = GrantPolicy(admin.store)
     artist = make_engine(ARTIST, policy=policy)
     v = artist.new_work_version(tree["w10"].id, FakeSceneHandler())

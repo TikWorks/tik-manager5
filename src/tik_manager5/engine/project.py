@@ -354,29 +354,6 @@ class Projects:
         body = {"name": name, "principal_type": principal_type, "email": email}
         return self.ctx.write(Record.new("principal", project_id, principal.id, body))
 
-    def create_grant(
-        self,
-        principal: Principal,
-        project_id: str,
-        principal_id: str,
-        scope_id: str,
-        capabilities: Iterable[str],
-    ) -> Record:
-        """Grant ``capabilities`` on ``scope_id`` and its subtree.
-
-        Revoke with a ``deleted`` annotation on the grant.
-        """
-        self.ctx.authorize(principal, "create_grant", scope_id)
-        self._parent(project_id, ("project",))
-        caps = sorted(set(capabilities))
-        unknown = set(caps) - CAPABILITIES
-        if unknown:
-            raise ValueError(f"unknown capabilities {sorted(unknown)}")
-        if project_id not in self.ctx.index.lineage(scope_id):
-            raise ValueError(f"scope {scope_id} is not inside project {project_id}")
-        body = {"principal_id": principal_id, "scope_id": scope_id, "capabilities": caps}
-        return self.ctx.write(Record.new("grant", project_id, principal.id, body))
-
     def create_assignment(
         self,
         principal: Principal,

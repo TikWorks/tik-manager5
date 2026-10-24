@@ -5,6 +5,8 @@ from tik_manager5.core import canonical
 from tik_manager5.core.records import Record
 from tik_manager5.engine import CacheIndex, Engine, IndexPort, Principal, ProjectIndex, actor_for
 from tik_manager5.engine.errors import InvalidName, NameCollision, WrongKind
+from tik_manager5.engine.grants import Grants
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 from .conftest import ANIL, ARDA
 
@@ -157,12 +159,20 @@ def test_index_catches_up_from_other_writers(make_engine, shot):
     assert task.id in {r.id for r in arda.index.children(shot["shot"].id)}
 
 
-def test_grant_requires_scope_in_project(engine, shot):
-    other = engine.create_project("Other")
-    with pytest.raises(ValueError):
-        engine.create_grant(other.id, "x", shot["shot"].id, ["read_meta"])
-    with pytest.raises(ValueError):
-        engine.create_grant(shot["project"].id, "x", shot["shot"].id, ["fly"])
+def test_grant_requires_scope_in_project(engine, shot, tmp_path):
+    with pytest.raises(ValueError, match="unknown capabilities"):
+        Grants(engine=engine).set_role("x", None, scope_id=shot["shot"].id, capabilities=["fly"])
+    # A scope from another project's store is not inside this one.
+    other = Engine(MemoryStore(actor_for(ARDA, "ws"), MemoryBackend()), tmp_path / "other", ARDA)
+    other.create_project("Other")
+    with pytest.raises(ValueError, match="is not inside this project"):
+        Grants(engine=engine).set_role(
+            "x",
+            None,
+            scope_id=other.ctx.project_id(),
+            capabilities=["read_meta"],
+            project_engine=other,
+        )
 
 
 def test_engine_uses_requested_index(engine, index_kind):

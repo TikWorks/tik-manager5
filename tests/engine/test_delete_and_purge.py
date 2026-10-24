@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import NameCollision, ParentDeleted
@@ -74,7 +75,7 @@ def test_authors_delete_their_own_unpublished_work(make_engine, shot):
     admin = make_engine()
     project = shot["project"]
     admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    admin.create_grant(project.id, ANIL.id, project.id, ["write_work_versions"])
+    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     handler = FakeSceneHandler()
     mine = anil.create_work(shot["category"].id, "mine", "maya")
@@ -95,7 +96,7 @@ def test_authors_delete_their_own_unpublished_work(make_engine, shot):
         anil.delete_version(arda_version.id)  # someone else's
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
         anil.delete(shot["task"].id)  # structure holding work stays with admins
-    admin.create_grant(project.id, ANIL.id, project.id, ["delete"])
+    grant(admin, project.id, ANIL.id, project.id, ["delete"])
     anil.delete_version(v1.id)
 
 
@@ -295,7 +296,7 @@ def test_purge_resolves_the_project_root_once_and_still_refuses_outside_paths(
 def test_purge_needs_configure(make_engine, shot):
     admin = make_engine()
     project = shot["project"]
-    admin.create_grant(project.id, ANIL.id, project.id, ["publish", "write_work_versions"])
+    grant(admin, project.id, ANIL.id, project.id, ["publish", "write_work_versions"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
         plan(anil)

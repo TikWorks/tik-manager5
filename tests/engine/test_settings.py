@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core import settings as st
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import Engine, GrantPolicy, actor_for
@@ -136,7 +137,7 @@ def test_settings_live_on_the_project_or_the_studio_only(engine, shot):
 def test_setting_needs_configure(make_engine, engine, shot):
     p = shot["project"].id
     engine.create_principal(p, "Anil")
-    engine.create_grant(p, ANIL.id, p, ["read_meta", "publish"])
+    grant(engine, p, ANIL.id, p, ["read_meta", "publish"])
     anil = make_engine(ANIL, policy=GrantPolicy(engine.store))
     with pytest.raises(PermissionDenied):
         anil.set_setting("preview", "codec", "h264")
