@@ -176,6 +176,9 @@ class GatewayService:
         self.settings = settings or Settings()
         self._hosts: dict[str, ProjectHost] = {}
         self._lock = threading.Lock()
+        #: One lock per project while its host is built, so a slow first load (or an
+        #: unreachable share) holds up that project only. Failed builds are not cached.
+        self._building: dict[str, threading.Lock] = {}
         #: Scene digests by absolute path, with the stat they were taken at: a pull
         #: re-reads a scene only when it changed. Its own lock, never ``host.lock``.
         self._shas: OrderedDict[str, tuple[tuple[int, int, int, int], str]] = OrderedDict()
@@ -184,11 +187,21 @@ class GatewayService:
     def host(self, project_id: str) -> ProjectHost:
         with self._lock:
             host = self._hosts.get(project_id)
-            if host is None:
-                row = self.db.project(project_id)
-                if row is None:
-                    raise GatewayError(401, "unauthorized", "this gateway does not serve that")
-                host = ProjectHost(row)
+            if host is not None:
+                return host
+            building = self._building.setdefault(project_id, threading.Lock())
+        # Loading a project reads its whole index from the share (or waits on a dead
+        # one): only this project's requests wait for it, never the other projects'.
+        with building:
+            with self._lock:
+                host = self._hosts.get(project_id)
+            if host is not None:
+                return host
+            row = self.db.project(project_id)
+            if row is None:
+                raise GatewayError(401, "unauthorized", "this gateway does not serve that")
+            host = ProjectHost(row)
+            with self._lock:
                 self._hosts[project_id] = host
             return host
 
