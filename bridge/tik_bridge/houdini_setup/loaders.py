@@ -26,6 +26,7 @@ Python 3.9 syntax. ``hou`` is imported when a function runs.
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 __all__ = [
@@ -52,6 +53,11 @@ LOP_TYPE = "tik_manager5::tik_lop_import::" + ASSET_VERSION
 ASSET_FILE = "tik_manager5_loaders.hda"
 #: How a loader picks its version (the ``tik_follow`` menu), with labels.
 FOLLOW = (("live", "LIVE"), ("promoted", "PROMOTED"), ("pinned", "Pinned version"))
+#: Seconds a loader's element menu that still cannot resolve waits before reading the
+#: share again: another machine's promote or new version shows in the menu within this.
+MENU_RETRY_SECONDS = 5.0
+#: node path -> (the parameters it failed with, when it last refreshed for the menu).
+_MENU_MISSES: Dict[str, Tuple[Tuple[str, str, int, str], float]] = {}
 
 ALEMBIC = (".abc",)
 USD = (".usd", ".usda", ".usdc", ".usdz", ".usdnc", ".usdlc")
@@ -259,11 +265,25 @@ def element_menu(node) -> List[str]:
     items = ["", "Entry element"]
     try:
         # Houdini runs this on every pane redraw: no read of every event log on the share
-        # each time. update() and Reload refresh; an index without the publish yet does too.
+        # each time. update() and Reload refresh; an index without the publish yet does
+        # too, at most once per MENU_RETRY_SECONDS while the same parameters keep failing
+        # (nothing promoted, a missing number or role).
         try:
             record, _entry_found, _path = resolve(node, refresh=False)
         except Exception:
+            state = (
+                str(_value(node, "tik_publish_id") or ""),
+                str(_value(node, "tik_follow") or ""),
+                int(_value(node, "tik_number") or 0),
+                str(_value(node, "tik_element") or ""),
+            )
+            missed = _MENU_MISSES.get(node.path())
+            now = time.monotonic()
+            if missed is not None and missed[0] == state and now - missed[1] < MENU_RETRY_SECONDS:
+                return items
+            _MENU_MISSES[node.path()] = (state, now)
             record, _entry_found, _path = resolve(node)
+        _MENU_MISSES.pop(node.path(), None)
     except Exception:  # no publish picked yet
         return items
     for entry in _elements(record):

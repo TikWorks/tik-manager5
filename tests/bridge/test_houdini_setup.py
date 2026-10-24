@@ -30,6 +30,7 @@ def hou(monkeypatch):
     monkeypatch.delenv("JOB", raising=False)
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
     loaders._ENGINES.clear()
+    loaders._MENU_MISSES.clear()
     return module
 
 
@@ -519,6 +520,47 @@ def test_element_menu_does_not_refresh_once_resolved(hou, published, monkeypatch
     node.parm("tik_number").set(v3.body["number"])
     assert loaders.element_menu(node) == ["", "Entry element", "alembic", "alembic (hero.abc)"]
     assert len(calls) == 1
+
+
+def test_element_menu_that_cannot_resolve_refreshes_at_most_once_per_window(
+    hou, published, monkeypatch
+):
+    clock = [1000.0]
+    monkeypatch.setattr(loaders, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    node = loader(
+        hou,
+        "/obj/geo1/tik_import1",
+        tik_publish_id=published["publish_id"],
+        tik_follow="pinned",
+        tik_number=3,
+    )
+    assert "v003" in loaders.update(node)
+    calls = count_refreshes(monkeypatch)
+    for _ in range(5):  # Houdini redraws: one read of the share, not five
+        assert loaders.element_menu(node) == ["", "Entry element"]
+    assert len(calls) == 1
+
+    # Another machine publishes v003: the menu shows it once the window has passed.
+    def extract(directory):
+        abc = directory / "hero.abc"
+        abc.write_text("abc v3")
+        return [ExtractedElement("alembic", abc)]
+
+    published["engine"].publish(published["work_version_id"], extract, "alembic")
+    del calls[:]
+    assert loaders.element_menu(node) == ["", "Entry element"]
+    assert calls == []
+    clock[0] += loaders.MENU_RETRY_SECONDS
+    assert loaders.element_menu(node) == ["", "Entry element", "alembic", "alembic (hero.abc)"]
+    assert len(calls) == 1
+
+    # Changing a parameter retries at once; a resolved menu forgets the miss.
+    node.parm("tik_number").set(9)
+    assert loaders.element_menu(node) == ["", "Entry element"]
+    node.parm("tik_number").set(3)
+    assert loaders.element_menu(node) == ["", "Entry element", "alembic", "alembic (hero.abc)"]
+    assert len(calls) == 2
+    assert loaders._MENU_MISSES == {}
 
 
 def test_inventory_update_skips_versions_without_the_element(hou, project):
