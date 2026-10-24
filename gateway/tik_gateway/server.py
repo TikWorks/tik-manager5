@@ -60,6 +60,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     # Plumbing ----------------------------------------------------------------------------
     def _send(self, status: int, doc: dict[str, Any]) -> None:
+        if self._answered:
+            # A streamed answer has begun: another written now would land in its body.
+            self.close_connection = True
+            return
         refused_post = status >= 400 and self.command == "POST"
         if refused_post:
             self.close_connection = True  # its body may be unread
@@ -131,6 +135,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._audit_session: Session | None = None
         self._audit_extra: dict[str, Any] = {}
         self._audited = False
+        self._answered = False  # set once a streamed answer's headers are out
         status, outcome, detail = 200, "ok", ""
         try:
             status = self._route(method)
@@ -272,16 +277,40 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send_file(self, found) -> None:
         path, sha, size = found
-        self._audit(200, "ok", "")
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(size))
-        self.send_header(protocol.SHA_HEADER, sha)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        with open(path, "rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                self.wfile.write(chunk)
+        # Opened before the headers go out: a file purged since it was checked is a clean
+        # 404, not a 200 with an answer written into its body.
+        try:
+            handle = open(path, "rb")
+        except FileNotFoundError:
+            raise GatewayError(404, "not_found", "the file is missing") from None
+        with handle:
+            self._audit(200, "ok", "")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header(protocol.SHA_HEADER, sha)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self._answered = True
+            remaining = size
+            try:
+                while remaining > 0:
+                    chunk = handle.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError):
+                raise
+            except OSError:
+                # A read failed midway: the answer has begun, so another cannot follow.
+                LOG.warning("could not stream %s", path, exc_info=True)
+                self.close_connection = True
+                return
+            if remaining > 0:
+                # The file shrank: the client sees the connection end short of its length.
+                LOG.warning("%s ended %d bytes short", path, remaining)
+                self.close_connection = True
 
 
 class GatewayServer(ThreadingHTTPServer):

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from tik_gateway import server as server_module
 from tik_gateway import service as service_module
 from tik_gateway.service import Settings
 from tik_manager5.seats import (
@@ -411,3 +412,69 @@ def test_a_download_that_stalls_midway_is_unreachable_and_leaves_nothing(tmp_pat
     with pytest.raises(SeatUnreachable, match="broke off"):
         client.download("rec", "scene", target)
     assert list(target.parent.iterdir()) == []
+
+
+def _get_file(url: str, token: str):
+    parts = urlsplit(url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    conn.request("GET", "/v1/files/rec?role=cache", headers={"Authorization": f"Bearer {token}"})
+    return conn, conn.getresponse()
+
+
+def test_a_file_that_fails_while_served_never_gets_a_second_answer(
+    joined, served, tmp_path, monkeypatch
+):
+    """A file purged after it was checked is a clean 404; one that fails or shrinks after
+    the headers went out ends the connection short instead of writing a 500 into its body
+    and keeping a connection that is out of step."""
+    _seat_id, client = joined
+    _studio, gateway = served
+    service = gateway.server.service
+    stored = tmp_path / "cache.abc"
+    stored.write_bytes(b"x" * 100)
+    found = []
+    monkeypatch.setattr(service, "file", lambda session, record_id, role: found[-1])
+    # purged since the check: nothing but a 404 is sent
+    found.append((tmp_path / "gone.abc", "0" * 64, 10))
+    conn, response = _get_file(gateway.url, client.access_token)
+    assert response.status == 404 and json.loads(response.read())["error"] == "not_found"
+    conn.close()
+    # shrank since the check: the body ends short and the connection closes
+    found.append((stored, "0" * 64, 1000))
+    conn, response = _get_file(gateway.url, client.access_token)
+    assert response.status == 200
+    with pytest.raises(http.client.IncompleteRead) as caught:
+        response.read()
+    assert caught.value.partial == b"x" * 100
+    conn.close()
+    # a read that fails midway: the connection closes, no 500 follows in the body
+    real_open = open
+
+    class Failing:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def read(self, n):
+            if self.handle.tell():
+                raise OSError(5, "Input/output error")
+            return self.handle.read(10)
+
+    def failing_open(path, *args, **kwargs):
+        handle = real_open(path, *args, **kwargs)
+        return Failing(handle) if path == stored else handle
+
+    monkeypatch.setattr(server_module, "open", failing_open, raising=False)
+    found.append((stored, "0" * 64, 100))
+    conn, response = _get_file(gateway.url, client.access_token)
+    assert response.status == 200
+    with pytest.raises(http.client.IncompleteRead) as caught:
+        response.read()
+    assert caught.value.partial == b"x" * 10
+    conn.close()
+    assert all(r["status"] != 500 for r in gateway.db.audit_rows())
