@@ -91,8 +91,6 @@ class _Op:
     created_by: str | None = None  # None: the importing principal
     host: str | None = None
     claim: tuple[str, int] | None = None  # (stream owner key, number)
-    #: Only write when this returns True for the set of already-imported keys.
-    condition: Callable[[set[str]], bool] | None = None
     #: An annotation mirroring TM4's value: (target key, field, value). Written when the
     #: last import wrote a different value, or (``initial``) when no import wrote one.
     mirror: tuple[str, str, Any] | None = None
@@ -298,8 +296,6 @@ class TM4Importer:
             if op.key in existing:
                 skipped += 1
                 continue
-            if op.condition is not None and not op.condition(existing):
-                continue
             counts[op.kind] += 1
         return PlanReport(
             counts=dict(counts),
@@ -325,7 +321,6 @@ class TM4Importer:
         result = ImportResult()
         result.problems.extend(self.problems)
         index, found = _existing_index(store)
-        existing_keys = set(index)
         annotations = _Annotations(store, found)
         host = socket.gethostname()
         claims_cache: dict[str, dict[int, Any]] = {}
@@ -357,8 +352,6 @@ class TM4Importer:
                 result.skipped[op.kind] += 1
                 if op.claim is not None:
                     self._ensure_claim(store, op, record.id, result, claims_of)
-                continue
-            if op.condition is not None and not op.condition(existing_keys):
                 continue
             parent_id = None
             if op.parent_key is not None:
@@ -417,7 +410,6 @@ class TM4Importer:
             )
             result.id_map[op.key] = record_id
             result.created[op.kind] += 1
-            existing_keys.add(key)
             index[key] = record
             if op.kind == "annotation":
                 annotations.add(record, event)
