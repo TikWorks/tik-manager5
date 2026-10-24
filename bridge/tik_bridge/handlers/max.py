@@ -370,7 +370,7 @@ class MaxHandler(DccHandler):
 
         def add(path) -> None:
             if path:
-                found = os.path.abspath(str(path))
+                found = os.path.abspath(_resolve(path))
                 if found not in paths:
                     paths.append(found)
 
@@ -409,10 +409,10 @@ class MaxHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point an XRef object, or an Alembic object, at ``abs_path`` in place (its
-        transform and modifiers stay); merged and imported nodes cannot be repathed. A
-        ``.max`` moves only the stamped XRef object itself, and an ``.abc`` only the
-        Alembic objects under the stamp: XRef or Alembic objects parented under it, or
-        held in a merged ``.max``, must keep reading their own files."""
+        transform and modifiers stay); merged and imported nodes cannot be repathed. The
+        stamp and the objects under it that read the same file as the stamp move (an
+        XRef'd hierarchy, an Alembic import's shapes); XRef or Alembic objects from other
+        files parented under it, or held in a merged ``.max``, keep reading their own."""
         rt = _rt()
         ext = os.path.splitext(str(abs_path))[1].lower()
         if ext not in (".max", ".abc"):
@@ -421,14 +421,20 @@ class MaxHandler(DccHandler):
             # Only an XRef object stamp (xref_max stamps each XRef object) repaths; a
             # merged .max is removed and merged again.
             merged = self.ingest_info(node).get("mode") == "import"
-            if merged or not _source_of(node.baseObject).lower().endswith(".max"):
+            current = _source_of(node.baseObject)
+            if merged or not current.lower().endswith(".max"):
                 return False
-            targets = [node.baseObject]
         else:
-            targets = [n.baseObject for n in _descendants(node)]
-            targets = [t for t in targets if _source_of(t).lower().endswith(".abc")]
-        if not targets:
-            return False
+            # An Alembic import's stamp is its container; its first shape names the file.
+            sources = [_source_of(n.baseObject) for n in _descendants(node)]
+            current = next((s for s in sources if s.lower().endswith(".abc")), "")
+            if not current:
+                return False
+        targets = [
+            n.baseObject
+            for n in _descendants(node)
+            if _same_file(_source_of(n.baseObject), current)
+        ]
         path = str(abs_path).replace("\\", "/")
         for target in targets:
             if rt.isProperty(target, "filename"):
@@ -669,6 +675,30 @@ class MaxHandler(DccHandler):
         # The STL exporter refuses selectedOnly (it returns false and writes nothing) and
         # writes the selection on its own.
         self._export(abs_path, [node], _rt().STL_Export, selected_only=False)
+
+
+def _same_file(a: str, b: str) -> bool:
+    """True when two paths 3ds Max holds name one file (slashes and case aside)."""
+
+    def norm(path: str) -> str:
+        return os.path.normcase(os.path.normpath(str(path).replace("\\", "/"))).lower()
+
+    return bool(a) and bool(b) and norm(a) == norm(b)
+
+
+def _resolve(path) -> str:
+    """``path`` as 3ds Max reads it: a relative asset path is under the project folder,
+    never under Python's working directory. ``""`` stays ``""``."""
+    path = str(path or "")
+    if not path:
+        return ""
+    config = _rt().pathConfig
+    try:
+        if not config.isAbsolutePath(path):
+            path = str(config.convertPathToAbsolute(path))
+    except Exception:  # a pathConfig without them: leave the path as 3ds Max gave it
+        pass
+    return path
 
 
 def _source_of(base) -> str:

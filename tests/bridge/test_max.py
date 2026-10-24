@@ -167,9 +167,23 @@ def test_ingest_stamps_and_inventory(rt, tmp_path):
     assert handler.replace_input(xrefs[0], str(tmp_path / "v4" / "set.max"))
     assert xrefs[0].baseObject.filename.endswith("v4/set.max")
     assert child.baseObject.filename == "/o/lamp.max"
+    # An XRef object from the same file under the stamp follows it (XRef'd hierarchies).
+    leg = rt.add(
+        "leg", parent=xrefs[0], base=Base("XRefObject", filename=str(tmp_path / "v4" / "set.max"))
+    )
+    assert handler.replace_input(xrefs[0], str(tmp_path / "v5" / "set.max"))
+    assert xrefs[0].baseObject.filename.endswith("v5/set.max")
+    assert leg.baseObject.filename.endswith("v5/set.max")
+    assert child.baseObject.filename == "/o/lamp.max"
+    # An Alembic from another file parented under an Alembic stamp keeps its own file.
+    other = rt.add("other", parent=abc, base=Base("AlembicObject", source="/o/other.abc"))
+    assert handler.replace_input(abc, str(tmp_path / "v3" / "anim.abc"))
+    assert abc.children[0].baseObject.source.endswith("v3/anim.abc")
+    assert other.baseObject.source == "/o/other.abc"
+    rt.delete(other)
     assert handler.replace_input(merged, "/x.max") is False
     assert handler.replace_input(abc, "/x.max") is False  # never an Alembic at a .max
-    assert abc.children[0].baseObject.source.endswith("v2/anim.abc")
+    assert abc.children[0].baseObject.source.endswith("v3/anim.abc")
 
     # A merged .max keeps the XRef and Alembic objects it holds pointing at their files.
     cache = rt.add("cache", parent=merged, base=Base("AlembicObject", source="/c/anim.abc"))
@@ -407,6 +421,24 @@ def test_validators(registry, rt, tmp_path, monkeypatch):
     assert result.message == "2 files are missing: gone.png, gone.abc"
     assert result.items == ("cache", "cache2")
     assert sorted(stats) == sorted({str(tmp_path / "gone.png"), str(tmp_path / "gone.abc")})
+
+
+def test_relative_paths_resolve_against_the_project_folder(registry, rt, tmp_path, monkeypatch):
+    # 3ds Max keeps paths under the project folder relative; Python's cwd is elsewhere.
+    project = tmp_path / "show"
+    (project / "sceneassets").mkdir(parents=True)
+    (project / "sceneassets" / "wood.png").write_bytes(b"png")
+    (project / "cache.abc").write_text("abc")
+    rt.project_folder = str(project)
+    monkeypatch.chdir(tmp_path)
+    rt.textures.append(type("Texture", (), {"filename": "sceneassets/wood.png"})())
+    rt.add("cache", base=Base("AlembicObject", source="cache.abc"))
+    assert check(registry, "missing_files", tmp_path).passed
+    assert MaxHandler().read_input_paths() == [str(project / "cache.abc")]
+
+    (project / "sceneassets" / "wood.png").unlink()
+    result = check(registry, "missing_files", tmp_path)
+    assert result.message == "1 file is missing: wood.png"
 
 
 def test_ingestors(registry, rt, tmp_path):

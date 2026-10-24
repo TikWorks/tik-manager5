@@ -435,7 +435,15 @@ def make_pymxs(year=2025):
         notificationParam=lambda: types.SimpleNamespace(mainMenuBar=rt.menu_bar),
     )
     rt.menuMan = make_menu_man()
-    rt.pathConfig = types.SimpleNamespace(getDir=lambda name: "C:/max/scripts")
+    # The project folder: 3ds Max reads a relative asset path from under it.
+    rt.project_folder = "C:/max/projects/default"
+    rt.pathConfig = types.SimpleNamespace(
+        getDir=lambda name: "C:/max/scripts",
+        getCurrentProjectFolder=lambda: rt.project_folder,
+        setCurrentProjectFolder=lambda path: setattr(rt, "project_folder", path),
+        isAbsolutePath=os.path.isabs,
+        convertPathToAbsolute=lambda path: os.path.join(rt.project_folder, path),
+    )
 
     module = types.ModuleType("pymxs")
     module.runtime = rt
