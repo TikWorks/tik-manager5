@@ -197,6 +197,19 @@ def test_pointer_only_moves_forward(engine, shot, handler):
     assert engine.store.read_pointer(name).value == v2.id
 
 
+def test_pointer_never_moves_back_from_a_newer_tm5_version(make_engine, backend, shot, handler):
+    engine = make_engine()
+    work = shot["work"].id
+    v1 = engine.new_work_version(work, handler)
+    v2 = engine.new_work_version(work, handler)
+    backend.records[v2.id]["kind"] = "frobnicator"  # a kind only a newer TM5 knows
+    fresh = make_engine()
+    name = latest_pointer(work)
+    for number_of in (fresh.work_versions._number_of, fresh.publishing._number_of):
+        assert not streams.advance_pointer(fresh.store, name, v1.id, 1, number_of)
+        assert fresh.store.read_pointer(name).value == v2.id
+
+
 class _FlakyPointerStore:
     """Delegates to a real store; injects a pointer race or pointer failure."""
 

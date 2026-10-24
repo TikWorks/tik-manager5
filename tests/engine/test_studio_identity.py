@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from pathlib import Path
@@ -167,3 +168,20 @@ def test_settings_report_where_the_studio_is(tmp_path):
     }
     offline = resolve(studio=Studio(tmp_path / "gone", ARDA)).where["studio"]
     assert (offline["reachable"], offline["exists"], offline["writable"]) == (False, False, False)
+
+
+def test_a_studio_record_from_a_newer_tm5_is_not_mistaken_for_no_studio(tmp_path):
+    from tik_manager5.core.errors import SchemaTooNew
+
+    studio = Studio.init(tmp_path, "Studio X", ARDA, mode="open")
+    path = studio.engine().store.record_path(STUDIO_RECORD_ID)
+    data = json.loads(path.read_text())
+    data["schema_version"] = 99  # only a newer TM5 reads it
+    os.chmod(path, 0o644)
+    path.write_text(json.dumps(data))
+    fresh = Studio(tmp_path, ARDA, max_age=0)
+    # "upgrade TM5", not "not a studio yet" / "damaged": nothing to re-create here
+    with pytest.raises(SchemaTooNew):
+        fresh.accept("01a0db4d-0000-7000-8000-000000000001", "Show", {})
+    with pytest.raises(SchemaTooNew):
+        fresh.create("Studio X")

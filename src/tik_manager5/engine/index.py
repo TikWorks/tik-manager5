@@ -34,6 +34,7 @@ __all__ = [
     "ANNOTATION_FIELDS",
     "MOVABLE_KINDS",
     "logical_parent",
+    "find_known",
     "ordered_children",
     "is_annotation_field",
     "IndexPort",
@@ -60,6 +61,16 @@ def logical_parent(index: IndexPort, record: Record, moved: bool = True) -> str 
             if index.find(value) is not None:
                 return value
     return record.parent_id
+
+
+def find_known(index: IndexPort, record_id: str) -> Record | None:
+    """``index.find`` that still raises ``SchemaTooNew``: None only when the record is
+    unknown or not yet synced. For callers that must not mistake a record a newer TM5
+    wrote for a missing one (the studio record, a pointer's current version)."""
+    try:
+        return index.get(record_id)
+    except (RecordNotFound, RecordNotReady):
+        return None
 
 
 def ordered_children(
@@ -117,7 +128,9 @@ class IndexPort(Protocol):
 
     def get(self, record_id: str) -> Record: ...
 
-    def find(self, record_id: str) -> Record | None: ...
+    def find(self, record_id: str) -> Record | None:
+        """None when the record is unknown, not yet synced, or written by a newer TM5."""
+        ...
 
     def records(self, kind: str | None = None) -> list[Record]: ...
 
@@ -324,9 +337,10 @@ class ProjectIndex:
         return record
 
     def find(self, record_id: str) -> Record | None:
+        """None for an unknown, unsynced or newer-TM5 record; ``get`` still raises."""
         try:
             return self.get(record_id)
-        except (RecordNotFound, RecordNotReady):
+        except (RecordNotFound, RecordNotReady, SchemaTooNew):
             return None
 
     def records(self, kind: str | None = None) -> list[Record]:

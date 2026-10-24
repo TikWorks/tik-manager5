@@ -48,6 +48,7 @@ from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
 from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.index import find_known
 from tik_manager5.engine.ingests import add_source, tracked_inputs
 from tik_manager5.engine.protect import protect_tree
 from tik_manager5.engine.required_notes import check_notes
@@ -791,7 +792,9 @@ class Publishing:
         return not (isinstance(value, Mapping) and value.get("state") == "origin")
 
     def _number_of(self, record_id: str) -> int | None:
-        record = self.ctx.index.find(record_id)
+        # SchemaTooNew (a newer TM5's version) propagates: advance_pointer then leaves
+        # the pointer alone instead of reading "number unknown" and moving it back.
+        record = find_known(self.ctx.index, record_id)
         try:
             return None if record is None else int(record.body["number"])
         except (KeyError, TypeError, ValueError):

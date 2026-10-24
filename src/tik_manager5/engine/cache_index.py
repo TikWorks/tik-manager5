@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from tik_manager5.cache.local import LocalCache
-from tik_manager5.core.errors import RecordNotFound, RecordNotReady
+from tik_manager5.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik_manager5.core.records import Record
 from tik_manager5.engine.index import IndexPort, ProjectIndex, logical_parent, ordered_children
 from tik_manager5.store.port import Event, StorePort
@@ -54,9 +54,10 @@ class CacheIndex:
         return record
 
     def find(self, record_id: str) -> Record | None:
+        """None for an unknown, unsynced or newer-TM5 record; ``get`` still raises."""
         try:
             return self.get(record_id)
-        except (RecordNotFound, RecordNotReady):
+        except (RecordNotFound, RecordNotReady, SchemaTooNew):
             return None
 
     def records(self, kind: str | None = None) -> list[Record]:

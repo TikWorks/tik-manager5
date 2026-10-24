@@ -19,6 +19,7 @@ from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.auth import PRINCIPAL_TYPES, Principal
 from tik_manager5.engine.errors import InvalidName, NameCollision
+from tik_manager5.engine.index import find_known
 from tik_manager5.engine.settings import STUDIO_RECORD_ID
 
 if TYPE_CHECKING:
@@ -91,7 +92,7 @@ class People:
     # Reading -------------------------------------------------------------------------------
     def _engine(self):
         engine = self.studio._fresh()
-        if engine is None or engine.index.find(STUDIO_RECORD_ID) is None:
+        if engine is None or find_known(engine.index, STUDIO_RECORD_ID) is None:
             return None
         return engine
 

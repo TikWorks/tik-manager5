@@ -160,6 +160,26 @@ def test_conflicts_of_an_unknown_record_raise(make_engine, shot):
         make_engine().conflicts("01a0db4d-0000-7000-8000-000000000001")
 
 
+def test_a_conflicted_record_from_a_newer_tm5_is_skipped_not_fatal(
+    make_engine, backend, shot, monkeypatch
+):
+    from tik_manager5.core.errors import SchemaTooNew
+
+    arda = make_engine()
+    anil = make_engine(ANIL)
+    sh = shot["shot"].id
+    _concurrently(
+        monkeypatch, lambda e: e.rename(sh, "Hero"), lambda e: e.rename(sh, "Villain"), arda, anil
+    )
+    backend.records[sh]["kind"] = "frobnicator"  # a kind only a newer TM5 knows
+    fresh = make_engine()
+    assert fresh.ctx.index.find(sh) is None
+    with pytest.raises(SchemaTooNew):
+        fresh.ctx.index.get(sh)  # writers still refuse it
+    assert fresh.conflicts() == []
+    assert fresh.conflicts(shot["project"].id, subtree=True) == []
+
+
 def _publish_versions(engine, shot, count):
     wv = engine.new_work_version(shot["work"].id, FakeSceneHandler())
 

@@ -32,6 +32,7 @@ from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import DccMismatch
+from tik_manager5.engine.index import find_known
 from tik_manager5.engine.ingests import INPUT_KINDS, save_inputs
 from tik_manager5.engine.publishing import (
     current_scene_sha256,
@@ -92,7 +93,9 @@ class WorkVersions:
         return (width, height) if width > 0 and height > 0 else DEFAULT_THUMBNAIL_SIZE
 
     def _number_of(self, record_id: str) -> int | None:
-        record = self.ctx.index.find(record_id)
+        # SchemaTooNew (a newer TM5's version) propagates: advance_pointer then leaves
+        # the pointer alone instead of reading "number unknown" and moving it back.
+        record = find_known(self.ctx.index, record_id)
         if record is None:
             return None
         try:

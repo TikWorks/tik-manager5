@@ -42,6 +42,7 @@ from tik_manager5.core.ids import derived_id, new_id
 from tik_manager5.core.paths import RootMap, split_aliases
 from tik_manager5.core.records import Record
 from tik_manager5.engine.errors import StudioNotFound
+from tik_manager5.engine.index import find_known
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
@@ -413,7 +414,7 @@ class Studio:
 
     def record(self) -> Record | None:
         engine = self._fresh()
-        return None if engine is None else engine.index.find(STUDIO_RECORD_ID)
+        return None if engine is None else find_known(engine.index, STUDIO_RECORD_ID)
 
     @property
     def uid(self) -> str | None:
@@ -423,12 +424,12 @@ class Studio:
             engine = self._fresh()
             if engine is None:
                 return None
-            record = engine.index.find(STUDIO_RECORD_ID)
+            record = find_known(engine.index, STUDIO_RECORD_ID)
             if record is None:
                 return None
             uid = record.body.get("uid")
             if not uid:
-                identity = engine.index.find(STUDIO_IDENTITY_ID)
+                identity = find_known(engine.index, STUDIO_IDENTITY_ID)
                 uid = identity.body.get("uid") if identity is not None else None
             return str(uid) if uid else None
 
@@ -437,7 +438,7 @@ class Studio:
         """The studio's name (a rename is a ``label`` annotation), else the folder's."""
         with self._lock:
             engine = self._fresh()
-            if engine is not None and engine.index.find(STUDIO_RECORD_ID) is not None:
+            if engine is not None and find_known(engine.index, STUDIO_RECORD_ID) is not None:
                 return engine.index.label(STUDIO_RECORD_ID) or self.folder.name
             return self.folder.name
 
@@ -484,7 +485,7 @@ class Studio:
         """``{key: value}`` the studio sets in ``section`` (unset keys left out)."""
         with self._lock:
             engine = self._fresh()
-            if engine is None or engine.index.find(STUDIO_RECORD_ID) is None:
+            if engine is None or find_known(engine.index, STUDIO_RECORD_ID) is None:
                 return {}
             return _annotated(engine, STUDIO_RECORD_ID, section)
 
@@ -548,7 +549,7 @@ class Studio:
     def _require(self, *, missing_ok: bool = False) -> Record | None:
         """The studio record; ``StudioNotFound`` when the folder holds no studio."""
         engine = self._fresh(force=True)
-        found = None if engine is None else engine.index.find(STUDIO_RECORD_ID)
+        found = None if engine is None else find_known(engine.index, STUDIO_RECORD_ID)
         if found is None and not missing_ok:
             if not self.folder.is_dir():
                 why = f"{self.folder} cannot be reached or does not exist"
@@ -566,7 +567,7 @@ class Studio:
         if record.body.get("uid"):
             return str(record.body["uid"])
         engine = self.engine()
-        found = engine.index.find(STUDIO_IDENTITY_ID)
+        found = find_known(engine.index, STUDIO_IDENTITY_ID)
         if found is None:
             identity = Record.new(
                 "studio_identity",
@@ -599,9 +600,9 @@ class Studio:
         """The studio's ``studio_project`` record for a project, unless it was released."""
         with self._lock:
             engine = self._fresh()
-            if engine is None or engine.index.find(STUDIO_RECORD_ID) is None:
+            if engine is None or find_known(engine.index, STUDIO_RECORD_ID) is None:
                 return None
-            found = engine.index.find(acceptance_id(project_id))
+            found = find_known(engine.index, acceptance_id(project_id))
             if found is None or engine.index.value(found.id, "released", False):
                 return None
             return found
@@ -626,7 +627,7 @@ class Studio:
             assert record is not None
             self._ensure_uid(record)
             engine = self.engine()
-            found = engine.index.find(acceptance_id(project_id))
+            found = find_known(engine.index, acceptance_id(project_id))
             if found is None:
                 self.authorize("create_project")
                 body = {"project_id": project_id, "name": name, "roots": dict(roots)}
@@ -654,7 +655,7 @@ class Studio:
             self._require()
             engine = self._fresh(force=True)
             assert engine is not None
-            found = engine.index.find(acceptance_id(project_id))
+            found = find_known(engine.index, acceptance_id(project_id))
             if found is None:
                 raise StudioNotFound(
                     f"{self.name} never accepted project {project_id}", str(self.folder)
