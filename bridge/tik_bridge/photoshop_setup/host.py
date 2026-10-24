@@ -74,9 +74,13 @@ ACTIONS = ("open_hub", "increment_version", "publish")
 
 
 def on_message(message: Dict[str, Any]) -> None:
-    """What the panel sends: a click (``action``) or a document change (``event``)."""
+    """What the panel sends: a click (``action``) or a document change (``event``; with
+    ``replaced`` when another document is the open one, so the ingests held for the one
+    before are dropped first)."""
     kind = message.get("type")
     if kind == "event":
+        if message.get("replaced"):
+            ATTACH.scene_replaced()
         ATTACH.notify()
         return
     if kind != "action":

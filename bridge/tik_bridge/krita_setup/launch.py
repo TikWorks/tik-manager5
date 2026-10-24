@@ -20,7 +20,15 @@ from typing import Any, Callable, Optional
 from tik_bridge.handlers.krita import KritaHandler
 from tik_bridge.hub_attach import HubAttach
 
-__all__ = ["ATTACH", "MENU_ACTIONS", "call_in_main", "menu_action", "notify", "pyqt"]
+__all__ = [
+    "ATTACH",
+    "MENU_ACTIONS",
+    "call_in_main",
+    "menu_action",
+    "notify",
+    "scene_replaced",
+    "pyqt",
+]
 
 _STATE = {"invoker": None}
 
@@ -124,6 +132,13 @@ MENU_ACTIONS = (
 def notify(*_args) -> None:
     """Krita's notifier signals call this: the document changed."""
     ATTACH.notify()
+
+
+def scene_replaced(*_args) -> None:
+    """The open scene is another one (opened or new): drop the ingests held for the
+    one before (``Session.scene_replaced``). The scene callbacks call this before
+    :func:`notify`."""
+    ATTACH.scene_replaced()
 
 
 def menu_action(name: str):

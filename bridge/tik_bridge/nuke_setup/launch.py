@@ -12,7 +12,7 @@ from __future__ import annotations
 from tik_bridge.handlers.nuke import NukeHandler
 from tik_bridge.hub_attach import HubAttach
 
-__all__ = ["ATTACH", "host", "notify", "show_hub", "show_panel", "run_action"]
+__all__ = ["ATTACH", "host", "notify", "scene_replaced", "show_hub", "show_panel", "run_action"]
 
 
 def _gui() -> bool:
@@ -71,6 +71,13 @@ def host():
 
 def notify() -> None:
     ATTACH.notify()
+
+
+def scene_replaced() -> None:
+    """The open scene is another one (opened or new): drop the ingests held for the
+    one before (``Session.scene_replaced``). The scene callbacks call this before
+    :func:`notify`."""
+    ATTACH.scene_replaced()
 
 
 def show_hub():

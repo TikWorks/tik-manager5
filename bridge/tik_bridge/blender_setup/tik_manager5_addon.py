@@ -160,12 +160,23 @@ def _menu_func(self, context):
 
 @bpy.app.handlers.persistent
 def _on_file_event(*_args):
-    """After every load (new files too) and save: re-read the context, tell the hub."""
+    """After every save: re-read the context, tell the hub."""
     try:
         _actions().refresh()
         _launch().notify()
     except Exception as exc:  # never break loading or saving
         print("Tik Manager: %s" % exc)
+
+
+@bpy.app.handlers.persistent
+def _on_load(*_args):
+    """After every load (new files too): the open file is another one, so the ingests held
+    for the one before are dropped; then as after a save."""
+    try:
+        _launch().scene_replaced()
+    except Exception as exc:  # never break loading
+        print("Tik Manager: %s" % exc)
+    _on_file_event()
 
 
 CLASSES = (
@@ -213,7 +224,7 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.TOPBAR_MT_editor_menus.append(_menu_func)
-    bpy.app.handlers.load_post.append(_on_file_event)
+    bpy.app.handlers.load_post.append(_on_load)
     bpy.app.handlers.save_post.append(_on_file_event)
     # Launched from the hub (TM5-174): serve it once Blender is up, so it attaches here.
     # Persistent: the hub starts Blender on a scene, and loading it drops other timers.
@@ -228,9 +239,12 @@ def unregister():
     while _KEYMAPS:
         keymap, item = _KEYMAPS.pop()
         keymap.keymap_items.remove(item)
-    for handlers in (bpy.app.handlers.load_post, bpy.app.handlers.save_post):
-        if _on_file_event in handlers:
-            handlers.remove(_on_file_event)
+    for handlers, handler in (
+        (bpy.app.handlers.load_post, _on_load),
+        (bpy.app.handlers.save_post, _on_file_event),
+    ):
+        if handler in handlers:
+            handlers.remove(handler)
     bpy.types.TOPBAR_MT_editor_menus.remove(_menu_func)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

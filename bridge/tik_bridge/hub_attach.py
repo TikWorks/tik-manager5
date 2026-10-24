@@ -189,6 +189,12 @@ class HubAttach:
         if self.started is not None:
             self.started.notify()
 
+    def scene_replaced(self) -> None:
+        """Tell the sidecar the DCC opened a scene or started a new one (the scene
+        callbacks call this before :meth:`notify`)."""
+        if self.started is not None:
+            self.started.scene_replaced()
+
     def hub_running(self) -> bool:
         return self.hub is not None and self.hub.poll() is None
 

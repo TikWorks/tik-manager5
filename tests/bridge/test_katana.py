@@ -260,9 +260,14 @@ def test_callbacks_and_shelf_actions(graph, monkeypatch):
     startup.install()
     assert [kind for kind, _fn in graph.callbacks] == ["onSceneLoad", "onSceneSave", "onNewScene"]
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
-    graph.callbacks[1][1](objectHash=None, filename="a.katana")
-    assert notified == [1]
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    graph.callbacks[1][1](objectHash=None, filename="a.katana")  # a save: what it holds stays
+    assert notified == ["notify"]
+    notified.clear()
+    graph.callbacks[0][1](objectHash=None, filename="b.katana")  # a load (TM5-175)
+    graph.callbacks[2][1](objectHash=None)  # a new project
+    assert notified == ["replaced", "notify", "replaced", "notify"]
 
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))

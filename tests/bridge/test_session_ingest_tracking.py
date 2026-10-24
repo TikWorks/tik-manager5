@@ -80,6 +80,23 @@ def test_an_untitled_scene_records_its_ingests_when_saved(published, handler, pr
     assert session._unsaved_inputs == []
 
 
+def test_a_new_scene_drops_what_the_untitled_scene_before_held(
+    published,  # noqa: F811
+    handler,
+    project,
+):
+    session, pv = published
+    handler.scene = None
+    assert session.ingest(pv.id, "reference", element="alembic").ok
+    handler.stamps.clear()
+    session.scene_replaced()  # File > New, the first scene discarded unsaved
+    assert session.inventory() == []
+    result = session.new_work(project["category"].id, "layout", "something else")
+    assert result.ok, result.message
+    assert "input_sources" not in result.work_version.body
+    assert result.work_version.body.get("inputs", []) == []
+
+
 def test_update_records_the_switch(published, handler):  # noqa: F811
     session, pv = published
     assert session.ingest(pv.id, "reference", element="alembic").ok

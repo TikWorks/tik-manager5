@@ -400,7 +400,8 @@ def test_plugin_registers_the_menu_and_watches_the_document(c4d, doc, monkeypatc
     assert ran == ["publish"]
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
     messages = c4d.registered[launch.MAIN_THREAD_EVENT][2]
     monkeypatch.setitem(plugin._SEEN, "scene", None)
     messages.CoreMessage(c4d.EVMSG_CHANGE, None)
@@ -408,7 +409,8 @@ def test_plugin_registers_the_menu_and_watches_the_document(c4d, doc, monkeypatc
     doc.SetDocumentName("a_v001.c4d")
     messages.CoreMessage(c4d.EVMSG_CHANGE, None)
     messages.CoreMessage(c4d.EVMSG_CHANGE, None)
-    assert notified == [1]
+    # Another document: the held ingests are dropped before the hub hears (TM5-175).
+    assert notified == ["replaced", "notify"]
 
 
 def test_main_thread_queue_runs_on_the_core_message(c4d, monkeypatch):

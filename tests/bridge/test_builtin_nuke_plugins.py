@@ -298,7 +298,9 @@ def test_project_directory_follows_the_script(nuke, project):
     startup.run()
     startup.run()
     assert [len(v) for v in nuke.callbacks.values()] == [1, 1, 1]
-    launch.ATTACH.started = types.SimpleNamespace(notify=lambda: calls.append("notify"))
+    launch.ATTACH.started = types.SimpleNamespace(
+        notify=lambda: calls.append("notify"), scene_replaced=lambda: calls.append("replaced")
+    )
     try:
         NukeHandler().save_as(str(Path(project["root"]) / "comp" / "a.nk"))
         nuke.callbacks["load"][0]()
@@ -306,7 +308,11 @@ def test_project_directory_follows_the_script(nuke, project):
             "\\", "/"
         )
         nuke.callbacks["close"][0]()
-        assert calls == ["notify", "notify"]
+        # An open or close drops the ingests held for the script before (TM5-175).
+        assert calls == ["replaced", "notify", "replaced", "notify"]
+        calls.clear()
+        nuke.callbacks["save"][0]()  # the same script: what it holds stays
+        assert calls == ["notify"]
     finally:
         launch.ATTACH.started = None
 

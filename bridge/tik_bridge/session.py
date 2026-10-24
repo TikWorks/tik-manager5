@@ -710,7 +710,11 @@ class Session:
             task = index.find(category.parent_id or "")
             if task is None or index.is_deleted(task.id):
                 continue
-            names = [index.label(r.id) for r in index.ancestors(task.id) if r.kind == "subproject"]
+            # A deleted subproject takes everything under it out of the listings.
+            chain = [r for r in index.ancestors(task.id) if r.kind == "subproject"]
+            if any(index.is_deleted(r.id) for r in chain):
+                continue
+            names = [index.label(r.id) for r in chain]
             names.reverse()
             names += [index.label(task.id), index.label(category.id)]
             out.append(CategoryChoice(category.id, " / ".join(names)))
@@ -3148,6 +3152,13 @@ class Session:
 
     def _forget_held(self) -> None:
         self._unsaved_inputs = []
+
+    def scene_replaced(self) -> None:
+        """The DCC opened a scene or started a new one: what was held for the scene open
+        before (``_record_ingest``) never came into this one. Every untitled scene has the
+        same key, so the held inputs would otherwise go to the next untitled scene's work
+        version."""
+        self._forget_held()
 
     def _tracked_ids(self) -> List[str]:
         """The inputs Tik Manager records for the open scene: its work version's tracked

@@ -19,7 +19,7 @@ from tik_bridge.handlers.gaffer import GafferHandler
 from tik_bridge.hub_attach import HubAttach
 from tik_bridge.main_thread import QtMainThread
 
-__all__ = ["ATTACH", "MAIN", "MENU_ACTIONS", "menu_action", "notify"]
+__all__ = ["ATTACH", "MAIN", "MENU_ACTIONS", "menu_action", "notify", "scene_replaced"]
 
 MAIN = QtMainThread()
 
@@ -68,6 +68,13 @@ MENU_ACTIONS = (
 def notify(*_args) -> None:
     """The scripts' signals call this: a script was saved or loaded."""
     ATTACH.notify()
+
+
+def scene_replaced(*_args) -> None:
+    """The open scene is another one (opened or new): drop the ingests held for the
+    one before (``Session.scene_replaced``). The scene callbacks call this before
+    :func:`notify`."""
+    ATTACH.scene_replaced()
 
 
 def menu_action(name: str):

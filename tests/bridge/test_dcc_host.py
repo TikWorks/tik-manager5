@@ -577,3 +577,23 @@ def test_tik_manager_after_closing_the_hub_opens_a_new_one(host, handler, monkey
     assert len(launched) == 2  # a live hub only comes forward
     stop.set()
     closed.join()
+
+
+def test_a_replaced_scene_reaches_every_session(tmp_path, handler):
+    """The scene callbacks' ``scene_replaced`` drops what each project's session held for
+    the scene before (TM5-175); one session failing never stops the others."""
+    seen = []
+
+    class Held:
+        def __init__(self, name, fail=False):
+            self.name, self.fail = name, fail
+
+        def scene_replaced(self):
+            if self.fail:
+                raise RuntimeError("broken")
+            seen.append(self.name)
+
+    host = DccHost(handler, runtime_dir=str(tmp_path / "rt"))
+    host._sessions.update({"a": Held("a", fail=True), "b": Held("b")})
+    host.scene_replaced()
+    assert seen == ["b"]

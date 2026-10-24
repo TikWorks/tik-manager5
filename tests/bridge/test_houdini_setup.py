@@ -94,6 +94,7 @@ def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, p
     monkeypatch.setattr(loaders, "ensure_assets", lambda build=True: calls.append("assets"))
     monkeypatch.setattr(loaders, "refresh_scene", lambda: calls.append("refresh") or 0)
     monkeypatch.setattr(launch, "notify", lambda: calls.append("notify"))
+    monkeypatch.setattr(launch, "scene_replaced", lambda: calls.append("replaced"))
     monkeypatch.setattr(startup, "_STATE", {"registered": False})
     monkeypatch.setenv("TIK_PROJECT_ROOT", "/studio/fallback")
 
@@ -110,11 +111,14 @@ def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, p
     scene.parent.mkdir()
     hou.hipFile.load(str(scene))
     assert hou.env["JOB"] == str(project["root"]).replace("\\", "/")
-    assert calls == ["refresh", "notify"]
+    assert calls == ["refresh", "replaced", "notify"]
     calls.clear()
-    hou.hipFile.fire("AfterSave")
+    hou.hipFile.fire("AfterSave")  # the same scene: what it holds stays
     hou.hipFile.fire("AfterMerge")  # not an event Tik Manager follows
     assert calls == ["notify"]
+    calls.clear()
+    hou.hipFile.fire("AfterClear")  # File > New
+    assert calls == ["replaced", "notify"]
 
 
 def test_startup_in_hython_never_builds_loaders(hou, monkeypatch, capsys):

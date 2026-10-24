@@ -338,9 +338,14 @@ def test_extension_menu_and_events(krita, monkeypatch):
     krita.window.actions[1].triggered.emit(False)  # an error is printed, Krita goes on
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
-    krita.notifier().imageSaved.emit("a.kra")
-    assert notified == [1]
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    krita.notifier().imageSaved.emit("a.kra")  # what the document holds stays
+    assert notified == ["notify"]
+    notified.clear()
+    krita.notifier().imageCreated.emit(None)  # a new or opened document (TM5-175)
+    krita.notifier().imageClosed.emit("a.kra")
+    assert notified == ["replaced", "notify", "replaced", "notify"]
 
 
 def test_new_version_from_the_menu(krita, project, monkeypatch, hubs):

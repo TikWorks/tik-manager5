@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 from tik_bridge.handlers.max import MaxHandler
 from tik_bridge.hub_attach import HubAttach
 
-__all__ = ["ATTACH", "call_in_main", "menu_action", "notify"]
+__all__ = ["ATTACH", "call_in_main", "menu_action", "notify", "scene_replaced"]
 
 _STATE = {"invoker": None}
 
@@ -105,6 +105,13 @@ ATTACH = _Attach(
 
 def notify() -> None:
     ATTACH.notify()
+
+
+def scene_replaced() -> None:
+    """The open scene is another one (opened or new): drop the ingests held for the
+    one before (``Session.scene_replaced``). The scene callbacks call this before
+    :func:`notify`."""
+    ATTACH.scene_replaced()
 
 
 #: The menu's actions (``menu.ACTIONS``) -> what they run.

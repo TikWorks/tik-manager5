@@ -54,6 +54,8 @@ def on_hip_event(event_type) -> None:
         print("Tik Manager: %s" % exc)
     from tik_bridge.houdini_setup import launch
 
+    if event_type in (events.AfterLoad, events.AfterClear):
+        launch.scene_replaced()
     launch.notify()
 
 

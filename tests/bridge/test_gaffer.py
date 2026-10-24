@@ -280,11 +280,16 @@ def test_menu_and_signals(app, script, monkeypatch):
     items[1][1]["command"](clicked_in)  # the error is printed, Gaffer goes on
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
     second["fileName"].setValue("/x.gfr")  # a script added later is watched too
     script["frame"].setValue(3)  # not a save or load
     script["fileName"].setValue("/y.gfr")
-    assert notified == [1, 1]
+    # Another script is open: the held ingests are dropped before the hub hears (TM5-175).
+    assert notified == ["replaced", "notify", "replaced", "notify"]
+    notified.clear()
+    app.container.add(fake_gaffer.ScriptNode("third"))  # a new, untitled script
+    assert notified == ["replaced", "notify"]
 
 
 def test_new_version_from_the_menu(app, project, monkeypatch, hubs):

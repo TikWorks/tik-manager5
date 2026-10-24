@@ -263,6 +263,15 @@ class DccHost:
             self._seq += 1
             self._changed.notify_all()
 
+    def scene_replaced(self) -> None:
+        """The DCC opened a scene or started a new one (``Session.scene_replaced``). The
+        scene callbacks call this before :meth:`notify`."""
+        for session in list(self._sessions.values()):
+            try:
+                session.scene_replaced()
+            except Exception:  # a scene event never breaks the DCC
+                LOG.debug("could not forget the held inputs", exc_info=True)
+
     def request_raise(self) -> int:
         """Ask the attached hub to come to the front (the shelf's Tik Manager button).
         Returns the change's number, for :meth:`heard`."""

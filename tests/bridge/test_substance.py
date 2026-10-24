@@ -390,14 +390,23 @@ def test_menu_and_events(painter, monkeypatch):
     menu.actions[1].slots[0](False)  # the error is printed, Substance Painter goes on
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
-    sys.modules["substance_painter"].event.emit("ProjectSaved")
-    assert notified == [1]
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    events = sys.modules["substance_painter"].event
+    events.emit("ProjectSaved")  # what the project holds stays
+    assert notified == ["notify"]
+    notified.clear()
+    events.emit("ProjectOpened")  # the held ingests are dropped (TM5-175)
+    events.emit("ProjectCreated")
+    events.emit("ProjectAboutToClose")
+    assert notified == ["replaced", "notify"] * 3
+    notified.clear()
 
     plugin.close_plugin()
     assert menu.deleted and bar.removed == [menu]
-    sys.modules["substance_painter"].event.emit("ProjectSaved")
-    assert notified == [1]  # unhooked
+    for name in plugin.EVENTS:
+        events.emit(name)
+    assert notified == []  # unhooked
 
 
 def test_new_version_from_the_menu(painter, project, tmp_path, monkeypatch, hubs):

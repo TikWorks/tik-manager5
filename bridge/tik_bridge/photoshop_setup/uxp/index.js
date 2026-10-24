@@ -405,19 +405,28 @@ document.getElementById("new_version").addEventListener("click", () => run("incr
 document.getElementById("publish").addEventListener("click", () => run("publish"));
 
 /* Tell an attached hub when the document changes (debounced). Layer selection fires
- * "select" too: only a switch to another document counts. */
+ * "select" too: only a switch to another document counts. Anything but a save makes
+ * another document the open one ("replaced"): the ingests held for the one before never
+ * came into it (TM5-175). The first document the panel sees replaces none. */
 let timer = null;
+let replaced = false;
 function changed(event) {
   if (event === "select") {
     const doc = app.activeDocument;
     const id = doc ? doc.id : null;
     if (id === state.docId) return;
+    if (state.docId !== null) replaced = true;
     state.docId = id;
+  } else if (event !== "save") {
+    replaced = true;
   }
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
     timer = null;
-    send({ type: "event", event: "changed" });
+    const message = { type: "event", event: "changed" };
+    if (replaced) message.replaced = true;
+    replaced = false;
+    send(message);
   }, 400);
 }
 action.addNotificationListener(["open", "save", "close", "make", "select"], changed);

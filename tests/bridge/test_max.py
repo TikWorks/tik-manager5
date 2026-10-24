@@ -442,6 +442,10 @@ def test_menu_on_2025_registers_through_the_menu_manager(rt):
     assert "launch.menu_action('show_hub')" in macro
     events = [c[0] for c in rt.callback_scripts]
     assert events == ["cuiRegisterMenus", *startup.EVENTS]
+    scripts = {c[0]: c[1] for c in rt.callback_scripts}
+    assert scripts["filePostSave"].endswith('startup.on_scene_event(False)"')
+    for event in ("filePostOpen", "systemPostNew", "systemPostReset"):
+        assert scripts[event].endswith('startup.on_scene_event(True)"')
     menu.register_menus()
     (submenu,) = rt.menu_bar.submenus
     assert submenu.title == "Tik Manager"
@@ -465,11 +469,20 @@ def test_menu_on_2024_uses_menu_man(monkeypatch):
 
 def test_scene_events_and_menu_actions(rt, monkeypatch, project, hubs):
     calls = []
-    monkeypatch.setattr(
-        launch.ATTACH, "started", type("S", (), {"notify": lambda s: calls.append(1)})()
-    )
-    startup.on_scene_event()
-    assert calls == [1]
+    started = type(
+        "S",
+        (),
+        {
+            "notify": lambda s: calls.append("notify"),
+            "scene_replaced": lambda s: calls.append("replaced"),
+        },
+    )()
+    monkeypatch.setattr(launch.ATTACH, "started", started)
+    startup.on_scene_event()  # a save: the same scene, what it holds stays
+    assert calls == ["notify"]
+    calls.clear()
+    startup.on_scene_event(True)  # an open, new or reset (TM5-175)
+    assert calls == ["replaced", "notify"]
     monkeypatch.setattr(launch.ATTACH, "started", None)
 
     session = Session(project["engine"], MaxHandler())

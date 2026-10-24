@@ -423,6 +423,17 @@ def test_categories_listing(session, project):
     assert categories[0].category_id == project["category"].id
 
 
+def test_categories_skip_a_deleted_subproject(session, project):
+    engine = project["engine"]
+    seq_id = project["shot"].parent_id
+    engine.delete(seq_id)  # SEQ01: the shot, task and category under it go with it
+    assert session.categories() == []
+    engine.restore(seq_id)
+    assert [c.label for c in session.categories()] == ["SEQ01 / SH010 / anim / Animation"]
+    engine.delete(project["shot"].id)
+    assert session.categories() == []
+
+
 def test_errors_become_results(session, project):
     result = session.new_work(project["task"].id, "main")  # a task is not a category
     assert not result.ok

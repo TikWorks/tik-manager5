@@ -524,9 +524,15 @@ def test_panel_clicks_run_tm4s_actions(ps, link, monkeypatch, project):
     assert "does not know" in ps.received[0]["text"]
 
     notified = []
-    monkeypatch.setattr(host.ATTACH, "notify", lambda: notified.append(1))
-    ps.send({"type": "event", "event": "changed"})
+    monkeypatch.setattr(host.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(host.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    ps.send({"type": "event", "event": "changed"})  # a save: what the document holds stays
     assert wait_for(lambda: notified)
+    assert notified == ["notify"]
+    notified.clear()
+    ps.send({"type": "event", "event": "changed", "replaced": True})  # TM5-175
+    assert wait_for(lambda: len(notified) == 2)
+    assert notified == ["replaced", "notify"]
 
 
 def test_host_main_serves_until_idle(tmp_path, monkeypatch):
@@ -799,6 +805,18 @@ def test_the_panels_javascript_over_the_real_link(link, tmp_path):
         assert wait_for(lambda: got)
         time.sleep(0.6)
         assert got == [{"type": "event", "event": "changed"}]
+
+        # Another document is the open one: the held ingests are dropped (TM5-175).
+        got.clear()
+        panel.do("doc other.psd")
+        panel.do("event select")
+        assert wait_for(lambda: got)
+        assert got == [{"type": "event", "event": "changed", "replaced": True}]
+        got.clear()
+        panel.do("event make")
+        assert wait_for(lambda: got)
+        time.sleep(0.6)
+        assert got == [{"type": "event", "event": "changed", "replaced": True}]
     finally:
         panel.close()
 

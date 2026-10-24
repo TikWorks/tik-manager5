@@ -79,6 +79,10 @@ def notify() -> None:
     ATTACH.notify()
 
 
+def scene_replaced() -> None:
+    ATTACH.scene_replaced()
+
+
 def show_hub():
     return ATTACH.show_hub()
 

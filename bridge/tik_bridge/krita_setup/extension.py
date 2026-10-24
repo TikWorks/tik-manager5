@@ -11,7 +11,19 @@ import functools
 
 from tik_bridge.krita_setup import launch
 
-__all__ = ["register"]
+__all__ = ["REPLACING", "SIGNALS", "register"]
+
+#: The notifier signals that change what an attached hub shows.
+SIGNALS = ("imageCreated", "imageSaved", "imageClosed", "viewCreated")
+#: The ones after which the open document is another one (a new or opened document, or
+#: one closed); a save, or another view of a document, keeps it.
+REPLACING = ("imageCreated", "imageClosed")
+
+
+def _scene_replaced(*_args) -> None:
+    """The ingests held for the document before never came into this one (TM5-175)."""
+    launch.scene_replaced()
+    launch.notify()
 
 
 def _extension_class():
@@ -27,8 +39,9 @@ def _extension_class():
 
             notifier = Krita.instance().notifier()
             notifier.setActive(True)
-            for signal in ("imageCreated", "imageSaved", "imageClosed", "viewCreated"):
-                getattr(notifier, signal).connect(launch.notify)
+            for signal in SIGNALS:
+                slot = _scene_replaced if signal in REPLACING else launch.notify
+                getattr(notifier, signal).connect(slot)
             # Launched from the hub (TM5-174): serve it, so it attaches to this Krita on its own.
             launch.ATTACH.attach_on_start()
 

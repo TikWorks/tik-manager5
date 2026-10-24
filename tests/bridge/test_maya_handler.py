@@ -535,3 +535,36 @@ def test_shelf_new_version_and_publish_open_the_hubs_dialog(maya, project, monke
     cmds.batch = True
     result = launch.run_action("increment_version")  # batch: no dialog, empty notes
     assert result.ok and len(hubs.started) == 2
+
+
+def test_a_new_or_opened_scene_drops_the_held_inputs(maya, monkeypatch):
+    """File > New and File > Open replace the scene the held ingests went into; a save
+    keeps it (TM5-175)."""
+    from tik_bridge.maya_setup import launch
+
+    callbacks = {}
+
+    def add_callback(kind, fn):
+        callbacks[kind] = fn
+        return len(callbacks)
+
+    scene_message = types.SimpleNamespace(
+        kAfterOpen="open", kAfterSave="save", kAfterNew="new", addCallback=add_callback
+    )
+    open_maya = types.ModuleType("maya.OpenMaya")
+    open_maya.MSceneMessage = scene_message
+    sys.modules["maya"].OpenMaya = open_maya
+    monkeypatch.setitem(sys.modules, "maya.OpenMaya", open_maya)
+    monkeypatch.setitem(launch._STATE, "callbacks", [])
+    calls = []
+    started = types.SimpleNamespace(
+        scene_replaced=lambda: calls.append("replaced"), notify=lambda: calls.append("notify")
+    )
+    launch._watch_scene(started)
+    assert sorted(callbacks) == ["new", "open", "save"]
+    callbacks["save"]()
+    assert calls == ["notify"]
+    calls.clear()
+    callbacks["new"](None)
+    callbacks["open"](None)
+    assert calls == ["replaced", "notify", "replaced", "notify"]

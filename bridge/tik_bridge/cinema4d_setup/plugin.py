@@ -52,13 +52,16 @@ def _message_class():
 
 
 def watch() -> None:
-    """Tell an attached hub when the active document is another file than before."""
+    """Tell an attached hub when the active document is another file than before. The
+    ingests held for the document before never came into this one, so they are dropped
+    first (an untitled document saved under a name already holds none under its new one)."""
     try:
         scene = launch.Cinema4dHandler().current_scene()
     except RuntimeError:
         scene = None
     if scene != _SEEN["scene"]:
         _SEEN["scene"] = scene
+        launch.scene_replaced()
         launch.notify()
 
 

@@ -259,6 +259,21 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
     # The hub starts Blender on a scene; loading it must not drop the attach timer.
     assert addon._attach_on_start in bpy.app.timers.persistent
 
+    # A load (new files too) drops the ingests held for the file before; a save keeps them.
+    from tik_bridge.blender_setup import actions
+
+    calls = []
+    monkeypatch.setattr(actions, "refresh", lambda: calls.append("refresh"))
+    monkeypatch.setattr(launch, "notify", lambda: calls.append("notify"))
+    monkeypatch.setattr(launch, "scene_replaced", lambda: calls.append("replaced"))
+    (on_save,) = bpy.app.handlers.save_post
+    on_save(None)
+    assert calls == ["refresh", "notify"]
+    calls.clear()
+    (on_load,) = bpy.app.handlers.load_post
+    on_load(None)
+    assert calls == ["replaced", "refresh", "notify"]
+
     # The operators report what the attachment said; the dialog's notes reach the action.
     ran, reports = [], []
     monkeypatch.setattr(launch, "run_action", lambda action, notes: ran.append((action, notes)))
@@ -275,6 +290,7 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
 
     addon.unregister()
     assert registered == [] and menus == [] and bpy.app.handlers.load_post == []
+    assert bpy.app.handlers.save_post == []
 
 
 def test_enabler_timer_survives_loading_the_start_up_file(bpy):

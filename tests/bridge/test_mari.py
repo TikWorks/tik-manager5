@@ -356,9 +356,14 @@ def test_menu_and_signals(mari, monkeypatch):
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     menu.run("new_version")  # the error is printed, Mari goes on
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
-    mari.connections[1][1]()
-    assert notified == [1]
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    mari.connections[1][1]()  # saved: what the project holds stays
+    assert notified == ["notify"]
+    notified.clear()
+    mari.connections[0][1]()  # opened: the held ingests are dropped (TM5-175)
+    mari.connections[2][1]()  # closed
+    assert notified == ["replaced", "notify", "replaced", "notify"]
 
 
 def test_new_version_from_the_menu(mari, project, tmp_path, monkeypatch, hubs):

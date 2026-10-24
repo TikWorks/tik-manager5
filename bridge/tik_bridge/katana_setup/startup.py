@@ -8,10 +8,18 @@ from __future__ import annotations
 
 from tik_bridge.katana_setup import launch
 
-__all__ = ["CALLBACKS", "install"]
+__all__ = ["CALLBACKS", "REPLACING", "install"]
 
 #: ``Callbacks.Type`` members that change what an attached hub shows.
 CALLBACKS = ("onSceneLoad", "onSceneSave", "onNewScene")
+#: The ones after which the open project is another one; a save keeps the project.
+REPLACING = ("onSceneLoad", "onNewScene")
+
+
+def _scene_replaced(*_args, **_kwargs) -> None:
+    """The ingests held for the project before never came into this one (TM5-175)."""
+    launch.scene_replaced()
+    launch.notify()
 
 
 def install() -> None:
@@ -23,4 +31,4 @@ def install() -> None:
     for name in CALLBACKS:
         kind = getattr(Callbacks.Type, name, None)
         if kind is not None:
-            Callbacks.addCallback(kind, launch.notify)
+            Callbacks.addCallback(kind, _scene_replaced if name in REPLACING else launch.notify)
