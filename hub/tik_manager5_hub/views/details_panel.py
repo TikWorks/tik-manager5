@@ -42,7 +42,7 @@ from tik_manager5_hub.views.details_parts import (
     split_button,
 )
 from tik_manager5_hub.views.display import initials, local_time, version_meta
-from tik_manager5_hub.views.thumbnail_tools import PICKABLE, is_animated
+from tik_manager5_hub.views.thumbnail_tools import ANIMATED, PICKABLE, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["DetailsPanel", "ThumbPreview", "issue_badge", "parse_ratio"]
@@ -194,8 +194,14 @@ class ThumbPreview(QLabel):
     def _is_animated(self) -> bool:
         if self._animated is None:
             found = is_animated(self.path)
-            # A file not there yet (still syncing) is asked again on the next hover.
-            if found or not self.path or os.path.exists(self.path):
+            # Only an animated file not there yet (still syncing) is asked again on the
+            # next hover; a still image is never animated, so it needs no stat.
+            if (
+                found
+                or not self.path
+                or not self.path.lower().endswith(ANIMATED)
+                or os.path.exists(self.path)
+            ):
                 self._animated = found
             return found
         return self._animated

@@ -353,6 +353,21 @@ def test_the_details_thumbnail_reads_its_file_once_for_every_hover(qtbot, monkey
     hover(preview, 2)
     assert asked == [missing, missing]
 
+    # A still image is never animated: cached on the first hover, with no stat even
+    # when it is missing.
+    stats = []
+    real_exists = os.path.exists
+    monkeypatch.setattr(
+        details_panel.os.path, "exists", lambda p: stats.append(p) or real_exists(p)
+    )
+    for path in (str(tmp_path / "syncing.jpg"), _png(tmp_path / "still.png")):
+        preview = details_panel.ThumbPreview(path, "", None)
+        qtbot.addWidget(preview)
+        asked.clear()
+        hover(preview, 3)
+        assert asked == [path]
+    assert stats == []
+
 
 def test_a_playing_thumbnail_repaints_only_its_rows(window, project, monkeypatch, tmp_path):
     """Each frame of a hover GIF repaints the rows showing it, not the whole list."""

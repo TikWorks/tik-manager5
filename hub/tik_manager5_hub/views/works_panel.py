@@ -684,15 +684,20 @@ class WorksPanel(QFrame):
             if any(w["id"] == select for w in self._all_works):
                 self.clear_filters()  # asked for a work the filter hides: show it
                 shown = self.shown_works()
-        self._fill_works(shown, select)
+        # A reload re-reads the selected work's versions even when it stays selected:
+        # that is where versions other machines wrote come in.
+        self._fill_works(shown, select, force_emit=True)
 
     def clear_filters(self) -> None:
         """Clear the works' filter words and menu filters (the sort stays)."""
         self.work_filter.clear(emit=False)
         self.filters.clear(emit=False)
 
-    def _fill_works(self, works: list[dict[str, Any]], select: str | None = None) -> None:
-        current = select or (self.selected_work() or {}).get("id")
+    def _fill_works(
+        self, works: list[dict[str, Any]], select: str | None = None, force_emit: bool = False
+    ) -> None:
+        previous = (self.selected_work() or {}).get("id")
+        current = select or previous
         self.works.blockSignals(True)
         self.works.clear()
         chosen = None
@@ -707,10 +712,16 @@ class WorksPanel(QFrame):
         if chosen is None and self.works.count():
             chosen = self.works.item(0)
         self._show_titles()
-        if chosen is not None:
-            self.works.setCurrentItem(chosen)
-        else:
+        if chosen is None:
             self.work_selected.emit(None)
+        elif not force_emit and previous is not None and chosen.data(ITEM_ROLE)["id"] == previous:
+            # Refiltering kept the same work: select it quietly, so its versions are not
+            # read again and its files not checked again on every keystroke.
+            self.works.blockSignals(True)
+            self.works.setCurrentItem(chosen)
+            self.works.blockSignals(False)
+        else:
+            self.works.setCurrentItem(chosen)
 
     def set_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
         self._all_versions = list(versions)
