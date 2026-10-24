@@ -56,6 +56,7 @@ import atexit
 import contextlib
 import dataclasses
 import functools
+import inspect
 import logging
 import os
 import shlex
@@ -3294,13 +3295,20 @@ class Session:
         return record, picked[0], abs_path, source
 
     def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):
-        """No ingestor plugins here: the DCC handler brings the scene in and stamps it."""
+        """No ingestor plugins here: the DCC handler brings the scene in and stamps it.
+        ``namespace`` goes to a handler that takes one (Maya's); the others ignore it."""
         before = set(self._stamped(publish_version_id))
         try:
             if hasattr(self.handler, "ingest"):
-                self.handler.ingest(abs_path, publish_version_id, number, mode=mode)
+                kwargs = {"mode": mode}
+                if namespace and _takes_namespace(self.handler.ingest):
+                    kwargs["namespace"] = namespace
+                self.handler.ingest(abs_path, publish_version_id, number, **kwargs)
             elif mode == "reference":
-                self.handler.reference_scene(abs_path)
+                if namespace and _takes_namespace(self.handler.reference_scene):
+                    self.handler.reference_scene(abs_path, namespace)
+                else:
+                    self.handler.reference_scene(abs_path)
             else:
                 self.handler.import_scene(abs_path)
         except Exception as exc:  # the DCC's own error, shown in the hub
@@ -3310,6 +3318,18 @@ class Session:
                 self._note_ingest(node, {"role": "", "mode": mode, "ingestor": ""})
         verb = "Referenced" if mode == "reference" else "Imported"
         return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(abs_path)))
+
+
+def _takes_namespace(method) -> bool:
+    """Whether a handler method accepts a ``namespace`` argument. A method whose
+    signature cannot be read is called without one."""
+    try:
+        params = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+    return "namespace" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 def check_entry(

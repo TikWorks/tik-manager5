@@ -450,6 +450,55 @@ def test_remote_engine_explains(monkeypatch):
     assert open_engine("/nowhere").project_root is not None  # in process
 
 
+class _NamespaceHandler:
+    def __init__(self):
+        self.calls = []
+
+    def ingest(self, abs_path, publish_version_id, number, mode="reference", namespace=""):
+        self.calls.append({"mode": mode, "namespace": namespace})
+
+
+class _PlainHandler:
+    def __init__(self):
+        self.calls = []
+
+    def ingest(self, abs_path, publish_version_id, number, mode="reference"):
+        self.calls.append({"mode": mode})
+
+
+@pytest.mark.parametrize(
+    "handler, expected",
+    [
+        (_NamespaceHandler(), [{"mode": "reference", "namespace": "hero"}]),
+        (_PlainHandler(), [{"mode": "reference"}]),
+    ],
+)
+def test_handler_ingest_passes_the_namespace_where_it_is_taken(handler, expected):
+    """With no ingestor plugins the handler brings the scene in: the artist's namespace
+    reaches a handler that takes one (Maya's) and is left out for the others."""
+    stand_in = dataclasses.make_dataclass("S", ["handler"])(handler)
+    stand_in._stamped = lambda pv_id: []
+    result = Session._handler_ingest(stand_in, "/x/model.ma", "pv1", 1, "reference", "hero")
+    assert result.ok, result.message
+    assert handler.calls == expected
+
+
+def test_handler_reference_fallback_passes_the_namespace():
+    class Handler:
+        def __init__(self):
+            self.calls = []
+
+        def reference_scene(self, abs_path, namespace=""):
+            self.calls.append(namespace)
+
+    handler = Handler()
+    stand_in = dataclasses.make_dataclass("S", ["handler"])(handler)
+    stand_in._stamped = lambda pv_id: []
+    assert Session._handler_ingest(stand_in, "/x/m.ma", "pv1", 1, "reference", "hero").ok
+    assert Session._handler_ingest(stand_in, "/x/m.ma", "pv1", 1, "reference", "").ok
+    assert handler.calls == ["hero", ""]
+
+
 def test_standalone_handler_session(project, tmp_path):
     from tik_bridge.handlers.standalone import StandaloneHandler
 
