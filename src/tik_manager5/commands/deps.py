@@ -36,6 +36,7 @@ def register(subparsers) -> None:
     sub = parser.add_subparsers(dest="deps_command", required=True)
     closure = sub.add_parser("closure", help="every dependency of a version, each once")
     _common(closure)
+    _json_flag(closure)
     closure.add_argument("record_id", help="a work version or publish version id")
     closure.add_argument("--files", action="store_true", help="list their files too")
     closure.add_argument(
@@ -44,6 +45,7 @@ def register(subparsers) -> None:
     closure.set_defaults(func=run_closure)
     inputs = sub.add_parser("inputs", help="what a version stands for now, and from where")
     _common(inputs)
+    _json_flag(inputs)
     inputs.add_argument("record_id", help="a work version or publish version id")
     inputs.set_defaults(func=run_inputs)
     ingest = sub.add_parser("ingest", help="record an ingest into a work version's scene")
@@ -62,6 +64,9 @@ def register(subparsers) -> None:
 def _common(parser: argparse.ArgumentParser) -> None:
     add_project_arguments(parser)
     parser.add_argument("--user", help="who is acting (default: TIK_USER or your login)")
+
+
+def _json_flag(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
 
 

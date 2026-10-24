@@ -294,7 +294,6 @@ Options:
 
 - `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
 - `--user USER`: who is acting (default: TIK_USER or your login)
-- `--json`: print JSON instead of text
 - `--mode MODE`: import or reference
 
 ### `tik deps remove`
@@ -311,7 +310,6 @@ Options:
 
 - `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
 - `--user USER`: who is acting (default: TIK_USER or your login)
-- `--json`: print JSON instead of text
 
 ## `tik rename`
 

@@ -71,3 +71,14 @@ def test_deps_records_ingests_and_lists_the_closure(tmp_path, capsys):
     assert code == 1 and "no inputs" in err
     code, _, err = _run(capsys, "deps", "ingest", root, anim_wv.id, anim.id)
     assert code == 1 and "not a publish version" in err
+
+
+def test_ingest_and_remove_do_not_take_json(tmp_path, capsys):
+    """Only closure and inputs print JSON: ingest and remove reject --json, not ignore it."""
+    import pytest
+
+    for command in ("ingest", "remove"):
+        with pytest.raises(SystemExit) as exc:
+            main(["deps", command, str(tmp_path), "wv", "pv", "--json"])
+        assert exc.value.code == 2
+        assert "--json" in capsys.readouterr().err

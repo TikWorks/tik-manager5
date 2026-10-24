@@ -13,7 +13,6 @@ from collections import defaultdict
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import timedelta
 from pathlib import Path
 
 from tik_manager5.core.errors import RecordNotReady, SchemaTooNew, TikError
@@ -189,7 +188,7 @@ def _read_pointer(store: FileStore, name: str) -> Pointer | str | None:
         return str(exc)
 
 
-def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)) -> Inventory:
+def take_inventory(store: FileStore) -> Inventory:
     inv = Inventory()
     root = store.root
     # Events first: a record written during the walk is then found by the walk.
@@ -222,9 +221,7 @@ def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)
         numbers = recorded.get(stream_id, set())
         found = {
             (c.number, c.conflicted): c
-            for c in streams.abandoned_claims(
-                store, stream_id, numbers, stale_after=stale_after, claims=claims
-            )
+            for c in streams.abandoned_claims(store, stream_id, numbers, claims=claims)
         }
         for claim in claims:  # the store already judged these abandoned (older than a day)
             if claim.state == ClaimState.ABANDONED and claim.number not in numbers:
