@@ -44,16 +44,11 @@ from tik_manager5.trackers.port import (
 from tik_manager5.trackers.sync import Sync
 
 __all__ = [
-    "STATES",
     "AutoSyncStatus",
     "auto_sync",
     "last_sync",
     "sync_stream",
 ]
-
-#: ``not_linked``, ``login`` (no login, or refused), ``offline``, ``busy`` (another machine
-#: is syncing), ``up_to_date``, ``synced`` (something was written), ``failed``.
-STATES = ("not_linked", "login", "offline", "busy", "up_to_date", "synced", "failed")
 
 #: A claim older than this that never became a sync is passed over.
 STALE_AFTER = timedelta(minutes=30)
@@ -69,6 +64,8 @@ def sync_stream(name: str) -> str:
 
 @dataclass
 class AutoSyncStatus:
+    #: ``not_linked``, ``login`` (no login, or refused), ``offline``, ``busy`` (another
+    #: machine is syncing), ``up_to_date``, ``synced`` (something was written), ``failed``.
     state: str
     tracker: str = ""
     label: str = ""
@@ -129,8 +126,6 @@ def auto_sync(
     tracker: str | None = None,
     *,
     force: bool = False,
-    port=None,
-    stale_after: timedelta = STALE_AFTER,
     now: datetime | None = None,
     lock=None,
 ) -> AutoSyncStatus:
@@ -155,7 +150,7 @@ def auto_sync(
     cached = [str(s) for s in (marker.extra.get("statuses") or [])] if marker else []
     key = (name, link.url)
     try:
-        port = port or open_tracker(name, link.url)
+        port = open_tracker(name, link.url)
         port.connect()
         cursor_of = getattr(port, "change_cursor", None)
         cursor = cursor_of(link.project_id) if cursor_of is not None else None
@@ -185,7 +180,7 @@ def auto_sync(
     if (
         top is not None
         and top.state == ClaimState.CLAIMING
-        and not _stale(top, now, stale_after)
+        and not _stale(top, now, STALE_AFTER)
         and (marker is None or top.number > marker.number)
     ):
         return replace(

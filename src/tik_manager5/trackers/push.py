@@ -400,10 +400,9 @@ def push_pending(
     tracker: str = "kitsu",
     *,
     dry_run: bool = False,
-    factory: TrackerFactory | None = None,
 ) -> list[PushOutcome]:
     engine.refresh()
-    make = factory or _opened_once()
+    make = _opened_once()
     return [
         push_publish_version(engine, r.id, tracker, dry_run=dry_run, factory=make)
         for r in pending_publish_versions(engine, tracker)

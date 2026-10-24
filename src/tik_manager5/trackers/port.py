@@ -38,7 +38,6 @@ from typing import Any, Protocol, runtime_checkable
 from tik_manager5.core.errors import TikError
 
 __all__ = [
-    "ENTITY_KINDS",
     "TrackerError",
     "TrackerAuthError",
     "TrackerUnavailable",
@@ -59,9 +58,6 @@ __all__ = [
     "multipart",
     "read_media",
 ]
-
-#: The tracker entities sync knows, in the order parents come before children.
-ENTITY_KINDS = ("asset_type", "asset", "episode", "sequence", "shot")
 
 
 class TrackerError(TikError):
@@ -195,9 +191,6 @@ class TrackerSnapshot:
     project: TrackerProject
     entities: tuple[TrackerEntity, ...] = ()
     tasks: tuple[TrackerTask, ...] = ()
-
-    def of(self, entity: str) -> list[TrackerEntity]:
-        return [e for e in self.entities if e.entity == entity]
 
 
 @dataclass(frozen=True)

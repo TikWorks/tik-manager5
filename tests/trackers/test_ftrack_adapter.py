@@ -20,7 +20,7 @@ from tik_manager5.trackers import (
 from tik_manager5.trackers.credentials import Credentials
 from tik_manager5.trackers.ftrack import FtrackTracker
 
-from .fake_trackers import FTRACK_KEY, FTRACK_USER, FakeFtrack
+from .fake_trackers import FTRACK_KEY, FTRACK_USER, FakeFtrack, entities_of
 
 
 @pytest.fixture
@@ -115,9 +115,10 @@ def test_bad_address():
 def test_pull_maps_ftrack_to_the_port(ftrack):
     snapshot = _port(ftrack, page_size=3).pull(ftrack.project_id)  # pages of 3
     assert snapshot.project.name == "Sintel Shorts"
-    assert sorted(e.name for e in snapshot.of("asset_type")) == ["Character", "Environment", "Prop"]
+    asset_types = entities_of(snapshot, "asset_type")
+    assert sorted(e.name for e in asset_types) == ["Character", "Environment", "Prop"]
     hero = next(e for e in snapshot.entities if e.name == "Hero")
-    character = next(e for e in snapshot.of("asset_type") if e.name == "Character")
+    character = next(e for e in asset_types if e.name == "Character")
     assert (hero.entity, hero.parent_id) == ("asset", character.id)
     assert next(e for e in snapshot.entities if e.name == "Old Tree").canceled  # "Omitted"
     sh10 = next(e for e in snapshot.entities if e.name == "SH0010")
@@ -140,8 +141,8 @@ def test_episodes(ftrack):
     ftrack.add_episode("EP01")
     ftrack.add_sequence("SQ030", episode="EP01")
     snapshot = _port(ftrack).pull(ftrack.project_id)
-    (episode,) = snapshot.of("episode")
-    sq30 = next(e for e in snapshot.of("sequence") if e.name == "SQ030")
+    (episode,) = entities_of(snapshot, "episode")
+    sq30 = next(e for e in entities_of(snapshot, "sequence") if e.name == "SQ030")
     assert sq30.parent_id == episode.id
 
 

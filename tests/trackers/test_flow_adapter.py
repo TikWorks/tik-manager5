@@ -19,7 +19,14 @@ from tik_manager5.trackers import (
 from tik_manager5.trackers.credentials import Credentials
 from tik_manager5.trackers.flow import FlowTracker, web_login_poll
 
-from .fake_trackers import FLOW_LOGIN, FLOW_PASSWORD, FLOW_SCRIPT, FLOW_SCRIPT_KEY, FakeFlow
+from .fake_trackers import (
+    FLOW_LOGIN,
+    FLOW_PASSWORD,
+    FLOW_SCRIPT,
+    FLOW_SCRIPT_KEY,
+    FakeFlow,
+    entities_of,
+)
 
 SCRIPT = Credentials(FLOW_SCRIPT, token=FLOW_SCRIPT_KEY)
 
@@ -87,7 +94,7 @@ def test_bad_address():
 def test_pull_maps_flow_to_the_port(flow):
     snapshot = FlowTracker(flow.url, SCRIPT, page_size=4).pull(flow.project_id)  # pages of 4
     assert snapshot.project.name == "Sintel Shorts"
-    assert [e.id for e in snapshot.of("asset_type")] == [
+    assert [e.id for e in entities_of(snapshot, "asset_type")] == [
         "AssetType:Character",
         "AssetType:Environment",
         "AssetType:Prop",
@@ -117,15 +124,16 @@ def test_episodes_when_the_site_has_them(flow):
     flow.add_episode("EP01")
     flow.add_sequence("SQ030", episode="EP01")
     snapshot = FlowTracker(flow.url, SCRIPT).pull(flow.project_id)
-    (episode,) = snapshot.of("episode")
-    assert next(e for e in snapshot.of("sequence") if e.name == "SQ030").parent_id == episode.id
+    (episode,) = entities_of(snapshot, "episode")
+    sq30 = next(e for e in entities_of(snapshot, "sequence") if e.name == "SQ030")
+    assert sq30.parent_id == episode.id
 
 
 def test_a_site_without_episodes():
     with FakeFlow(episodes=False) as flow:
         snapshot = FlowTracker(flow.url, SCRIPT).pull(flow.project_id)
-        assert snapshot.of("episode") == []
-        assert len(snapshot.of("sequence")) == 2
+        assert entities_of(snapshot, "episode") == []
+        assert len(entities_of(snapshot, "sequence")) == 2
 
 
 def test_unknown_project(flow):

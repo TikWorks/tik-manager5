@@ -20,6 +20,7 @@ from tik_manager5.trackers.credentials import Credentials
 from tik_manager5.trackers.kitsu import KitsuTracker
 
 from .fake_kitsu import BOT_TOKEN, LOGIN, PASSWORD
+from .fake_trackers import entities_of
 
 
 def test_connect_with_password_and_list_projects(fake):
@@ -100,7 +101,8 @@ def test_bad_address():
 def test_pull_maps_kitsu_to_the_port(fake):
     snapshot = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD)).pull(fake.project["id"])
     assert snapshot.project.name == "Sintel Shorts"
-    assert sorted(e.name for e in snapshot.of("asset_type")) == ["Character", "Environment", "Prop"]
+    asset_types = entities_of(snapshot, "asset_type")
+    assert sorted(e.name for e in asset_types) == ["Character", "Environment", "Prop"]
     hero = next(e for e in snapshot.entities if e.name == "Hero")
     assert hero.entity == "asset" and hero.parent_id == fake.find("Hero")["entity_type_id"]
     tree = next(e for e in snapshot.entities if e.name == "Old Tree")
