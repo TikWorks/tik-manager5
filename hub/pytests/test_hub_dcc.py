@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QMenu, QPushButton
+from PySide6.QtWidgets import QCheckBox, QLabel, QMenu, QPushButton
 
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
@@ -971,3 +971,88 @@ def test_the_checks_table_is_drawn_once_per_validate_and_per_poll(qtbot, monkeyp
 
     win._poll()  # nothing new: nothing redrawn
     assert len(drawn) == 2
+
+
+def _publish_plan(**extra):
+    plan = {
+        "ok": True,
+        "work_name": "hub",
+        "category": "Animation",
+        "expected_number": 1,
+        "work_version": 1,
+        "validations": [
+            {
+                "plugin": n,
+                "label": n.title(),
+                "state": "failed",
+                "fixable": True,
+                "selectable": False,
+                "ignorable": True,
+            }
+            for n in ("first", "second")
+        ],
+    }
+    plan.update(extra)
+    return plan
+
+
+class _HeldBackground:
+    """Keeps each call's callbacks instead of running it: the call is in flight."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, work, done, failed):
+        self.calls.append((done, failed))
+
+
+def _row_controls(win):
+    out = []
+    for row in range(win.table.rowCount()):
+        out += win.table.cellWidget(row, 3).findChildren(QPushButton)
+        out += win.table.cellWidget(row, 4).findChildren(QCheckBox)
+    return out
+
+
+def test_the_rows_cannot_start_a_second_call_while_one_runs(qtbot):
+    """Run, Fix, Select and Ignore on every row are off while validate or fix runs, and
+    back on when the call ends (or fails)."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    background = _HeldBackground()
+    win = PublishWindow(object(), background)
+    qtbot.addWidget(win)
+    win.show_plan(_publish_plan())
+    assert any(c.isEnabled() for c in _row_controls(win))
+
+    win.validate()
+    assert win._busy and not any(c.isEnabled() for c in _row_controls(win))
+    background.calls[-1][1](RuntimeError("the DCC went away"))
+    assert not win._busy and any(c.isEnabled() for c in _row_controls(win))
+
+    win.show_plan(_publish_plan())
+    win.fix("first")
+    assert not any(c.isEnabled() for c in _row_controls(win))  # nor the other row's Fix
+    background.calls[-1][0]({"checks": [{"plugin": "first", "state": "ok"}]})
+    second = win.table.cellWidget(1, 3).findChildren(QPushButton)
+    assert [b.text() for b in second if b.isEnabled()] == ["Run", "Fix"]
+
+
+def test_a_reload_with_nothing_to_publish_turns_publish_off(qtbot):
+    """After a failed publish the plan is read again; when the scene is no work version
+    any more, Publish, Validate All and Fix All go off and the old checks go."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    background = _HeldBackground()
+    win = PublishWindow(object(), background)
+    qtbot.addWidget(win)
+    win.show_plan(_publish_plan())
+    win.notes.setPlainText("A first pass.")
+    buttons = (win.publish_button, win.validate_button, win.fix_all_button)
+    assert all(b.isEnabled() for b in buttons)
+
+    win.load()
+    background.calls[-1][0]({"ok": False, "message": "No scene open."})
+    assert win.header.text() == "Nothing to publish"
+    assert not any(b.isEnabled() for b in buttons)
+    assert win.table.rowCount() == 0

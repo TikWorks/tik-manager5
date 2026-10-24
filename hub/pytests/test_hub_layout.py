@@ -167,3 +167,47 @@ def test_first_run_card_sets_things_up_once(qtbot, tmp_path, monkeypatch):
     found = win.api.raw("settings.get")
     assert found["where"]["studio"]["folder"] == str(studio)
     assert win.maybe_show_first_run() is None  # once
+
+
+def _structure(prefix):
+    project = {"id": f"{prefix}p", "kind": "project", "parent_id": None, "label": prefix}
+    nodes = [project]
+    for n in (1, 2):
+        sub = f"{prefix}s{n}"
+        nodes.append({"id": sub, "kind": "subproject", "parent_id": project["id"], "label": sub})
+        nodes.append(
+            {
+                "id": f"{sub}t",
+                "kind": "task",
+                "parent_id": sub,
+                "label": f"{sub}t",
+                "assignees": [{"id": "me"}],
+            }
+        )
+    return nodes
+
+
+def test_a_project_opened_in_my_tasks_keeps_its_saved_layout(qtbot):
+    """Opening a project while My tasks is on neither loses its saved open nodes nor saves
+    an empty layout over them: All shows them, as a first fill there would."""
+    from tik_manager5_hub.views.tree_panel import TreePanel
+
+    tree = TreePanel()
+    qtbot.addWidget(tree)
+    tree.me = "me"
+    tree.set_nodes(_structure("A"))
+    tree.set_mine(True)
+    tree.reset()
+    tree.restore_expanded = {"Bs1"}
+    tree.set_nodes(_structure("B"))
+    assert tree.expanded_ids() == ["Bs1"]  # what save_project_layout writes back
+    tree.set_mine(False)
+    assert tree.expanded_ids() == ["Bs1"]
+    assert tree._items["Bs1"].isExpanded() and not tree._items["Bs2"].isExpanded()
+
+    # No saved layout: the subprojects open, as on a first fill in All.
+    tree.set_mine(True)
+    tree.reset()
+    tree.set_nodes(_structure("C"))
+    tree.set_mine(False)
+    assert tree.expanded_ids() == ["Cs1", "Cs2"]

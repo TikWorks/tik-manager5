@@ -414,7 +414,17 @@ class TreePanel(QFrame):
         self.nodes = {n["id"]: n for n in nodes}
         self._show_mine_count()
         if self.mine:
-            self._all_expanded = expanded if not first_fill else self._all_expanded
+            if first_fill:
+                # The structure is not shown yet: its open nodes are the saved layout (else
+                # the subprojects), kept for All and for save_project_layout.
+                restore, self.restore_expanded = self.restore_expanded, None
+                self._all_expanded = (
+                    set(restore)
+                    if restore is not None
+                    else {n["id"] for n in nodes if n["kind"] == "subproject"}
+                )
+            else:
+                self._all_expanded = expanded
             self._fill_mine(selected)
             return
         self._all_expanded = None

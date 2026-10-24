@@ -212,7 +212,10 @@ class PublishWindow(QDialog):
         self.background.run(lambda: self.api.call(method, **params), finished, failed)
 
     def _set_busy(self, busy: bool) -> None:
+        changed = busy != self._busy
         self._busy = busy
+        if changed and self.checks:
+            self._fill_checks()  # the rows' Run, Fix, Select and Ignore follow the flag
         self._update_buttons()
 
     def load(self) -> None:
@@ -224,6 +227,10 @@ class PublishWindow(QDialog):
         if not plan.get("ok"):
             self.header.setText("Nothing to publish")
             self.show_problem(plan.get("message") or "The scene is not a work version.")
+            # The previous plan's checks and buttons must not stay usable.
+            self.checks = {}
+            self._fill_checks()
+            self._update_buttons()
             return
         self.header.setText(
             f"Publish {plan['work_name']}  ·  {plan['category']}  ·  about publish version "
@@ -279,7 +286,9 @@ class PublishWindow(QDialog):
             check = self.checks.get(name)
             if check is not None and check.get("state") != "unavailable":
                 check["state"] = "running"
-        self._fill_checks()  # once, not once per check
+        if self._busy:
+            self._fill_checks()  # once, not once per check
+        # Else _call's _set_busy(True) redraws the rows, disabled.
         params: dict[str, Any] = {"plugin": plugin} if plugin else {}
         self._call("dcc.validate", self._checked, **params)
 

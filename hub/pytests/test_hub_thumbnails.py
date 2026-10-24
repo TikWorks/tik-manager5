@@ -382,3 +382,23 @@ def test_a_playing_thumbnail_repaints_only_its_rows(window, project, monkeypatch
     panel._repaint_playing(str(tmp_path / "other.gif"))
     assert updated == []
     panel.play_thumbnail(None)
+
+
+def test_the_lightbox_frees_each_animation_it_leaves(qtbot, tmp_path):
+    """Stepping through animated thumbnails keeps one QMovie (one open file) at most, and
+    closing the lightbox frees that one too."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QMovie
+
+    from tik_manager5_hub.views.thumbnail_tools import Lightbox
+
+    items = [{"path": _gif(tmp_path / f"v{n}.gif"), "title": f"v{n}"} for n in range(3)]
+    box = Lightbox(items)
+    qtbot.addWidget(box)
+    for key in (Qt.Key.Key_Right, Qt.Key.Key_Right, Qt.Key.Key_Left):
+        box.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert len(box.findChildren(QMovie)) == 1
+    box.accept()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert box.findChildren(QMovie) == [] and box.movie is None
