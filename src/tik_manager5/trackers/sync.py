@@ -88,6 +88,14 @@ def safe_name(name: str, fallback: str) -> str:
     return text
 
 
+def _by_parent(entities: list[TrackerEntity]) -> dict[str | None, list[TrackerEntity]]:
+    """``entities`` grouped by ``parent_id``, each group in the order of ``entities``."""
+    grouped: dict[str | None, list[TrackerEntity]] = {}
+    for entity in entities:
+        grouped.setdefault(entity.parent_id, []).append(entity)
+    return grouped
+
+
 @dataclass
 class Change:
     """One thing sync writes. ``op`` is ``create`` (a new record), ``link`` (adopt a record
@@ -265,6 +273,10 @@ class Sync:
         episodes = by_kind.get("episode", [])
         sequences = by_kind.get("sequence", [])
         shots = by_kind.get("shot", [])
+        # Children by parent, each list still in the (name, id) order sorted above.
+        assets_of = _by_parent(assets)
+        sequences_of = _by_parent(sequences)
+        shots_of = _by_parent(shots)
         roots: dict[str, _Node | None] = {}
 
         def make_root(root_id: str) -> None:
@@ -296,7 +308,7 @@ class Sync:
             make_root("assets")
         type_ids = {t.id for t in types}
         for asset_type in types:
-            mine = [a for a in assets if a.parent_id == asset_type.id]
+            mine = assets_of.get(asset_type.id, [])
             if not mine:
                 continue  # TM4 makes a type's subproject when an asset needs it
             node = container(asset_type, roots.get("assets"))
@@ -314,15 +326,13 @@ class Sync:
 
         def sequence_tree(sequence: TrackerEntity, parent: _Node | None) -> None:
             node = container(sequence, parent)
-            for shot in shots:
-                if shot.parent_id == sequence.id:
-                    task_of(shot, node)
+            for shot in shots_of.get(sequence.id, []):
+                task_of(shot, node)
 
         for episode in episodes:
             node = container(episode, roots.get("shots"))
-            for sequence in sequences:
-                if sequence.parent_id == episode.id:
-                    sequence_tree(sequence, node)
+            for sequence in sequences_of.get(episode.id, []):
+                sequence_tree(sequence, node)
         for sequence in sequences:
             if sequence.parent_id not in episode_ids:
                 sequence_tree(sequence, roots.get("shots"))

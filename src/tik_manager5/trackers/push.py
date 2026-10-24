@@ -403,10 +403,26 @@ def push_pending(
     factory: TrackerFactory | None = None,
 ) -> list[PushOutcome]:
     engine.refresh()
+    make = factory or _opened_once()
     return [
-        push_publish_version(engine, r.id, tracker, dry_run=dry_run, factory=factory)
+        push_publish_version(engine, r.id, tracker, dry_run=dry_run, factory=make)
         for r in pending_publish_versions(engine, tracker)
     ]
+
+
+def _opened_once() -> TrackerFactory:
+    """The default factory, opening (and signing in to) each server once for a run of
+    pushes. A failed open is not kept, so the next push tries again."""
+    opened: dict[tuple[str, str], TrackerPort] = {}
+
+    def make(link: ProjectLink) -> TrackerPort:
+        key = (link.tracker, link.url)
+        port = opened.get(key)
+        if port is None:
+            port = opened[key] = _default_factory(link)
+        return port
+
+    return make
 
 
 def after_publish(engine: Engine, publish_version: Record) -> str | None:

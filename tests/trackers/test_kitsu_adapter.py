@@ -143,6 +143,69 @@ def test_post_publish_comments_and_sets_a_status(fake):
     assert kitsu.statuses() == ["Todo", "Work In Progress", "Waiting For Approval", "Retake"]
 
 
+def test_task_statuses_are_read_once_per_adapter(fake):
+    kitsu = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
+    task = fake.task("SH0010", "Animation")
+    status_reads = ("GET", "/api/data/task-status")
+    posted = kitsu.post_publish(task["id"], "Published v001", "wfa")
+    assert posted.status == "Waiting For Approval"
+    assert kitsu.resolve_status("WIP") == "Work In Progress"
+    assert kitsu.resolve_status("done") is None  # not an artist status
+    assert fake.requests.count(status_reads) == 2  # the miss read them again
+    kitsu.pull(fake.project["id"])
+    assert fake.requests.count(status_reads) == 2
+    # statuses() always reads afresh: a reused adapter offers Kitsu's current list.
+    fake.data["task_status"].append(
+        {"id": "new-status", "name": "Client Review", "short_name": "crv"}
+    )
+    assert kitsu.statuses()[-1] == "Client Review"
+    assert fake.requests.count(status_reads) == 3
+    assert kitsu.resolve_status("crv") == "Client Review"
+    assert fake.requests.count(status_reads) == 3
+
+
+def test_a_status_new_on_kitsu_is_found_after_the_list_was_read(fake):
+    kitsu = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
+    assert kitsu.resolve_status("wfa") == "Waiting For Approval"
+    fake.data["task_status"].append(
+        {"id": "new-status", "name": "Client Review", "short_name": "crv"}
+    )
+    assert kitsu._status_id("Client Review") == "new-status"
+    with pytest.raises(TrackerError, match="no task status"):
+        kitsu._status_id("Approved by the moon")
+
+
+def test_persons_are_read_once_and_again_for_an_unknown_email_later(fake, monkeypatch):
+    import tik_manager5.trackers.kitsu as kitsu_module
+
+    now = [1000.0]
+    monkeypatch.setattr(kitsu_module.time, "monotonic", lambda: now[0])
+    kitsu = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
+    reads = ("GET", "/api/data/persons")
+    arda = fake.data["persons"][0]["id"]
+    assert kitsu.person_id(" ARDA@studio.test ") == arda
+    assert kitsu.person_id("tik-bot@studio.test") == fake.data["persons"][1]["id"]
+    assert kitsu.person_id("nobody@studio.test") == ""
+    assert kitsu.person_id("") == ""
+    assert fake.requests.count(reads) == 1
+    fake.data["persons"].append({"id": "new-person", "email": "new@studio.test"})
+    fake.data["persons"].append({"id": "second-arda", "email": "arda@studio.test"})
+    assert kitsu.person_id("new@studio.test") == ""  # the list is fresh enough
+    now[0] += kitsu_module.PERSONS_FRESH
+    assert kitsu.person_id("new@studio.test") == "new-person"
+    assert kitsu.person_id("arda@studio.test") == arda  # the first match, as Kitsu lists
+    assert fake.requests.count(reads) == 2
+
+
+def test_persons_a_failed_read_is_not_kept(fake):
+    kitsu = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
+    kitsu.connect()
+    fake.fail_with(404)
+    assert kitsu.person_id("arda@studio.test") == ""
+    fake.fail_with(None)
+    assert kitsu.person_id("arda@studio.test") == fake.data["persons"][0]["id"]
+
+
 def test_an_expired_access_token_is_renewed_then_the_password_is_used(fake):
     kitsu = KitsuTracker(fake.url, Credentials(LOGIN, PASSWORD))
     kitsu.connect()

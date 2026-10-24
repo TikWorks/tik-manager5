@@ -347,3 +347,65 @@ def test_link_another_engine_sees_and_a_second_sync_from_there_changes_nothing(l
     other = Engine.open(root, ARDA, host="ws2")
     assert len(record_links(other.index, "kitsu")) == len(TREE)
     assert make_sync(other).plan().changes == []
+
+
+def test_plan_order_keeps_tm4s_tree_whatever_order_the_tracker_lists(linked):
+    """Children come in (name, id) order under each parent, orphans after them."""
+    from tik_manager5.trackers.port import TrackerEntity, TrackerSnapshot, TrackerTask
+
+    syncer = make_sync(linked)
+    project = syncer.tracker.project(syncer.link.project_id)
+    entities = [
+        TrackerEntity("t2", "asset_type", "Prop"),
+        TrackerEntity("a3", "asset", "sword", "t2"),
+        TrackerEntity("e2", "episode", "EP02"),
+        TrackerEntity("s9", "shot", "SH0030", "q1"),
+        TrackerEntity("a1", "asset", "Hero", "t1"),
+        TrackerEntity("q3", "sequence", "SQ030"),
+        TrackerEntity("s2", "shot", "SH0010", "q2"),
+        TrackerEntity("t3", "asset_type", "Empty"),
+        TrackerEntity("a4", "asset", "Stray", "t-gone"),
+        TrackerEntity("q1", "sequence", "SQ010", "e1"),
+        TrackerEntity("s1", "shot", "sh0020", "q1"),
+        TrackerEntity("e1", "episode", "EP01"),
+        TrackerEntity("s4", "shot", "SH0040", "q-gone"),
+        TrackerEntity("q2", "sequence", "SQ020", "e2"),
+        TrackerEntity("a2", "asset", "Bat", "t1"),
+        TrackerEntity("s3", "shot", "SH0010", "q1"),
+        TrackerEntity("q4", "sequence", "SQ005", "e-gone"),
+        TrackerEntity("t1", "asset_type", "Character"),
+        TrackerEntity("s5", "shot", "SH0050", "q3"),
+    ]
+    tasks = [
+        TrackerTask("k1", "a1", "Modeling"),
+        TrackerTask("k2", "q1", "Layout"),
+        TrackerTask("k3", "s1", "Animation"),
+    ]
+    plan = syncer.plan(TrackerSnapshot(project, tuple(entities), tuple(tasks)))
+    assert [(c.op, c.tracker_id, c.path) for c in plan.changes if c.op != "define"] == [
+        ("create", "assets", "Assets"),
+        ("create", "t1", "Assets/Character"),
+        ("create", "a2", "Assets/Character/Bat"),
+        ("create", "a1", "Assets/Character/Hero"),
+        ("create", "k1", "Assets/Character/Hero/Modeling"),
+        ("create", "t2", "Assets/Prop"),
+        ("create", "a3", "Assets/Prop/sword"),
+        ("create", "a4", "Assets/Stray"),
+        ("create", "shots", "Shots"),
+        ("create", "e1", "Shots/EP01"),
+        ("create", "q1", "Shots/EP01/SQ010"),
+        ("create", "q1", "Shots/EP01/SQ010/SQ010"),
+        ("create", "k2", "Shots/EP01/SQ010/SQ010/Layout"),
+        ("create", "s3", "Shots/EP01/SQ010/SH0010"),
+        ("create", "s1", "Shots/EP01/SQ010/sh0020"),
+        ("create", "k3", "Shots/EP01/SQ010/sh0020/Animation"),
+        ("create", "s9", "Shots/EP01/SQ010/SH0030"),
+        ("create", "e2", "Shots/EP02"),
+        ("create", "q2", "Shots/EP02/SQ020"),
+        ("create", "s2", "Shots/EP02/SQ020/SH0010"),
+        ("create", "q4", "Shots/SQ005"),
+        ("create", "q3", "Shots/SQ030"),
+        ("create", "s5", "Shots/SQ030/SH0050"),
+        ("create", "s4", "Shots/SH0040"),
+    ]
+    assert plan.findings == []
