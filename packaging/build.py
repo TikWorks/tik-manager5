@@ -246,7 +246,7 @@ exit /b %ERRORLEVEL%
 TIK_SH = """#!/bin/sh
 # Tik Manager 5 command line. Uses the Python installed with Tik Manager.
 HOME_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
-exec "$HOME_DIR/python/bin/python3" -E -s -m tik_manager5.cli "$@"
+exec "$HOME_DIR/python/bin/python3" -B -E -s -m tik_manager5.cli "$@"
 """
 
 PYSIDE6_NOTICE = """The hub runs on PySide6 {version} (Qt for Python) and the Qt {version}
@@ -266,7 +266,7 @@ start "" "%~dp0..\\python\\pythonw.exe" -E -s "%~dp0..\\hub\\run_hub.py" %*
 TIK_HUB_SH = """#!/bin/sh
 # Start the Tik Manager 5 hub with the Python installed with Tik Manager.
 HOME_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
-exec "$HOME_DIR/python/bin/python3" -E -s "$HOME_DIR/hub/run_hub.py" "$@"
+exec "$HOME_DIR/python/bin/python3" -B -E -s "$HOME_DIR/hub/run_hub.py" "$@"
 """
 
 
@@ -355,13 +355,20 @@ def stage(
     return out
 
 
-#: The source folders a staged home may hold, byte-compiled when its Python runs here.
+#: The source folders a staged home may hold, byte-compiled when its Python runs here
+#: (with the bundled Python's site-packages: PySide6 and shiboken6 carry .py files too).
 PACKAGE_FOLDERS = ("src", "bridge", "hub", "relay", "gateway")
 
 
 def _precompile(home: Path, target: str) -> None:
-    """Byte-compile the staged sources with the bundled Python when it runs here."""
+    """Byte-compile the staged sources and site-packages with the bundled Python when it runs
+    here. The launchers run it with -B, so what is not compiled now never gets a .pyc."""
     exe = python_exe(home, target)
+    folders = [home / name for name in PACKAGE_FOLDERS if (home / name).is_dir()]
+    try:
+        folders.append(site_packages(home, target))
+    except SystemExit:
+        pass
     try:
         subprocess.run(
             [
@@ -371,7 +378,7 @@ def _precompile(home: Path, target: str) -> None:
                 "-m",
                 "compileall",
                 "-q",
-                *(str(home / name) for name in PACKAGE_FOLDERS if (home / name).is_dir()),
+                *(str(folder) for folder in folders if folder.is_dir()),
             ],
             check=True,
             capture_output=True,
@@ -519,9 +526,10 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 APP_EXECUTABLE = "TikManager"
 
 APP_LAUNCHER = """#!/bin/sh
-# Start the Tik Manager 5 hub with the Python inside this app.
+# Start the Tik Manager 5 hub with the Python inside this app. -B: nothing is written into
+# the signed bundle (its sources are byte-compiled when it is staged).
 TIK=$(cd "$(dirname "$0")/../Resources/tik" && pwd -P)
-exec "$TIK/python/bin/python3" -E -s "$TIK/hub/run_hub.py" "$@"
+exec "$TIK/python/bin/python3" -B -E -s "$TIK/hub/run_hub.py" "$@"
 """
 
 

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import zipfile
 from pathlib import Path
 
@@ -268,6 +269,61 @@ def test_smoke_script_against_the_staged_copy(staged, tmp_path):
         assert step in text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Python is a sh script")
+def test_smoke_gives_up_on_a_sidecar_that_never_gets_ready(tmp_path, monkeypatch):
+    smoke = load("smoke")
+    monkeypatch.setattr(smoke, "SIDECAR_START_TIMEOUT", 1)
+    home = tmp_path / "home"
+    python = home / "python" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\nexec sleep 600\n")  # starts, never prints its ready line
+    python.chmod(0o755)
+    runner = smoke.Smoke(home, None)
+    started = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", popen)
+    done = []
+    worker = threading.Thread(
+        target=lambda: done.append(smoke._start_sidecar(runner, tmp_path / "run")), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=30)
+    assert done == [None], "the start wait never returned"
+    assert runner.results[-1][:2] == ("sidecar starts", False)
+    assert "no ready line" in runner.results[-1][2]
+    assert started[0].poll() is not None  # killed
+
+
+def test_make_dev_remakes_a_broken_venv(tmp_path, monkeypatch):
+    make = load("make")
+    venv = tmp_path / ".venv"
+    venv_bin = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    venv_bin.mkdir(parents=True)
+    if sys.platform != "win32":
+        (venv_bin / "python").symlink_to(tmp_path / "removed-python3.12")  # dangling
+    monkeypatch.setattr(make, "VENV", venv)
+    monkeypatch.setattr(make, "VENV_BIN", venv_bin)
+    calls = []
+
+    def run(*args, env=None):
+        calls.append(list(args))
+        if args[1:3] == ("-m", "venv"):
+            new = make.venv_python()
+            new.parent.mkdir(parents=True, exist_ok=True)
+            new.write_text("")
+
+    monkeypatch.setattr(make, "run", run)
+    make.dev("--no-dcc")
+    assert calls[0] == [sys.executable, "-m", "venv", str(venv)]
+    pip = [call for call in calls if "pip" in call]
+    assert pip and all(call[0] == str(make.venv_python()) for call in pip)
+
+
 def test_linux_tarball(staged, tmp_path):
     path = build.linux_tarball(staged, tmp_path)
     name = f"tik-manager5-{tik_manager5.__version__}-linux-x64"
@@ -292,6 +348,26 @@ def test_macos_app(staged, tmp_path):
     assert f"<string>{build.version_as('semver')}</string>" in plist
 
 
+def test_launchers_never_write_bytecode():
+    # The .app is signed: a .pyc written on first launch would break its seal.
+    for launcher in (build.APP_LAUNCHER, build.TIK_SH, build.TIK_HUB_SH):
+        assert " -B -E -s " in launcher
+
+
+def test_precompile_covers_site_packages(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("the local stand-in Python is a POSIX venv")
+    build._venv_python(tmp_path)
+    package = build.site_packages(tmp_path, "linux-x64") / "fakeqt"
+    package.mkdir()
+    (package / "__init__.py").write_text("VALUE = 1\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "mod.py").write_text("VALUE = 2\n")
+    build._precompile(tmp_path, "linux-x64")
+    assert list((package / "__pycache__").glob("__init__.cpython-*.pyc"))
+    assert list((tmp_path / "src" / "__pycache__").glob("mod.cpython-*.pyc"))
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
 def test_install_sh_is_posix_sh():
     script = PACKAGING / "linux" / "install.sh"
@@ -303,12 +379,60 @@ def test_install_sh_is_posix_sh():
     assert subprocess.run(["sh", "-n", str(command)]).returncode == 0
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
+def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
+    unpacked = tmp_path / "unpacked"
+    (unpacked / "src" / "tik_manager5").mkdir(parents=True)
+    shutil.copy2(PACKAGING / "linux" / "install.sh", unpacked / "install.sh")
+    for rel in ("python/bin/python3", "bin/tik", "bin/tik-hub"):
+        stub = unpacked / rel
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        ["sh", str(unpacked / "install.sh"), "--prefix", "rel/tik", "--bin-dir", "rel/bin"]
+        + ["--no-dcc"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    prefix = (tmp_path / "rel" / "tik").resolve()
+    wrapper = tmp_path / "rel" / "bin" / "tik"
+    assert f'exec "{prefix}/bin/tik"' in wrapper.read_text()
+    desktop = tmp_path / "home" / ".local/share/applications/tik-manager5-hub.desktop"
+    assert f'Exec="{prefix}/bin/tik-hub"' in desktop.read_text()
+    elsewhere = subprocess.run([str(wrapper), "--version"], cwd=unpacked, env=env)
+    assert elsewhere.returncode == 0
+
+    # HOME reached through a symlink (Silverblue: /home -> /var/home): the default
+    # ~/.local/bin is on PATH as given, so no "Add ... to your PATH" hint.
+    (tmp_path / "var" / "home").mkdir(parents=True)
+    (tmp_path / "linked").symlink_to(tmp_path / "var")
+    home = tmp_path / "linked" / "home"
+    env = {"HOME": str(home), "PATH": f"{home}/.local/bin:/usr/bin:/bin"}
+    result = subprocess.run(
+        ["sh", str(unpacked / "install.sh"), "--no-dcc"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "to your PATH" not in result.stdout
+    wrapper = home / ".local" / "bin" / "tik"
+    assert f'exec "{home}/.local/share/tik-manager5/bin/tik"' in wrapper.read_text()
+
+
 # Inno Setup ---------------------------------------------------------------------------
 
 ISS = PACKAGING / "windows" / "TikManager5.iss"
 SECTIONS = {
     "Setup",
     "Languages",
+    "InstallDelete",
     "Files",
     "Icons",
     "Run",
@@ -368,7 +492,15 @@ def test_inno_script_structure():
         "Type",
         "MessagesFile",
     }
-    for section in ("Languages", "Files", "Icons", "Run", "UninstallRun", "UninstallDelete"):
+    for section in (
+        "Languages",
+        "InstallDelete",
+        "Files",
+        "Icons",
+        "Run",
+        "UninstallRun",
+        "UninstallDelete",
+    ):
         for line in sections[section]:
             for part in re.split(r";\s+(?=\w+:)", line):
                 key, sep, value = part.partition(":")
@@ -410,6 +542,31 @@ def test_inno_code_blocks_balance():
     routines = re.findall(r"^(?:function|procedure)\s+(\w+)", code, re.MULTILINE | re.IGNORECASE)
     assert {"NoDcc", "AddToPath", "RemoveFromPath", "CurStepChanged"} <= set(routines)
     assert {"InitializeWizard", "LoadDccs", "NextButtonClick", "ShouldSkipPage"} <= set(routines)
+
+
+def test_inno_upgrade_clears_code_folders(staged):
+    # Inno copies over the old install: a module removed since would stay and be imported.
+    entries = iss_sections()["InstallDelete"]
+    names = set()
+    for line in entries:
+        fields = dict(part.split(": ", 1) for part in line.split("; "))
+        assert fields["Type"] == "filesandordirs"
+        names.add(fields["Name"].strip('"'))
+    folders = {p.name for p in staged.iterdir() if p.is_dir()}
+    assert {f"{{app}}\\{name}" for name in folders} <= names
+    assert "{app}" not in names and not any("defaults.json" in n for n in names)
+
+
+def test_inno_studio_keeps_a_trailing_backslash():
+    # "\\server\studio\" would end in \" on the command line: the CRT reads an escaped quote.
+    run = "\n".join(iss_sections()["Run"])
+    assert '--studio ""{code:StudioArg}""' in run and "StudioParam}" not in run
+    code = "\n".join(iss_sections()["Code"])
+    body = code[code.index("function StudioArg") :]
+    body = body[: body.index("end;\n\n") + 4]
+    assert "Result := StudioParam('')" in body
+    assert "while (I > 0) and (Result[I] = '\\') do" in body
+    assert "Result := Result + '\\';" in body
 
 
 def test_workflow_is_valid_yaml():

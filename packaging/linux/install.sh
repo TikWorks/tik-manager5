@@ -52,6 +52,12 @@ if [ ! -x "$SRC/python/bin/python3" ] || [ ! -d "$SRC/src/tik_manager5" ]; then
 fi
 
 mkdir -p "$(dirname "$PREFIX")"
+# Absolute, so the wrappers and the menu entry run from any folder. Logical (pwd, not
+# pwd -P): a path the user gave stays as given, e.g. /home on Silverblue links to /var/home.
+case "$PREFIX" in
+    /*) ;;
+    *) PREFIX="$(cd "$(dirname "$PREFIX")" && pwd)/$(basename "$PREFIX")" ;;
+esac
 if [ "$SRC" != "$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")" ]; then
     rm -rf "$PREFIX.new"
     cp -R "$SRC" "$PREFIX.new"
@@ -64,6 +70,11 @@ if [ "$SRC" != "$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")" ];
 fi
 
 mkdir -p "$BIN_DIR"
+# Logical too, so the PATH check below matches the PATH entries.
+case "$BIN_DIR" in
+    /*) ;;
+    *) BIN_DIR="$(cd "$BIN_DIR" && pwd)" ;;
+esac
 printf '#!/bin/sh\nexec "%s/bin/tik" "$@"\n' "$PREFIX" > "$BIN_DIR/tik"
 printf '#!/bin/sh\nexec "%s/bin/tik-hub" "$@"\n' "$PREFIX" > "$BIN_DIR/tik-hub"
 chmod 755 "$BIN_DIR/tik" "$BIN_DIR/tik-hub"

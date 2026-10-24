@@ -24,9 +24,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -64,6 +66,10 @@ if len(sys.argv) > 2:
     client.call("engine.shutdown")
     print("engine.shutdown sent")
 """
+
+
+#: Seconds the sidecar has to print its ready line.
+SIDECAR_START_TIMEOUT = 60
 
 
 class Smoke:
@@ -221,21 +227,46 @@ def _start_sidecar(smoke: Smoke, run_dir: Path):
     except OSError as exc:
         smoke.results.append(("sidecar starts", False, str(exc)))
         return None
-    deadline = time.monotonic() + 60
+    # Readers on threads: a sidecar that hangs before its ready line must not block the wait.
+    lines: queue.Queue = queue.Queue()
+    errors: list[str] = []
+
+    def read_stdout() -> None:
+        for out in process.stdout:
+            lines.put(out)
+        lines.put(None)
+
+    threading.Thread(target=read_stdout, daemon=True).start()
+    stderr_reader = threading.Thread(target=lambda: errors.extend(process.stderr), daemon=True)
+    stderr_reader.start()
+    deadline = time.monotonic() + SIDECAR_START_TIMEOUT
     line = ""
-    while time.monotonic() < deadline:
-        line = process.stdout.readline() if process.stdout else ""
-        if not line and process.poll() is not None:
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             break
+        try:
+            got = lines.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if got is None:
+            break
+        line = got
         if '"ready"' in line:
             smoke.write(line.strip())
             smoke.write("[ok] sidecar starts\n")
             smoke.results.append(("sidecar starts", True, line.strip()[:120]))
             return process
-    err = process.stderr.read() if process.stderr and process.poll() is not None else ""
-    smoke.write(f"{line}{err}\n[FAILED] sidecar starts\n")
-    smoke.results.append(("sidecar starts", False, (line or err)[:120]))
     process.kill()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    stderr_reader.join(timeout=5)
+    err = "".join(errors)
+    detail = line or err or f"no ready line within {SIDECAR_START_TIMEOUT} s"
+    smoke.write(f"{line}{err}\n[FAILED] sidecar starts\n")
+    smoke.results.append(("sidecar starts", False, detail.strip()[:120]))
     return None
 
 

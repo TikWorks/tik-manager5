@@ -70,9 +70,18 @@ def host_target() -> str:
     return "linux-x64"
 
 
+VENV = REPO / ".venv"
+VENV_BIN = VENV / ("Scripts" if WINDOWS else "bin")
+
+
+def venv_python() -> Path:
+    """Where the .venv's Python is (it may be missing, or a link to a removed Python)."""
+    return VENV_BIN / ("python.exe" if WINDOWS else "python")
+
+
 def dev_python() -> str:
     """The checkout's .venv Python when ``dev`` made one, else the Python running this."""
-    venv = REPO / ".venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
+    venv = venv_python()
     return str(venv) if venv.is_file() else sys.executable
 
 
@@ -93,10 +102,6 @@ def tik(*args: str) -> None:
 
 # Development --------------------------------------------------------------------------
 
-
-VENV = REPO / ".venv"
-VENV_BIN = VENV / ("Scripts" if WINDOWS else "bin")
-
 ACTIVATE = """
 To use it by hand (make jobs use it on their own):
   cmd:         .venv\\Scripts\\activate.bat
@@ -108,7 +113,7 @@ or "make shell" opens a new shell with it active."""
 def dev(*dccs: str) -> None:
     """Make .venv, or reuse it, and install whatever is missing or out of date; then put this
     checkout into the DCCs found (or the ones named), unless ``--no-dcc``."""
-    if VENV.exists() and not Path(dev_python()).is_file():
+    if VENV.exists() and not venv_python().is_file():
         print(f"{VENV} has no Python (it was moved or its Python removed); making it again")
         shutil.rmtree(VENV)
     if not VENV.exists():
