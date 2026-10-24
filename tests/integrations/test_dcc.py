@@ -153,6 +153,79 @@ def test_detect_windows_registry_and_environment(tmp_path):
     assert [i.version for i in detect(host, ["blender"])] == ["5.0", "4.2"]
 
 
+class FakeWinreg:
+    """Just enough of ``winreg`` for the Uninstall walk; counts each key opened."""
+
+    HKEY_LOCAL_MACHINE = "HKLM"
+    HKEY_CURRENT_USER = "HKCU"
+
+    def __init__(self, keys: dict[tuple[str, str], dict[str, str]]):
+        self.keys = keys  # (hive, path) -> values; subkeys are found by path prefix
+        self.opened: list[tuple[str, str]] = []
+
+    def OpenKey(self, root, path):
+        import contextlib
+
+        self.opened.append((root, path))
+        known = {p for hive, p in self.keys if hive == root}
+        if path not in known and not any(p.startswith(path + "\\") for p in known):
+            raise OSError(path)
+        return contextlib.nullcontext((root, path))
+
+    def EnumKey(self, key, index):
+        root, path = key
+        subs = sorted(
+            {
+                p[len(path) + 1 :].split("\\")[0]
+                for h, p in self.keys
+                if h == root and p.startswith(path + "\\")
+            }
+        )
+        if index >= len(subs):
+            raise OSError(index)
+        return subs[index]
+
+    def QueryValueEx(self, key, name):
+        values = self.keys.get(key, {})
+        if name not in values:
+            raise OSError(name)
+        return values[name], 1
+
+
+def test_detect_reads_the_uninstall_tree_once(tmp_path, monkeypatch):
+    """The Uninstall entries are walked once per ``detect``, not once per DCC, and each
+    DCC still finds its own InstallLocation (HKLM before HKCU)."""
+    import importlib
+    import sys
+
+    detect_module = importlib.import_module("tik_manager5.integrations.detect")
+
+    blender = tmp_path / "D" / "Blender 4.3"
+    touch(blender / "blender.exe")
+    (blender / "4.3" / "python" / "bin").mkdir(parents=True)
+    gaffer = tmp_path / "D" / "gaffer-1.5"
+    base = detect_module._UNINSTALL_KEY
+    fake = FakeWinreg(
+        {
+            ("HKLM", rf"{base}\a"): {"DisplayName": "Blender 4.3", "InstallLocation": str(blender)},
+            ("HKLM", rf"{base}\b"): {"DisplayName": "Some Other App"},
+            ("HKCU", rf"{base}\c"): {"DisplayName": "Gaffer 1.5", "InstallLocation": str(gaffer)},
+        }
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    per_dcc = {d: detect_module._windows_registry(d) for d in detect_module.DCCS}
+    assert per_dcc["blender"] == [blender]
+    assert per_dcc["gaffer"] == [gaffer]
+    assert not any(per_dcc[d] for d in detect_module.DCCS if d not in ("blender", "gaffer"))
+
+    fake.opened.clear()
+    host = Host(system="windows", home=tmp_path, registry=detect_module._windows_registry)
+    found = {(i.dcc, i.version): i for i in detect(host)}
+    assert found[("blender", "4.3")].source == "registry"
+    assert fake.opened.count(("HKLM", base)) == 1
+    assert fake.opened.count(("HKCU", base)) == 1
+
+
 def test_detect_macos(tmp_path):
     host = macos_host(tmp_path)
     assert summary(host) == [
