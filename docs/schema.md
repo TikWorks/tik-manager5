@@ -723,7 +723,9 @@ delete empty ones), `delete` (other people's works and work versions), `delete_n
 `manage_access`, `manage_integrations`, `create_project`), so older grants keep their meaning.
 
 **Roles.** The `roles` settings section (studio and project, definitions merged by name)
-holds `{label, capabilities, description}` per role. The presets reproduce TM4's levels:
+holds `{label, capabilities, description}` per role. A studio project uses only the
+studio's: artists can write the project store, so its `roles` apply to personal projects
+alone. The presets reproduce TM4's levels:
 
 | role | TM4 | capabilities |
 |---|---|---|

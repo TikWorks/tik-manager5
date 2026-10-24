@@ -11,7 +11,7 @@ from tik_manager5.engine import Engine
 from tik_manager5.engine.errors import InvalidName, ReadOnlyProject, WrongKind
 from tik_manager5.engine.grants import Grants
 from tik_manager5.engine.settings import Studio, UserSettings, acceptance_id
-from tik_manager5.engine.studios import KnownStudios
+from tik_manager5.engine.studios import KnownStudio, KnownStudios
 
 from .conftest import ANIL, ARDA
 
@@ -148,3 +148,21 @@ def test_a_bad_project_name_writes_nothing_in_the_studio(tmp_path, studios, name
         engine.create_project(name)
     assert x.accepted_projects() == []
     assert len(Grants(x).list()) == grants
+
+
+def test_known_studios_save_through_a_temp_file_of_their_own(tmp_path, monkeypatch):
+    target = tmp_path / "studios.json"
+    (tmp_path / "studios.json.tmp").mkdir()  # a fixed temp name would be taken
+    KnownStudios([KnownStudio("u1", "A")], target).save()
+    KnownStudios([KnownStudio("u1", "A"), KnownStudio("u2", "B")], target).save()
+    assert [e.uid for e in KnownStudios.load(target).entries] == ["u1", "u2"]
+    assert not list(tmp_path.glob(".studios.json.*.tmp"))
+
+    def refuse(src, dst):
+        raise OSError("in use")
+
+    monkeypatch.setattr("tik_manager5.engine.studios.os.replace", refuse)
+    with pytest.raises(OSError):
+        KnownStudios([KnownStudio("u3", "C")], target).save()
+    assert not list(tmp_path.glob(".studios.json.*.tmp"))  # no stray temp file
+    assert [e.uid for e in KnownStudios.load(target).entries] == ["u1", "u2"]

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -113,10 +114,18 @@ class KnownStudios:
     def save(self) -> None:
         target = self.path or known_studios_path()
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".tmp")
+        # A temp file of its own: the hub, each DCC and tik save at the same time.
+        tmp = target.with_name(f".{target.name}.{secrets.token_hex(6)}.tmp")
         doc = {"studios": [e.to_dict() for e in self.entries]}
-        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        os.replace(tmp, target)
+        try:
+            tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
 
     def find(self, uid: str) -> KnownStudio | None:
         return next((e for e in self.entries if e.uid == uid), None)

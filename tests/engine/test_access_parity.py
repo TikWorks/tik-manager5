@@ -186,6 +186,53 @@ def test_a_forged_assignment_gives_no_admin_right(world, login):
         ann.create_category(world["hero"].id, "Forged")
 
 
+def test_a_forged_role_definition_gives_no_admin_right(world, login):
+    from tik_manager5.core.records import Record
+    from tik_manager5.core.settings import field_for
+    from tik_manager5.engine.grants import Rights
+
+    ann = _as(world, login, "ann")
+    forged = Record.new(
+        "annotation",
+        world["project"].id,
+        world["ids"]["ann"],
+        {
+            "field": field_for("roles", "artist"),
+            "value": {"label": "Artist", "capabilities": ["configure"]},
+        },
+    )
+    ann.ctx.write(forged)  # the project store is writable, so this is no studio role
+    ann.refresh()
+    caps = Rights(world["studio"], ann).capabilities(ann.principal, world["hero"].id)
+    assert "manage_access" not in caps
+    assert "delete_nonempty" not in caps
+    with pytest.raises(PermissionDenied):
+        ann.delete(world["hero"].id)
+    with pytest.raises(PermissionDenied):
+        ann.create_category(world["hero"].id, "Forged")
+    # The resolved settings say so too: the project's role does not apply here.
+    item = ann.settings().item("roles", "artist")
+    assert item.scopes["project"]["capabilities"] == ["configure"]
+    assert item.ignored == ("project",)
+    assert (item.source, item.value) == ("default", None)
+
+
+def test_a_studio_projects_roles_resolve_from_the_studio_only(world, login):
+    from tik_manager5.core.settings import field_for
+
+    owner = _as(world, login, "arda")
+    world["studio"].set("roles", "supervisor", {"label": "Sup", "capabilities": ["promote"]})
+    owner.annotate(
+        world["project"].id,
+        field_for("roles", "supervisor"),
+        {"label": "Sup", "capabilities": ["configure"]},
+    )
+    item = owner.settings().item("roles", "supervisor")
+    assert (item.source, item.value["capabilities"]) == ("studio", ["promote"])
+    assert item.ignored == ("project",)
+    assert owner.settings().to_dict()["items"][-1]["ignored"] == []
+
+
 def test_the_rules_that_keep_a_studio_governable(world, login):
     studio = world["studio"]
     ids = world["ids"]

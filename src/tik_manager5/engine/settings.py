@@ -15,8 +15,10 @@ and writes them:
 
 :func:`resolve` puts them together: for a fixed key, the nearest scope that sets it gives
 the value, else the built-in default; definitions (categories, metadata) merge key by key,
-so a project adds to or overrides the studio's list. Every item says where its value comes
-from and what each scope holds, so the hub can show it and offer a reset.
+so a project adds to or overrides the studio's list. Roles are the exception: access
+checks read one layer (a studio project the studio's, else the project's), so the other is
+listed as ``ignored``. Every item says where its value comes from and what each scope holds,
+so the hub can show it and offer a reset.
 """
 
 from __future__ import annotations
@@ -737,7 +739,9 @@ def _annotated(engine: Engine, target_id: str, section: str) -> dict[str, Any]:
 class SettingItem:
     """One key: its value and where it comes from (``user``, ``project``, ``studio`` or
     ``default``), and what each scope sets (``scopes``; a scope that does not set it is
-    left out). ``inherited`` is what the nearest scope would see without its own value."""
+    left out). ``inherited`` is what the nearest scope would see without its own value.
+    ``ignored``: scopes listed in ``scopes`` that do not apply here, so they give neither
+    ``value`` nor ``source``."""
 
     section: str
     key: str
@@ -747,6 +751,7 @@ class SettingItem:
     default: Any
     type: str = ""
     conflicted: tuple[str, ...] = ()
+    ignored: tuple[str, ...] = ()
 
     def inherited_for(self, scope: str) -> tuple[Any, str]:
         """What ``scope`` sees from the scopes past it, and from where."""
@@ -766,6 +771,7 @@ class SettingItem:
             "default": self.default,
             "type": self.type,
             "conflicted": list(self.conflicted),
+            "ignored": list(self.ignored),
         }
         if self.type and not st.section(self.section).definitions:
             out["text"] = md.format_value(self.value, self.type)
@@ -849,6 +855,7 @@ def resolve(
     project_id = _project_id(project)
     if project is not None:
         project.refresh_for_read()
+    ignored = _ignored_scopes(project, project_id, studio)
     items: list[SettingItem] = []
     for sec in st.SECTIONS.values():
         per_scope: dict[str, dict[str, Any]] = {}
@@ -877,7 +884,15 @@ def resolve(
                 keys += [k for k in per_scope.get(scope, {}) if k not in keys]
             for key in keys:
                 items.append(
-                    _item(sec.name, key, "", defaults.get(key), per_scope, conflicted.get(key))
+                    _item(
+                        sec.name,
+                        key,
+                        "",
+                        defaults.get(key),
+                        per_scope,
+                        conflicted.get(key),
+                        ignored.get(sec.name, ()),
+                    )
                 )
             continue
         for definition in sec.keys:
@@ -900,11 +915,28 @@ def resolve(
     return ResolvedSettings(tuple(items), where)
 
 
-def _item(section, key, kind, default, per_scope, conflicted) -> SettingItem:
+def _ignored_scopes(
+    project: Engine | None, project_id: str | None, studio: Studio | None
+) -> dict[str, tuple[str, ...]]:
+    """``{section: scopes}`` an open project's access checks do not read. Roles come from
+    one layer, as ``Rights.roles`` reads them: a project the studio accepted uses the
+    studio's (an artist can write the project store, so it cannot redefine its own role),
+    any other project its own."""
+    if project is None or project_id is None or studio is None:
+        return {}
+    from tik_manager5.engine.access import studio_applies
+
+    return {"roles": ("project",) if studio_applies(project) else ("studio",)}
+
+
+def _item(section, key, kind, default, per_scope, conflicted, ignored=()) -> SettingItem:
     scopes = {s: per_scope[s][key] for s in st.SCOPES if key in per_scope.get(s, {})}
-    source = next(iter(scopes), "default")
-    value = scopes[source] if scopes else default
-    return SettingItem(section, key, value, source, scopes, default, kind, tuple(conflicted or ()))
+    source = next((s for s in scopes if s not in ignored), "default")
+    value = scopes[source] if source in scopes else default
+    ignored = tuple(s for s in ignored if s in scopes)
+    return SettingItem(
+        section, key, value, source, scopes, default, kind, tuple(conflicted or ()), ignored
+    )
 
 
 def _project_id(engine: Engine | None) -> str | None:

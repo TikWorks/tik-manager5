@@ -13,7 +13,7 @@ from __future__ import annotations
 import socket
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import is_id
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from tik_manager5.cache.local import LocalCache
     from tik_manager5.core.records import Record
     from tik_manager5.engine.index import IndexPort
+    from tik_manager5.engine.roles import Role
     from tik_manager5.store.port import StorePort
 
 __all__ = [
@@ -313,7 +314,8 @@ def assignment_capabilities(assignment: Record) -> frozenset[str]:
 class GrantPolicy:
     """Evaluates ``grant`` records, and the grants ``assignment`` records derive.
 
-    A grant gives ``principal_id`` the listed capabilities on ``scope_id`` and on
+    A grant gives ``principal_id`` the listed capabilities, and those of its ``role``
+    (the presets, or the project's ``roles`` section), on ``scope_id`` and on
     every record below it (following ``parent_id``). Grants with a ``deleted``
     annotation are revoked. An assignment of a principal to a task derives a grant
     on that task with the assignment's ``capabilities`` (``ASSIGNMENT_CAPABILITIES``
@@ -357,12 +359,41 @@ class GrantPolicy:
         )
 
     def granted(self, principal: Principal, capability: str, chain: set[str]) -> bool:
-        """A ``grant`` record gives ``capability`` on a record of ``chain``."""
+        """A ``grant`` record gives ``capability`` on a record of ``chain``: its listed
+        capabilities and those of its role (the presets, or the project's ``roles``)."""
+        roles = None
         for grant in self.index.grants_for(principal.id):
-            caps = expand(grant.body.get("capabilities") or ())
-            if capability in caps and grant.body.get("scope_id") in chain:
+            if grant.body.get("scope_id") not in chain:
+                continue
+            caps = set(expand(grant.body.get("capabilities") or ()))
+            role_name = grant.body.get("role")
+            if role_name:
+                if roles is None:
+                    roles = self._roles(chain)
+                role = roles.get(str(role_name))
+                if role is not None:
+                    caps |= role.capabilities
+            if capability in caps:
                 return True
         return False
+
+    def _roles(self, chain: set[str]) -> dict[str, Role]:
+        """The roles of the project in ``chain``: the presets and its ``roles`` section."""
+        from tik_manager5.core.settings import FIELD_PREFIX
+        from tik_manager5.engine.roles import role_definitions  # roles imports this module
+
+        project_roles: dict[str, Any] = {}
+        for record_id in chain:
+            record = self.index.find(record_id)
+            if record is None or record.kind != "project":
+                continue
+            prefix = f"{FIELD_PREFIX}roles."
+            for field in self.index.annotated_fields(record_id, prefix):
+                value = self.index.value(record_id, field)
+                if value is not None:
+                    project_roles[field[len(prefix) :]] = value
+            break
+        return role_definitions(project_roles)
 
     def assigned(self, principal: Principal, capability: str, chain: set[str]) -> bool:
         """A live assignment to a task in ``chain`` derives ``capability``."""

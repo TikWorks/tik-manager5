@@ -1,8 +1,10 @@
 import pytest
 
 from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.settings import field_for
 from tik_manager5.engine import AllowAllPolicy, GrantPolicy, Principal, authorize
 from tik_manager5.engine.auth import capability_for
+from tik_manager5.engine.grants import Grants, Rights
 
 from .conftest import FakeSceneHandler
 
@@ -151,3 +153,27 @@ def test_engine_enforces_grant_policy(tree, make_engine):
         vendor.children(tree["project"].id)
     with pytest.raises(PermissionDenied):
         vendor.open_work_version(v.id)
+
+
+def test_a_role_grant_gives_its_role(tree):
+    admin, project = tree["admin"], tree["project"]
+    policy = GrantPolicy(admin.store)
+    Grants(engine=admin).set_role(ARTIST.id, "lead")
+    assert policy.allows(ARTIST, "create_structure", tree["w20"].id)
+    assert not policy.allows(ARTIST, "delete_nonempty", tree["w20"].id)
+    # The project's roles section changes a preset for its grants.
+    lead = {"label": "Lead", "capabilities": ["create_structure", "promote"]}
+    admin.annotate(project.id, field_for("roles", "lead"), lead)
+    assert policy.allows(ARTIST, "promote", tree["w20"].id)
+    Grants(engine=admin).set_role(ARTIST.id, None)
+    assert not policy.allows(ARTIST, "create_structure", tree["w20"].id)
+
+
+def test_a_personal_project_keeps_its_own_roles(tree):
+    admin, project = tree["admin"], tree["project"]
+    Grants(engine=admin).set_role(ARTIST.id, "artist")
+    rights = Rights(None, admin)
+    assert "create_structure" not in rights.capabilities(ARTIST, tree["w20"].id)
+    artist = {"label": "Artist", "capabilities": ["create_structure"]}
+    admin.annotate(project.id, field_for("roles", "artist"), artist)
+    assert "create_structure" in rights.capabilities(ARTIST, tree["w20"].id)

@@ -152,10 +152,13 @@ class Rights:
         return _annotated(self.engine, project_id, section)
 
     def roles(self) -> dict[str, Role]:
+        """Every role: the studio's for a studio project (an artist can write the project
+        store, so it cannot redefine its own role), else the project's."""
         if self.roles_override is not None:
             return self.roles_override
-        studio_roles = self.studio.values("roles") if self.studio is not None else {}
-        return role_definitions(studio_roles, self._project_values("roles"))
+        if self.studio is not None:
+            return role_definitions(self.studio.values("roles"))
+        return role_definitions(self._project_values("roles"))
 
     def access(self) -> dict[str, Any]:
         """``newcomer_role`` and ``member_role``: the studio's for a studio project (an

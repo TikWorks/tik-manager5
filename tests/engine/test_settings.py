@@ -282,6 +282,25 @@ def test_resolve_without_a_project(studio_dir):
     ]
 
 
+def test_a_personal_projects_roles_resolve_from_the_project_only(
+    studio_dir, engine, shot, monkeypatch
+):
+    """A project the studio did not accept reads its own roles (``Rights.roles``), so the
+    studio's are listed as ignored."""
+    from tik_manager5.engine import access
+
+    studio = engine.studio()
+    studio.max_age = 0
+    studio.set("roles", "supervisor", {"label": "Sup", "capabilities": ["promote"]})
+    engine.set_setting("roles", "lead", {"label": "Lead", "capabilities": ["review"]})
+    monkeypatch.setattr(access, "studio_applies", lambda _engine: False)
+    roles = engine.settings()
+    assert roles.item("roles", "lead").source == "project"
+    assert roles.item("roles", "lead").ignored == ()
+    sup = roles.item("roles", "supervisor")
+    assert (sup.source, sup.value, sup.ignored) == ("default", None, ("studio",))
+
+
 def test_engine_without_studio(backend, tmp_path, studio_dir):
     store = MemoryStore(actor_for(ARDA, "ws"), backend)
     engine = Engine(store, tmp_path, ARDA, studio=None)
