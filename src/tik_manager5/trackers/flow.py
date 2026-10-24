@@ -41,6 +41,7 @@ mid-session is renewed once.
 
 from __future__ import annotations
 
+import http.client
 import json
 import mimetypes
 import urllib.error
@@ -151,7 +152,7 @@ class FlowTracker:
                 raw = exc.read()
             except OSError:
                 raw = b""
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             reason = getattr(exc, "reason", exc)
             raise TrackerUnavailable(
                 f"Could not reach Flow at {self.url}: {reason}. Check the address and that "
@@ -748,7 +749,7 @@ def _web_call(url: str, method: str, path: str, body: Any, opener: Opener | None
             status, raw = getattr(response, "status", 200), response.read()
     except urllib.error.HTTPError as exc:
         status, raw = exc.code, b""
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise TrackerUnavailable(
             f"Could not reach Flow at {url}: {getattr(exc, 'reason', exc)}"
         ) from None

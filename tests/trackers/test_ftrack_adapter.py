@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import http.server
+import socket
 import threading
 
 import pytest
@@ -180,3 +182,34 @@ def test_post_publish_makes_a_version_a_note_and_sets_the_status(ftrack):
         "Omitted",
     ]
     assert port.resolve_status("pending review") == "Pending Review"
+
+
+class _Stalled:
+    """A response that was accepted but whose body never arrives (or is cut off)."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [socket.timeout("timed out"), http.client.IncompleteRead(b"")], ids=repr
+)
+def test_a_stalled_answer_is_unavailable(error):
+    # On Python 3.9 socket.timeout is not a TimeoutError, and urllib does not wrap errors
+    # from reading the body: both must still come out as TrackerUnavailable.
+    port = FtrackTracker(
+        "http://ftrack.test",
+        Credentials(FTRACK_USER, token=FTRACK_KEY),
+        opener=lambda r, **kw: _Stalled(error),
+    )
+    with pytest.raises(TrackerUnavailable, match="Could not reach ftrack"):
+        port.projects()

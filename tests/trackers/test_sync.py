@@ -295,6 +295,53 @@ def test_a_record_linked_to_something_else_is_not_reused(linked, logged_in):
     assert [f.record_id for f in elsewhere] == [hero.id]
 
 
+def test_two_colliding_names_adopt_the_hand_made_record_once(linked, logged_in):
+    project = linked.index.records("project")[0]
+    assets = linked.create_subproject(project.id, "Assets", "asset")
+    character = linked.create_subproject(assets.id, "Character", "asset")
+    hero = linked.create_task(character.id, "Hero", ["Modeling"])
+    first = logged_in.find("Hero")
+    second = {**first, "id": "11111111-2222-4333-8444-555555555555", "name": "hero"}
+    logged_in.data["assets"].append(second)
+    plan = make_sync(linked).plan()
+    (adopted,) = [c.tracker_id for c in plan.changes if c.record_id == hero.id]
+    (duplicate,) = [f for f in plan.findings if f.code == "duplicate"]
+    assert {adopted, duplicate.tracker_id} == {first["id"], second["id"]}
+    make_sync(linked).apply(plan)
+    assert record_link(linked.index, linked.get(hero.id), "kitsu").id == adopted
+    # The adopted entity keeps its link; only the other one is reported from now on.
+    again = make_sync(linked).plan()
+    elsewhere = [f.tracker_id for f in again.findings if f.code == "linked_elsewhere"]
+    assert elsewhere == [duplicate.tracker_id]
+
+
+def test_a_move_on_kitsu_matched_in_tm5_is_in_sync(linked, logged_in):
+    sync(linked)
+    shot = logged_in.find("SH0010")
+    with logged_in.lock:
+        shot["parent_id"] = logged_in.find("SQ020", "sequences")["id"]
+    logged_in.changed()
+    moved = [f.path for f in make_sync(linked).plan().findings if f.code == "moved"]
+    assert moved == ["Shots/SQ010/SH0010"]
+    linked.move(find(linked, "Shots/SQ010/SH0010").id, find(linked, "Shots/SQ020").id)
+    assert [f for f in make_sync(linked).plan().findings if f.code == "moved"] == []
+
+
+def test_a_move_only_in_tm5_is_reported(linked, logged_in):
+    sync(linked)
+    sh20 = find(linked, "Shots/SQ010/SH0020")
+    linked.move(sh20.id, find(linked, "Shots/SQ020").id)
+    plan = make_sync(linked).plan()
+    assert [f.path for f in plan.findings if f.code == "moved"] == ["Shots/SQ020/SH0020"]
+    # A rename on Kitsu is checked against the siblings it has now, under SQ020.
+    logged_in.rename(logged_in.find("SH0020")["id"], "SH0030")
+    plan = make_sync(linked).plan()
+    taken = [f for f in plan.findings if f.code == "taken"]
+    assert [f.record_id for f in taken] == [sh20.id]
+    make_sync(linked).apply(plan)
+    assert linked.label(sh20.id) == "SH0020"
+
+
 def test_link_another_engine_sees_and_a_second_sync_from_there_changes_nothing(linked, root):
     sync(linked)
     other = Engine.open(root, ARDA, host="ws2")

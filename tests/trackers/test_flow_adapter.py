@@ -3,6 +3,9 @@ the publish (Version, Note, status), failures."""
 
 from __future__ import annotations
 
+import http.client
+import socket
+
 import pytest
 
 from tik_manager5.trackers import (
@@ -14,7 +17,7 @@ from tik_manager5.trackers import (
     open_tracker,
 )
 from tik_manager5.trackers.credentials import Credentials
-from tik_manager5.trackers.flow import FlowTracker
+from tik_manager5.trackers.flow import FlowTracker, web_login_poll
 
 from .fake_trackers import FLOW_LOGIN, FLOW_PASSWORD, FLOW_SCRIPT, FLOW_SCRIPT_KEY, FakeFlow
 
@@ -171,3 +174,34 @@ def test_an_expired_token_logs_in_again(flow):
     flow.tokens.clear()  # the site forgot every token
     assert port.project(flow.project_id).name == "Sintel Shorts"
     assert flow.requests.count(("POST", "/api/v1/auth/access_token")) == 2
+
+
+class _Stalled:
+    """A response that was accepted but whose body never arrives (or is cut off)."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [socket.timeout("timed out"), http.client.IncompleteRead(b"")], ids=repr
+)
+def test_a_stalled_answer_is_unavailable(error):
+    # On Python 3.9 socket.timeout is not a TimeoutError, and urllib does not wrap errors
+    # from reading the body: both must still come out as TrackerUnavailable.
+    def opener(request, **kw):
+        return _Stalled(error)
+
+    with pytest.raises(TrackerUnavailable, match="Could not reach Flow"):
+        FlowTracker("http://flow.test", SCRIPT, opener=opener).projects()
+    with pytest.raises(TrackerUnavailable, match="Could not reach Flow"):
+        web_login_poll("http://flow.test", "r1", opener=opener)

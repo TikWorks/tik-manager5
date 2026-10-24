@@ -34,6 +34,7 @@ the message), with or without an HTTP error status.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -148,7 +149,7 @@ class FtrackTracker:
                 raise TrackerError(
                     f"{self.url} has no ftrack API; is it an ftrack address?"
                 ) from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             reason = getattr(exc, "reason", exc)
             raise TrackerUnavailable(
                 f"Could not reach ftrack at {self.url}: {reason}. Check the address and that "
@@ -502,7 +503,7 @@ class FtrackTracker:
                 response.read()
         except urllib.error.HTTPError as exc:
             raise TrackerError(f"ftrack's storage refused {filename} (HTTP {exc.code})") from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             reason = getattr(exc, "reason", exc)
             raise TrackerUnavailable(f"Could not upload {filename} to ftrack: {reason}") from None
         self._call(

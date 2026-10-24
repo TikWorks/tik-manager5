@@ -499,13 +499,16 @@ class Sync:
                     )
                 )
                 return None
-            if parent is not None and parent.record_id and record.parent_id != parent.record_id:
+            # The logical parent (TM5-171): a record moved with ``Engine.move`` to match the
+            # tracker is in sync, and one moved only in TM5 is out of sync.
+            parent_here = index.parent_of(record.id)
+            if parent is not None and parent.record_id and parent_here != parent.record_id:
                 self._plan.findings.append(
                     Finding(
                         "moved",
                         path,
-                        f"Moved on {label} (now under {parent.path or 'the project'}); TM5 keeps "
-                        "it where it is.",
+                        f"Under {parent.path or 'the project'} on {label}, elsewhere in TM5; "
+                        "TM5 keeps it where it is.",
                         tracker_id,
                         record.id,
                     )
@@ -518,6 +521,18 @@ class Sync:
         path = f"{parent.path}/{name}" if parent.path else name
         group = "category" if kind == "category" else "subproject|task"
         planned = self._planned_names.setdefault((parent.ref, group), set())
+        if naming.collision_key(name) in planned:
+            # Checked before adopting a sibling too: a second entry with a colliding name
+            # would otherwise plan a second link onto the record the first one adopted.
+            self._plan.findings.append(
+                Finding(
+                    "duplicate",
+                    path,
+                    f"{label} has two entries named {name!r} here; only the first was synced.",
+                    tracker_id,
+                )
+            )
+            return None
         if parent.record_id is not None:
             for sibling in index.children(parent.record_id, kind):
                 if naming.collision_key(index.label(sibling.id)) != naming.collision_key(name):
@@ -573,16 +588,6 @@ class Sync:
                         )
                     )
                     return None
-        if naming.collision_key(name) in planned:
-            self._plan.findings.append(
-                Finding(
-                    "duplicate",
-                    path,
-                    f"{label} has two entries named {name!r} here; only the first was synced.",
-                    tracker_id,
-                )
-            )
-            return None
         planned.add(naming.collision_key(name))
         extra = ""
         if metadata:
@@ -643,7 +648,7 @@ class Sync:
             current = index.label(record.id)
             if naming.collision_key(current) != naming.collision_key(name) or current != name:
                 clash = None
-                for sibling in index.children(record.parent_id, record.kind):
+                for sibling in index.children(index.parent_of(record.id), record.kind):
                     if sibling.id != record.id and naming.collision_key(
                         index.label(sibling.id)
                     ) == naming.collision_key(name):

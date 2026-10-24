@@ -35,6 +35,7 @@ remembered. A login with a password is renewed once the same way.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -169,7 +170,7 @@ class KitsuTracker:
                     f"Kitsu at {self.url} failed ({exc.code}: {detail}); try again later"
                 ) from None
             raise _Refused(f"Kitsu refused {method} {path} ({exc.code}: {detail})") from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             reason = getattr(exc, "reason", exc)
             raise TrackerUnavailable(
                 f"Could not reach Kitsu at {self.url}: {reason}. Check the address and that "
