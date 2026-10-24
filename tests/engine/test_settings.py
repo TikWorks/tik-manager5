@@ -197,7 +197,6 @@ def test_a_project_inherits_the_studio_and_overrides_it(studio_dir, engine, shot
     codec = resolved.item("preview", "codec")
     assert (codec.value, codec.source) == ("prores", "project")
     assert codec.scopes == {"project": "prores", "studio": "h264"}
-    assert codec.inherited_for("project") == ("h264", "studio")
     crf = resolved.item("preview", "crf_value")
     assert (crf.value, crf.source) == (18, "studio")
     where = resolved.where["studio"]

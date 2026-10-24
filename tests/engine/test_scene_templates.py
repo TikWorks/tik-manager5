@@ -46,7 +46,7 @@ def test_templates_come_from_project_studio_and_user_in_that_order(engine, shot,
         ("user:light_rig.hip", "houdini", ""),  # one label, another DCC: no clash
     ]
     assert found[0].description == "The show's rig"
-    maya = list_templates(engine.project_root, studio, dcc="maya", include_shadowed=False)
+    maya = [t for t in list_templates(engine.project_root, studio, dcc="maya") if not t.shadowed_by]
     assert [t.label for t in maya] == ["light_rig", "turntable"]
     assert len(list_templates(engine.project_root, studio, dcc="standalone")) == 5
     anim = list_templates(engine.project_root, studio, category_label="Animation")

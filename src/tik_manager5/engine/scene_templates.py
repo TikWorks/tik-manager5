@@ -171,7 +171,6 @@ def list_templates(
     *,
     dcc: str | None = None,
     category_label: str | None = None,
-    include_shadowed: bool = True,
 ) -> list[SceneTemplate]:
     """Every scene template, the winning ones first in scope order; ``dcc`` keeps only that
     DCC's (``standalone`` keeps them all, as TM4 did), ``category_label`` drops templates
@@ -189,8 +188,6 @@ def list_templates(
     if dcc and dcc != STANDALONE:
         found = [t for t in found if t.dcc == dcc]
     found = [t for t in found if t.suits(category_label)]
-    if not include_shadowed:
-        found = [t for t in found if not t.shadowed_by]
     return found
 
 

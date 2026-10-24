@@ -743,8 +743,7 @@ def _annotated(engine: Engine, target_id: str, section: str) -> dict[str, Any]:
 class SettingItem:
     """One key: its value and where it comes from (``user``, ``project``, ``studio`` or
     ``default``), and what each scope sets (``scopes``; a scope that does not set it is
-    left out). ``inherited`` is what the nearest scope would see without its own value.
-    ``ignored``: scopes listed in ``scopes`` that do not apply here, so they give neither
+    left out). ``ignored``: scopes listed in ``scopes`` that do not apply here, so they give neither
     ``value`` nor ``source``."""
 
     section: str
@@ -756,14 +755,6 @@ class SettingItem:
     type: str = ""
     conflicted: tuple[str, ...] = ()
     ignored: tuple[str, ...] = ()
-
-    def inherited_for(self, scope: str) -> tuple[Any, str]:
-        """What ``scope`` sees from the scopes past it, and from where."""
-        order = list(st.SCOPES)
-        for later in order[order.index(scope) + 1 :]:
-            if later in self.scopes:
-                return self.scopes[later], later
-        return self.default, "default"
 
     def to_dict(self) -> dict[str, Any]:
         out = {

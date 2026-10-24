@@ -9,6 +9,7 @@ import pytest
 from tik_manager5.core.errors import IncrementVersionRequired, PermissionDenied
 from tik_manager5.core.ids import new_id
 from tik_manager5.engine import Principal
+from tik_manager5.engine.errors import Omitted, StructureLocked
 from tik_manager5.sidecar import errors as codes
 from tik_manager5.sidecar.api import REGISTRY, Dispatcher, Method, SidecarApi
 from tik_manager5.sidecar.errors import InvalidParams, MethodNotFound, UnknownHandle, error_for
@@ -393,6 +394,14 @@ def test_permission_and_increment_version_are_distinguishable():
     assert frozen["code"] == codes.INCREMENT_VERSION_REQUIRED
     assert denied["code"] != frozen["code"]
     assert frozen["data"] == {"type": "IncrementVersionRequired", "reason": "frozen by a publish"}
+
+
+def test_omitted_and_structure_locked_carry_their_record_and_tracker():
+    omitted = error_for(Omitted("revive it first", "rec123"))
+    locked = error_for(StructureLocked("managed by Kitsu", "kitsu"))
+    assert omitted["code"] == locked["code"] == codes.PERMISSION_DENIED
+    assert omitted["data"] == {"type": "Omitted", "record_id": "rec123"}
+    assert locked["data"] == {"type": "StructureLocked", "tracker": "kitsu"}
 
 
 def test_internal_errors_do_not_leak(api, caplog):

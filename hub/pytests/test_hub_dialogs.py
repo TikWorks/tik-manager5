@@ -218,3 +218,10 @@ def test_new_task_ticks_the_shot_categories_for_a_capitalised_shot_type():
     defined = {"Layout": {"type": "shot"}, "Model": {"type": "asset"}}
     assert _presets(" Sequence ", defined)[1] == ["Layout"]
     assert _presets("Asset", defined)[1] == ["Model"]
+    mixed = {
+        "Groom": {"type": "asset"},
+        "Edit": {"type": ""},
+        "Old": {"type": "shot", "archived": True},
+        "Comp": {"type": "shot"},
+    }
+    assert _presets("shot", mixed) == (["Edit", "Comp", "Groom"], ["Edit", "Comp"])

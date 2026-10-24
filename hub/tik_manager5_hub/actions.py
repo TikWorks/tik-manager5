@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.core.settings import category_names
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
@@ -274,13 +275,8 @@ def _presets(
                 "Comp",
             ]
         return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
-    live = [
-        (name, (value or {}).get("type", ""))
-        for name, value in categories.items()
-        if isinstance(value, dict) and not value.get("archived")
-    ]
-    ticked = [name for name, t in live if t in (kind, "")]
-    rest = [name for name, t in live if t not in (kind, "")]
+    ticked = category_names(categories, kind=kind)
+    rest = [name for name in category_names(categories) if name not in ticked]
     return [*ticked, *rest], ticked
 
 

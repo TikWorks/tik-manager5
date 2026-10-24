@@ -634,7 +634,8 @@ else, and any task, needs `review`. Reviving something not omitted is -32602.
 
 With the project or studio setting `publish.omitted_closes`, the engine refuses new works,
 work versions and publishes under an omitted task or work, or on an omitted publish:
-`PermissionDenied` (-32001, `data.type` `Omitted`) with a sentence such as "The task anim
+`PermissionDenied` (-32001, `data.type` `Omitted`, `data.record_id` the omitted task,
+work or publish, so a client can offer Revive) with a sentence such as "The task anim
 was omitted by arda on 2026-10-15 (cut): revive it to save new work versions." Without
 it, omitting only marks and hides.
 
@@ -943,7 +944,8 @@ owns the structure: `create.subproject` and `create.task` anywhere in the projec
 `create.category`, `structure.rename`, `structure.delete`, `structure.restore`,
 `subproject.set_type` and the tracker's metadata keys (`metadata.set`, e.g.
 `start_frame`) on a record linked to that tracker, fail with `PermissionDenied`
-(-32001, `data.type` `StructureLocked`) and a message saying where to make the change,
+(-32001, `data.type` `StructureLocked`, `data.tracker` the tracker, e.g. `kitsu`) and a
+message saying where to make the change,
 e.g. "Shots/SQ010 is managed by Kitsu: add tasks there, then sync with Kitsu."
 Records made here (not linked) stay free. Only the tracker sync (and Hide/Restore from
 `tracker.resolve_finding`) writes there, as the service person `tik-tracker-sync`.
