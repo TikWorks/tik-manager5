@@ -270,3 +270,30 @@ def test_packages_whose_links_were_removed_are_protected_again(engine, shot, mon
     assert engine.publishing.refresh_stable_paths(v1.parent_id) == []
     assert roots == [str(package(v1))]
     assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))
+
+
+@pytest.mark.parametrize("path", ["unwanted", "pointing_at_nothing"])
+def test_a_removal_that_fails_partway_protects_the_package_again(engine, shot, monkeypatch, path):
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    v1 = _publish(engine, shot, "v001")
+    engine.promote_publish_version(v1.id)
+    if _stable(engine, v1.parent_id, "promoted")["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+
+    def held_open(folder):
+        # Windows: the first link is made writable (and with it the package's file),
+        # then a file held open (a Maya reference) stops the removal.
+        first = next(
+            p for p in sorted(folder.rglob("*")) if p.is_file() and p.name != "stable.json"
+        )
+        unprotect(first)
+        raise PermissionError(f"{first} is held open")
+
+    monkeypatch.setattr(sp, "remove_tree", held_open)
+    if path == "unwanted":
+        engine.set_setting("publish", "stable_paths", "live")
+    else:
+        monkeypatch.setattr(engine.publishing, "_pointed", lambda pointer, publish_id: None)
+    problems = engine.publishing.refresh_stable_paths(v1.parent_id)
+    assert any("PROMOTED" in problem for problem in problems)
+    assert writable_files(engine.publishing.package_dir(v1)) == []

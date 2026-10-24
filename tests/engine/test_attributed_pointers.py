@@ -81,6 +81,22 @@ def test_lost_pointers_are_rebuilt_from_annotations(engine, versions):
     assert engine.store.read_pointer(live_pointer(publish)).value == p4.id
 
 
+@pytest.mark.parametrize("move", ["set_live_publish_version", "promote_publish_version"])
+def test_the_floor_covers_versions_other_machines_published(engine, make_engine, shot, move):
+    wv = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+    p1, _p2 = (engine.publish(wv.id, _extract({"m": ("a.abc", b"%d" % n)}), "m") for n in (1, 2))
+    publish = p1.parent_id
+    other = make_engine(ANIL)
+    other.refresh()
+    engine.publish(wv.id, _extract({"m": ("a.abc", b"3")}), "m")  # other has not seen v3
+    getattr(other, move)(p1.id)
+    field = "live_set" if move == "set_live_publish_version" else "promoted"
+    assert other.index.current(publish, field).body["value"]["latest_number"] == 3
+    if field == "live_set":
+        assert other.publishing.expected_pointers(publish)["live"] == p1.id
+        assert other.publishing.repair_pointers(publish, dry_run=True) == []
+
+
 def test_promote_needs_supervisor_not_lead(engine, make_engine, versions):
     assert lowest_role_with("promote", PRESETS).name == "supervisor"
     assert "promote" not in PRESETS["lead"].capabilities

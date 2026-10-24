@@ -211,6 +211,47 @@ def test_an_unsent_publish_version_is_never_expected_live(world):
     assert arda.store.read_pointer(live_pointer(first.parent_id)).value == second.id
 
 
+def test_a_version_sent_after_a_set_live_moves_live_on(world):
+    arda, version = world["arda"], world["version"]
+    v1, _v2 = (
+        arda.publish(version.id, _extract({"model": ("model.abc", b"%d" % n)}), "model")
+        for n in (1, 2)
+    )
+    _cache_publishes(arda)
+    v3 = arda.publish(version.id, _extract({"model": ("model.abc", b"3")}), "model")
+    assert v3.body["storage"] == "local"
+    publish = v1.parent_id
+    arda.set_live_publish_version(v1.id)
+    assert arda.index.current(publish, "live_set").body["value"]["latest_number"] == 2
+    (result,) = arda.send([v3.id])
+    assert result.ok, result.message
+    assert arda.store.read_pointer(live_pointer(publish)).value == v3.id
+    assert arda.publishing.expected_pointers(publish)["live"] == v3.id
+    assert arda.repair_pointers(dry_run=True) == []
+    # Sent before a Set Live, it is covered by the floor: the rollback stays.
+    arda.set_live_publish_version(v1.id)
+    assert arda.index.current(publish, "live_set").body["value"]["latest_number"] == 3
+    assert arda.publishing.expected_pointers(publish)["live"] == v1.id
+    assert arda.repair_pointers(dry_run=True) == []
+
+
+def test_an_unsent_publish_version_takes_no_new_thumbnail_until_sent(world, tmp_path):
+    arda, version = world["arda"], world["version"]
+    _cache_publishes(arda)
+    record = arda.publish(version.id, _extract({"model": ("model.abc", b"one")}), "model")
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"\x89PNG fake")
+    package = arda.publishing.package_dir(record)
+    with pytest.raises(ValueError, match="send it to the studio first"):
+        arda.replace_thumbnail(record.id, image, "file")
+    assert not package.exists()
+    assert arda.index.value(record.id, "thumbnail") is None
+    (result,) = arda.send([record.id])
+    assert result.ok and result.outcome == "sent", result.message
+    annotation = arda.replace_thumbnail(record.id, image, "file")
+    assert (world["root"] / annotation.body["value"]["path"]).parent == package
+
+
 def test_a_cached_package_is_never_sent_over_a_different_one(world):
     arda, version = world["arda"], world["version"]
     _cache_publishes(arda)

@@ -897,15 +897,21 @@ class Publishing:
         reason: str,
     ) -> None:
         publish_id = record.parent_id or ""
+        self.ctx.index.refresh()  # the floor covers what other machines committed
         current = self.ctx.store.read_pointer(pointer(publish_id))
         if current is not None and current.value == record.id:
             return
-        numbers = [int(r.body["number"]) for r in self.ctx.index.publish_versions(publish_id)]
+        numbers = [
+            int(r.body["number"])
+            for r in self.ctx.index.publish_versions(publish_id)
+            if not self.unsent(r)
+        ]
         value = {
             "publish_version_id": record.id,
             "number": int(record.body["number"]),
-            # Publish versions numbered above this were published after it (numbers are
-            # claimed in order), so a rebuilt live pointer moves on to them.
+            # Publish versions numbered above this reached the studio after it (numbers
+            # are claimed in order; a cached one not yet sent moves live on when it is,
+            # as send does), so a rebuilt live pointer moves on to them.
             "latest_number": max(numbers, default=0),
             "reason": str(reason or ""),
         }
@@ -1016,18 +1022,25 @@ class Publishing:
             publish = self.ctx.get(publish_id, "publish")
         except Exception as exc:
             return [f"stable paths: {exc}"]
-        # Publish versions whose hard links this call removes (None: one it cannot name).
+        # Publish versions whose hard links this call removes or tries to (None: one it
+        # cannot name).
         unlinked: set[str | None] = set()
 
         def removing(current: dict[str, Any] | None) -> None:
             unlinked.add(str((current or {}).get("publish_version_id") or "") or None)
 
+        def remove(branch: str, current: dict[str, Any] | None) -> None:
+            # Recorded before the removal: one that fails partway (a file held open) has
+            # already made some links writable.
+            if (folder / sp.BRANCH_FOLDERS[branch] / sp.STABLE_FILE).is_file():
+                removing(current)
+            sp.remove_stable_folder(folder, branch)
+
         for branch, pointer in (("live", live_pointer), ("promoted", promoted_pointer)):
             try:
                 current = sp.read_stable(folder, branch)
                 if branch not in wanted:
-                    if sp.remove_stable_folder(folder, branch):
-                        removing(current)
+                    remove(branch, current)
                     continue
                 record = self._pointed(pointer(publish_id), publish_id)
                 if record is None and branch == "live":  # as resolve: the highest one
@@ -1036,8 +1049,7 @@ class Publishing:
                     ]
                     record = max(found, key=lambda r: int(r.body["number"]), default=None)
                 if record is None:
-                    if sp.remove_stable_folder(folder, branch):
-                        removing(current)
+                    remove(branch, current)
                     continue
                 if current and current.get("publish_version_id") == record.id:
                     continue

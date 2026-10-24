@@ -143,6 +143,13 @@ def replace_thumbnail(engine, version_id: str, source_path: str | os.PathLike[st
     engine.authorize(action, version_id)
     if isinstance(engine.index.value(version_id, "purged"), dict):
         raise ValueError("its files were purged from disk; it takes no new thumbnail")
+    if record.kind == "publish_version" and engine.publishing.unsent(record):
+        # Its package is only in this machine's cache: an image written at the studio
+        # would make the package folder there, and the send would then refuse it.
+        raise ValueError(
+            "this publish version is only on this machine; "
+            "send it to the studio first, then replace its thumbnail"
+        )
     path = Path(source_path)
     ext = path.suffix.lower()
     if ext not in IMAGE_EXTENSIONS:

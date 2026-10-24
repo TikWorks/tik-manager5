@@ -827,7 +827,8 @@ publish, `{publish_version_id, number, latest_number, reason}` (who, from which 
 latest change wins, conflicts shown), and only then move the pointer. A pointer a sync
 folder lost or reverted is rebuilt from them (`tik verify --repair-pointers`): `promoted`
 from the latest `promoted`; `live` from the latest `live_set`, moved on to a publish version
-numbered above its `latest_number` (published after it), as `publish.auto_live` would have.
+numbered above its `latest_number` (published or sent after it: cached publish versions not
+yet sent are left out of it), as `publish.auto_live` would have.
 A pointer with no annotation behind it (an import, an older project) is left as it is.
 Promote and Set Live need `promote` (Supervisor and up).
 
