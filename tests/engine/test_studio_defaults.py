@@ -123,3 +123,39 @@ def test_tik_defaults_sets_and_shows_the_default_studio(tmp_path, capsys):
     assert shown["studio_from"] == "this installation's defaults"
     assert main(["defaults", "show"]) == 0
     assert "from this installation's defaults" in capsys.readouterr().out
+
+
+def test_a_studio_looks_for_its_store_only_when_it_reads_again(tmp_path_factory, monkeypatch):
+    """Inside ``max_age`` a read reuses the last answer to "is there a store" as it reuses
+    the data; a write, ``expire`` or no store yet makes the next read look again."""
+    folder = tmp_path_factory.mktemp("studio")
+    Studio.init(folder, "Studio", ARDA)
+    studio = Studio(folder, ARDA, max_age=60)
+    studio.values("projects")  # warm
+    looked = []
+    real = Studio.exists.fget
+
+    def exists(self):
+        looked.append(self.folder)
+        return real(self)
+
+    monkeypatch.setattr(Studio, "exists", property(exists))
+    for _ in range(5):
+        studio.values("projects")
+        studio.conflicted("projects", "bookmarks")
+    assert looked == []
+    # Another instance (another tool in this process) writes: seen at once, store looked for.
+    Studio(folder, ARDA, max_age=60).set("viewers", "usd_viewer", "usdview")
+    looked.clear()
+    assert studio.values("viewers") == {"usd_viewer": "usdview"}
+    studio.values("viewers")
+    assert len(looked) == 1
+    studio.expire()
+    studio.values("viewers")
+    assert len(looked) == 2
+    # No store yet is never remembered: one made later is seen on the next read.
+    empty = tmp_path_factory.mktemp("empty")
+    waiting = Studio(empty, ARDA, max_age=60)
+    assert waiting.values("viewers") == {}
+    Studio.init(empty, "Later", ARDA)
+    assert waiting.name == "Later"

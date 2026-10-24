@@ -213,12 +213,14 @@ def plan(
     older_than_days: float | None = None,
     *,
     now: datetime | None = None,
+    only: set[str] | None = None,
 ) -> list[PurgeItem]:
     """What a purge would remove: each record deleted on its own (nothing above it
     deleted, not purged yet), deleted more than ``older_than_days`` ago, under
     ``under_id`` when given, with the files of every work version and publish version
     under it. Oldest delete first. Needs ``configure`` on the project; reads no file
-    but a ``stat`` for sizes the records do not hold."""
+    but a ``stat`` for sizes the records do not hold. ``only`` limits the plan to these
+    record ids (used by ``purge``)."""
     index = engine.index
     index.refresh()
     projects = index.records("project")
@@ -229,6 +231,8 @@ def plan(
     items: list[PurgeItem] = []
     for kind in PURGE_KINDS:
         for record in index.records(kind):
+            if only is not None and record.id not in only:
+                continue
             info = deleted_info(index, record.id)
             if info is None:
                 continue
@@ -271,21 +275,18 @@ def _parse(stamp: str) -> datetime:
         return datetime.max.replace(tzinfo=timezone.utc)
 
 
-def _inside(root: Path, path: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-    except ValueError:
-        return False
-    return True
+def _strictly_inside(root_resolved: Path, path: Path) -> bool:
+    """``path`` resolves to somewhere under ``root_resolved`` (already resolved), not to it."""
+    resolved = path.resolve()
+    return resolved != root_resolved and resolved.is_relative_to(root_resolved)
 
 
-def _remove(engine, entry: PurgeFile) -> tuple[PurgeFile | None, int]:
+def _remove(engine, entry: PurgeFile, root_resolved: Path) -> tuple[PurgeFile | None, int]:
     """Remove one file or folder; returns what was removed (with its hash) and its size."""
     from tik_manager5.engine.publishing import hash_file
 
-    root = engine.project_root
     target = engine.ctx.abs_path(entry.path)
-    if not _inside(root, target) or target.resolve() == root.resolve():
+    if not _strictly_inside(root_resolved, target):
         raise ValueError(f"refusing to purge {entry.path!r}: it is not inside the project")
     if target.is_dir() and not target.is_symlink():
         size = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
@@ -302,9 +303,9 @@ def _remove(engine, entry: PurgeFile) -> tuple[PurgeFile | None, int]:
     return PurgeFile(entry.path, size, sha), size or 0
 
 
-def _prune_empty(root: Path, start: Path) -> None:
+def _prune_empty(root_resolved: Path, start: Path) -> None:
     current = start
-    while _inside(root, current) and current.resolve() != root.resolve():
+    while _strictly_inside(root_resolved, current):
         try:
             current.rmdir()  # only when empty
         except OSError:
@@ -328,7 +329,8 @@ def purge(
     which nothing went gets none and stays restorable; so does the top record when no
     version under it was purged."""
     wanted = set(record_ids)
-    items = [i for i in plan(engine, None, older_than_days, now=now) if i.record_id in wanted]
+    items = plan(engine, None, older_than_days, now=now, only=wanted)
+    root_resolved = engine.project_root.resolve()
     result = PurgeResult()
     by = engine.principal.id
     index = engine.index
@@ -338,7 +340,7 @@ def purge(
             removed, missing, failed = [], [], []
             for entry in files:
                 try:
-                    done, size = _remove(engine, entry)
+                    done, size = _remove(engine, entry, root_resolved)
                 except (OSError, ValueError) as exc:
                     failed.append({"path": entry.path, "error": str(exc)})
                     continue
@@ -347,7 +349,7 @@ def purge(
                     continue
                 removed.append(done)
                 result.freed += size
-                _prune_empty(engine.project_root, engine.ctx.abs_path(entry.path).parent)
+                _prune_empty(root_resolved, engine.ctx.abs_path(entry.path).parent)
             result.removed.extend(removed)
             result.missing.extend(missing)
             result.failed.extend(failed)

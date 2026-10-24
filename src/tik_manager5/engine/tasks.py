@@ -57,14 +57,16 @@ def initials_of(name: str) -> str:
     return (words[0][:2] if words else "?").upper()
 
 
-def _live(index, task_id: str) -> list[Record]:
-    """The task's assignments that have not ended, oldest first."""
-    found = [
-        r
-        for r in index.records("assignment")
-        if (r.body.get("task_id") or r.parent_id) == task_id and not index.is_deleted(r.id)
-    ]
-    return sorted(found, key=lambda r: r.id)
+def _live_by_task(index, task_ids: Iterable[str]) -> dict[str, list[Record]]:
+    """Each task's assignments that have not ended, oldest first, from one read."""
+    found: dict[str, list[Record]] = {t: [] for t in task_ids}
+    for r in index.records("assignment"):
+        task_id = r.body.get("task_id") or r.parent_id
+        if task_id in found and not index.is_deleted(r.id):
+            found[task_id].append(r)
+    for rows in found.values():
+        rows.sort(key=lambda r: r.id)
+    return found
 
 
 def _tasks(engine: Engine, task_ids: Iterable[str]) -> list[str]:
@@ -86,9 +88,10 @@ def assign(engine: Engine, task_ids: Iterable[str], principal_ids: Iterable[str]
     people = list(dict.fromkeys(str(p) for p in principal_ids if p))
     if not people:
         raise ValueError("pick at least one person")
+    live = _live_by_task(engine.index, tasks)
     written = []
     for task_id in tasks:
-        on = {str(r.body.get("principal_id")) for r in _live(engine.index, task_id)}
+        on = {str(r.body.get("principal_id")) for r in live[task_id]}
         for principal_id in people:
             if principal_id not in on:
                 written.append(engine.create_assignment(task_id, principal_id))
@@ -103,9 +106,10 @@ def unassign(engine: Engine, task_ids: Iterable[str], principal_ids: Iterable[st
     people = {str(p) for p in principal_ids if p}
     if not people:
         raise ValueError("pick at least one person")
+    live = _live_by_task(engine.index, tasks)
     written = []
     for task_id in tasks:
-        ending = [r for r in _live(engine.index, task_id) if r.body.get("principal_id") in people]
+        ending = [r for r in live[task_id] if r.body.get("principal_id") in people]
         if ending:
             engine.projects._check_lock(engine.principal, task_id, "unassign people")
         for record in ending:

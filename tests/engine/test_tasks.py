@@ -111,3 +111,31 @@ def test_initials():
     assert initials_of("tom") == "TO"
     assert initials_of("") == "?"
     assert initials_of("arda-3060\\kutlu") == "KU"
+
+
+def test_assigning_many_tasks_reads_the_assignments_once(engine, shot, monkeypatch):
+    task = shot["task"]
+    others = [engine.create_task(shot["shot"].id, name, ["Comp"]) for name in ("comp", "fx")]
+    tasks = [task.id] + [t.id for t in others]
+    engine.assign([task.id], ["anil"])
+    engine.unassign([task.id], ["anil"])  # ended: not on the task any more
+    engine.assign([others[0].id], ["arda"])
+    reads = []
+    real_records = engine.index.records
+
+    def records(kind, *args, **kwargs):
+        if kind == "assignment":
+            reads.append(kind)
+        return real_records(kind, *args, **kwargs)
+
+    monkeypatch.setattr(engine.index, "records", records)
+    written = engine.assign(tasks, ["anil", "arda"])
+    assert len(reads) == 1
+    assert len(written) == 5  # arda was already on comp
+    ended = engine.unassign(tasks[:2], ["anil"])
+    assert len(reads) == 2 and len(ended) == 2
+    monkeypatch.undo()
+    on = assignees(engine)
+    assert [p["id"] for p in on[task.id]] == ["arda"]
+    assert [p["id"] for p in on[others[0].id]] == ["arda"]
+    assert [p["id"] for p in on[others[1].id]] == ["anil", "arda"]

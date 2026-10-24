@@ -177,10 +177,10 @@ def test_a_file_that_cannot_be_removed_still_records_what_went(
     scene, thumbnail = v1.body["scene_path"], v1.body["thumbnail"]
     real_remove = purge_module._remove
 
-    def remove(eng, entry):
+    def remove(eng, entry, *rest):
         if entry.path == thumbnail:  # open in a DCC, or locked on a file server
             raise PermissionError(f"in use: {entry.path}")
-        return real_remove(eng, entry)
+        return real_remove(eng, entry, *rest)
 
     monkeypatch.setattr(purge_module, "_remove", remove)
     result = purge(engine, [v1.id])
@@ -218,7 +218,7 @@ def test_a_version_of_which_nothing_went_stays_restorable(
     v2 = engine.new_work_version(shot["work"].id, handler)
     engine.delete(shot["task"].id)
 
-    def remove(eng, entry):  # every file open in a DCC on Windows
+    def remove(eng, entry, *rest):  # every file open in a DCC on Windows
         raise PermissionError(f"in use: {entry.path}")
 
     monkeypatch.setattr(purge_module, "_remove", remove)
@@ -234,6 +234,62 @@ def test_a_version_of_which_nothing_went_stays_restorable(
     engine.projects.restore_with_parents(engine.principal, shot["task"].id)
     engine.refresh()
     assert not engine.index.is_deleted(shot["task"].id)
+
+
+def test_purging_one_record_reads_only_its_own_files(engine, shot, handler, monkeypatch):
+    from tik_manager5.engine import purge as purge_module
+
+    mine = engine.new_work_version(shot["work"].id, handler)
+    other_work = engine.create_work(shot["category"].id, "other", "maya")
+    theirs = engine.new_work_version(other_work.id, handler)
+    engine.delete_work(shot["work"].id)
+    engine.delete_work(other_work.id)
+    expected = [i for i in plan(engine) if i.record_id == shot["work"].id]
+    seen = []
+    real_files = purge_module._version_files
+
+    def version_files(eng, version):
+        seen.append(version.id)
+        return real_files(eng, version)
+
+    monkeypatch.setattr(purge_module, "_version_files", version_files)
+    assert purge_module.plan(engine, only={shot["work"].id}) == expected
+    result = purge(engine, [shot["work"].id])
+    assert set(seen) == {mine.id}  # the other deleted work's files are never statted
+    assert result.purged == [shot["work"].id]
+    assert engine.project_root.joinpath(theirs.body["scene_path"]).is_file()
+    assert [i.record_id for i in plan(engine)] == [other_work.id]
+
+
+def test_purge_resolves_the_project_root_once_and_still_refuses_outside_paths(
+    engine, shot, handler, monkeypatch
+):
+    from pathlib import Path
+
+    from tik_manager5.engine import purge as purge_module
+    from tik_manager5.engine.purge import PurgeFile
+
+    engine.new_work_version(shot["work"].id, handler)
+    engine.new_work_version(shot["work"].id, handler)
+    engine.delete(shot["task"].id)
+    root = engine.project_root
+    resolved_root = []
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self == root:
+            resolved_root.append(self)
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    result = purge(engine, [shot["task"].id])
+    # Once for the purge, once more where pruning climbs up to the root: not per file.
+    assert len(result.removed) >= 4 and len(resolved_root) <= 2
+    monkeypatch.setattr(Path, "resolve", real_resolve)
+    root_resolved = root.resolve()
+    for rel in ("../outside.txt", "", "."):
+        with pytest.raises(ValueError, match="refusing to purge"):
+            purge_module._remove(engine, PurgeFile(rel, 1, None), root_resolved)
 
 
 def test_purge_needs_configure(make_engine, shot):

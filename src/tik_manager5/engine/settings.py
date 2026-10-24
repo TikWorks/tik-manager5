@@ -391,14 +391,17 @@ class Studio:
 
     def _fresh(self, force: bool = False) -> Engine | None:
         """The engine with its index caught up (at most every ``max_age`` seconds), or None
-        when the studio folder has no store yet."""
+        when the studio folder has no store yet. Whether the store exists follows the same
+        ``max_age`` window as its data; a missing store is looked for again on every read."""
         with self._lock:
-            if not self.exists:
-                return None
-            engine = self.engine()
             now = time.monotonic()
             writes = _WRITES.get(self._folder_key(), 0)
-            if force or writes != self._seen_writes or now - self._read_at > self.max_age:
+            stale = force or writes != self._seen_writes or now - self._read_at > self.max_age
+            found = self._read_at > 0 and self.max_age > 0  # at a refresh still fresh
+            if (stale or not found) and not self.exists:
+                return None
+            engine = self.engine()
+            if stale:
                 engine.refresh()
                 self._read_at = now
                 self._seen_writes = writes

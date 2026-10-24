@@ -111,11 +111,14 @@ def template_roots(project_root: Path | None, studio: Path | None) -> list[tuple
     return roots
 
 
-def _files(root: Path) -> Iterator[Path]:
+def _files(root: Path) -> Iterator[tuple[Path, frozenset[str]]]:
+    """Each file under ``root`` with its folder's entry names, lowercased (to look for a
+    sidecar without opening one that is not there)."""
     try:
         entries = sorted(os.scandir(root), key=lambda e: e.name.lower())
     except OSError:
         return
+    names = frozenset(e.name.lower() for e in entries)
     for entry in entries:
         if entry.name.startswith("."):
             continue
@@ -123,7 +126,7 @@ def _files(root: Path) -> Iterator[Path]:
         if entry.is_dir(follow_symlinks=False):
             yield from _files(path)
         elif entry.is_file():
-            yield path
+            yield path, names
 
 
 def _sidecar(path: Path) -> dict[str, Any]:
@@ -137,11 +140,11 @@ def _sidecar(path: Path) -> dict[str, Any]:
 
 def _scan(scope: str, root: Path) -> list[SceneTemplate]:
     out = []
-    for path in _files(root):
+    for path, names in _files(root):
         name = path.name
         if name in _SKIP_NAMES or name.lower().endswith(_SKIP_SUFFIXES) or not path.suffix:
             continue
-        info = _sidecar(path)
+        info = _sidecar(path) if (name + SIDECAR_SUFFIX).lower() in names else {}
         thumb = info.get("thumbnail")
         thumbnail = (path.parent / thumb) if isinstance(thumb, str) and thumb else None
         categories = info.get("categories")

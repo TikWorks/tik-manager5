@@ -9,6 +9,8 @@ Newest first; deleted and omitted versions are left out.
 
 from __future__ import annotations
 
+import errno
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -24,18 +26,43 @@ def _normalised(extensions: Iterable[str]) -> tuple[str, ...]:
     )
 
 
+# What every Python's Path.is_dir()/exists() read as "not there" rather than raise.
+_MISSING_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+_MISSING_WINERRORS = (21, 123, 1921)  # not ready, invalid name, cannot resolve
+
+
 def _resolve(path: Path, extensions: tuple[str, ...]) -> Path | None:
     """``path`` when it fits ``extensions``; for a folder, the first file inside that does."""
+    try:
+        found = path.stat()  # one stat answers both is_dir and exists
+    except OSError as exc:
+        if exc.errno not in _MISSING_ERRNOS and (
+            getattr(exc, "winerror", None) not in _MISSING_WINERRORS
+        ):
+            return _resolve_slow(path, extensions)  # as this Python's pathlib reads it
+        found = None
+    except ValueError:  # an unrepresentable path (a NUL in it), as is_dir/exists read it
+        found = None
+    if found is not None and stat.S_ISDIR(found.st_mode):
+        return _in_folder(path, extensions)
+    if extensions and path.suffix.lower() not in extensions:
+        return None
+    return path if found is not None else None
+
+
+def _resolve_slow(path: Path, extensions: tuple[str, ...]) -> Path | None:
     if path.is_dir():
-        if not extensions:
-            return path
-        inside = sorted(
-            p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in extensions
-        )
-        return inside[0] if inside else None
+        return _in_folder(path, extensions)
     if extensions and path.suffix.lower() not in extensions:
         return None
     return path if path.exists() else None
+
+
+def _in_folder(path: Path, extensions: tuple[str, ...]) -> Path | None:
+    if not extensions:
+        return path
+    inside = sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in extensions)
+    return inside[0] if inside else None
 
 
 def pick_candidates(
