@@ -726,12 +726,8 @@ class BlenderHandler(DccHandler):
 # -- helpers the handler and the plugins share --------------------------------------------------
 
 
-def _abspath(path: str, library=None) -> str:
-    bpy = _bpy()
-    found = (
-        bpy.path.abspath(path, library=library) if library is not None else bpy.path.abspath(path)
-    )
-    return os.path.normpath(os.path.abspath(found))
+def _abspath(path: str) -> str:
+    return os.path.normpath(os.path.abspath(_bpy().path.abspath(path)))
 
 
 def _is_library(node) -> bool:
