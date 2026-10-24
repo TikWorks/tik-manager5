@@ -229,15 +229,19 @@ class GatewayService:
         }
 
     def join(self, invitation: str) -> dict[str, Any]:
-        seat_id = self.db.use_invitation(invitation) if invitation else None
+        seat_id = self.db.invitation_seat(invitation) if invitation else None
         if seat_id is None:
             raise GatewayError(401, "unauthorized", "the invitation is unknown, used or expired")
         principal, project_id = self._principal(seat_id)
         session_id = new_id()
-        refresh = self.db.create_session(session_id, seat_id, self.settings.refresh_lifetime)
+        # Mint first: if the project folder is briefly unreachable the invitation stays
+        # unused for a retry. The token is no use until the session below exists.
+        out = self._issue(seat_id, project_id, session_id)
         project = self.db.project(project_id)
         assert project is not None
-        out = self._issue(seat_id, project_id, session_id)
+        if self.db.use_invitation(invitation) != seat_id:  # another join took it meanwhile
+            raise GatewayError(401, "unauthorized", "the invitation is unknown, used or expired")
+        refresh = self.db.create_session(session_id, seat_id, self.settings.refresh_lifetime)
         out.update(
             {
                 "refresh_token": refresh,

@@ -13,6 +13,7 @@ import pytest
 from tik_gateway.service import Settings
 from tik_manager5.seats import (
     GatewayClient,
+    SeatError,
     SeatForbidden,
     SeatRefused,
     SeatUnauthorized,
@@ -74,6 +75,42 @@ def test_a_bad_or_reused_invitation_is_refused(invite):
         GatewayClient(url).join(token)
     with pytest.raises(SeatUnauthorized):
         GatewayClient(url).join("not-a-token")
+
+
+def test_a_join_that_fails_midway_leaves_the_invitation_for_a_retry(invite, served, monkeypatch):
+    """The project folder briefly out of reach while joining must not burn the one-time
+    invitation (nor leave a session behind); it still works once, and once only."""
+    from tik_gateway.service import GatewayError, GatewayService
+
+    _project, gateway = served
+    seat_id, invitation = invite("Shots/SH010/anim")
+    url, token = decode_invitation(invitation)
+
+    def unreachable(self, project_id):
+        raise GatewayError(500, "internal", "the project is not reachable")
+
+    monkeypatch.setattr(GatewayService, "host", unreachable)
+    with pytest.raises(SeatError):
+        GatewayClient(url).join(token)
+    count = "SELECT COUNT(*) FROM sessions WHERE seat_id = ?"
+    assert gateway.db._one(count, (seat_id,))[0] == 0
+    monkeypatch.undo()
+    GatewayClient(url).join(token)
+    assert gateway.db._one(count, (seat_id,))[0] == 1
+    with pytest.raises(SeatUnauthorized):
+        GatewayClient(url).join(token)
+
+
+def test_an_idle_connection_is_dropped(gateway, monkeypatch):
+    """A client that connects and sends nothing must not hold a server thread forever."""
+    import socket
+
+    from tik_gateway.server import _Handler
+
+    monkeypatch.setattr(_Handler, "timeout", 0.3)
+    host, port = gateway.server.server_address[:2]
+    with socket.create_connection((host, port), timeout=5) as idle:
+        assert idle.recv(1) == b""  # the server closed it; before, this timed out
 
 
 def test_the_invitation_string_round_trips():

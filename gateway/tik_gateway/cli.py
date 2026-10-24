@@ -28,6 +28,7 @@ from tik_gateway.db import GatewayDb, ProjectRow
 from tik_manager5.commands._common import CommandError, cli_principal
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.ids import is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import METADATA_DIR, Engine
 from tik_manager5.engine.auth import live_assignments
@@ -271,7 +272,7 @@ def run_invite(args: argparse.Namespace) -> int:
     finally:
         db.close()
     print(f"Seat {principal.id} for {args.name}, assigned to:")
-    for task, assignment in zip(tasks, assignments, strict=True):
+    for task, assignment in zip_equal(tasks, assignments):
         print(f"  {_path(engine, task)}  (assignment {assignment.id})")
     print(f"Invitation (one use, {args.days:g} days); send it to them privately:")
     print(protocol.encode_invitation(url, token))

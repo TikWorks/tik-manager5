@@ -102,6 +102,8 @@ def verify(key: str, token: str, now: float) -> AccessClaims:
         prefix, body, signature = token.split(".")
     except ValueError:
         raise TokenError("unauthorized", "not a gateway token") from None
+    if not token.isascii():  # compare_digest refuses non-ASCII str; such a token is just wrong
+        raise TokenError("unauthorized", "not a gateway token")
     head = f"{prefix}.{body}"
     if prefix != PREFIX or not hmac.compare_digest(_sign(key, head.encode("ascii")), signature):
         raise TokenError("unauthorized", "the gateway does not accept this token")

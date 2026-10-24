@@ -44,12 +44,16 @@ _FILE = re.compile(r"^/v1/files/([^/]+)$")
 #: the largest JSON body it is read before the connection closes anyway.
 _DRAIN_SECONDS = 0.5
 _DRAIN_MARGIN = 64 * 1024
+#: How long one socket read or write may wait: an idle keep-alive connection, a stalled
+#: TLS handshake or a stalled upload is dropped after it instead of holding a thread.
+_IDLE_SECONDS = 60
 
 
 class _Handler(BaseHTTPRequestHandler):
     server: GatewayServer
     server_version = "tik-gateway/1"
     protocol_version = "HTTP/1.1"
+    timeout = _IDLE_SECONDS
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib name
         LOG.info("%s %s", self.address_string(), format % args)
@@ -150,6 +154,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(status, {"error": outcome, "message": detail})
         except (BrokenPipeError, ConnectionResetError):
             status, outcome, detail = 499, "disconnected", "the client went away"
+        except (socket.timeout, TimeoutError):  # distinct classes before Python 3.10
+            self.close_connection = True
+            status, outcome, detail = 408, "timeout", "the client stopped sending"
         except Exception:  # pragma: no cover - a bug; never leak a traceback
             LOG.exception("gateway request failed")
             status, outcome, detail = 500, "internal", "gateway error"

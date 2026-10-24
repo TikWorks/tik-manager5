@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from tik_gateway import tokens
+from tik_manager5.core.iters import zip_equal
 
 __all__ = ["GatewayDb", "ProjectRow", "SeatRow", "SessionRow", "UploadRow", "utc_iso"]
 
@@ -343,6 +344,16 @@ class GatewayDb:
             )
         return token
 
+    def invitation_seat(self, token: str) -> str | None:
+        """The seat an unused, unexpired invitation is for, leaving it unused; else None."""
+        row = self._one(
+            "SELECT seat_id, expires_at, used_at FROM invitations WHERE token_hash = ?",
+            (tokens.digest(token),),
+        )
+        if row is None or row[2] is not None or time.time() >= float(row[1]):
+            return None
+        return str(row[0])
+
     def use_invitation(self, token: str) -> str | None:
         """The seat an unused, unexpired invitation is for, marking it used; else None."""
         with self._write() as conn:
@@ -477,7 +488,7 @@ class GatewayDb:
             sql += " AND seat_id = ?"
             params.append(seat_id)
         rows = self._all(sql + " ORDER BY seq", tuple(params))
-        return [dict(zip(_AUDIT_COLUMNS, r, strict=True)) for r in rows]
+        return [dict(zip_equal(_AUDIT_COLUMNS, r)) for r in rows]
 
     def export_audit(self, out, **filters: Any) -> int:
         """Write the audit rows as JSON lines to ``out`` (a text stream). Returns the count."""
