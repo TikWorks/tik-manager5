@@ -40,7 +40,6 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
-    "LEVELS",
     "LOG_DIR_ENV",
     "LOGGERS",
     "SESSION_ID",
@@ -59,8 +58,6 @@ __all__ = [
 ]
 
 LOG_DIR_ENV = "TIK_LOG_DIR"
-#: The ``general.log_level`` choices.
-LEVELS = ("debug", "info", "warning", "error")
 #: The loggers that write to the file; never the root logger.
 LOGGERS = ("tik_manager5", "tik_manager5_hub", "tik_bridge")
 #: This process's run, on every line.

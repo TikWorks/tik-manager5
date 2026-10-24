@@ -30,7 +30,6 @@ Validating, accepting and rejecting need ``publish`` on the submission; submitti
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 from collections.abc import Iterable, Sequence
@@ -460,14 +459,3 @@ def reject(engine: Engine, submission_id: str, reason: str) -> Submission:
     submission = _open_for_change(engine, submission_id)
     write_state(engine, submission.id, "rejected", reason=reason.strip())
     return get_submission(engine, submission.id)
-
-
-def held_bytes(engine: Engine, submission: Submission) -> int:
-    """How many bytes the submission's files take in the inbox."""
-    total = 0
-    for element in submission.record.body.get("elements") or ():
-        try:
-            total += os.path.getsize(element_path(engine, submission.record, element))
-        except (OSError, SubmissionError):
-            continue
-    return total

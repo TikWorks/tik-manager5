@@ -176,7 +176,15 @@ def test_abandon(client):
 
 
 def test_health_needs_no_secret(relay):
-    doc = RelayClient(relay.url, "anything", "anything").health()
+    parts = urlsplit(relay.url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    try:
+        conn.request("GET", "/v1/health")
+        response = conn.getresponse()
+        assert response.status == 200
+        doc = json.loads(response.read())
+    finally:
+        conn.close()
     assert doc == {"ok": True, "service": "tik-relay", "api": protocol.API_VERSION}
 
 

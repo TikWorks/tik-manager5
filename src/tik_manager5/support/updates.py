@@ -43,7 +43,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 __all__ = [
-    "CHANNELS",
     "DEFAULT_FEED",
     "UpdateError",
     "check",
@@ -55,7 +54,6 @@ __all__ = [
 ]
 
 DEFAULT_FEED = "https://api.github.com/repos/TikWorks/tik-manager5/releases"
-CHANNELS = ("stable", "beta")
 TIMEOUT = 8.0
 
 #: ``fetch(url, timeout) -> bytes``; tests pass their own.

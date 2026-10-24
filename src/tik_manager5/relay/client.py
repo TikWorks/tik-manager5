@@ -71,14 +71,6 @@ class RelayClient:
         self._opener = urllib.request.build_opener(*handlers)
 
     # Calls ---------------------------------------------------------------------------
-    def health(self) -> dict[str, Any]:
-        """``{ok, service, api}`` from the unsigned health call. Raises ``RelayUnreachable``."""
-        request = urllib.request.Request(self.url + "/v1/health", method="GET")
-        doc = self._send(request, retries=0)
-        if doc.get("service") != protocol.SERVICE:
-            raise RelayUnreachable(f"{self.url} answered, but it is not a Tik relay")
-        return doc
-
     def claim(
         self, stream_id: str, owner_token: str, hint: int = 0, request_id: str | None = None
     ) -> int:

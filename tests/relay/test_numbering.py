@@ -199,7 +199,5 @@ def test_settings_file_and_environment(tmp_path):
         assert path.stat().st_mode & 0o077 == 0  # only its user can read the secret
     env = LocalRelaySettings(path, env={"TIK_RELAY_SECRET": "farm", "TIK_RELAY_OFFLINE": "1"})
     assert env.for_project("other") == type(env.for_project("other"))("farm", True)
-    settings.forget("p")
-    assert settings.for_project("p").secret is None
     path.write_text("not json", encoding="utf-8")
     assert settings.for_project("p").secret is None  # a broken file is ignored, not fatal

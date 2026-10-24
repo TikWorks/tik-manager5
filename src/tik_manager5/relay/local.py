@@ -111,11 +111,6 @@ class LocalRelaySettings:
     def set_offline(self, project_id: str, offline: bool) -> Path:
         return self._update(project_id, offline=bool(offline))
 
-    def forget(self, project_id: str) -> Path:
-        doc = self._load()
-        doc["projects"].pop(project_id, None)
-        return self._save(doc)
-
     def _update(self, project_id: str, **fields: Any) -> Path:
         doc = self._load()
         entry = doc["projects"].get(project_id)
