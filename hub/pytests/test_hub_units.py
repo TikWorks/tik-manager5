@@ -84,6 +84,52 @@ def test_a_save_keeps_the_order_the_hub_last_used_its_projects_in(tmp_path):
     assert _key("/j/p1") not in again.last_selection
 
 
+def test_a_project_pushed_off_one_hubs_list_stays_when_another_opened_it(tmp_path):
+    """A hub that drops its oldest root for size has not forgotten it: another hub that
+    has just opened that root again keeps it, in the recent list and the per-root dicts."""
+    from tik_manager5_hub.layout import ui_state
+    from tik_manager5_hub.settings import MAX_RECENT
+
+    path = tmp_path / "hub.json"
+    seed = HubSettings.load(path)
+    for i in range(3 * MAX_RECENT - 1, -1, -1):
+        seed.remember_project(f"/p/P{i}")
+        seed.remember_selection(f"/p/P{i}", {"node_id": f"n{i}"})
+        ui_state(seed).setdefault("projects", {})[f"id{i}"] = {"n": i}
+    seed.save()
+    assert seed.recent_projects == [f"/p/P{i}" for i in range(MAX_RECENT)]
+    a, b = HubSettings.load(path), HubSettings.load(path)
+    oldest = f"/p/P{MAX_RECENT - 1}"
+    b.remember_project(oldest)
+    b.remember_selection("/p/P29", {"node_id": "b"})
+    b_projects = ui_state(b)["projects"]
+    b_projects["id29"] = dict(b_projects.pop("id29"), n="b")
+    b.save()
+    a.remember_project("/p/new")  # pushes ``oldest`` off a's list
+    a.remember_selection("/p/new", {"node_id": "new"})  # drops /p/P29, a's oldest
+    a_projects = ui_state(a)["projects"]
+    a_projects["new"] = {"n": "new"}
+    a_projects.pop(next(iter(a_projects)))  # as save_project_layout does past MAX_PROJECTS
+    a.save()
+    again = HubSettings.load(path)
+    assert again.recent_projects == [
+        "/p/new",
+        oldest,
+        *(f"/p/P{i}" for i in range(MAX_RECENT - 2)),
+    ]
+    assert again.selection_for("/p/P29") == {"node_id": "b"}
+    assert again.selection_for("/p/new") == {"node_id": "new"}
+    assert len(again.last_selection) == 3 * MAX_RECENT
+    assert again.selection_for("/p/P28") == {}  # the oldest one nobody used again
+    projects = ui_state(again)["projects"]
+    assert projects["id29"] == {"n": "b"} and projects["new"] == {"n": "new"}
+    assert len(projects) == 3 * MAX_RECENT and "id28" not in projects
+    # A root a hub forgot goes, also when it was not the last on its list.
+    a.forget_project("/p/P3")
+    a.save()
+    assert "/p/P3" not in HubSettings.load(path).recent_projects
+
+
 def test_each_hub_saves_through_its_own_temp_file(tmp_path, monkeypatch):
     path = tmp_path / "hub.json"
     written = []
@@ -227,6 +273,57 @@ def test_smoke_opens_the_project(project, capsys):
     assert main(["--smoke", str(project[0])]) == 0
     out = capsys.readouterr().out
     assert "records in the tree" in out and "smoke ok" in out
+
+
+def test_a_dcc_that_fails_after_connecting_leaves_the_hub_on_its_own(qtbot, tmp_path, monkeypatch):
+    """The warning says the hub opens on its own: it must not then work through the DCC,
+    which may already have a hub attached (TM5-155)."""
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from tik_manager5_hub import api as api_module
+    from tik_manager5_hub import main_window, settings
+    from tik_manager5_hub.api import HubError
+    from tik_manager5_hub.app import main
+
+    class Dcc:
+        dcc = {"hub_attached": True}
+
+        def raw(self, method, **params):
+            raise HubError("no answer", "DccUnreachable")
+
+    class Local:
+        def hello(self):
+            pass
+
+        def close_project(self):
+            pass
+
+    class Background:
+        def shutdown(self):
+            pass
+
+    built = []
+
+    class Window:
+        def __init__(self, api, hub_settings):
+            built.append(api)
+            self.api = api
+            self.background = Background()
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+
+    local = Local()
+    warned = []
+    monkeypatch.setattr(settings, "default_path", lambda: tmp_path / "hub.json")
+    monkeypatch.setattr(api_module, "connect_dcc", lambda runtime_dir: Dcc())
+    monkeypatch.setattr(api_module, "local_api", lambda: local)
+    monkeypatch.setattr(main_window, "MainWindow", Window)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[2]))
+    monkeypatch.setattr(QApplication, "exec", lambda self: 0)
+    assert main(["--runtime-dir", str(tmp_path)]) == 0
+    assert "opens on its own" in warned[0]
+    assert built == [local]
 
 
 def test_subproject_icons_follow_tm4(qtbot):

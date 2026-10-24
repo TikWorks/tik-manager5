@@ -167,20 +167,23 @@ def main(argv: list[str] | None = None) -> int:
     api = None
     if args.runtime_dir and not args.no_attach:
         try:
-            api = connect_dcc(args.runtime_dir)
+            # Taken only once every step passed: after a failure the hub opens on its own,
+            # as it says, never through the DCC (which may already have a hub, TM5-155).
+            dcc_api = connect_dcc(args.runtime_dir)
             if args.dialog:
                 from tik_manager5_hub.scene_dialogs import run_scene_dialog
 
                 root = project or (
                     settings.recent_projects[0] if settings.recent_projects else None
                 )
-                code = run_scene_dialog(api, args.dialog, root)
+                code = run_scene_dialog(dcc_api, args.dialog, root)
                 if code is not None:
                     return code
-            if (api.dcc or {}).get("hub_attached"):
+            if (dcc_api.dcc or {}).get("hub_attached"):
                 # One hub per DCC (TM5-155): bring the one already attached forward.
-                api.raw("dcc.raise_hub")
+                dcc_api.raw("dcc.raise_hub")
                 return 0
+            api = dcc_api
         except (OSError, ValueError, HubError) as exc:
             QMessageBox.warning(
                 None,

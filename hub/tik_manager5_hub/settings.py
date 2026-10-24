@@ -52,14 +52,17 @@ def _merge(
     base: dict[str, Any], mine: dict[str, Any], disk: dict[str, Any], per_entry: dict[str, Any]
 ) -> dict[str, Any]:
     """What is on disk, with what this hub changed since ``base`` on top: a key it changed
-    is its own, a key it removed goes, every other key keeps what is on disk.
+    is its own, a key it removed goes unless another hub has changed it since (a hub
+    drops the oldest entries for size, which must not undo another hub's newer one),
+    every other key keeps what is on disk.
 
-    The keys come in this hub's order, after the ones only another hub added: the
+    The keys come in this hub's order, then the ones another hub added or changed: the
     per-root dicts evict the oldest first, and a root used again moves to the end."""
     out = dict(disk)
     for key in [*mine, *(k for k in base if k not in mine)]:
         if key not in mine:
-            out.pop(key, None)
+            if key in disk and disk[key] == base.get(key):
+                out.pop(key)
             continue
         if key in base and mine[key] == base[key] and _order(mine[key]) == _order(base[key]):
             continue
@@ -70,20 +73,22 @@ def _merge(
             )
         else:
             out[key] = mine[key]
-    order = [*(k for k in out if k not in mine), *(k for k in mine if k in out)]
+    order = [*(k for k in mine if k in out), *(k for k in out if k not in mine)]
     return {k: out[k] for k in order}
 
 
-def _merge_recent(base: list[str], mine: list[str], disk: list[str]) -> list[str]:
+def _merge_recent(
+    base: list[str], mine: list[str], disk: list[str], forgotten: set[str]
+) -> list[str]:
     """The recent projects: the ones this hub opened since ``base`` first, then the file's
-    in its order, less the ones this hub forgot."""
+    in its order, less the ones this hub forgot (``forgotten``, by ``_key``: not the ones
+    that only fell off the end of its list, which another hub may have opened again)."""
     if mine == base:
         return disk[:MAX_RECENT]
     known = {_key(p) for p in base}
     fresh = [p for p in mine if _key(p) not in known]
     if mine and (not base or _key(mine[0]) != _key(base[0])):
         fresh.insert(0, mine[0])
-    forgotten = known - {_key(p) for p in mine}
     out: list[str] = []
     seen: set[str] = set()
     for p in [*fresh, *disk]:
@@ -94,7 +99,8 @@ def _merge_recent(base: list[str], mine: list[str], disk: list[str]) -> list[str
 
 
 def _trim(entries: Any) -> None:
-    """Drop the oldest entries of a per-root dict beyond what one hub keeps."""
+    """Drop the oldest entries of a per-root dict beyond what one hub keeps (as many as
+    ``layout.MAX_PROJECTS`` for the per-project layouts in ``ui``)."""
     while isinstance(entries, dict) and len(entries) > 3 * MAX_RECENT:
         entries.pop(next(iter(entries)))
 
@@ -142,6 +148,9 @@ class HubSettings:
     #: What the file held when this hub last read or wrote it: a save writes only what
     #: changed since, so another hub's changes meanwhile are kept (None: write it all).
     _base: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+    #: The recent projects this hub removed since ``_base`` (by ``_key``), which a save
+    #: removes from the file too; one only pushed off the end of the list is not one.
+    _forgotten: set[str] = field(default_factory=set, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: str | os.PathLike[str] | None = None) -> HubSettings:
@@ -244,10 +253,14 @@ class HubSettings:
                 self._base.get("recent_projects") or [],
                 mine["recent_projects"],
                 recent if isinstance(recent, list) else [],
+                self._forgotten,
             )
             data = copy.deepcopy(data)
             _trim(data.get("last_selection"))
             _trim(data.get("project_ids"))
+            ui = data.get("ui")
+            if isinstance(ui, dict):
+                _trim(ui.get("projects"))
         # Each process its own temp file: two hubs saving at once never share one.
         tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
         try:
@@ -268,6 +281,7 @@ class HubSettings:
                 pass
             return
         self._base = mine
+        self._forgotten = set()
 
     def remember_project(self, root: str, project_id: str | None = None) -> list[str]:
         """Put ``root`` first in the recent list. With ``project_id``, every other root
@@ -290,6 +304,8 @@ class HubSettings:
                 self.bookmarks = [p for p in self.bookmarks if _key(p) not in moved]
                 self.add_bookmark(root)
         gone = {norm, *moved}
+        self._forgotten.discard(norm)
+        self._forgotten.update(moved)
         kept = [p for p in self.recent_projects if _key(p) not in gone]
         self.recent_projects = [root, *kept][:MAX_RECENT]
         while len(self.project_ids) > 3 * MAX_RECENT:  # oldest first
@@ -298,6 +314,7 @@ class HubSettings:
 
     def forget_project(self, root: str) -> None:
         norm = os.path.normcase(os.path.normpath(root))
+        self._forgotten.add(norm)
         self.recent_projects = [
             p for p in self.recent_projects if os.path.normcase(os.path.normpath(p)) != norm
         ]
