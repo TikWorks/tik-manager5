@@ -266,10 +266,9 @@ class MayaHandler(DccHandler):
         cmds = _cmds()
         nodes = cmds.ls("*." + STAMP_ID_ATTR, recursive=True, objectsOnly=True) or []
         for node in nodes:
-            # A stamp inside a referenced file is an input of that file, not of ours.
-            if cmds.nodeType(node) != "reference" and cmds.referenceQuery(
-                node, isNodeReferenced=True
-            ):
+            # A stamp inside a referenced file (a nested reference node too) is an input
+            # of that file, not of ours. Our own reference nodes are not referenced.
+            if cmds.referenceQuery(node, isNodeReferenced=True):
                 continue
             publish_version_id = cmds.getAttr("%s.%s" % (node, STAMP_ID_ATTR)) or ""
             number = 0

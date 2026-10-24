@@ -82,12 +82,15 @@ def install_hotkeys() -> list:
         keys = _actions.maya_hotkey(action.hotkey)
         if not editable or keys is None:
             continue
+        # hotkeyCheck has no Shift flag (an upper-case key means Shift) and answers
+        # with the bound nameCommand's annotation, which for ours is the label.
+        key = keys["keyShortcut"]
         taken = cmds.hotkeyCheck(
-            keyString=keys["keyShortcut"],
+            keyString=key.upper() if keys["shiftModifier"] else key,
             ctl=keys["ctrlModifier"],
             alt=keys["altModifier"],
         )
-        if taken and taken != named:
+        if taken and taken not in (label, named):
             continue
         cmds.hotkey(name=named, **keys)
         assigned.append(action.hotkey)

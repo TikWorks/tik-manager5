@@ -26,8 +26,15 @@ class ForbiddenNodes(Validator):
     }
 
     def _found(self, context):
-        types = list(context.settings.get("node_types") or [])
-        return cmds().ls(type=types, long=True) or [] if types else []
+        c = cmds()
+        found = []
+        for kind in context.settings.get("node_types") or []:
+            try:
+                nodes = c.ls(type=kind, long=True) or []
+            except RuntimeError:  # the type is unknown without its plug-in
+                continue
+            found += [n for n in nodes if n not in found]
+        return found
 
     def check(self, context):
         found = self._found(context)

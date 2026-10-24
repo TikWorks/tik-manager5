@@ -245,7 +245,9 @@ def test_mayas_reload_all_references_skips_unloaded_ones(monkeypatch):
         ls=lambda type=None: {"reference": ["heroRN", "camRN", "sharedReferenceNode"]}.get(
             type, ["cacheShape"] if type == "gpuCache" else []
         ),
-        referenceQuery=lambda node, isLoaded=True: node != "camRN",
+        referenceQuery=lambda node, isLoaded=False, isNodeReferenced=False: (
+            False if isNodeReferenced else node != "camRN"
+        ),
         file=lambda loadReference=None: calls.append(("load", loadReference)),
         gpuCache=lambda nodes, edit=True, refresh=True: calls.append(("gpu", tuple(nodes))),
     )
@@ -260,6 +262,36 @@ def test_mayas_reload_all_references_skips_unloaded_ones(monkeypatch):
     info = registry.get("extension", "reload_references", "maya")
     tool = info.plugin()
     assert tool.available(ExtensionContext()) == ""
+    assert tool.run(ExtensionContext()) == "Reloaded 1 reference and 1 GPU cache."
+    assert calls == [("gpu", ("cacheShape",)), ("load", "heroRN")]
+
+
+def test_mayas_reload_all_references_leaves_nested_ones_to_their_parent(monkeypatch):
+    calls = []
+    nested = {"hero:modelRN"}
+
+    def reference_query(node, isLoaded=False, isNodeReferenced=False):
+        return node in nested if isNodeReferenced else True
+
+    cmds = types.SimpleNamespace(
+        ls=lambda type=None: {
+            "reference": ["heroRN", "hero:modelRN", "sharedReferenceNode"],
+            "gpuCache": ["cacheShape"],
+        }.get(type, []),
+        referenceQuery=reference_query,
+        file=lambda loadReference=None: calls.append(("load", loadReference)),
+        gpuCache=lambda nodes, edit=True, refresh=True: calls.append(("gpu", tuple(nodes))),
+    )
+    maya = types.ModuleType("maya")
+    maya.cmds = cmds
+    monkeypatch.setitem(sys.modules, "maya", maya)
+    monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
+    from tik_bridge.plugins import builtin_folders
+
+    registry = PluginRegistry()
+    load_plugin_folders(registry, builtin_folders("maya"), "maya")
+    tool = registry.get("extension", "reload_references", "maya").plugin()
+    # Reloading heroRN reloads the model inside it: it is not read a second time.
     assert tool.run(ExtensionContext()) == "Reloaded 1 reference and 1 GPU cache."
     assert calls == [("gpu", ("cacheShape",)), ("load", "heroRN")]
 

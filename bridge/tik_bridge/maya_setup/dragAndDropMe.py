@@ -17,7 +17,12 @@ def onMayaDroppedPythonFile(*args, **kwargs):
     bridge = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     if bridge not in sys.path:
         sys.path.append(bridge)
-    from tik_bridge.maya_setup import install_module, menu
+    from tik_bridge.maya_setup import engine_src_dir, install_module, menu
+
+    # This session gets the paths the .mod file gives every later Maya start.
+    engine = engine_src_dir()
+    if engine and engine not in sys.path:
+        sys.path.append(engine)
 
     path = install_module()
     menu.install()

@@ -7,7 +7,7 @@ inventory's Reload and Update do the same per input, in every DCC.
 
 from __future__ import annotations
 
-from tik_bridge.plugins.maya._maya import cmds
+from tik_bridge.plugins.maya._maya import cmds, top_reference_nodes
 from tik_manager5.plugins import Extension, PluginFailure
 
 
@@ -30,9 +30,8 @@ class ReloadReferences(Extension):
         caches = c.ls(type="gpuCache") or []
         if caches:
             c.gpuCache(caches, edit=True, refresh=True)
-        for node in c.ls(type="reference") or []:
-            if node == "sharedReferenceNode" or node.endswith(":sharedReferenceNode"):
-                continue
+        # Reloading a reference reloads what is nested in it: only this scene's own.
+        for node in top_reference_nodes():
             try:
                 if not c.referenceQuery(node, isLoaded=True):
                     continue  # unloaded by the artist: left as it is

@@ -171,3 +171,47 @@ def test_unique_names_renames_deepest_first(registry, maya):
     result.select()
     assert maya.selected == list(result.items)
     assert result.fix().passed
+
+
+def test_forbidden_nodes_skip_a_type_whose_plugin_is_not_loaded(registry, maya):
+    ls = maya.ls
+
+    def strict_ls(*args, **kwargs):  # as Maya: an unregistered type raises
+        kinds = kwargs.get("type") or []
+        if "tikVendorNode" in (kinds if isinstance(kinds, list) else [kinds]):
+            raise RuntimeError("Unknown object type: tikVendorNode")
+        return ls(*args, **kwargs)
+
+    maya.ls = strict_ls
+    plugin = registry.get("validator", "forbidden_nodes", "maya").plugin()
+    ctx = PluginContext().with_settings({"node_types": ["unknown", "tikVendorNode"]})
+    assert plugin.run(ctx).message == "No forbidden nodes."
+    maya.add("|stray", "unknown")
+    result = plugin.run(ctx)
+    assert result.state.value == "failed" and list(result.items) == ["|stray"]
+
+
+def test_non_centered_pivots_fix_passes_on_a_rotated_mesh(registry, maya):
+    # The triangle (0,0) (2,0) (0,2) rotated 45 degrees: its world box centre is not
+    # where Center Pivot puts the pivot (the object-space box centre, (1,1,0)).
+    maya.add("|tri")
+    maya.add("|tri|triShape", "mesh")
+    maya.getAttr = lambda plug: False
+    pivot = [0.0, 0.0, 0.0]
+
+    def xform(node, query=False, centerPivots=False, **kwargs):
+        if centerPivots:
+            pivot[:] = [1.0, 1.0, 0.0]
+            return None
+        if kwargs.get("boundingBox") and kwargs.get("objectSpace"):
+            return [0.0, 0.0, 0.0, 2.0, 2.0, 0.0]
+        if kwargs.get("rotatePivot") and kwargs.get("objectSpace"):
+            return list(pivot)
+        raise AssertionError(kwargs)
+
+    maya.xform = xform
+    # The rotated world box: its centre (0, 0.707) never matches the centred pivot.
+    maya.exactWorldBoundingBox = lambda node: [-1.414, 0.0, 0.0, 1.414, 1.414, 0.0]
+    _p, _c, result = _run(registry, "non_centered_pivots")
+    assert result.state.value == "failed" and list(result.items) == ["|tri"]
+    assert result.fix().passed

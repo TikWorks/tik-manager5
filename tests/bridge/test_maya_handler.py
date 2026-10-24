@@ -322,6 +322,9 @@ def test_stamps_round_trip(maya, tmp_path):
     # A stamp inside a referenced file belongs to the upstream publish: ignored.
     cmds.add_node("rig:upstream", referenced=True)
     cmds.nodes["rig:upstream"]["attrs"]["tikPublishVersionId"] = ["pub-model", True]
+    # So does one on a reference node nested in the rig (the rig's own model input).
+    cmds.add_node("rig:modelRN", "reference", referenced=True)
+    cmds.nodes["rig:modelRN"]["attrs"]["tikPublishVersionId"] = ["pub-model", True]
 
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionId"] == ["pub-rig", True]
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["4", True]

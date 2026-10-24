@@ -38,6 +38,15 @@ def test_forbidden_nodes(cmds, registry, context):
     assert result.fix().passed
 
 
+def test_forbidden_nodes_skip_types_without_their_plugin(cmds, registry, context):
+    plugin, _ctx = run(registry, "validator", "forbidden_nodes", context())
+    ctx = context().with_settings({"node_types": ["unknown", "tikNoSuchNodeType"]})
+    assert plugin.run(ctx).passed
+    cmds.createNode("unknown", name="mystery")
+    result = plugin.run(ctx)
+    assert not result.passed and "unknown" in result.message
+
+
 def test_fps(cmds, registry, context):
     cmds.currentUnit(time="film")
     result = check(registry, context, "fps", metadata={"fps": 25})
@@ -86,6 +95,17 @@ def test_non_centered_pivots(cmds, registry, context):
     cube = cmds.polyCube(name="body")[0]
     cmds.move(5, 0, 0, cube)
     cmds.makeIdentity(cube, apply=True)  # frozen at 5: pivot stays at the origin
+    result = check(registry, context, "non_centered_pivots")
+    assert not result.passed
+    assert result.fix().passed
+
+
+def test_non_centered_pivots_on_a_rotated_mesh(cmds, registry, context):
+    tri = cmds.polyCreateFacet(point=[(0, 0, 0), (2, 0, 0), (0, 2, 0)], name="tri")[0]
+    cmds.xform(tri, centerPivots=True)
+    cmds.rotate(0, 0, 45, tri)  # not frozen: the world box centre is elsewhere
+    assert check(registry, context, "non_centered_pivots").passed
+    cmds.xform(tri, rotatePivot=(0, 0, 0), scalePivot=(0, 0, 0), objectSpace=True)
     result = check(registry, context, "non_centered_pivots")
     assert not result.passed
     assert result.fix().passed
