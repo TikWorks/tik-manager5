@@ -13,7 +13,14 @@ import pytest
 
 from tik_manager5.commands import dcc as dcc_command
 from tik_manager5.integrations import Host, detect
-from tik_manager5.integrations.install import find_bridge, install, is_installed, targets, uninstall
+from tik_manager5.integrations.install import (
+    _existing_houdini_versions,
+    find_bridge,
+    install,
+    is_installed,
+    targets,
+    uninstall,
+)
 
 BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 
@@ -361,6 +368,30 @@ def test_targets_include_leftover_versions_and_overrides(tmp_path):
     ]
     host = Host(**{**host.__dict__, "env": {"MAYA_APP_DIR": str(tmp_path / "mayaprefs")}})
     assert targets(host, "maya", found)[0].folder == tmp_path / "mayaprefs/modules"
+
+
+def test_leftover_houdini_versions_stat_only_matching_names(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    for name in ("houdini20.0", "houdini19.5", "houdini20", "Documents", "projects"):
+        (home / name).mkdir(parents=True)
+    (home / "houdini21.0").write_text("a file, not a folder")
+    (home / "houdini20.5").symlink_to(home / "projects", target_is_directory=True)
+    stat_ed: list[str] = []
+    real_is_dir = Path.is_dir
+
+    def counting(self):
+        stat_ed.append(self.name)
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", counting)
+    for host in (
+        Host(system="linux", home=home),
+        Host(system="windows", home=tmp_path / "elsewhere", documents=home),
+    ):
+        stat_ed.clear()
+        assert _existing_houdini_versions(host) == {"20.0", "19.5", "20.5"}
+        assert sorted(stat_ed) == ["houdini19.5", "houdini20.0", "houdini20.5", "houdini21.0"]
+    assert _existing_houdini_versions(Host(system="linux", home=tmp_path / "x")) == set()
 
 
 def test_install_skips_versioned_dccs_without_a_version(tmp_path):

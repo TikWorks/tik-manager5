@@ -11,6 +11,7 @@ import pytest
 
 from tik_manager5.core.records import Record
 from tik_manager5.seats import sandbox as sandbox_module
+from tik_manager5.seats.errors import SeatUnreachable
 from tik_manager5.seats.sandbox import Sandbox
 from tik_manager5.store.fs import FileStore
 
@@ -150,6 +151,44 @@ def test_a_damaged_cache_only_costs_a_rehash(tmp_path, counted):
     counted.clear()
     result = box.pull(client)
     assert result.unchanged == 1 and counted == ["rig.abc"]
+
+
+def test_an_interrupted_pull_keeps_what_it_knew_of_the_files_it_did_not_reach(
+    tmp_path, counted, monkeypatch
+):
+    box = Sandbox(tmp_path / "box", "seat1")
+    client = FakeClient({"a/one.abc": b"one", "b/two.abc": b"two", "c/three.abc": b"three"})
+    box.pull(client)
+    client.files["b/two.abc"] = b"TWO"  # must download, and the link drops
+    real_download = client.download
+
+    def drop(record_id, role, target):
+        raise SeatUnreachable("the home connection dropped")
+
+    monkeypatch.setattr(client, "download", drop)
+    with pytest.raises(SeatUnreachable):
+        box.pull(client)
+    monkeypatch.setattr(client, "download", real_download)
+    counted.clear()
+    result = box.pull(client)
+    assert result.downloaded == ["b/two.abc"] and result.unchanged == 2
+    assert counted == []  # b's stamp was still known, so neither b nor c was read
+
+
+def test_an_interrupted_pull_drops_paths_gone_from_the_view(tmp_path, monkeypatch):
+    box = Sandbox(tmp_path / "box", "seat1")
+    client = FakeClient({"a/one.abc": b"one", "b/two.abc": b"two", "c/three.abc": b"three"})
+    box.pull(client)
+    del client.files["c/three.abc"]
+    client.files["a/one.abc"] = b"ONE"
+
+    def drop(record_id, role, target):
+        raise SeatUnreachable("the home connection dropped")
+
+    monkeypatch.setattr(client, "download", drop)
+    with pytest.raises(SeatUnreachable):
+        box.pull(client)
+    assert sorted(box._load_pulled()) == ["a/one.abc", "b/two.abc"]  # c left the view
 
 
 def test_mirror_skips_records_already_there(tmp_path, monkeypatch):

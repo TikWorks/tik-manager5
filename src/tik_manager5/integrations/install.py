@@ -222,9 +222,9 @@ def houdini_pref_dir(host: Host, version: str) -> Path:
 def _existing_houdini_versions(host: Host) -> set[str]:
     if host.system == "macos":
         base = host.home / "Library" / "Preferences" / "houdini"
-        return {p.name for p in _dirs(base) if _VERSION_DIR.match(p.name)}
+        return {p.name for p in _dirs(base, _VERSION_DIR)}
     base = host.windows_documents if host.system == "windows" else host.home
-    return {m.group(1) for p in _dirs(base) if (m := _HOUDINI_PREF.match(p.name))}
+    return {_HOUDINI_PREF.match(p.name).group(1) for p in _dirs(base, _HOUDINI_PREF)}
 
 
 def blender_config_dir(host: Host) -> Path:
@@ -373,12 +373,16 @@ def cinema4d_prefs_dir(host: Host) -> Path:
 
 def cinema4d_plugin_dirs(host: Host) -> list[Path]:
     """``plugins`` of every Cinema 4D preferences folder (``Maxon Cinema 4D 2025_1A2B3C4D``)."""
-    return [p / "plugins" for p in _dirs(cinema4d_prefs_dir(host)) if _C4D_PREF.match(p.name)]
+    return [p / "plugins" for p in _dirs(cinema4d_prefs_dir(host), _C4D_PREF)]
 
 
-def _dirs(base: Path) -> list[Path]:
+def _dirs(base: Path, pattern: re.Pattern[str] | None = None) -> list[Path]:
+    """The folders in ``base``, sorted; with ``pattern``, only those whose name matches it.
+    The name is matched before the stat: a home folder on a NAS can hold hundreds of entries."""
     try:
-        return sorted(p for p in base.iterdir() if p.is_dir())
+        return sorted(
+            p for p in base.iterdir() if (pattern is None or pattern.match(p.name)) and p.is_dir()
+        )
     except OSError:
         return []
 
@@ -429,9 +433,7 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
         if host.system != "windows":
             return []
         versions = {i.pref_version for i in mine if i.pref_version}
-        versions |= {
-            m.group(1) for p in _dirs(max_user_dir(host)) if (m := _MAX_PREF.match(p.name))
-        }
+        versions |= {_MAX_PREF.match(p.name).group(1) for p in _dirs(max_user_dir(host), _MAX_PREF)}
         return [
             Target(dcc, f"{name} {v}" + ("" if f.parent.name == "ENU" else f" {f.parent.name}"), f)
             for v in sorted(versions)
@@ -450,7 +452,7 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
             for v in sorted(versions)
         ]
     versions = {i.pref_version for i in mine if i.pref_version}
-    versions |= {p.name for p in _dirs(blender_config_dir(host)) if _VERSION_DIR.match(p.name)}
+    versions |= {p.name for p in _dirs(blender_config_dir(host), _VERSION_DIR)}
     if host.env.get("BLENDER_USER_SCRIPTS"):
         versions = {"any"} if versions else set()
     return [Target(dcc, f"{name} {v}", blender_scripts_dir(host, v)) for v in sorted(versions)]

@@ -130,9 +130,13 @@ class Sandbox:
         result = PullResult(records=self.mirror(list(view.get("records") or ())))
         known = self._load_pulled()
         pulled: dict[str, list[Any]] = {}
+        files = list(view.get("files") or ())
+        visited: set[str] = set()
+        complete = False
         try:
-            for item in view.get("files") or ():
+            for item in files:
                 rel = str(item["path"])
+                visited.add(rel)
                 target = self.path_of(rel)
                 if self._unchanged(rel, target, item, known, pulled):
                     result.unchanged += 1
@@ -141,7 +145,13 @@ class Sandbox:
                 self._remember_download(rel, target, item, pulled)
                 result.downloaded.append(rel)
                 result.bytes += int(item.get("size") or 0)
+            complete = True
         finally:
+            if not complete:  # keep what is known of the files this pull did not reach
+                for item in files:
+                    rel = str(item.get("path"))
+                    if rel not in visited and rel in known:
+                        pulled[rel] = known[rel]
             self._save_pulled(pulled)
         return result
 
@@ -204,7 +214,8 @@ class Sandbox:
         return data if isinstance(data, dict) else {}
 
     def _save_pulled(self, pulled: dict[str, list[Any]]) -> None:
-        """Keep what this pull hashed or confirmed; paths gone from the view drop out."""
+        """Keep what this pull hashed or confirmed; paths gone from the view drop out. A pull
+        that stopped partway also keeps the earlier entries of the paths it did not reach."""
         folder = self.pulled_path.parent
         try:
             folder.mkdir(parents=True, exist_ok=True)
