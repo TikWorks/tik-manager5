@@ -459,6 +459,25 @@ def test_find_project_root_skips_a_tik_with_no_store(tmp_path):
     assert find_project_root(str(scene)) is None
 
 
+def test_find_project_root_stats_once_per_level_without_a_tik(tmp_path, monkeypatch):
+    """A level with no ``.tik`` costs one stat, not one per store folder: Houdini and
+    Nuke run this walk on the main thread on every save, often over a share."""
+    (tmp_path / ".tik" / "records").mkdir(parents=True)
+    deep = tmp_path.joinpath(*"abcdefgh")
+    deep.mkdir(parents=True)
+    calls = []
+    real_isdir = session_mod.os.path.isdir
+
+    def counting_isdir(path):
+        calls.append(path)
+        return real_isdir(path)
+
+    monkeypatch.setattr(session_mod.os.path, "isdir", counting_isdir)
+    assert find_project_root(str(deep)) == str(tmp_path)
+    # The start check, one per level below the root, then .tik and records at the root.
+    assert len(calls) == 1 + 8 + 2
+
+
 def test_remote_engine_explains(monkeypatch):
     """TM5-156: Python 3.9 DCCs run the engine in process; older ones are told why not."""
     with pytest.raises(EngineUnavailable, match="needs Python 3.9"):

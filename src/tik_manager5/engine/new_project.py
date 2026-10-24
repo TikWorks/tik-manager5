@@ -87,6 +87,9 @@ def is_tm5_project(folder: str | os.PathLike[str]) -> bool:
     """Whether ``folder`` holds a TM5 project: its ``.tik`` keeps a store."""
     meta = Path(folder) / METADATA_DIR
     try:
+        # One stat for the usual level with no ``.tik`` at all, not one per store folder.
+        if not meta.is_dir():
+            return False
         return any((meta / name).is_dir() for name in _STORE_DIRS)
     except OSError:
         return False

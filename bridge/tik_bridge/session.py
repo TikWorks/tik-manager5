@@ -354,6 +354,9 @@ _STORE_DIRS = ("records", "events", "claims", "pointers")
 
 def _holds_store(folder: str) -> bool:
     meta = os.path.join(folder, METADATA_DIR)
+    # One stat for the usual level with no ``.tik`` at all, not one per store folder.
+    if not os.path.isdir(meta):
+        return False
     return any(os.path.isdir(os.path.join(meta, name)) for name in _STORE_DIRS)
 
 
