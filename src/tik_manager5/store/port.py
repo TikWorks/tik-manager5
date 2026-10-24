@@ -29,7 +29,7 @@ __all__ = [
 ]
 
 
-class _StrEnum(str, Enum):  # noqa: UP042 - enum.StrEnum is 3.11+, the engine supports 3.10
+class _StrEnum(str, Enum):  # noqa: UP042 - enum.StrEnum is 3.11+, the engine supports 3.9
     """``enum.StrEnum``: members are their values, also in ``str()`` and f-strings."""
 
     def __str__(self) -> str:

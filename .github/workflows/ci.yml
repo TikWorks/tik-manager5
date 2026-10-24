@@ -13,7 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.11", "3.13"]
+        # 3.9 is the floor: Maya 2023 runs the engine in process (TM5-156).
+        python: ["3.9", "3.10", "3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,14 +26,14 @@ jobs:
       - run: python -m pytest -q
 
   bridge-py39:
-    name: DCC bridge compiles on Python 3.9
+    name: Engine and DCC bridge compile on Python 3.9
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.9"
-      - run: python -m compileall -q bridge
+      - run: python -m compileall -q src bridge
 
   hub:
     name: Hub (${{ matrix.os }})
