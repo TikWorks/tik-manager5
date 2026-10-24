@@ -292,14 +292,35 @@ class OpenProject:
     #: closed with the handle so its SQLite file handles go at once.
     cache: Any = None
 
-    def release(self) -> None:
-        if self.cache is None:
-            return
-        with self.lock:  # never under a request that is still reading it
+    def release(self) -> threading.Thread | None:
+        """Close the cache, never under a request that is still reading it, and never
+        blocking the caller (the hub's UI thread, a DCC's main thread on exit): a request
+        holding the lock (a send, a verify, a refresh on a slow share) or a snapshot being
+        written leaves the close to a background thread, which is returned."""
+        cache = self.cache
+        if cache is None:
+            return None
+        if self.lock.acquire(blocking=False):
             try:
-                self.cache.close()
-            except (OSError, sqlite3.Error) as exc:  # pragma: no cover - best effort
-                LOG.warning("closing the local cache of %s failed: %s", self.project_root, exc)
+                if not cache.snapshot_running():
+                    self._close_cache(cache)
+                    return None
+            finally:
+                self.lock.release()
+
+        def close_later() -> None:
+            with self.lock:  # after the last request using it
+                self._close_cache(cache)
+
+        closer = threading.Thread(target=close_later, name="tik-cache-close", daemon=True)
+        closer.start()
+        return closer
+
+    def _close_cache(self, cache: Any) -> None:
+        try:
+            cache.close()
+        except (OSError, sqlite3.Error) as exc:  # pragma: no cover - best effort
+            LOG.warning("closing the local cache of %s failed: %s", self.project_root, exc)
 
     def describe(self) -> dict[str, Any]:
         store_root = getattr(self.engine.store, "root", None)
@@ -348,6 +369,8 @@ class SidecarApi:
         self.on_shutdown = on_shutdown
         self._projects: dict[str, OpenProject] = {}
         self._lock = threading.Lock()
+        #: Caches still closing in the background (``OpenProject.release``).
+        self._closers: list[threading.Thread] = []
         #: Background jobs (a TM4 import) by id; each is guarded by ``jobs_lock``.
         self.jobs: dict[str, Any] = {}
         self.jobs_lock = threading.Lock()
@@ -434,20 +457,38 @@ class SidecarApi:
             self.__dict__.get("local_transfers", {}).pop(handle, None)
         if project is None:
             return False
-        project.release()
+        self._closing(project.release())
         return True
+
+    def _closing(self, closer: threading.Thread | None) -> None:
+        with self._lock:
+            self._closers = [t for t in self._closers if t.is_alive()]
+            if closer is not None:
+                self._closers.append(closer)
 
     def projects(self) -> list[OpenProject]:
         with self._lock:
             return list(self._projects.values())
 
-    def close_all(self) -> None:
+    def close_all(self, wait: float | None = None) -> None:
+        """Close every project without blocking. With ``wait`` (seconds), also wait up to
+        that long for caches still closing, including those of projects closed earlier,
+        and for the snapshots they finish: a process about to exit (``serve.run``) would
+        otherwise cut a snapshot off halfway through writing it to the share."""
         with self._lock:
             projects = list(self._projects.values())
             self._projects.clear()
             self.__dict__.get("local_transfers", {}).clear()
         for project in projects:
-            project.release()
+            self._closing(project.release())
+        if wait is None:
+            return
+        deadline = time.monotonic() + wait
+        with self._lock:
+            closers = list(self._closers)
+        for closer in closers:
+            closer.join(max(0.0, deadline - time.monotonic()))
+        self._closing(None)
 
 
 def default_principal() -> Principal:

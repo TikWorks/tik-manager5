@@ -392,6 +392,99 @@ def test_a_local_cache_keeps_no_connection_per_request_and_closes_with_its_handl
     assert cache._conns == []
 
 
+def _open_cached_project(tmp_path):
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+
+    root = tmp_path / "show"
+    root.mkdir()
+    rpc = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=tmp_path / "caches"))
+    handle = rpc.call("project.open", {"project_root": str(root)})["handle"]
+    rpc.call("create.project", {"handle": handle, "name": "Show"})
+    return rpc, handle
+
+
+def _wait_until(condition, timeout=5.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def test_project_close_does_not_wait_for_a_request_holding_the_project(tmp_path):
+    """project.close runs on the hub's UI thread (and close_all on a DCC's main thread):
+    a send or verify holding the project lock must not freeze it. The cache closes once
+    that request lets go."""
+    import threading
+    import time
+
+    rpc, handle = _open_cached_project(tmp_path)
+    project = rpc.api.project(handle)
+    cache = project.engine.index.cache
+    held, let_go = threading.Event(), threading.Event()
+
+    def busy_request():
+        with project.lock:
+            held.set()
+            let_go.wait(10)
+
+    request = threading.Thread(target=busy_request)
+    request.start()
+    held.wait(5)
+    try:
+        started = time.monotonic()
+        assert rpc.call("project.close", {"handle": handle}) is not None
+        assert time.monotonic() - started < 0.5
+        assert cache._conns  # still in use by the request
+    finally:
+        let_go.set()
+        request.join()
+    _wait_until(lambda: cache._conns == [])
+
+
+def test_project_close_does_not_wait_for_a_snapshot_being_written(tmp_path):
+    import threading
+    import time
+
+    rpc, handle = _open_cached_project(tmp_path)
+    cache = rpc.api.project(handle).engine.index.cache
+    let_go = threading.Event()
+    writer = threading.Thread(target=let_go.wait, args=(10,), daemon=True)
+    writer.start()
+    cache._snapshot_thread = writer  # a snapshot slowly written to the share
+    try:
+        started = time.monotonic()
+        rpc.api.close_all()
+        assert time.monotonic() - started < 0.5
+        assert cache._conns
+    finally:
+        let_go.set()
+    _wait_until(lambda: cache._conns == [])
+
+
+def test_close_all_can_wait_for_a_snapshot_being_written(tmp_path):
+    """A sidecar about to exit waits for caches closing in the background, even those of
+    projects engine.shutdown already closed, so a snapshot is not cut off halfway."""
+    import threading
+    import time
+
+    rpc, handle = _open_cached_project(tmp_path)
+    cache = rpc.api.project(handle).engine.index.cache
+    let_go = threading.Event()
+    writer = threading.Thread(target=let_go.wait, args=(10,), daemon=True)
+    writer.start()
+    cache._snapshot_thread = writer
+    rpc.api.close_all()  # engine.shutdown: returns at once
+    assert cache._conns
+    threading.Timer(0.2, let_go.set).start()
+    started = time.monotonic()
+    rpc.api.close_all(wait=5)  # serve.run's shutdown
+    assert time.monotonic() - started >= 0.15
+    assert cache._conns == []
+    assert not writer.is_alive()
+
+
 def test_cache_files_differ_per_project_and_actor(tmp_path):
     from tik_manager5.cache.location import cache_file
 

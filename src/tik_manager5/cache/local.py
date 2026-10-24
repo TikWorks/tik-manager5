@@ -561,6 +561,11 @@ class LocalCache:
         self._snapshot_thread = thread
         thread.start()
 
+    def snapshot_running(self) -> bool:
+        """True while a snapshot is being written to the share."""
+        thread = self._snapshot_thread
+        return thread is not None and thread.is_alive()
+
     def wait_for_snapshot(self, timeout: float | None = None) -> None:
         """Wait for a snapshot being written (tests, and before closing)."""
         thread = self._snapshot_thread

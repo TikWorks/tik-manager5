@@ -32,6 +32,10 @@ __all__ = ["build_parser", "run"]
 
 LOG = logging.getLogger("tik_manager5.sidecar")
 
+#: Seconds a shutting-down sidecar waits for caches still closing (and the snapshots they
+#: are writing to the share) before the process exits.
+SHUTDOWN_WAIT = 30.0
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -151,7 +155,7 @@ def run(argv: list[str] | None = None) -> int:
             pass
     finally:
         server.close()
-        api.close_all()
+        api.close_all(wait=SHUTDOWN_WAIT)  # let a snapshot being written finish
         remove_discovery(path, server.token)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
