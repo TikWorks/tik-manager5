@@ -538,16 +538,18 @@ class Localizer:
 
     def jobs_summary(self) -> dict[str, Any]:
         """This project's transfers waiting or running on this machine, for progress."""
+        from tik_manager5.localization.queue import ACTIVE
+
         try:
             area = self.area()
             if area is None:
                 return {"pending": 0, "running": [], "failed": 0}
             queue = self.queue()
-            jobs = queue.jobs(area.project_id, ("queued", "running", "failed"))
+            jobs = queue.jobs(area.project_id, (*ACTIVE, "failed"))
         except Exception:  # noqa: BLE001 - progress is display only
             return {"pending": 0, "running": [], "failed": 0}
         return {
-            "pending": sum(1 for j in jobs if j.state in ("queued", "running")),
+            "pending": sum(1 for j in jobs if j.state in ACTIVE),
             "running": [j.to_dict() for j in jobs if j.state == "running"],
             "failed": sum(1 for j in jobs if j.state == "failed"),
         }

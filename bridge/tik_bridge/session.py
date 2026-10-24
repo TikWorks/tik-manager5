@@ -902,7 +902,9 @@ class Session:
             LOG.warning("could not send on close: %s", exc)
             return "Could not send on close: %s" % exc
         sent = sum(1 for r in results if r.get("ok"))
-        left = len(self.engine.transfer_jobs(("queued", "running")))
+        from tik_manager5.localization.queue import ACTIVE
+
+        left = len(self.engine.transfer_jobs(ACTIVE))
         if sent:
             text = "Sent %d version(s) to the studio on close." % sent
         else:

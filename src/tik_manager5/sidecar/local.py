@@ -579,6 +579,8 @@ def _local_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     result="{queued: integer, started: boolean, running: boolean, results: object[]}",
 )
 def _local_run_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.localization.queue import ACTIVE
+
     project, engine = _engine(api, p)
     queued = []
     with project.lock:
@@ -589,7 +591,7 @@ def _local_run_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 queued = engine.queue_unsent()
             elif found.auto_send_latest:
                 queued = engine.queue_unsent(latest_only=True)
-        due = bool(engine.transfer_jobs(("queued", "running")))
+        due = bool(engine.transfer_jobs(ACTIVE))
     worker = _transfers(api, project)
     started = worker.start() if due else False
     if p["wait"] and worker.thread is not None:
