@@ -158,7 +158,7 @@ def test_first_run_card_sets_things_up_once(qtbot, tmp_path, monkeypatch):
     studio.mkdir()
     card.projects_root.setText(str(jobs))
     card.studio_folder.setText(str(studio))
-    assert "starts here" in card.studio_note.text()
+    qtbot.waitUntil(lambda: "starts here" in card.studio_note.text())  # once typing pauses
     card.access_buttons["server"].setChecked(True)
     card.done_button.click()
     saved = HubSettings.load(settings.path)

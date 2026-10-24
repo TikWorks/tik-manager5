@@ -126,11 +126,22 @@ class TemplatesPage(QScrollArea):
         self.message.setWordWrap(True)
         set_role(self.message, "muted")
         layout.addWidget(self.message)
-        self.load()
+        #: Listing reads every template file: done on first show or search, not when
+        #: Settings builds its pages (both Templates pages, on every open and Apply).
+        self.filled = False
+
+    def ensure_filled(self) -> None:
+        if not self.filled:
+            self.load()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self.ensure_filled()
+        super().showEvent(event)
 
     # -- data ------------------------------------------------------------------------------
 
     def load(self, select: str | None = None) -> None:
+        self.filled = True
         self.show_message("")
         try:
             found = self.api.raw("project.templates")

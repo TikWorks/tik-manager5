@@ -37,8 +37,8 @@ def test_new_project_checks_the_folder_and_previews_templates(qtbot, window, tmp
     ]
     assert not dialog.ok_button.isEnabled()
     dialog.name.setText("Spring Short")
+    qtbot.waitUntil(dialog.ok_button.isEnabled)  # checked once typing pauses
     assert dialog.folder.text() == str(tmp_path / "Spring Short")
-    assert dialog.ok_button.isEnabled()
 
     dialog.select_template("Asset-Shot Project")
     tops = _tops(dialog)
@@ -55,6 +55,39 @@ def test_new_project_checks_the_folder_and_previews_templates(qtbot, window, tmp
     (tmp_path / "Spring Short" / "notes.txt").write_text("x")
     dialog.recheck()
     assert not dialog.ok_button.isEnabled() and dialog.problem.isVisibleTo(dialog)
+
+
+def test_typing_a_name_checks_the_folder_once_typing_pauses(qtbot, window, tmp_path):
+    """The check stats folders on the share: not on every key. OK checks what was typed
+    last even before the pause."""
+    dialog = _dialog(qtbot, window, tmp_path)
+    checks = []
+    raw = dialog.api.raw
+
+    def counting(method, **params):
+        if method == "project.check_new":
+            checks.append(params["name"])
+        return raw(method, **params)
+
+    dialog.api = type("Api", (), {"raw": staticmethod(counting)})()
+    for typed in ("S", "Sp", "Spr", "Spring"):
+        dialog.name.setText(typed)
+    assert checks == []
+    qtbot.waitUntil(dialog.ok_button.isEnabled)
+    assert checks == ["Spring"]
+
+    (tmp_path / "Taken").mkdir()
+    (tmp_path / "Taken" / "notes.txt").write_text("x")
+    dialog.name.setText("Taken")  # OK was enabled for "Spring": create checks first
+    created = []
+    dialog.api = type(
+        "Api",
+        (),
+        {"raw": staticmethod(lambda m, **p: created.append(m) or counting(m, **p))},
+    )()
+    dialog.create()
+    assert checks[-1] == "Taken" and "project.create" not in created
+    assert not dialog.ok_button.isEnabled()
 
 
 def test_create_from_a_template_opens_the_project(qtbot, window, tmp_path, monkeypatch):

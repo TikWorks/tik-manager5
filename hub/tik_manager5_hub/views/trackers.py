@@ -129,6 +129,10 @@ def tracker_tooltip(node: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: ``_show_login`` without the caller's ``tracker.credentials``: it reads them itself.
+_UNSET: Any = object()
+
+
 def _run(background, fn: Callable[[], Any], done, failed) -> None:
     """``background.run`` when there is one; inline otherwise (a DCC-less script)."""
     if background is not None:
@@ -164,9 +168,18 @@ class TrackerPage(_Page):
     """Which tracker, server and tracker project the project is linked to.
 
     ``dialog`` is the Settings window: its Apply calls ``apply()`` when ``has_changes``.
+    A rebuilt page gets the ``tracker`` the old one showed and what its Connect ``found``
+    and who it ``connected`` as.
     """
 
-    def __init__(self, dialog, where: str = ""):
+    def __init__(
+        self,
+        dialog,
+        where: str = "",
+        tracker: str = "",
+        found: dict[str, list[dict[str, Any]]] | None = None,
+        connected: dict[str, dict[str, Any]] | None = None,
+    ):
         super().__init__(
             "Production Tracker",
             "Link this project to Kitsu, ftrack or Flow Production Tracking. The link is "
@@ -179,8 +192,8 @@ class TrackerPage(_Page):
         self.trackers: list[dict[str, Any]] = []
         self.links: dict[str, dict[str, Any]] = {}
         #: Tracker projects Connect found, per tracker.
-        self.found: dict[str, list[dict[str, Any]]] = {}
-        self.connected: dict[str, dict[str, Any]] = {}
+        self.found: dict[str, list[dict[str, Any]]] = found if found is not None else {}
+        self.connected: dict[str, dict[str, Any]] = connected if connected is not None else {}
         self.unlinking: set[str] = set()
         self.busy = False
         self._filling = False
@@ -298,7 +311,7 @@ class TrackerPage(_Page):
         row.setLayout(links)
         self.add(row)
         self.finish()
-        self.load()
+        self.load(tracker)
 
     # -- data ----------------------------------------------------------------------------
 
@@ -329,8 +342,8 @@ class TrackerPage(_Page):
         names = [t["name"] for t in self.trackers]
         pick = tracker if tracker in names else next(iter(self.links), names[0] if names else "")
         if pick:
+            # A new button, so this toggles it and its handler shows the tracker once.
             self.buttons[pick].setChecked(True)
-            self.show_tracker(pick)
 
     @property
     def tracker(self) -> str:
@@ -400,12 +413,14 @@ class TrackerPage(_Page):
         except HubError:
             return None
 
-    def _show_login(self, error: str = "") -> None:
-        """Say who this computer logs in as, or that it needs a login (no network)."""
+    def _show_login(self, error: str = "", creds: Any = _UNSET) -> None:
+        """Say who this computer logs in as, or that it needs a login (no network).
+        ``creds``: ``tracker.credentials`` for the server shown, when the caller has it."""
         name = self.tracker
         label = self.label(name)
         user = self.connected.get(name)
-        creds = self._credentials()
+        if creds is _UNSET:
+            creds = self._credentials()
         self.login_hint.setText(self._hint_text(creds))
         kept = bool(creds and creds.get("found") and creds.get("store"))
         self.sign_out_button.setVisible(kept and not self.busy)
@@ -511,7 +526,8 @@ class TrackerPage(_Page):
             self.secret_field.clear()
             if self.tracker == name:
                 self._fill_projects()
-                self._show_login()
+                same = self.server.text().strip() == url  # not edited while connecting
+                self._show_login(creds=creds if same else _UNSET)
                 self._update_fields()
                 self._changed()
 

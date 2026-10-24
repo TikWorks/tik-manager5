@@ -305,6 +305,18 @@ class _Page(QScrollArea):
         self.search_rows: dict[str, tuple[str, list[QWidget]]] = {}
         #: The rows a search is showing; None shows every row.
         self.search_hits: set[str] | None = None
+        #: A page that reads the sidecar fills itself here on first show or search, not
+        #: when the dialog is built (every open and every Apply); None: filled already.
+        self.fill_later: Callable[[], None] | None = None
+
+    def ensure_filled(self) -> None:
+        fill, self.fill_later = self.fill_later, None
+        if fill is not None:
+            fill()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self.ensure_filled()
+        super().showEvent(event)
 
     def add(self, widget: QWidget, stretch: int = 0) -> None:
         self.layout_.addWidget(widget, stretch)
@@ -320,6 +332,8 @@ class _Page(QScrollArea):
         """Narrow the page to the rows matching every word; returns how many matches the
         page holds (0: none). No words, or a match on the page's own heading or help,
         shows the page whole."""
+        if words:
+            self.ensure_filled()  # a search sees the rows of a page not shown yet
         if not words or _matches(self.own_text, words):
             self.search_hits = None
             self.show_search_rows()
@@ -1517,12 +1531,13 @@ class SettingsDialog(QDialog):
         from tik_manager5_hub.views.trackers import TrackerPage
 
         previous = self.tracker_page
-        self.tracker_page = TrackerPage(self, where)
-        if previous is not None:  # a rebuild keeps what was picked and found
+        if previous is None:
+            self.tracker_page = TrackerPage(self, where)
+        else:  # a rebuild keeps what was picked and found
             draft = previous.draft()
-            self.tracker_page.found = previous.found
-            self.tracker_page.connected = previous.connected
-            self.tracker_page.load(previous.tracker)
+            self.tracker_page = TrackerPage(
+                self, where, previous.tracker, previous.found, previous.connected
+            )
             self.tracker_page.restore(draft)
         self._add_page(group, "project/tracker", "Production Tracker", self.tracker_page)
 
@@ -1555,7 +1570,11 @@ class SettingsDialog(QDialog):
     def _page_picked(self, item: QTreeWidgetItem | None, _previous=None) -> None:
         name = item.data(0, PAGE_ROLE) if item is not None else None
         if name in self.pages:
-            self.stack.setCurrentWidget(self.pages[name])
+            page = self.pages[name]
+            fill = getattr(page, "ensure_filled", None)
+            if fill is not None:
+                fill()
+            self.stack.setCurrentWidget(page)
 
     # -- searching -----------------------------------------------------------------------
 
@@ -1590,6 +1609,9 @@ class SettingsDialog(QDialog):
                 elif isinstance(page, _Page):
                     count = page.apply_search(words)
                 else:
+                    fill = getattr(page, "ensure_filled", None)
+                    if fill is not None:
+                        fill()
                     count = 1 if _matches(_page_text(page), words) else 0
                 if count:
                     found[name] = count

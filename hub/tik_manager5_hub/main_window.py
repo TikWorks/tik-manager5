@@ -1578,9 +1578,14 @@ class MainWindow(
         """The findings of the last sync, with Hide, Restore and Sync Now."""
         if not self.tracker_status:
             return None
-        dialog = TrackerFindingsDialog(self.api, self.tracker_status, parent=self)
+        dialog = TrackerFindingsDialog(
+            self.api, self.tracker_status, parent=self, background=self.background
+        )
+        handle = self.api.handle
 
         def changed():
+            if self.api.handle != handle:  # another project opened meanwhile
+                return
             self.tracker_status = dialog.status
             self.show_tracker_status()
             self._reload_timer.start()

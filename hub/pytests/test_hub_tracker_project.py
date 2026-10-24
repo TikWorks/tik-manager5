@@ -115,7 +115,7 @@ def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     dialog.set_tracker_source(browser.chosen)
     assert dialog.name.text() == "Sintel Shorts"
     assert dialog.settings["fps"].text() == "24"
-    assert dialog.ok_button.isEnabled()
+    qtbot.waitUntil(dialog.ok_button.isEnabled)
     dialog.create()
     assert dialog.created["project_root"] == str(tmp_path / "Sintel Shorts")
     assert dialog.created["sync"]["failed"] == []
@@ -160,6 +160,20 @@ def test_a_template_picked_after_the_tracker_project_keeps_its_settings(
     assert dialog.enabled["fps"].isChecked()
 
 
+def _linked_project(qtbot, window, kitsu, tmp_path):
+    browser = _browser(qtbot, window, kitsu, tmp_path)
+    browser.load()
+    assert browser.wait()
+    browser.select("Sintel Shorts")
+    browser.use()
+    dialog = NewProjectDialog(window.api, str(tmp_path), parent=window)
+    qtbot.addWidget(dialog)
+    dialog.select_template("Empty Project")
+    dialog.set_tracker_source(browser.chosen)
+    dialog.create()
+    return dialog.created["project_root"]
+
+
 def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kitsu, tmp_path):
     from tik_manager5_hub.views.tracker_sync import TrackerFindingsDialog
 
@@ -193,6 +207,7 @@ def test_the_hub_syncs_a_linked_project_and_reviews_findings(qtbot, window, kits
 
     kitsu.cancel(kitsu.find("Sword")["id"], canceled=False)
     assert review.sync_now()
+    assert review.wait()
     assert review.select("Assets/Prop/Sword")
     assert review.restore_button.isEnabled()
     assert review.resolve("restore")
@@ -243,3 +258,26 @@ def test_the_publish_window_offers_the_tracker_status(qtbot, window):
     assert publish.options()["tracker"] == {"kitsu": ""}
     publish.show_plan(dict(plan, trackers=[]))
     assert "tracker" not in publish.options()
+
+
+def test_a_sync_now_answer_after_closing_the_findings_is_dropped(qtbot, window, kitsu, tmp_path):
+    """Sync Now runs off the UI thread: closing the findings drops its late answer, so the
+    hub's tracker status is not overwritten with it."""
+    window.open_project(_linked_project(qtbot, window, kitsu, tmp_path))
+    qtbot.waitUntil(lambda: window.tracker_status is not None, timeout=10000)
+    window.settle()
+    before = window.tracker_status
+    gate, call = threading.Event(), window.api.call
+
+    def slow(method, **params):
+        if method == "tracker.auto_sync" and params.get("force"):
+            gate.wait(10)
+        return call(method, **params)
+
+    window.api.call = slow
+    review = window.review_tracker()
+    assert review.sync_now() and review.busy
+    review.reject()
+    gate.set()
+    assert window.settle()
+    assert window.tracker_status is before

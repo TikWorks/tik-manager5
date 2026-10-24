@@ -235,6 +235,37 @@ def test_a_rebuild_keeps_unsaved_tracker_picks(window, qtbot, opened, kitsu):
     assert dialog.tracker_page.links["kitsu"]["publish_status"] == "Waiting For Approval"
 
 
+def _count_calls(window, monkeypatch) -> dict[str, int]:
+    calls: dict[str, int] = {}
+    transport = window.api._transport
+
+    def counting(method, params):
+        calls[method] = calls.get(method, 0) + 1
+        return transport(method, params)
+
+    monkeypatch.setattr(window.api, "_transport", counting)
+    return calls
+
+
+def test_the_page_reads_the_links_and_the_login_once(window, qtbot, opened, kitsu, monkeypatch):
+    """The login is read from the OS secret store (a subprocess): once per build, rebuild
+    and Connect, not once per path that shows it."""
+    _link_kitsu(window, qtbot, kitsu)
+    calls = _count_calls(window, monkeypatch)
+    dialog = _settings(window, qtbot)
+    assert (calls.get("tracker.status"), calls.get("tracker.credentials")) == (1, 1)
+    calls.clear()
+    dialog.reload()  # as Apply or a People or Studio action does
+    assert (calls.get("tracker.status"), calls.get("tracker.credentials")) == (1, 1)
+    page = dialog.tracker_page
+    assert page.tracker == "kitsu" and page.server.text() == kitsu.url
+    calls.clear()
+    page.connect_tracker()
+    assert page.wait()
+    assert calls.get("tracker.credentials") == 1
+    assert page.login_text.text().startswith("Connected as")
+
+
 def test_unlink_on_apply(window, qtbot, opened, kitsu):
     _link_kitsu(window, qtbot, kitsu)
     dialog = _settings(window, qtbot)

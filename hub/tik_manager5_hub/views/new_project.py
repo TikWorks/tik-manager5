@@ -275,8 +275,11 @@ class NewProjectDialog(_Dialog):
         self.body.addWidget(scroll)
         self._add_studio_choice()
 
-        self.name.textChanged.connect(self.recheck)
-        self.parent_folder.textChanged.connect(self.recheck)
+        # The check stats folders on the share: once typing pauses, not on every key.
+        self._check_timer = QTimer(self, singleShot=True, interval=250)
+        self._check_timer.timeout.connect(self.recheck)
+        self.name.textChanged.connect(lambda _text: self._check_timer.start())
+        self.parent_folder.textChanged.connect(lambda _text: self._check_timer.start())
         self.ok_button.clicked.connect(self.create)
         self._load_templates()
         self.set_tracker_source(None)
@@ -491,6 +494,7 @@ class NewProjectDialog(_Dialog):
             return {"ok": False, "problem": exc.message, "project_root": None}
 
     def recheck(self, *_args) -> None:
+        self._check_timer.stop()
         checked = self.check()
         if checked is None:
             self.folder.setText("Type a name and pick where it goes.")
@@ -505,6 +509,8 @@ class NewProjectDialog(_Dialog):
         self.show_problem("" if checked.get("ok") else str(checked.get("problem") or ""))
 
     def create(self) -> None:
+        if self._check_timer.isActive():
+            self.recheck()  # what was typed last, not the check before it
         if not self.ok_button.isEnabled():
             return
         template = self.selected_template()

@@ -397,6 +397,9 @@ class ProjectDialog(QDialog):
             self.bookmarks.clearSelection()
             self.bookmarks.blockSignals(False)
             self._selected = item.data(PATH_ROLE)
+            # The marking pass already looked for its .tik (None until it has finished).
+            self._update_selected(item.data(PROJECT_ROLE))
+            return
         self._update_selected()
 
     def _bookmark_picked(self, item, _previous=None) -> None:
@@ -408,10 +411,14 @@ class ProjectDialog(QDialog):
             self._selected = item.data(PATH_ROLE)
         self._update_selected()
 
-    def _update_selected(self) -> None:
+    def _update_selected(self, project: bool | None = None) -> None:
+        """``project``: whether the selection is a project, when already known (None:
+        look on disk)."""
         self.set_button.setEnabled(bool(self._selected))
         self.selected_label.setText(self._selected or "")
-        plain = bool(self._selected) and not is_project(self._selected or "")
+        if project is None:
+            project = is_project(self._selected or "")
+        plain = bool(self._selected) and not project
         self.adopt_button.setEnabled(plain)
         self.set_button.setDefault(not plain)
 
