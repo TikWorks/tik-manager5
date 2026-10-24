@@ -7,6 +7,7 @@ Connection failures are retried with the same body, which is safe because
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import time
@@ -133,7 +134,9 @@ class RelayClient:
                     last = exc
                     continue
                 self._raise_refusal(exc)
-            except OSError as exc:  # URLError, timeouts and resets are all OSErrors
+            except (OSError, http.client.HTTPException) as exc:
+                # URLError, timeouts and resets are OSErrors; a reply that is not HTTP at all
+                # (a TLS relay asked over http://, the wrong port) is an HTTPException
                 last = exc
         reason = getattr(last, "reason", last)
         raise RelayUnreachable(f"the relay at {self.url} is not answering ({reason})")
@@ -150,7 +153,7 @@ class RelayClient:
     def _raise_refusal(self, exc: urllib.error.HTTPError) -> None:
         try:
             doc = json.loads(exc.read().decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, OSError):
+        except (ValueError, UnicodeDecodeError, OSError, http.client.HTTPException):
             doc = {}
         if not isinstance(doc, dict):
             doc = {}

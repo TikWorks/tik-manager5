@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 
 from tik_manager5.support import logs
@@ -95,3 +96,36 @@ def test_crash_handler_logs_then_calls_the_previous_hook(tmp_path, monkeypatch):
     assert seen == [ValueError]
     crash = [r for r in _lines(path) if r["level"] == "CRITICAL"]
     assert len(crash) == 1 and "ValueError: uncaught" in crash[0]["exception"]
+
+
+def test_a_rotation_another_process_blocks_waits_and_loses_nothing(tmp_path, monkeypatch):
+    """A second Maya holds maya.jsonl open; on Windows the rename is refused. Lines keep
+    going to the file (no '--- Logging error ---' per line) and rotation comes back later."""
+    path = logs.setup("maya", "info", directory=tmp_path, max_bytes=500, backups=2)
+    handler = logs._STATE["handler"]
+    errors = []
+    monkeypatch.setattr(handler, "handleError", errors.append)
+    real_rename, real_replace = os.rename, os.replace
+
+    def in_use(real):
+        def move(source, dest):
+            if os.fspath(source) == str(path):
+                raise PermissionError(13, "in use by another process")
+            return real(source, dest)
+
+        return move
+
+    monkeypatch.setattr(os, "rename", in_use(real_rename))
+    monkeypatch.setattr(os, "replace", in_use(real_replace))
+    for i in range(50):
+        logging.getLogger("tik_manager5").info("line %d %s", i, "x" * 40)
+    assert errors == []
+    messages = [r["message"] for r in _lines(path)]
+    assert all(f"line {i} {'x' * 40}" in messages for i in range(50))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["maya.jsonl"]  # nothing lost
+    monkeypatch.setattr(os, "rename", real_rename)
+    monkeypatch.setattr(os, "replace", real_replace)
+    handler._retry_at = 0.0  # the minute has passed
+    logging.getLogger("tik_manager5").info("after")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["maya.jsonl", "maya.jsonl.1"]
+    assert [r["message"] for r in _lines(path)] == ["after"]

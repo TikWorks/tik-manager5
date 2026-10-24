@@ -40,6 +40,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 __all__ = [
     "CHANNELS",
@@ -295,8 +296,11 @@ def download(
         raise UpdateError(f"Could not read the installer's SHA-256: {exc}") from None
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise UpdateError("The feed gives no SHA-256 for this installer, so it is not offered.")
-    target = Path(folder) / (url.rstrip("/").rsplit("/", 1)[-1] or "installer")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = Path(folder) / _installer_name(url)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise UpdateError(f"Could not save the installer: {exc}") from None
     try:
         data = _read_file_or_url(url, get, timeout)
     except (OSError, urllib.error.URLError, TimeoutError) as exc:
@@ -307,8 +311,22 @@ def download(
             f"The installer's SHA-256 is {actual}, not the {expected} the feed gives; "
             "it was not kept."
         )
-    target.write_bytes(data)
+    try:
+        target.write_bytes(data)
+    except OSError as exc:
+        raise UpdateError(f"Could not save the installer: {exc}") from None
     return target
+
+
+def _installer_name(url: str) -> str:
+    """The installer's file name, from a URL (without its query) or a file path in either
+    separator (``S:\\tik\\x.exe``, ``\\\\nas\\tik\\x.exe``): only ever a bare name, so the
+    download stays in its folder and never lands back on the studio's own copy."""
+    source = urlsplit(url).path if _is_url(url) else url
+    name = source.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    if name in ("", ".", "..") or ":" in name:
+        return "installer"
+    return name
 
 
 def _read_file_or_url(url: str, fetch: Fetch, timeout: float) -> bytes:

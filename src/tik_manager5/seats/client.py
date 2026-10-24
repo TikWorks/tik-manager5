@@ -8,6 +8,7 @@ refreshes the access token before it expires and once more when the gateway says
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -136,7 +137,7 @@ class GatewayClient:
         try:
             with response, open(tmp, "wb") as handle:
                 expected = response.headers.get(protocol.SHA_HEADER, "")
-                while chunk := response.read(_CHUNK):
+                while chunk := self._read(response, _CHUNK):
                     digest.update(chunk)
                     handle.write(chunk)
             if expected and digest.hexdigest() != expected:
@@ -250,7 +251,7 @@ class GatewayClient:
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self._open(method, path, body, auth=auth, raw=raw, headers=headers) as response:
-            data = response.read()
+            data = self._read(response)
         try:
             doc = json.loads(data.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -285,17 +286,31 @@ class GatewayClient:
             return self._opener.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             self._raise(exc)
-        except OSError as exc:  # URLError, timeouts, resets
+        except (OSError, http.client.HTTPException) as exc:
+            # URLError, timeouts and resets are OSErrors; a reply that is not HTTP at all
+            # (a TLS gateway asked over http://, the wrong port) is an HTTPException
             reason = getattr(exc, "reason", exc)
             raise SeatUnreachable(
                 f"the gateway at {self.url} is not answering ({reason})"
             ) from None
         raise AssertionError("unreachable")  # pragma: no cover
 
+    def _read(self, response: Any, size: int | None = None) -> bytes:
+        """``response.read(size)``, a connection dropped mid-answer raising ``SeatUnreachable``.
+
+        Only the network read is converted: a local disk error while saving stays an OSError.
+        """
+        try:
+            return response.read(size)
+        except (OSError, http.client.HTTPException) as exc:
+            raise SeatUnreachable(
+                f"the gateway at {self.url} broke off mid-answer ({str(exc) or type(exc).__name__})"
+            ) from None
+
     def _raise(self, exc: urllib.error.HTTPError) -> None:
         try:
             doc = json.loads(exc.read().decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, OSError):
+        except (ValueError, UnicodeDecodeError, OSError, http.client.HTTPException):
             doc = {}
         if not isinstance(doc, dict):
             doc = {}

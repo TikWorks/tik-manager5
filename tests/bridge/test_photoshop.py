@@ -526,6 +526,23 @@ def test_register_uses_adobes_installer_when_it_is_there(tmp_path):
     assert "could not add the panel (signed?)" in note
 
 
+def test_a_hung_or_missing_adobe_installer_is_a_note_not_a_crash(tmp_path):
+    ccx = str(tmp_path / "tik_manager5.ccx")
+
+    def hangs(args):
+        raise subprocess.TimeoutExpired(args, 300)
+
+    def gone(args):
+        raise FileNotFoundError(2, "No such file", args[0])
+
+    for runner in (hangs, gone):
+        note = photoshop_setup.register(ccx, upia="upia", runner=runner)
+        assert "could not add the panel" in note and "double-click" in note
+        assert photoshop_setup.unregister(upia="upia", runner=runner) == (
+            "Remove the panel in Creative Cloud."
+        )
+
+
 def photoshop_host(tmp_path):
     pf = tmp_path / "C" / "Program Files"
     for year in ("2025", "2022"):

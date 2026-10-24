@@ -189,6 +189,36 @@ def test_unreachable_relay_fails_clearly():
         client.claim("stream", "tok")
 
 
+def _answer_every_connection_with(reply: bytes) -> str:
+    """A server on a free port that answers anything with ``reply`` and hangs up."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)
+
+    def serve() -> None:
+        while True:
+            conn, _ = sock.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(reply)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"\x15\x03\x01\x00\x02\x02\x46",  # a TLS alert: http:// for a TLS relay
+        b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"ok"',  # cut off mid-body
+    ],
+)
+def test_a_reply_that_is_not_http_is_unreachable(reply):
+    url = _answer_every_connection_with(reply)
+    with pytest.raises(RelayUnreachable, match="is not answering"):
+        RelayClient(url, "p", "s", timeout=2, retries=1).status()
+
+
 def test_restart_keeps_state(tmp_path):
     db_path = tmp_path / "relay.sqlite3"
     first = start_relay(db_path)

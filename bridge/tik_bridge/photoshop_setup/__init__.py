@@ -223,7 +223,12 @@ def _upia(verb: str, target: str, upia: Optional[str], runner: Optional[Runner])
     if upia is None:
         return None
     flag = ("/" if sys.platform.startswith("win") else "--") + verb
-    return (runner or _run)([upia, flag, target])
+    try:
+        return (runner or _run)([upia, flag, target])
+    except (OSError, subprocess.SubprocessError) as exc:
+        # UPIA hangs while Creative Cloud updates or is signed out (TimeoutExpired); a
+        # failure here must not stop the install of the DCCs after Photoshop
+        return 1, str(exc) or exc.__class__.__name__
 
 
 def register(ccx: str, upia: Optional[str] = None, runner: Optional[Runner] = None) -> str:

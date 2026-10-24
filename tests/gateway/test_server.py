@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
+import threading
 from urllib.parse import urlsplit
 
 import pytest
@@ -14,6 +16,7 @@ from tik_manager5.seats import (
     SeatForbidden,
     SeatRefused,
     SeatUnauthorized,
+    SeatUnreachable,
     decode_invitation,
     encode_invitation,
 )
@@ -263,3 +266,44 @@ def test_tls_serves_https_and_a_stalled_handshake_does_not_block_others(tmp_path
         server.server_close()
         thread.join(5)
         server.db.close()
+
+
+def _answer_every_connection_with(reply: bytes, stall: bool = False) -> str:
+    """A server on a free port that answers anything with ``reply`` and hangs up (or, with
+    ``stall``, keeps the connection open and says nothing more)."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)
+    held = []
+
+    def serve() -> None:
+        while True:
+            conn, _ = sock.accept()
+            conn.recv(65536)
+            conn.sendall(reply)
+            if stall:
+                held.append(conn)
+            else:
+                conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+_CUT_OFF = b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"ok"'
+
+
+@pytest.mark.parametrize("reply", [b"SSH-2.0-x\r\n", _CUT_OFF])
+def test_a_reply_that_is_not_http_or_is_cut_off_is_unreachable(reply):
+    url = _answer_every_connection_with(reply)
+    with pytest.raises(SeatUnreachable):
+        GatewayClient(url, timeout=2).health()
+
+
+def test_a_download_that_stalls_midway_is_unreachable_and_leaves_nothing(tmp_path):
+    url = _answer_every_connection_with(_CUT_OFF, stall=True)
+    client = GatewayClient(url, access_token="t", timeout=0.5)
+    target = tmp_path / "in" / "plate.exr"
+    with pytest.raises(SeatUnreachable, match="broke off"):
+        client.download("rec", "scene", target)
+    assert list(target.parent.iterdir()) == []

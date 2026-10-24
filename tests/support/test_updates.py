@@ -154,3 +154,22 @@ def test_download_keeps_only_an_installer_whose_sha256_matches(tmp_path):
         )
     with pytest.raises(updates.UpdateError, match="no installer"):
         updates.download({"check": True}, {"version": "5.1.2"}, tmp_path, fetch=good)
+
+
+def test_an_installer_on_a_windows_share_is_downloaded_into_the_folder(tmp_path, monkeypatch):
+    """A drive or UNC path names the file only by backslashes; the download still goes into
+    the folder, never back over the studio's own installer."""
+    data = b"installer bytes"
+    release = {
+        "installer": r"\\nas\tik\releases\TikManager5-5.1.2.exe",
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    monkeypatch.setattr(updates, "_read_file_or_url", lambda url, fetch, timeout: data)
+    path = updates.download({"check": True}, release, tmp_path / "dl")
+    assert path == tmp_path / "dl" / "TikManager5-5.1.2.exe" and path.read_bytes() == data
+    assert updates._installer_name(r"S:\tik\TikManager5-5.1.2.exe") == "TikManager5-5.1.2.exe"
+    assert updates._installer_name("https://dl.test/a.exe?sig=1") == "a.exe"
+    assert updates._installer_name("S:x.exe") == updates._installer_name("..") == "installer"
+    (tmp_path / "taken").write_text("a file, not a folder")
+    with pytest.raises(updates.UpdateError, match="Could not save"):
+        updates.download({"check": True}, release, tmp_path / "taken")
